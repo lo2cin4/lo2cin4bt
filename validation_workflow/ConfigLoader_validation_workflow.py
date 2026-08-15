@@ -79,7 +79,12 @@ class ConfigLoader:
                 )
             runtime_packet = self._runtime_shell_from_wfa_run(payload, str(path))
             return WFAConfigData(runtime_packet, str(path))
-        except (OSError, json.JSONDecodeError, StrategyRunConfigError, ValueError) as exc:
+        except (
+            OSError,
+            json.JSONDecodeError,
+            StrategyRunConfigError,
+            ValueError,
+        ) as exc:
             show_error("VALIDATION_WORKFLOW", f"Unable to load config: {exc}")
             return None
 
@@ -146,7 +151,9 @@ class ConfigLoader:
         with strategy_path.open("r", encoding="utf-8-sig") as handle:
             payload = json.load(handle)
         if not isinstance(payload, dict):
-            raise StrategyRunConfigError("Referenced strategy_run must be a JSON object")
+            raise StrategyRunConfigError(
+                "Referenced strategy_run must be a JSON object"
+            )
         return normalize_strategy_run_config(payload, source_path=strategy_path)
 
     @staticmethod
@@ -162,7 +169,9 @@ class ConfigLoader:
         for candidate in candidates:
             if candidate.exists():
                 return candidate.resolve()
-        raise FileNotFoundError(f"Referenced strategy_run does not exist: {strategy_path}")
+        raise FileNotFoundError(
+            f"Referenced strategy_run does not exist: {strategy_path}"
+        )
 
     @staticmethod
     def _wfa_config_from_strategy_run(normalized_wfa: Dict[str, Any]) -> Dict[str, Any]:
@@ -173,7 +182,9 @@ class ConfigLoader:
             "engine": normalized_wfa.get("engine") or optimizer.get("engine"),
             "windowing": deepcopy(ConfigLoader._dict(normalized_wfa.get("windowing"))),
             "optimizer": deepcopy(optimizer),
-            "acceptance": deepcopy(ConfigLoader._dict(normalized_wfa.get("acceptance"))),
+            "acceptance": deepcopy(
+                ConfigLoader._dict(normalized_wfa.get("acceptance"))
+            ),
             "outputs": deepcopy(ConfigLoader._dict(normalized_wfa.get("outputs"))),
         }
 

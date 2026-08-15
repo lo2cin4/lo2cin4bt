@@ -45,7 +45,7 @@ Tell me which agents and skills are available, what each one does, and what I ca
 - Start lo2cin4bt successfully.
 - Open the browser-based backtest platform.
 - Find and run the built-in strategy examples.
-- Try all 8 public built-in backtest examples.
+- Try all 12 public built-in backtest examples.
 - Review results, charts, metrics, holdings, and trade records.
 - Open the HTML lecture or related tutorial docs.
 - Let `lo2cin4btWorkAgent` use the `lo2cin4bt-teaching` skill to teach how the platform works.
@@ -155,7 +155,7 @@ Each language owns a different part of the workflow:
   WFA windows, and schedules work. Every candidate still enters the same Rust
   core. Unsupported strategy shapes fail with a clear error instead of falling
   back to a Python backtest.
-- **Integration**: `backtester/RustCoreBridge_backtester.py` manages the
+- **Integration**: `runtime_transport/rust_core_bridge.py` manages the
   repo-pinned persistent Rust engine service, `engine_service_cli`, and
   exchanges JSON- and Parquet-backed data contracts with it.
 
@@ -214,12 +214,15 @@ Full English walkthrough: <https://youtu.be/03CduKFc4sg?si=GE7Y2EFKnsiF3HFV>
 
 ## 🧩 Supported Strategies and Research Workflows
 
-The public version includes nine backtest examples that can be initialized locally. They are not nine separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
+The public version includes twelve backtest examples that can be initialized locally. They are not twelve separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
 
 | Public example | Strategy capability demonstrated |
 | --- | --- |
 | QQQ Daily SMA Cross | Single-asset signals and timing |
 | BTCUSDT 1-Minute SMA(10,20) | Complete-month minute bars, next-open fills, and intraday equity |
+| BTCUSD 1-Minute SMA Matrix | Minute-bar SMA parameter research and WFA workflow |
+| BTCUSDT 1-Minute Drop/Hold Matrix | 620 bounded candidates, top-10 replay, and WFA selection |
+| KOSPI→SNDK Cross-Market Direction | Source-market timing, official sessions, no carry, and same-day signed targets |
 | BTC Monthly Nth Weekday Event | Calendar and trading-session events |
 | QQQ, TLT, GLD Monthly Hedge Overlay | Multi-leg events and hedge allocation |
 | SPY, QQQ Monthly Pair Spread | Pair and relative-value trading |

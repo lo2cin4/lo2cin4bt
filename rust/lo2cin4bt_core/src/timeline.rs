@@ -33,7 +33,7 @@ pub enum TimelineAccountingError {
     EmptyCheckpoints,
     #[error("checkpoint phase must be open or close: {0}")]
     InvalidPhase(String),
-    #[error("timeline action must be enter, exit, flatten, or set_target_weights: {0}")]
+    #[error("timeline action must be apply_position_decision, enter, exit, flatten, or set_target_weights: {0}")]
     InvalidAction(String),
     #[error("position policy must be ignore_new_signal, add_position, or reset_timer: {0}")]
     InvalidPositionPolicy(String),
@@ -71,6 +71,10 @@ pub struct TimelineAccountingConfig {
     pub short_borrow_rate_annual: f64,
     #[serde(default = "default_borrow_day_count")]
     pub borrow_day_count: u32,
+    #[serde(default = "default_metric_time_unit")]
+    pub metric_time_unit: usize,
+    #[serde(default)]
+    pub metric_risk_free_rate: f64,
     #[serde(default)]
     pub session_label_by_event_time: BTreeMap<String, String>,
     #[serde(default)]
@@ -92,6 +96,8 @@ impl Default for TimelineAccountingConfig {
             allow_short: false,
             short_borrow_rate_annual: 0.0,
             borrow_day_count: default_borrow_day_count(),
+            metric_time_unit: default_metric_time_unit(),
+            metric_risk_free_rate: 0.0,
             session_label_by_event_time: BTreeMap::new(),
             position_policy: TimelinePositionPolicy::default(),
             risk_gates: TimelineRiskGateConfig::default(),
@@ -102,6 +108,10 @@ impl Default for TimelineAccountingConfig {
 }
 
 fn default_borrow_day_count() -> u32 {
+    252
+}
+
+fn default_metric_time_unit() -> usize {
     252
 }
 
@@ -818,8 +828,14 @@ fn build_trade_rows(events: &[TimelineCheckpointEvent]) -> Vec<BTreeMap<String, 
                     continue;
                 }
                 let trade_action = if delta > 1e-12 {
-                    "buy"
-                } else if target <= 1e-12 {
+                    if before < -1e-12 {
+                        "buy_to_cover"
+                    } else {
+                        "buy"
+                    }
+                } else if target < -1e-12 {
+                    "sell_short"
+                } else if target.abs() <= 1e-12 {
                     "exit"
                 } else {
                     "sell"
@@ -1210,7 +1226,7 @@ fn normalize_action(action: &str) -> Result<String, TimelineAccountingError> {
     let normalized = action.trim().to_ascii_lowercase();
     if matches!(
         normalized.as_str(),
-        "enter" | "exit" | "flatten" | "set_target_weights"
+        "apply_position_decision" | "enter" | "exit" | "flatten" | "set_target_weights"
     ) {
         Ok(normalized)
     } else {
@@ -1557,7 +1573,8 @@ fn overlaps(
     target_weights: &BTreeMap<String, f64>,
 ) -> bool {
     target_weights.iter().any(|(asset, weight)| {
-        weight.abs() > 1e-12 && current_weights.get(asset).unwrap_or(&0.0).abs() > 1e-12
+        let current = current_weights.get(asset).copied().unwrap_or(0.0);
+        weight.abs() > 1e-12 && current.abs() > 1e-12 && current * weight > 0.0
     })
 }
 
@@ -1804,6 +1821,40 @@ mod tests {
         assert!(summary.events[1].actions[0].skipped);
         assert_abs_diff_eq!(summary.events[1].turnover, 0.0, epsilon = 1e-12);
         assert_abs_diff_eq!(summary.final_equity, 100.0, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn ignore_new_signal_allows_explicit_direction_reversal() {
+        let mut config = TimelineAccountingConfig {
+            allow_short: true,
+            ..TimelineAccountingConfig::default()
+        };
+        config.simulated_account.allow_short_borrow = true;
+        let summary = run_timeline_accounting(TimelineAccountingInput {
+            config,
+            checkpoints: vec![
+                TimelineCheckpointInput {
+                    date: "2024-01-02".to_string(),
+                    phase: "open".to_string(),
+                    returns: BTreeMap::new(),
+                    actions: vec![action("enter", &[("AAA", 1.0)])],
+                },
+                TimelineCheckpointInput {
+                    date: "2024-01-03".to_string(),
+                    phase: "open".to_string(),
+                    returns: weights(&[("AAA", 0.0)]),
+                    actions: vec![action("enter", &[("AAA", -1.0)])],
+                },
+            ],
+        })
+        .unwrap();
+
+        assert!(!summary.events[1].actions[0].skipped);
+        assert_abs_diff_eq!(
+            summary.events[1].target_weights["AAA"],
+            -1.0,
+            epsilon = 1e-12
+        );
     }
 
     #[test]

@@ -43,8 +43,8 @@ def test_quality_gate_uses_rust_pipeline_speed_gate():
     assert "run_rust_pipeline_speed_gate.py" in source
     assert 'choices=["rust"]' in source
     assert 'default="rust"' in source
-    assert '--gate-runs' in source
-    assert 'default=3' in source
+    assert "--gate-runs" in source
+    assert "default=3" in source
 
 
 def test_speed_gate_aggregates_with_median():
@@ -63,3 +63,14 @@ def test_daily_rank_speed_fixture_uses_strictly_increasing_dates():
     assert len(dates) == 756
     assert len(dates) == len(set(dates))
     assert dates == sorted(dates)
+
+
+def test_metrics_speed_fixture_uses_canonical_candidate_ids():
+    from backtester.EngineRequest_backtester import validate_canonical_candidate_id
+    from verification.scripts import run_rust_pipeline_speed_gate as mod
+
+    payload = mod._metrics_batch_payload()  # pylint: disable=protected-access
+
+    assert len(payload["backtest_ids"]) == 128
+    for candidate_id in payload["backtest_ids"]:
+        assert validate_canonical_candidate_id(candidate_id) == candidate_id

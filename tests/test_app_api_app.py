@@ -161,7 +161,7 @@ def test_app_api_routes_smoke() -> None:
     assert health.json()["server_session_id"].startswith("app-")
     command_center = client.get("/api/app/command-center")
     assert command_center.status_code == 200
-    assert "recent_runs" in command_center.json()
+    assert "successful_runs" in command_center.json()
     assert (
         command_center.json()["server_session_id"] == health.json()["server_session_id"]
     )
@@ -179,6 +179,41 @@ def test_app_api_routes_smoke() -> None:
     assert "autorunner" in payload
     assert "wfa" in payload
     assert "statanalyser" in payload
+
+
+def test_command_center_exposes_all_successful_runs_not_only_recent_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    service = AppAPIService(tmp_path)
+    for index in range(12):
+        service.registry.write_registry_entry(
+            {
+                "run_id": f"run-{index:02d}",
+                "module": "autorunner",
+                "status": "completed",
+                "config_filename": f"strategy-{index:02d}.json",
+                "created_at": f"2026-08-13T00:{index:02d}:00+08:00",
+            }
+        )
+
+    payload = service.command_center()
+
+    assert len(payload["successful_runs"]) == 12
+    assert "recent_runs" not in payload
+    assert "recent_successful_runs" not in payload["resource_snapshot"]
+    assert "recent_failed_runs" not in payload["resource_snapshot"]
+
+
+def test_autorunner_loader_uses_current_provider_capability_preflight() -> None:
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "autorunner"
+        / "DataLoader_autorunner.py"
+    ).read_text(encoding="utf-8")
+    assert "provider_timeframe_capability(spec)" in source
+    assert "_validate_provider_request" not in source
 
 
 def test_command_center_is_no_store_and_restarted_app_has_no_stale_active_batches(
@@ -381,7 +416,7 @@ def test_app_service_prewarms_rust_batch_helpers(monkeypatch, tmp_path: Path) ->
         calls.append(names)
         return {name: "ready" for name in names}
 
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     monkeypatch.setattr(bridge, "prewarm_rust_batch_services", fake_prewarm)
 
     service = AppAPIService(tmp_path)
@@ -409,7 +444,7 @@ def test_app_service_prewarms_rust_batch_helpers(monkeypatch, tmp_path: Path) ->
 
 
 def test_app_service_exposes_failed_rust_prewarm(monkeypatch, tmp_path: Path) -> None:
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     monkeypatch.setattr(
         bridge,
         "prewarm_rust_batch_services",
@@ -708,7 +743,7 @@ def test_batch_cancel_route_stops_running_job(
         return {"run_id": run_id, "status": "completed"}
 
     monkeypatch.setattr(service.runtime, "run_autorunner_config", slow_run)
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     cancel_calls = {"count": 0}
 
     def fake_cancel_active_rust_work() -> None:

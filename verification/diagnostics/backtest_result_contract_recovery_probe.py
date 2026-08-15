@@ -31,7 +31,9 @@ def _read_json(path: Path) -> Any:
 
 
 def _artifact_paths(repo_root: Path, run_id: str) -> dict[str, Path]:
-    manifest_path = repo_root / "outputs" / "app" / "artifact_manifests" / f"{run_id}.json"
+    manifest_path = (
+        repo_root / "outputs" / "app" / "artifact_manifests" / f"{run_id}.json"
+    )
     manifest = _read_json(manifest_path)
     return {
         str(item["artifact_type"]): Path(str(item["path"]))
@@ -108,7 +110,7 @@ def collect_trace(repo_root: Path, run_id: str, candidate_id: str) -> dict[str, 
     canonical_row = _find_row(matrix_summary.get("rows"), candidate_id)
     metrics_row = _find_row(metrics_metadata, candidate_id)
     overview_row = _find_row(metrics_overview.get("rows"), candidate_id)
-    benchmark = ((strategy_run.get("data") or {}).get("benchmark") or {})
+    benchmark = (strategy_run.get("data") or {}).get("benchmark") or {}
 
     return {
         "schema_version": "backtest_result_contract_recovery_probe.v1",
@@ -206,7 +208,9 @@ def collect_trace(repo_root: Path, run_id: str, candidate_id: str) -> dict[str, 
                 )
             ),
             "benchmark_series_present": bool(metrics_overview.get("benchmark_series")),
-            "bah_equity_non_null": int(metrics_frame.get("BAH_Equity", pd.Series(dtype=float)).notna().sum()),
+            "bah_equity_non_null": int(
+                metrics_frame.get("BAH_Equity", pd.Series(dtype=float)).notna().sum()
+            ),
         },
         "heatmap_projection": {
             "rows": len(heatmap.get("rows") or []),
@@ -228,9 +232,13 @@ def collect_trace(repo_root: Path, run_id: str, candidate_id: str) -> dict[str, 
             "trade_rows": len(detail.get("trade_rows") or []),
             "monthly_rows": len(detail.get("monthly_return_rows") or []),
             "yearly_rows": len(detail.get("yearly_return_rows") or []),
-            "risk_diagnostics_keys": sorted((detail.get("risk_diagnostics") or {}).keys()),
+            "risk_diagnostics_keys": sorted(
+                (detail.get("risk_diagnostics") or {}).keys()
+            ),
             "rich_portfolio_fields": {
-                key: len(detail.get(key) or []) if isinstance(detail.get(key), list) else bool(detail.get(key))
+                key: len(detail.get(key) or [])
+                if isinstance(detail.get(key), list)
+                else bool(detail.get(key))
                 for key in (
                     "holding_rows",
                     "allocation_change_rows",
@@ -246,7 +254,9 @@ def collect_trace(repo_root: Path, run_id: str, candidate_id: str) -> dict[str, 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument(
+        "--repo-root", type=Path, default=Path(__file__).resolve().parents[2]
+    )
     parser.add_argument("--run-id", default=DEFAULT_RUN_ID)
     parser.add_argument("--candidate-id", default=DEFAULT_CANDIDATE_ID)
     parser.add_argument("--output", type=Path)

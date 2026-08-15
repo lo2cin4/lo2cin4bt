@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt.local/contracts/provider-cutover-preflight-v1.schema.json",
+  "title": "Provider atomic cutover preflight v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "migration_policy",
+    "fallback_policy",
+    "status",
+    "active_registry_role",
+    "target_registry_role",
+    "connectors",
+    "blockers",
+    "activation"
+  ],
+  "properties": {
+    "schema_version": {"const": "provider_cutover_preflight.v1"},
+    "migration_policy": {"const": "atomic_cutover"},
+    "fallback_policy": {"const": "forbidden"},
+    "status": {"enum": ["blocked", "ready"]},
+    "active_registry_role": {"const": "active_runtime"},
+    "target_registry_role": {"const": "target_blueprint"},
+    "connectors": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["active_connector_id", "target_connector_id", "certification_status"],
+        "properties": {
+          "active_connector_id": {"type": ["string", "null"]},
+          "target_connector_id": {"type": "string", "minLength": 1},
+          "certification_status": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": {"type": "string", "minLength": 1},
+          "message": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": true
+      }
+    },
+    "activation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["performed", "mode"],
+      "properties": {
+        "performed": {"const": false},
+        "mode": {"const": "preflight_only"}
+      }
+    }
+  }
+}

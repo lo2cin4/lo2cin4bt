@@ -4,11 +4,26 @@ mod math;
 pub mod returns;
 mod transforms;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ComputedFieldEvaluationDomain {
+    ReferenceStream { feature_id: String },
+}
+
+impl ComputedFieldEvaluationDomain {
+    pub fn feature_id(&self) -> &str {
+        match self {
+            Self::ReferenceStream { feature_id } => feature_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ComputedFieldSpec {
     pub name: String,
     pub op: String,
@@ -66,6 +81,8 @@ pub struct ComputedFieldSpec {
     pub false_source: Option<String>,
     #[serde(default)]
     pub false_value: Option<f64>,
+    #[serde(default)]
+    pub evaluation_domain: Option<ComputedFieldEvaluationDomain>,
 }
 
 impl ComputedFieldSpec {
@@ -74,6 +91,161 @@ impl ComputedFieldSpec {
             ComputedFieldError::InvalidParameter(format!("{} requires a positive period", self.op))
         })
     }
+}
+
+pub(crate) fn materialize_computed_field_specs(
+    values: &[Value],
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Vec<ComputedFieldSpec>, ComputedFieldError> {
+    values
+        .iter()
+        .map(|value| {
+            let name = string_field(value, "name")?.ok_or_else(|| {
+                ComputedFieldError::InvalidParameter("computed field name is required".to_string())
+            })?;
+            let op = string_field(value, "op")?.ok_or_else(|| {
+                ComputedFieldError::InvalidParameter("computed field op is required".to_string())
+            })?;
+            let evaluation_domain = value
+                .get("evaluation_domain")
+                .map(|domain| {
+                    serde_json::from_value::<ComputedFieldEvaluationDomain>(domain.clone())
+                        .map_err(|error| {
+                            ComputedFieldError::InvalidParameter(format!(
+                                "computed field evaluation_domain is invalid: {error}"
+                            ))
+                        })
+                        .and_then(|domain| {
+                            if domain.feature_id().trim().is_empty() {
+                                Err(ComputedFieldError::InvalidParameter(
+                                    "computed field evaluation_domain.feature_id is required"
+                                        .to_string(),
+                                ))
+                            } else {
+                                Ok(domain)
+                            }
+                        })
+                })
+                .transpose()?;
+            Ok(ComputedFieldSpec {
+                name,
+                op,
+                source: string_field(value, "source")?,
+                right_source: string_field(value, "right_source")?,
+                value: resolved_f64_field(value, "value", parameters)?,
+                period: resolved_usize_field(value, "period", parameters, true)?,
+                fastperiod: resolved_usize_field(value, "fastperiod", parameters, true)?,
+                slowperiod: resolved_usize_field(value, "slowperiod", parameters, true)?,
+                signalperiod: resolved_usize_field(value, "signalperiod", parameters, true)?,
+                stddev: resolved_f64_field(value, "stddev", parameters)?,
+                percentile: resolved_f64_field(value, "percentile", parameters)?,
+                annualize: bool_field(value, "annualize")?,
+                output: string_field(value, "output")?,
+                band: string_field(value, "band")?,
+                high_source: string_field(value, "high_source")?.or(string_field(value, "high")?),
+                low_source: string_field(value, "low_source")?.or(string_field(value, "low")?),
+                close_source: string_field(value, "close_source")?,
+                method: string_field(value, "method")?.or(string_field(value, "average")?),
+                sampling: string_field(value, "sampling")?,
+                start_lag: resolved_usize_field(value, "start_lag", parameters, true)?,
+                end_lag: resolved_usize_field(value, "end_lag", parameters, false)?,
+                lower: resolved_f64_field(value, "lower", parameters)?,
+                upper: resolved_f64_field(value, "upper", parameters)?,
+                ascending: bool_field(value, "ascending")?,
+                condition: string_field(value, "condition")?,
+                true_source: string_field(value, "true_source")?,
+                true_value: resolved_f64_field(value, "true_value", parameters)?,
+                false_source: string_field(value, "false_source")?,
+                false_value: resolved_f64_field(value, "false_value", parameters)?,
+                evaluation_domain,
+            })
+        })
+        .collect()
+}
+
+fn resolved_field<'a>(
+    value: &'a Value,
+    field: &str,
+    parameters: &'a BTreeMap<String, Value>,
+) -> Result<Option<&'a Value>, ComputedFieldError> {
+    let Some(raw) = value.get(field) else {
+        return Ok(None);
+    };
+    let Some(reference) = raw.get("param_ref").and_then(Value::as_str) else {
+        return Ok(Some(raw));
+    };
+    parameters.get(reference).map(Some).ok_or_else(|| {
+        ComputedFieldError::InvalidParameter(format!(
+            "computed field parameter {reference} is unresolved"
+        ))
+    })
+}
+
+fn resolved_usize_field(
+    value: &Value,
+    field: &str,
+    parameters: &BTreeMap<String, Value>,
+    positive: bool,
+) -> Result<Option<usize>, ComputedFieldError> {
+    resolved_field(value, field, parameters)?
+        .map(|raw| {
+            raw.as_u64()
+                .filter(|number| !positive || *number > 0)
+                .map(|number| number as usize)
+                .ok_or_else(|| {
+                    ComputedFieldError::InvalidParameter(format!(
+                        "computed field {field} must be {} integer",
+                        if positive {
+                            "a positive"
+                        } else {
+                            "a non-negative"
+                        }
+                    ))
+                })
+        })
+        .transpose()
+}
+
+fn resolved_f64_field(
+    value: &Value,
+    field: &str,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Option<f64>, ComputedFieldError> {
+    resolved_field(value, field, parameters)?
+        .map(|raw| {
+            raw.as_f64().ok_or_else(|| {
+                ComputedFieldError::InvalidParameter(format!(
+                    "computed field {field} must be numeric"
+                ))
+            })
+        })
+        .transpose()
+}
+
+fn string_field(value: &Value, field: &str) -> Result<Option<String>, ComputedFieldError> {
+    value
+        .get(field)
+        .map(|raw| {
+            raw.as_str().map(str::to_string).ok_or_else(|| {
+                ComputedFieldError::InvalidParameter(format!(
+                    "computed field {field} must be a string"
+                ))
+            })
+        })
+        .transpose()
+}
+
+fn bool_field(value: &Value, field: &str) -> Result<Option<bool>, ComputedFieldError> {
+    value
+        .get(field)
+        .map(|raw| {
+            raw.as_bool().ok_or_else(|| {
+                ComputedFieldError::InvalidParameter(format!(
+                    "computed field {field} must be a boolean"
+                ))
+            })
+        })
+        .transpose()
 }
 
 #[derive(Debug, Error)]

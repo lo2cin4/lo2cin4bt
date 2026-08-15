@@ -7,7 +7,11 @@ import json
 import math
 import re
 from copy import deepcopy
+from datetime import date
+from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
+
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from backtester.ops.registry import build_registry
 from backtester.ops.support_checker import SUPPORTED_TIMELINE_ACTIONS
@@ -16,14 +20,20 @@ from backtester.StrategyRunConfig_backtester import (
     STRATEGY_PRESET_IDS,
     STRATEGY_PROFILE_IDS,
     WORKFLOW_IDS,
+    StrategyRunConfigError,
     normalize_strategy_run_config,
     plan_strategy_execution,
+    validate_computed_field_evaluation_domains,
 )
-from backtester.timeframe_contracts import validate_bar_time_contract
+from runtime_contracts.provider_authority import canonical_provider_id
+from runtime_contracts.timeframe_contracts import (
+    parse_external_feature_max_age_ns,
+    validate_bar_time_contract,
+)
 
 ENGINE_REQUEST_SCHEMA_VERSION = "engine_request.v2"
 ENGINE_REQUEST_CONTRACT_ID = "lo2cin4bt.engine_request.v2"
-MARKET_DATA_BUNDLE_SCHEMA_VERSION = "market_data_bundle.v2"
+MARKET_DATA_BUNDLE_SCHEMA_VERSION = "market_data_bundle.v3"
 RESULT_VALIDATION_SCHEMA_VERSION = "result_validation_report.v1"
 CANDIDATE_ID_FIXED_SUFFIX = "fixed"
 CANDIDATE_ID_COMPONENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -46,6 +56,15 @@ ENGINE_REQUEST_TOP_LEVEL_FIELDS = {
     "outputs",
     "lineage",
 }
+_EXTERNAL_FEATURE_SCHEMA_PATH = (
+    Path(__file__).resolve().parent
+    / "contracts"
+    / "runtime"
+    / "external-feature-time-v1.schema.json"
+)
+_EXTERNAL_FEATURE_VALIDATOR = Draft202012Validator(
+    json.loads(_EXTERNAL_FEATURE_SCHEMA_PATH.read_text(encoding="utf-8"))
+)
 
 
 def build_engine_request(
@@ -79,6 +98,7 @@ def build_engine_request(
     universe = _dict(normalized.get("universe"))
     metadata = _dict(normalized.get("metadata"))
     simulation = _dict(normalized.get("simulation"))
+    _validate_external_provider_window(data)
     profile_id = str(platform.get("strategy_profile_id") or "").strip()
     if not profile_id:
         raise ValueError("EngineRequest requires an explicit strategy_profile_id")
@@ -119,10 +139,13 @@ def build_engine_request(
             "strategy_id": strategy_id,
             "strategy_mode_id": str(platform.get("strategy_mode_id") or ""),
             "strategy_profile_id": profile_id,
-            "strategy_preset_id": str(platform.get("strategy_preset_id") or "").strip() or None,
+            "strategy_preset_id": str(platform.get("strategy_preset_id") or "").strip()
+            or None,
             "plan_hash": str(execution_plan.get("plan_hash") or ""),
             "profile_contract": deepcopy(
-                _dict(execution_plan.get("canonical_runtime_plan")).get("profile_contract", {})
+                _dict(execution_plan.get("canonical_runtime_plan")).get(
+                    "profile_contract", {}
+                )
             ),
             "decision_plan": decision_plan,
             "stream_binding": deepcopy(stream_binding),
@@ -231,8 +254,13 @@ def validate_canonical_candidate_id(
         raise ValueError("candidate_id base_strategy_id does not match EngineRequest")
     if str(workflow_id or "").strip() and parsed_workflow != str(workflow_id).strip():
         raise ValueError("candidate_id workflow_id does not match EngineRequest")
-    if str(parameter_suffix or "").strip() and parsed_suffix != str(parameter_suffix).strip():
-        raise ValueError("candidate_id parameter_suffix does not match resolved parameters")
+    if (
+        str(parameter_suffix or "").strip()
+        and parsed_suffix != str(parameter_suffix).strip()
+    ):
+        raise ValueError(
+            "candidate_id parameter_suffix does not match resolved parameters"
+        )
     return text
 
 
@@ -250,7 +278,9 @@ def _slug_candidate_component(value: Any) -> str:
     if isinstance(value, bool):
         text = "true" if value else "false"
     elif isinstance(value, (dict, list, tuple)):
-        text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        text = json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        )
     else:
         text = str(value).strip().lower()
     text = text.replace("-", "m").replace(".", "p")
@@ -272,9 +302,13 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
     if unknown_fields:
         raise ValueError("Unknown EngineRequest fields: " + ", ".join(unknown_fields))
     if payload.get("schema_version") != ENGINE_REQUEST_SCHEMA_VERSION:
-        raise ValueError(f"EngineRequest schema_version must be {ENGINE_REQUEST_SCHEMA_VERSION}")
+        raise ValueError(
+            f"EngineRequest schema_version must be {ENGINE_REQUEST_SCHEMA_VERSION}"
+        )
     if payload.get("contract_id") != ENGINE_REQUEST_CONTRACT_ID:
-        raise ValueError(f"EngineRequest contract_id must be {ENGINE_REQUEST_CONTRACT_ID}")
+        raise ValueError(
+            f"EngineRequest contract_id must be {ENGINE_REQUEST_CONTRACT_ID}"
+        )
     if not str(payload.get("request_id") or "").strip():
         raise ValueError("EngineRequest request_id must not be empty")
     if payload.get("request_hash") != engine_request_hash(payload):
@@ -330,19 +364,24 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
     )
     if run_scope == "matrix_batch" and not parameter_domains:
         raise ValueError("matrix_batch requires parameter_domains")
-    if run_scope in {"validation_train_window", "validation_test_window"} and not isinstance(
-        workflow.get("window"), Mapping
-    ):
+    if run_scope in {
+        "validation_train_window",
+        "validation_test_window",
+    } and not isinstance(workflow.get("window"), Mapping):
         raise ValueError("Validation window requests require workflow.window")
 
     data_requirements = _dict(payload.get("data_requirements"))
-    if data_requirements.get("bundle_schema_version") != MARKET_DATA_BUNDLE_SCHEMA_VERSION:
+    if (
+        data_requirements.get("bundle_schema_version")
+        != MARKET_DATA_BUNDLE_SCHEMA_VERSION
+    ):
         raise ValueError(
             f"data_requirements.bundle_schema_version must be {MARKET_DATA_BUNDLE_SCHEMA_VERSION}"
         )
     symbols = data_requirements.get("symbols")
     if not isinstance(symbols, list) or not symbols:
         raise ValueError("EngineRequest data_requirements.symbols must not be empty")
+    _validate_external_provider_window(data_requirements)
     _reject_legacy_time_fields(data_requirements)
     _validate_exact_fields(
         data_requirements,
@@ -370,6 +409,13 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
         bar_time,
         provider=str(data_requirements.get("provider") or "").strip(),
     )
+    _validate_external_feature_identities(
+        data_requirements.get("external_features"),
+        execution_stream_id=str(
+            _dict(strategy.get("stream_binding")).get("execution_stream_id") or ""
+        ),
+        session_model=_dict(bar_time.get("session_model")),
+    )
     provider_config = _dict(data_requirements.get("provider_config"))
     _reject_legacy_time_fields(provider_config)
     legacy_provider_paths = _legacy_time_field_paths(provider_config)
@@ -390,17 +436,127 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
             "result-changing calculations in Python. Use computed_fields[] so "
             "the shared Rust engine owns the calculation."
         )
+    try:
+        validate_computed_field_evaluation_domains(
+            decision_plan.get("computed_fields"),
+            data_requirements.get("external_features"),
+            section="EngineRequest strategy.decision_plan.computed_fields",
+        )
+    except StrategyRunConfigError as exc:
+        raise ValueError(str(exc)) from exc
     valid_operations = {
         str(spec["canonical_id"]) for spec in build_registry().all_ops()
     }
     operations = list(decision_plan.get("required_operations") or [])
     unknown_operations = sorted({str(item) for item in operations} - valid_operations)
     if unknown_operations:
-        raise ValueError("Unknown EngineRequest operations: " + ", ".join(unknown_operations))
+        raise ValueError(
+            "Unknown EngineRequest operations: " + ", ".join(unknown_operations)
+        )
     actions = list(decision_plan.get("required_actions") or [])
-    unknown_actions = sorted({str(item) for item in actions} - SUPPORTED_TIMELINE_ACTIONS)
+    unknown_actions = sorted(
+        {str(item) for item in actions} - SUPPORTED_TIMELINE_ACTIONS
+    )
     if unknown_actions:
         raise ValueError("Unknown EngineRequest actions: " + ", ".join(unknown_actions))
+    _validate_engine_request_allocation_route(
+        profile_id=profile_id,
+        preset_id=preset_id,
+        decision_plan=decision_plan,
+    )
+
+
+def _validate_engine_request_allocation_route(
+    *,
+    profile_id: str,
+    preset_id: str,
+    decision_plan: Mapping[str, Any],
+) -> None:
+    allocation_method = str(
+        _dict(decision_plan.get("allocation")).get("method") or ""
+    ).strip()
+    executable_methods = {
+        "equal_weight",
+        "equal_weight_long_short",
+        "fixed_weights",
+        "position_state",
+        "calendar_event_overlay",
+    }
+    if allocation_method not in executable_methods:
+        raise ValueError(
+            "EngineRequest allocation.method is not an executable v2.3 route: "
+            f"{allocation_method or '<missing>'}"
+        )
+    required_by_profile = {
+        "allocation_portfolio": {"equal_weight", "fixed_weights"},
+        "rotation_portfolio": {"equal_weight", "equal_weight_long_short"},
+        "pair_spread_portfolio": {"fixed_weights"},
+        "multi_leg_event_portfolio": {"calendar_event_overlay"},
+    }
+    if profile_id == "selection_timing_portfolio":
+        required_by_profile[profile_id] = {"equal_weight", "position_state"}
+    allowed = required_by_profile.get(profile_id)
+    if allowed is not None and allocation_method not in allowed:
+        raise ValueError(
+            f"EngineRequest {profile_id} allocation.method must be one of "
+            + ", ".join(sorted(allowed))
+        )
+
+
+def _validate_external_feature_identities(
+    value: Any,
+    *,
+    execution_stream_id: str,
+    session_model: Mapping[str, Any],
+) -> None:
+    if not isinstance(value, list):
+        raise ValueError("EngineRequest external feature identity must be an array")
+
+    seen: set[str] = set()
+    for index, raw_feature in enumerate(value):
+        if not isinstance(raw_feature, Mapping):
+            raise ValueError(
+                f"EngineRequest external feature identity at index {index} must be an object"
+            )
+        feature = dict(raw_feature)
+        availability = feature.get("availability")
+        if isinstance(availability, Mapping) and "max_age" in availability:
+            parse_external_feature_max_age_ns(availability["max_age"])
+        errors = sorted(
+            _EXTERNAL_FEATURE_VALIDATOR.iter_errors(feature),
+            key=lambda error: (
+                tuple(str(part) for part in error.absolute_path),
+                error.message,
+            ),
+        )
+        if errors:
+            error = errors[0]
+            path = ".".join(str(part) for part in error.absolute_path)
+            location = f" at {path}" if path else ""
+            raise ValueError(
+                "EngineRequest external feature identity is invalid"
+                f"{location}: {error.message}"
+            )
+
+        feature_id = str(feature["feature_id"])
+        if feature_id in seen:
+            raise ValueError(
+                "EngineRequest external feature identity feature_id must be unique: "
+                f"{feature_id}"
+            )
+        seen.add(feature_id)
+
+        alignment = _dict(feature["alignment"])
+        if (
+            alignment.get("destination_execution_stream_id") != execution_stream_id
+            or alignment.get("destination_calendar_id")
+            != session_model.get("calendar_id")
+            or alignment.get("destination_timezone") != session_model.get("timezone")
+        ):
+            raise ValueError(
+                "EngineRequest external feature identity alignment must exactly bind "
+                f"the execution stream: {feature_id}"
+            )
 
 
 def strategy_run_from_engine_request(request: Mapping[str, Any]) -> Dict[str, Any]:
@@ -563,7 +719,9 @@ def _validate_simulation_request(simulation: Mapping[str, Any]) -> None:
 
 
 def _reject_legacy_time_fields(payload: Mapping[str, Any]) -> None:
-    legacy_fields = sorted(set(payload) & {"frequency", "interval", "calendar", "timezone"})
+    legacy_fields = sorted(
+        set(payload) & {"frequency", "interval", "calendar", "timezone"}
+    )
     if legacy_fields:
         raise ValueError(
             "data.bar_time is the only time contract; legacy frequency fields are not "
@@ -583,6 +741,20 @@ def _validate_exact_fields(
             f"{label} fields are invalid: "
             f"missing={missing_fields}, unknown={unknown_fields}"
         )
+
+
+def _validate_external_provider_window(data: Mapping[str, Any]) -> None:
+    provider_raw = str(data.get("provider") or data.get("source") or "").strip()
+    try:
+        canonical_provider_id(provider_raw)
+    except ValueError:
+        return
+    for field in ("start_date", "end_date"):
+        if not str(data.get(field) or "").strip():
+            raise ValueError(
+                f"external provider data requires explicit {field}; "
+                "connectors never resolve an implicit current time"
+            )
 
 
 def _provider_config(data: Mapping[str, Any]) -> Dict[str, Any]:
@@ -606,7 +778,11 @@ def _legacy_time_field_paths(value: Any, prefix: str = "data") -> list[str]:
         for key, item in value.items():
             path = f"{prefix}.{key}"
             if key in {"frequency", "interval", "calendar", "timezone"}:
-                paths.append(path)
+                # External feature contracts carry their own source calendar and
+                # timezone.  Those are typed, point-in-time reference metadata,
+                # not the retired top-level execution-time fields.
+                if ".external_features[" not in prefix:
+                    paths.append(path)
             else:
                 paths.extend(_legacy_time_field_paths(item, path))
     elif isinstance(value, list):
@@ -768,12 +944,30 @@ def _replace_parameter_refs(value: Any, parameters: Mapping[str, Any]) -> Any:
 def _window_payload(window: Optional[Mapping[str, Any]]) -> Optional[Dict[str, str]]:
     if window is None:
         return None
-    payload = {
-        "start": str(window.get("start") or "").strip(),
-        "end": str(window.get("end") or "").strip(),
-    }
-    if not payload["start"] or not payload["end"]:
-        raise ValueError("EngineRequest window requires start and end")
+    fields = ("history_start", "start", "end")
+    expected = set(fields)
+    missing = sorted(expected - set(window))
+    unknown = sorted(set(window) - expected)
+    if missing or unknown:
+        raise ValueError(
+            "EngineRequest window requires exactly history_start, start and end; "
+            f"missing={missing}, unknown={unknown}"
+        )
+    payload = {field: str(window.get(field) or "").strip() for field in fields}
+    parsed: Dict[str, date] = {}
+    for field in ("history_start", "start", "end"):
+        try:
+            parsed[field] = date.fromisoformat(payload[field])
+        except ValueError as exc:
+            raise ValueError(
+                f"EngineRequest window.{field} must be canonical YYYY-MM-DD"
+            ) from exc
+        if parsed[field].isoformat() != payload[field]:
+            raise ValueError(
+                f"EngineRequest window.{field} must be canonical YYYY-MM-DD"
+            )
+    if not parsed["history_start"] <= parsed["start"] <= parsed["end"]:
+        raise ValueError("EngineRequest window requires history_start <= start <= end")
     return payload
 
 

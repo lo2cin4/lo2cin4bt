@@ -1,0 +1,83 @@
+{
+  "schema_version": "candidate_evaluation.v1",
+  "contract_id": "lo2cin4bt.candidate_evaluation.v1",
+  "parameter_domains": {
+    "entry_drop_pct": {
+      "type": "range", "start": "2.0", "end": "5.0", "step": "0.1",
+      "inclusive_end": true, "number_format": "exact_decimal", "normalization": "start_relative_grid_preserve_domain_scale",
+      "grid_origin": "start", "canonical_scale": "max_start_end_step_lexical_scale"
+    },
+    "hold_bars": {
+      "type": "range", "start": "1", "end": "20", "step": "1",
+      "inclusive_end": true, "number_format": "exact_decimal", "normalization": "start_relative_grid_preserve_domain_scale",
+      "grid_origin": "start", "canonical_scale": "max_start_end_step_lexical_scale"
+    }
+  },
+  "expected_candidate_count": 620,
+  "identity": {
+    "format": "base_strategy_id:workflow_id:parameter_suffix",
+    "base_strategy_id": "btcusdt_binance_1m_drop_hold",
+    "workflow_id": "parameter_matrix",
+    "parameter_order": "sorted_parameter_name",
+    "decimal_normalization": "preserve_domain_declared_scale_before_suffix",
+    "range_grid_origin": "start",
+    "range_canonical_scale": "max_start_end_step_lexical_scale",
+    "numeric_scale_equivalence": {
+      "inputs": ["2.0", "2.00"],
+      "canonical_decimal": "2.0",
+      "suffix_fragment": "entry_drop_pct_2p0"
+    }
+  },
+  "first_pass": {
+    "materialization": "summary_only",
+    "timeline_points_per_candidate": 0,
+    "required_fields": ["candidate_id", "resolved_params", "objective_value", "validation_status", "rank"]
+  },
+  "retained_replay": {"limit": 10, "materialization": "full", "identity_policy": "exact_candidate_id"},
+  "artifact_identity": {
+    "first_pass": {
+      "candidate_count": 620,
+      "candidate_set": "complete_ordered_candidate_set",
+      "ordering": "sorted_parameter_name_cartesian_domain_order"
+    },
+    "retained_top10": {
+      "subset_of": "first_pass.candidate_ids",
+      "candidate_ids": [
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_1",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_2",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_3",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_4",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_5",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_6",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_7",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_8",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_9",
+        "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_10"
+      ]
+    },
+    "full_replay": {
+      "request_field": "candidate_id",
+      "artifact_field": "candidate_id",
+      "candidate_id_match": "request_equals_artifact_exactly",
+      "identity_sample": {
+        "request_candidate_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_1",
+        "summary_candidate_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_1",
+        "artifact_candidate_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_2p0_hold_bars_1"
+      }
+    },
+    "wfa": {
+      "candidate_id_field": "candidate_id",
+      "window_backtest_id_field": "window_backtest_id",
+      "window_backtest_id_role": "execution_identity_only",
+      "candidate_identity_replacement": "forbidden",
+      "identity_sample": {
+        "candidate_id": "btcusdt_binance_1m_drop_hold:walk_forward_analysis:entry_drop_pct_2p0_hold_bars_1",
+        "window_backtest_id": "wfa-window-0001",
+        "selector_source": "explicit_candidate_id",
+        "selector_candidate_id": "btcusdt_binance_1m_drop_hold:walk_forward_analysis:entry_drop_pct_2p0_hold_bars_1"
+      }
+    },
+    "selector_fallback_policy": "forbidden"
+  },
+  "workflow_reuse": ["parameter_matrix", "walk_forward_analysis"]
+}

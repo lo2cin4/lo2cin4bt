@@ -32,21 +32,21 @@ def _contract_run(tmp_path: Path) -> tuple[MetricsContractPayloadService, str, P
     )
     plot_path = paths["chart_payload_dir"] / "asset_curve_compare.json"
     plot_payload = {
-            "schema_version": "plot_bundle.v1",
-            "contract_id": "lo2cin4bt.plot_bundle.v1",
-            "run_id": run_id,
-            "series": [
-                {
-                    "series_id": "candidate_a:single_backtest:fixed",
-                    "label": "Candidate A",
-                    "x": ["2024-01-01", "2024-01-02"],
-                    "y": [100.0, 101.0],
-                }
-            ],
-            "source_hashes": [result_hash],
-            "artifact_source_refs": [str(canonical_path)],
-            "generated_at": "2026-07-11T00:00:00Z",
-        }
+        "schema_version": "plot_bundle.v1",
+        "contract_id": "lo2cin4bt.plot_bundle.v1",
+        "run_id": run_id,
+        "series": [
+            {
+                "series_id": "candidate_a:single_backtest:fixed",
+                "label": "Candidate A",
+                "x": ["2024-01-01", "2024-01-02"],
+                "y": [100.0, 101.0],
+            }
+        ],
+        "source_hashes": [result_hash],
+        "artifact_source_refs": [str(canonical_path)],
+        "generated_at": "2026-07-11T00:00:00Z",
+    }
     store = SharedChartSeriesStore(registry)
     store.write_json(plot_path, store.compact_plot_bundle(run_id, plot_payload))
     metrics_path = paths["snapshot_dir"] / "candidate_metrics.parquet"
@@ -79,7 +79,10 @@ def _contract_run(tmp_path: Path) -> tuple[MetricsContractPayloadService, str, P
         {
             "artifacts": [
                 {"artifact_type": "metricstracker_parquet", "path": str(metrics_path)},
-                {"artifact_type": "metricstracker_metadata", "path": str(metadata_path)},
+                {
+                    "artifact_type": "metricstracker_metadata",
+                    "path": str(metadata_path),
+                },
             ]
         },
     )
@@ -106,7 +109,9 @@ def test_metrics_contract_payload_reads_json_contracts_without_parquet(
 ) -> None:
     service, run_id, _plot_path = _contract_run(tmp_path)
 
-    monkeypatch.setattr(pd, "read_parquet", lambda *args, **kwargs: pytest.fail("parquet read"))
+    monkeypatch.setattr(
+        pd, "read_parquet", lambda *args, **kwargs: pytest.fail("parquet read")
+    )
     payload = service.load(run_id)
 
     assert payload["projection_source"] == "validated_json_contracts"
@@ -115,10 +120,7 @@ def test_metrics_contract_payload_reads_json_contracts_without_parquet(
     assert payload["series"][0]["y"] == [100.0, 101.0]
     assert payload["annualization"]["basis"] == "session_close_projection"
     assert payload["strategy_summary"]["annualization"]["periods_per_year"] == 252
-    assert (
-        payload["time_context"]
-        == payload["strategy_summary"]["time_context"]
-    )
+    assert payload["time_context"] == payload["strategy_summary"]["time_context"]
     assert payload["rows"][0]["projected_session_count"] == 2
     assert payload["rows"][0]["projected_return_interval_count"] == 1
 
@@ -161,7 +163,9 @@ def test_metrics_contract_keeps_metricstracker_values_when_matrix_metrics_are_nu
     assert row["rebalance_count"] == 7
 
 
-def test_metrics_contract_payload_rejects_unvalidated_plot_source(tmp_path: Path) -> None:
+def test_metrics_contract_payload_rejects_unvalidated_plot_source(
+    tmp_path: Path,
+) -> None:
     service, run_id, plot_path = _contract_run(tmp_path)
     plot = json.loads(plot_path.read_text(encoding="utf-8"))
     plot["payload"]["source_hashes"] = ["b" * 64]
@@ -189,7 +193,9 @@ def test_metrics_contract_payload_exposes_complete_executable_strategy_logic(
     tmp_path: Path,
 ) -> None:
     service, run_id, _plot_path = _contract_run(tmp_path)
-    strategy_path = service.registry.build_run_paths(run_id)["snapshot_dir"] / "strategy_run.json"
+    strategy_path = (
+        service.registry.build_run_paths(run_id)["snapshot_dir"] / "strategy_run.json"
+    )
     _write_json(
         strategy_path,
         {
@@ -254,7 +260,9 @@ def test_metrics_contract_payload_exposes_exact_multitimeframe_context(
     tmp_path: Path,
 ) -> None:
     service, run_id, _plot_path = _contract_run(tmp_path)
-    strategy_path = service.registry.build_run_paths(run_id)["snapshot_dir"] / "strategy_run.json"
+    strategy_path = (
+        service.registry.build_run_paths(run_id)["snapshot_dir"] / "strategy_run.json"
+    )
     strategy = {
         "schema_version": "strategy_run",
         "data": {
@@ -350,7 +358,9 @@ def test_metrics_contract_payload_exposes_exact_multitimeframe_context(
     assert context["decision"]["stream_id"] == "decision_5m"
     assert context["decision"]["bar_spec"]["step"] == 5
     assert context["decision"]["source"]["kind"] == "derived"
-    assert context["decision"]["timestamp_semantics"]["availability_policy"] == "bar_close"
+    assert (
+        context["decision"]["timestamp_semantics"]["availability_policy"] == "bar_close"
+    )
     assert context["session"]["timezone"] == "America/New_York"
     assert context["timestamp"]["time_standard"] == "UTC"
     assert summary["frequency_label"] == "1 minute"
@@ -376,7 +386,9 @@ def test_every_runnable_strategy_has_complete_logic_projection() -> None:
         detail = " ".join(step["detail"] for step in steps).lower()
 
         assert "Universe" in kinds, config_path.name
-        assert kinds.intersection({"Signal", "Selection", "Allocation"}), config_path.name
+        assert kinds.intersection({"Signal", "Selection", "Allocation"}), (
+            config_path.name
+        )
         assert "Execution" in kinds, config_path.name
         assert "Costs" in kinds, config_path.name
         assert "Risk" in kinds, config_path.name

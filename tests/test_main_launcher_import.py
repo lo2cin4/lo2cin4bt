@@ -49,7 +49,9 @@ def test_main_launcher_uses_browser_first_app_entry() -> None:
 
 
 def test_start_launcher_uses_locked_uv_process() -> None:
-    script_path = Path(__file__).resolve().parents[1] / "scripts" / "start_lo2cin4bt.ps1"
+    script_path = (
+        Path(__file__).resolve().parents[1] / "scripts" / "start_lo2cin4bt.ps1"
+    )
     source = script_path.read_text(encoding="utf-8")
 
     assert "Start-Process" in source
@@ -59,7 +61,9 @@ def test_start_launcher_uses_locked_uv_process() -> None:
 
 
 def test_start_launcher_requires_exact_uv_without_python_fallback() -> None:
-    script_path = Path(__file__).resolve().parents[1] / "scripts" / "start_lo2cin4bt.ps1"
+    script_path = (
+        Path(__file__).resolve().parents[1] / "scripts" / "start_lo2cin4bt.ps1"
+    )
     source = script_path.read_text(encoding="utf-8")
     resolver = source.split("function Resolve-Lo2cin4btUv", 1)[1].split(
         "function Start-Lo2cin4btDetachedServer",

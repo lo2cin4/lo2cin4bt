@@ -19,7 +19,7 @@ from statanalyser.Base_statanalyser import BaseStatAnalyser
 from statanalyser.ReportGenerator_statanalyser import ReportGenerator
 from statanalyser.SeasonalAnalysis_statanalyser import SeasonalAnalysis
 from statanalyser.StationarityTest_statanalyser import StationarityTest
-from backtester.timeframe_contracts import validate_bar_time_contract
+from runtime_contracts.timeframe_contracts import validate_bar_time_contract
 
 
 class StatAnalyserRunnerAutorunner:
@@ -53,7 +53,9 @@ class StatAnalyserRunnerAutorunner:
         self.logger = logger or logging.getLogger("lo2cin4bt.autorunner.statanalyser")
         self.summary: Dict[str, Any] = {}
 
-    def run(self, data: pd.DataFrame, config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def run(
+        self, data: pd.DataFrame, config: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
         stage_config = config.get("statanalyser", {})
         if not self._as_bool(stage_config.get("enabled", False)):
             self.logger.info("Statanalyser disabled in config, skip.")
@@ -62,7 +64,9 @@ class StatAnalyserRunnerAutorunner:
         target_config = stage_config.get("target", {})
         analysis_df, predictor_col, return_col = self._prepare_data(data, target_config)
         report_config = stage_config.get("report", {})
-        tests_config = self._normalize_tests_config(stage_config.get("tests", {}), stage_config)
+        tests_config = self._normalize_tests_config(
+            stage_config.get("tests", {}), stage_config
+        )
         report_output_dir = self._resolve_output_dir(report_config.get("output_dir"))
 
         results: Dict[str, Dict[str, Any]] = {}
@@ -87,7 +91,11 @@ class StatAnalyserRunnerAutorunner:
                     output_dir=report_output_dir,
                 )
                 result = analyzer.analyze()
-                result = result if isinstance(result, dict) else getattr(analyzer, "results", {})
+                result = (
+                    result
+                    if isinstance(result, dict)
+                    else getattr(analyzer, "results", {})
+                )
                 results[analyzer.__class__.__name__] = result
                 tasks.append(
                     {
@@ -217,9 +225,9 @@ class StatAnalyserRunnerAutorunner:
                 }
             },
         )
-        return_col = target_config.get("return_column") or BaseStatAnalyser._default_return_column(
-            prepared_df
-        )
+        return_col = target_config.get(
+            "return_column"
+        ) or BaseStatAnalyser._default_return_column(prepared_df)
         return prepared_df, predictor_col, return_col
 
     def _resolve_decision_bar_spec(
@@ -260,7 +268,9 @@ class StatAnalyserRunnerAutorunner:
             )
         return dict(stream["bar_spec"])
 
-    def _selected_outputs(self, test_name: str, test_config: Dict[str, Any]) -> List[str]:
+    def _selected_outputs(
+        self, test_name: str, test_config: Dict[str, Any]
+    ) -> List[str]:
         output = test_config.get("output")
         if isinstance(output, list) and output:
             return [str(item) for item in output]
@@ -289,7 +299,11 @@ class StatAnalyserRunnerAutorunner:
 
         report_paths: List[str] = []
         if "md" in formats or "txt" in formats:
-            report_name = "statanalyser_report.md" if "md" in formats else "statanalyser_report.txt"
+            report_name = (
+                "statanalyser_report.md"
+                if "md" in formats
+                else "statanalyser_report.txt"
+            )
             report.save_report(results, filename=report_name)
             report_paths.append(str(output_dir / report_name))
 
@@ -301,7 +315,9 @@ class StatAnalyserRunnerAutorunner:
         if "json" in formats:
             json_path = output_dir / "statanalyser_summary.json"
             json_path.write_text(
-                json.dumps(self._to_json_safe(self.summary), ensure_ascii=False, indent=2),
+                json.dumps(
+                    self._to_json_safe(self.summary), ensure_ascii=False, indent=2
+                ),
                 encoding="utf-8",
             )
             report_paths.append(str(json_path))

@@ -1,5 +1,38 @@
 # Changelog
 
+## v2.3.0 architecture hardening (2026-08-12)
+
+- Updated Lecture, AI guidance, and repo-local agent instructions to describe the single descriptor-to-Rust MDBv3 atomic-seal route and the completed Phase 14–20 architecture work.
+
+- Retired the old direct-target position action and consolidated external-data
+  strategies on one backtester-owned `position_decision` route.
+- Moved process transport and shared provider/timeframe contracts into neutral
+  `runtime_transport` and `runtime_contracts` packages, removing circular
+  package dependencies and obsolete bridge modules.
+- Added exact Rust runtime-route classification, v3-only provider authority,
+  a single CSV/Parquet/XLSX execution handoff, and closed raw-ingress validation.
+- Hardened the local app to loopback hosts, same-origin mutations and
+  WebSockets, browser security headers, and structured API errors.
+- Made Rust startup readiness separate from request deadlines and added bounded
+  stderr draining so cold compilation cannot deadlock the service pipe.
+- Removed the second market-data file read: the batches validated by MDBv3
+  replay are now the exact in-memory batches consumed by the backtester.
+- Made calendar, pair-spread, overlay and reset-timer routing mutually
+  exclusive and fail-closed instead of depending on route priority.
+- Split canonical Arrow hashing, runtime table access, loader seal handoff and
+  strict payload JSON serialization into focused internal modules without
+  changing public interfaces.
+- Completed the Phase 18–20 decomposition: Rust execution and MDBv3 data cores
+  are thin facades over cohesive modules, while their public APIs remain stable.
+- Removed certification tests for deleted Python provider/frame projection
+  routes and replaced them with active connector and retired-name gates, so
+  there is only one production market-data path.
+- Made stale scratch recovery idempotent under concurrent Windows workers by
+  locking ownership before marker inspection and accepting already-completed
+  cleanup as success.
+- Release-candidate evidence: Python 1344 passed, Rust full serial and parallel
+  passed, Golden 26/26, frontend production build and all static gates passed.
+
 All notable project changes should be recorded here.
 
 Version policy follows `MAJOR.MINOR.PATCH`:
@@ -7,6 +40,31 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 - PATCH: bug fixes, typo fixes, docs corrections, test-only fixes.
 - MINOR: meaningful user-facing feature changes.
 - MAJOR: large compatibility-breaking changes.
+
+## 2.3.0 - Larger Intraday Research And Multi-Market Signals
+
+Status: Draft / Unreleased.
+
+Release date: TBD.
+
+### 繁體中文
+
+- **大型分鐘線回測更穩定。** 讀取、檢查及封存資料會逐批進行，遇到缺資料、重複時間或格式不一致會直接報錯，不會偷偷換路線。
+- **同一套核心支援更多研究方式。** Parameter Matrix、WFA、分鐘線資金曲線及跨市場參考訊號沿用同一個 Rust 回測核心。
+- **外部市場訊號可以明確配對。** 策略可用固定時間窗的另一市場資料作決策，並保留來源時間、可用時間及交易時段證據，避免把未公開資料帶入回測。
+- **跨市場動態多空持倉採用嚴格 no-carry 規則。** 來源資料必須在目的市場開市前的 cutoff 可用且仍在 freshness 上限內；休市、過期、缺值或 cutoff 後資料不會沿用。有效訊號可在開市套用正／負目標權重，並在同一交易時段收市平倉及計入雙邊成本。
+- **新增可直接試跑的正式範本。** BTCUSD 1 分鐘 SMA(10,20)、BTCUSDT 跌幅 2–5% × 持有 1–20 bars 的 620 組參數矩陣／WFA，以及 KOSPI 方向配合 SNDK 的同日策略設定，均可由執行中心選取並用固定資料重建。
+- **研究畫面與正式錯誤契約已一併驗收。** 資料健康、進度與停止狀態、分鐘資金曲線、日內最大回撤、交易標記、績效、Parameter Matrix 及 WFA 使用相同 app/API 契約；缺少成果時會顯示正式錯誤，不會靜默改看另一份結果。
+
+### English
+
+- **Large Matrix and WFA scans now stay bounded.** The 620-candidate BTCUSDT 1-minute drop/hold study evaluates compact Rust summaries in chunks, materializes no first-pass timelines, and replays only the exact top ten. WFA uses the same compact metrics and retains only the selected train candidate before OOS execution.
+- **Large intraday studies are more dependable.** Data is checked progressively while it loads; missing, duplicate, or malformed rows stop the run instead of silently changing route.
+- **One shared core covers more research workflows.** Parameter Matrix, WFA, intraday equity curves, and cross-market reference signals use the same Rust backtest core.
+- **Cross-market signals now carry timing evidence.** A strategy can use another market over a fixed window while preserving event time, available time, and session evidence to prevent look-ahead.
+- **Cross-market signed targets use strict no-carry timing.** Source evidence must be available by the destination pre-open cutoff and remain within its freshness limit; closed-market, stale, missing, or after-cutoff values are never carried forward. Eligible signals can apply positive or negative target weights at the open, flatten at the same-session close, and account for both trading legs.
+- **New runnable templates.** BTCUSD 1-minute SMA(10,20), the 620-candidate BTCUSDT 2–5% drop × 1–20 bar hold Parameter Matrix/WFA, and the KOSPI-to-SNDK same-session strategy are available from the Run Center and rebuild from fixed data.
+- **Research screens and error handling were accepted together.** Data health, progress and stop state, minute equity, intraday drawdown, trade markers, metrics, Parameter Matrix, and WFA use the same app/API contracts; missing artifacts surface a formal error instead of silently opening a different result.
 
 ## 2.2.1 - Adjusted Price Data Validation Fix
 

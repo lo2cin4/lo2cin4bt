@@ -12,7 +12,6 @@ config and exported result bundles.
     WFA/rolling-validation window
   - includes a stable request hash, explicit workflow/window, resolved
     parameters, simulation policy, output policy, and lineage
-- `market-data-bundle-v2.schema.json`
   - versioned Rust/Python contract for normalized market data transport
   - the DataLoader seals provider/file frames into this content-addressed
     Parquet bundle before the shared Rust runtime
@@ -22,6 +21,10 @@ config and exported result bundles.
     intraday bars use UTC `event_timestamp` row keys
   - requires exact OHLCV/timeline row alignment and has no frequency,
     compatibility-mapper, aggregation, or fallback path
+- `position-decision-same-session-action-v1.schema.json`
+  - the only same-session data-derived long/short/flat decision contract
+  - maps one computed field through the strategy decision block before Rust
+    schedules the official-open action and official-close flatten
 - `bar-time-contract-v1.schema.json`
   - Phase 0 typed time-bar contract shared by the planned in-place
     `strategy_run`, EngineRequest, and MarketDataBundle cutover
@@ -41,6 +44,134 @@ config and exported result bundles.
     pagination, timestamp, calendar/session, price, corporate-action, and
     quality capabilities
   - explicitly forbids provider and frequency fallback
+
+## 2.3.0 Current migration status
+
+The new data path is deliberately split into two stages. First, each provider
+or file type has one thin connector which only reads and batches its source.
+Then one shared Rust ingress checks and seals the data. This keeps data reading
+and data truth in separate responsibilities: a connector may report what the
+source returned, but it cannot decide that a missing row, duplicate or late
+timestamp is acceptable.
+
+The shared ingress already has bounded batches, a 64 MiB live-memory budget,
+typed source identity, content hashes, progress, cancellation and atomic
+temporary-file cleanup. It is test-certified together with the CSV, Parquet,
+Python-provider and authority contracts.
+
+The production authority now accepts only MarketDataBundle v3. Public v2
+schema/example files and the direct computed-target action were retired in
+Phase 9; no compatibility map or silent execution fallback remains.
+
+## 2.3.0 Phase 0 target contracts
+
+The following contracts are frozen interfaces for the approved 2.3.0 phases.
+Their examples are schema-valid now, while
+`tests/test_v230_phase0_contracts.py` keeps unimplemented public behavior as
+strict expected failures. They do not activate a second runtime or a provider
+fallback.
+
+- `market-data-ingress-batch-v1.schema.json`
+  - one discriminated Arrow `RecordBatch` boundary for both execution OHLCV
+    bars and scalar reference rows, with source identity, progress and a
+    cancellation checkpoint; it is not two loaders or two registries
+  - the Phase 0 semantic oracle binds every reference batch source/feature,
+    provider, connector, source metadata, full availability identity, source
+    hash, row count and exact columns to one MDB reference stream and its fixed
+    rows. Execution batches use the same oracle for their MDB stream identity,
+    provider, connector, hash, row count and exact columns
+  - the time range is based only on `event_timestamp` at microsecond resolution:
+    `start` equals the earliest event and `end_exclusive` equals the latest event
+    plus exactly one microsecond, so both boundaries can be recomputed from rows
+  - each Arrow batch binds exactly one provider page or local-file chunk through
+    a non-empty source-unit ID and a one-based ordinal. Batch `sequence` equals
+    ordinal minus one and `pages_completed` equals that ordinal
+  - `rows_completed` explicitly means rows completed in this batch, equals the
+    batch `row_count`, and `through_timestamp` equals the latest row availability
+- `market-data-bundle-v3.schema.json`
+  - the atomic successor to v2, adding independent reference streams,
+    concrete execution/reference calendar session-window tables, availability
+    lineage, raw mapping evidence and a sealed-only policy
+  - a run without external features has no reference row, mapping table or
+    reference lineage; a run with features uses unique `feature_id` keys that
+    match table, source hash, connector and availability lineage exactly
+  - replay binds every raw reference row one-to-one to its `feature_id`, source
+    row, concrete source session and session-close event; availability cannot
+    precede the event
+  - reference evidence is stored and hashed per `feature_id`; each feature
+    table has its own rows, row count and lineage while all features still use
+    the same scalar-reference Arrow ingress contract. Different features may
+    legally reuse the same provider `source_row_id` because replay identity is
+    the composite `(feature_id, source_row_id)`
+  - every reference feature also has one hashed batch-header metadata record.
+    Its source kind/provider/symbol, connector and complete availability
+    identity must equal the reference stream and lineage exactly; provider-bar
+    row symbols must equal that source symbol. This header is projected through
+    the same `scalar_reference_rows` Arrow ingress and is not another loader,
+    registry or fallback route
+  - provider lags are parsed as exact ISO `PT...S` decimal durations, and every
+    provider row must satisfy `available = event + declared lag`. Local-file
+    `explicit_column` sources instead bind their declared timestamp columns and
+    require `event <= available`; no fixed-lag equation is applied to local files
+  - every eligible mapping binds the exact destination open and close on the
+    same official session label plus one exact execution row selected by
+    `execution_source_row_id`. The bundle records data eligibility and timing
+    evidence only; strategy actions and position sizes belong to the Backtester
+    decision and allocation blocks. A holiday no-carry mapping has a null
+    destination, cutoff and execution identity
+  - an execution table may contain multiple symbols in one session and multiple
+    feature mappings may use the same execution row; execution `source_row_id`
+    and calendar `session_label` remain unique within their own tables
+  - mapping outcome is closed to `eligible` or
+    `skip_destination_holiday_no_carry`; unknown values fail closed
+  - the execution, reference, calendar and expected-mapping table hashes are all
+    checked independently with exact row counts and exact column sets before
+    cross-table semantic replay. A missing column or a declared column absent
+    from every row both fail closed, including after a fixture is completely
+    resealed
+  - calendar map key, internal `calendar_id`, session-window table key and every
+    session row `calendar_id` must agree. Execution and reference streams must
+    resolve that calendar, bind its exact session-window table and use its exact
+    timezone
+  - `tests/fixtures/v230/cross-market-replay-v1.json` is a human-readable Phase
+    0 expected-contract oracle. Phase 1 projects the same rows through
+    `market_data_ingress_batch.v1` Arrow batches; the JSON oracle is never a
+    product ingress route, runtime validator or fallback
+- `provider-connector-authority-v1.schema.json`
+  - exactly one executable connector for each provider/file source; aliases
+    normalize identity only and migration is atomic
+- `provider-cutover-preflight-v1.schema.json`
+  - read-only report used before an atomic provider switch; it requires exact
+    connector certification and resolved prerequisites, and records that no
+    activation or fallback was performed
+- `run-job-lifecycle-v1.schema.json`
+  - a canceled job is terminal only after process exit, network stop, capacity
+    release and temporary-artifact cleanup are proved in chronological order
+    with non-empty ownership/event evidence
+- `candidate-evaluation-v1.schema.json`
+  - exact-decimal Matrix/WFA domains, summary-only first pass and exact-ID
+    top-10 full replay
+  - range points are exactly `start + n * step`; an inclusive end that is not
+    reachable on that start-relative grid is a contract error and is never
+    silently truncated
+  - canonical range scale is the maximum lexical scale of start, end and step,
+    preserving offset grids such as `2.05, 2.15, 2.25`; the existing `2.0` to
+    `5.0` by `0.1` domain still emits one decimal, so numeric inputs `2.0` and
+    `2.00` form the same `2.0` suffix
+  - normalized values retain the existing
+    `base_strategy_id:workflow_id:parameter_suffix` identity
+  - WFA `window_backtest_id` is a separate execution identity and can never
+    replace or be used to guess the canonical `candidate_id`
+- `external-feature-time-v1.schema.json`
+  - explicit event/available time, independent calendar, strict pre-open
+    eligibility, no carry, pre-scheduled close and non-circular validator replay
+  - provider and local-file sources are conditionally bound to their legal
+    availability models; `PT1S` is identified and displayed only as a fixture
+    assumption, not a historical yfinance publication-time fact
+
+The strict expected failures use dedicated `V230_GAP_*` codes and named failure
+nodes. An unrelated `AssertionError`, `RuntimeError`, validation message or
+failure node is not accepted as an expected Phase 0 gap.
 
 The timeframe contracts and MarketDataBundle v2 form one in-place runtime
 contract. They do not activate a second runtime or accept two timeframe

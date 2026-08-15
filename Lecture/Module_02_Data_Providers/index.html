@@ -19,7 +19,7 @@
         <p class="kicker">模組 02</p>
         <h1>資料來源與安裝要求</h1>
         <p>
-          lo2cin4bt 的資料由資料載入器（<code>dataloader/</code>）載入。回測器（Backtester）、前向分析（WFA）與前端不會呼叫經紀商（broker）、
+          lo2cin4bt 的資料由資料載入器（<code>dataloader/</code>）交給同一個 MDBv3 資料核心驗證及封存。回測器（Backtester）、前向分析（WFA）與前端不會呼叫經紀商（broker）、
           交易所（exchange）或外部資料介面（API）。這個邊界讓策略、回測與前端報告共用同一套資料健康檢查。
         </p>
 
@@ -28,14 +28,14 @@
           <pre class="mermaid">
 flowchart LR
   Request["設定檔資料區段（config data section）<br/>資料來源／資產代號／比較基準（provider / symbols / benchmark）"] --> Adapter["資料載入轉接器（dataloader adapter）"]
-  Adapter --> Standard["標準開高低收量（OHLCV）<br/>日期／開市價／最高價／最低價／收市價／成交量（date / open / high / low / close / volume）"]
-  Standard --> Health["資料健康（data health）<br/>有效起始日／缺失資產（effective start / missing assets）"]
-  Health --> Cache["快取與受管產物（cache / managed artifacts）"]
-  Cache --> Engine["回測器與前向分析（backtester / WFA）"]
-  Health --> Rules["策略規則（Strategy Rules）<br/>前端可讀摘要"]
+  Adapter --> Descriptor["原始資料描述（ingress descriptor）<br/>來源、欄位、時間及檔案證據"]
+  Descriptor --> Kernel["Rust 資料核心（MDBv3 kernel）<br/>標準化、品質、日曆、可用時間及資格映射"]
+  Kernel --> Seal["原子封存（atomic seal）<br/>MarketDataBundle v3"]
+  Seal --> Engine["回測器與前向分析（backtester / WFA）"]
+  Kernel --> Rules["結構化失敗或資料證據<br/>data health / run_failure.v1"]
           </pre>
           <p class="diagram-caption">
-            不同資料來源的差異留在轉接器（adapter）；引擎只處理標準化後的資料與資料健康報告。
+            轉接器只取得來源並交出描述；Rust 資料核心負責標準化、跨市場對齊、可用時間及原子封存，回測引擎只讀取已驗證的 MDBv3。
           </p>
         </section>
 

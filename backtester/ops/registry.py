@@ -110,6 +110,8 @@ DISPLAY_NAMES = {
     "template.monthly_nth_weekday_same_session": "Monthly Calendar Same-Session",
     "template.fixed_allocation_rebalance": "Fixed-Allocation Rebalance",
     "template.momentum_rotation": "Momentum Rotation",
+    "template.intraday_drop_hold": "Intraday Drop And Hold",
+    "template.cross_market_reference_signed_target": "Cross-Market Reference Signed Target",
 }
 
 
@@ -174,13 +176,22 @@ def _is_sha256(value: Any) -> bool:
 def _is_repo_relative_path(path: Any) -> bool:
     text = str(path or "").replace("\\", "/")
     parts = PurePosixPath(text).parts
-    return bool(text) and not PurePosixPath(text).is_absolute() and ".." not in parts and ":" not in text
+    return (
+        bool(text)
+        and not PurePosixPath(text).is_absolute()
+        and ".." not in parts
+        and ":" not in text
+    )
 
 
 def _is_workspace_ops_path(path: Any) -> bool:
     text = str(path or "").replace("\\", "/")
     parts = PurePosixPath(text).parts
-    return _is_repo_relative_path(text) and len(parts) >= 3 and parts[:2] == ("workspace", "ops")
+    return (
+        _is_repo_relative_path(text)
+        and len(parts) >= 3
+        and parts[:2] == ("workspace", "ops")
+    )
 
 
 def _path_from_symbol(symbol: str) -> str | None:
@@ -194,7 +205,9 @@ def _path_from_symbol(symbol: str) -> str | None:
 
 def _implementation_source_hashes(path: str, symbols: Iterable[str]) -> Dict[str, str]:
     paths = [path]
-    paths.extend(candidate for symbol in symbols if (candidate := _path_from_symbol(str(symbol))))
+    paths.extend(
+        candidate for symbol in symbols if (candidate := _path_from_symbol(str(symbol)))
+    )
     hashes: Dict[str, str] = {}
     seen_paths: set[str] = set()
     for source_path in paths:
@@ -209,7 +222,9 @@ def _implementation_source_hashes(path: str, symbols: Iterable[str]) -> Dict[str
 
 
 def _combined_source_hash(source_hashes: Dict[str, str]) -> str:
-    material = "\n".join(f"{path}:{source_hash}" for path, source_hash in sorted(source_hashes.items()))
+    material = "\n".join(
+        f"{path}:{source_hash}" for path, source_hash in sorted(source_hashes.items())
+    )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -225,7 +240,9 @@ def _implementation(path: str, symbols: Iterable[str]) -> Dict[str, Any]:
 
 
 def _display_name(canonical_id: str) -> str:
-    return DISPLAY_NAMES.get(canonical_id, canonical_id.replace("_", " ").replace(".", " ").title())
+    return DISPLAY_NAMES.get(
+        canonical_id, canonical_id.replace("_", " ").replace(".", " ").title()
+    )
 
 
 def _block_kind(canonical_id: str) -> str:
@@ -359,7 +376,10 @@ def _where_params() -> Dict[str, Any]:
         "required": ["source", "condition"],
         "properties": {
             "source": {"type": "string", "minLength": 1},
-            "condition": {"type": "string", "enum": ["gt", "ge", "lt", "le", "eq", "ne"]},
+            "condition": {
+                "type": "string",
+                "enum": ["gt", "ge", "lt", "le", "eq", "ne"],
+            },
             "right_source": {"type": "string", "minLength": 1},
             "value": {"type": "number"},
             "true_source": {"type": "string", "minLength": 1},
@@ -394,16 +414,39 @@ def _rolling_params(*, correlation: bool = False) -> Dict[str, Any]:
 def _cross_section_params(canonical_id: str) -> Dict[str, Any]:
     properties: Dict[str, Any] = {"source": {"type": "string", "minLength": 1}}
     if canonical_id in {"cross_section.rank", "cross_section.percentile"}:
-        properties.update({
-            "method": {"type": "string", "enum": ["average", "dense", "ordinal"], "default": "average"},
-            "ascending": {"type": "boolean", "default": True},
-        })
+        properties.update(
+            {
+                "method": {
+                    "type": "string",
+                    "enum": ["average", "dense", "ordinal"],
+                    "default": "average",
+                },
+                "ascending": {"type": "boolean", "default": True},
+            }
+        )
     if canonical_id == "cross_section.winsorize":
-        properties.update({
-            "lower": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.01},
-            "upper": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.99},
-        })
-    return {"type": "object", "additionalProperties": True, "required": ["source"], "properties": properties}
+        properties.update(
+            {
+                "lower": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.01,
+                },
+                "upper": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.99,
+                },
+            }
+        )
+    return {
+        "type": "object",
+        "additionalProperties": True,
+        "required": ["source"],
+        "properties": properties,
+    }
 
 
 def _atr_params() -> Dict[str, Any]:
@@ -416,7 +459,11 @@ def _atr_params() -> Dict[str, Any]:
             "source": {"type": "string", "default": "close"},
             "close_source": {"type": "string", "default": "close"},
             "period": {"type": "integer", "minimum": 1, "default": 14},
-            "method": {"type": "string", "enum": ["wilder", "simple", "sma", "rolling", "ema"], "default": "wilder"},
+            "method": {
+                "type": "string",
+                "enum": ["wilder", "simple", "sma", "rolling", "ema"],
+                "default": "wilder",
+            },
         },
     }
 
@@ -430,7 +477,9 @@ def _param_ref_schema() -> Dict[str, Any]:
     }
 
 
-def _integer_or_param_ref(*, minimum: int | None = None, maximum: int | None = None) -> Dict[str, Any]:
+def _integer_or_param_ref(
+    *, minimum: int | None = None, maximum: int | None = None
+) -> Dict[str, Any]:
     integer_schema: Dict[str, Any] = {"type": "integer"}
     if minimum is not None:
         integer_schema["minimum"] = minimum
@@ -439,7 +488,9 @@ def _integer_or_param_ref(*, minimum: int | None = None, maximum: int | None = N
     return {"oneOf": [integer_schema, _param_ref_schema()]}
 
 
-def _string_or_integer_or_param_ref(*, minimum: int | None = None, maximum: int | None = None) -> Dict[str, Any]:
+def _string_or_integer_or_param_ref(
+    *, minimum: int | None = None, maximum: int | None = None
+) -> Dict[str, Any]:
     return {
         "oneOf": [
             {"type": "string", "minLength": 1},
@@ -455,7 +506,11 @@ def _macd_params() -> Dict[str, Any]:
         "fastperiod": {"type": "integer", "minimum": 1, "default": 12},
         "slowperiod": {"type": "integer", "minimum": 1, "default": 26},
         "signalperiod": {"type": "integer", "minimum": 1, "default": 9},
-        "output": {"type": "string", "enum": ["line", "signal", "histogram"], "default": "line"},
+        "output": {
+            "type": "string",
+            "enum": ["line", "signal", "histogram"],
+            "default": "line",
+        },
     }
     return {
         "type": "object",
@@ -471,7 +526,12 @@ def _percentile_params() -> Dict[str, Any]:
         "properties": {
             "source": {"type": "string", "default": "close"},
             "period": {"type": "integer", "minimum": 1, "default": 14},
-            "percentile": {"type": "number", "minimum": 0, "maximum": 100, "default": 50},
+            "percentile": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 50,
+            },
         },
     }
 
@@ -509,7 +569,10 @@ def _condition_params() -> Dict[str, Any]:
 
 def _logic_params(canonical_id: str) -> Dict[str, Any]:
     if canonical_id == "not":
-        properties: Dict[str, Any] = {"node": {"type": "object"}, "not": {"type": "object"}}
+        properties: Dict[str, Any] = {
+            "node": {"type": "object"},
+            "not": {"type": "object"},
+        }
     else:
         properties = {
             "nodes": {"type": "array", "items": {"type": "object"}},
@@ -524,7 +587,10 @@ def _calendar_params(canonical_id: str) -> Dict[str, Any]:
     if canonical_id == "calendar.month_in":
         properties["months"] = {
             "oneOf": [
-                {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 12}},
+                {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1, "maximum": 12},
+                },
                 _param_ref_schema(),
             ]
         }
@@ -540,15 +606,24 @@ def _calendar_params(canonical_id: str) -> Dict[str, Any]:
     }:
         properties["months"] = {
             "oneOf": [
-                {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 12}},
+                {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1, "maximum": 12},
+                },
                 _param_ref_schema(),
             ]
         }
-    elif canonical_id in {"calendar.last_weekday_of_month", "calendar.nth_weekday_of_month"}:
+    elif canonical_id in {
+        "calendar.last_weekday_of_month",
+        "calendar.nth_weekday_of_month",
+    }:
         properties["weekday"] = _string_or_integer_or_param_ref(minimum=0, maximum=6)
         properties["months"] = {
             "oneOf": [
-                {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 12}},
+                {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1, "maximum": 12},
+                },
                 _param_ref_schema(),
             ]
         }
@@ -560,7 +635,10 @@ def _calendar_params(canonical_id: str) -> Dict[str, Any]:
                 "dates": {"type": "array", "items": {"type": "string"}},
                 "path": {"type": "string"},
                 "date_column": {"type": "string", "default": "date"},
-                "adjustment_policy": {"type": "string", "enum": ["skip", "previous_trading_day", "next_trading_day"]},
+                "adjustment_policy": {
+                    "type": "string",
+                    "enum": ["skip", "previous_trading_day", "next_trading_day"],
+                },
             }
         )
     elif canonical_id == "calendar.session_offset_from_month_end":
@@ -600,8 +678,12 @@ def _block(
             "join_mode": "caller_runtime_defined",
             "fill_policy": "no backfill for tradable signals",
             "missing_data_policy": "runtime validation and data-health checks remain authoritative",
-            "source_calendar": temporal_metadata.get("calendar", "caller-provided data index"),
-            "source_timezone": temporal_metadata.get("timezone", "caller-provided data timezone"),
+            "source_calendar": temporal_metadata.get(
+                "calendar", "caller-provided data index"
+            ),
+            "source_timezone": temporal_metadata.get(
+                "timezone", "caller-provided data timezone"
+            ),
         },
         "leakage_flags": {
             "uses_future": False,
@@ -617,10 +699,16 @@ def _block(
         "evidence_paths": list(evidence_paths),
         "audit": {
             "source_time_required": True,
-            "calendar_event_rows_required": output_type in {"boolean_mask_or_session_list", "execution_sentinel"},
+            "calendar_event_rows_required": output_type
+            in {"boolean_mask_or_session_list", "execution_sentinel"},
         },
         "cache": {
-            "cache_key_must_include": ["canonical_id", "params", "input identity", "implementation source_hash"],
+            "cache_key_must_include": [
+                "canonical_id",
+                "params",
+                "input identity",
+                "implementation source_hash",
+            ],
         },
         "deprecation": {
             "status": "active",
@@ -645,19 +733,36 @@ def _feature_sites(
     node_names: Iterable[str] = (),
 ) -> List[Dict[str, Any]]:
     return [
-        _site(MULTI_ASSET_INDICATORS, top_names, notes="Top-level strategy_run computed_fields[] building block.")
+        _site(
+            MULTI_ASSET_INDICATORS,
+            top_names,
+            notes="Top-level strategy_run computed_fields[] building block.",
+        )
         if top_names
-        else _unsupported_site(MULTI_ASSET_INDICATORS, "Not implemented in top-level multi-asset computed_fields[]."),
+        else _unsupported_site(
+            MULTI_ASSET_INDICATORS,
+            "Not implemented in top-level multi-asset computed_fields[].",
+        ),
         _site(
             MULTI_ASSET_INLINE_CONDITION_FEATURE,
             inline_names,
             notes="Inline condition feature node inside a multi-asset condition.",
         )
         if inline_names
-        else _unsupported_site(MULTI_ASSET_INLINE_CONDITION_FEATURE, "Not implemented as an inline multi-asset condition feature."),
-        _site(EVENT_DRIVEN_FEATURE_DAG, node_names, notes="Event-driven feature node or feature_dag entry.")
+        else _unsupported_site(
+            MULTI_ASSET_INLINE_CONDITION_FEATURE,
+            "Not implemented as an inline multi-asset condition feature.",
+        ),
+        _site(
+            EVENT_DRIVEN_FEATURE_DAG,
+            node_names,
+            notes="Event-driven feature node or feature_dag entry.",
+        )
         if node_names
-        else _unsupported_site(EVENT_DRIVEN_FEATURE_DAG, "Not implemented by event-driven feature computation."),
+        else _unsupported_site(
+            EVENT_DRIVEN_FEATURE_DAG,
+            "Not implemented by event-driven feature computation.",
+        ),
     ]
 
 
@@ -669,7 +774,6 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
         "skills/lo2cin4bt/references/strategy-config-fields.md",
         "skills/lo2cin4bt/references/indicator-recipes.md",
     ]
-
 
     warnings = [
         "Building block metadata does not prove strategy profitability.",
@@ -688,10 +792,14 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="source value at the current bar",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "period bars", param="period", default=14),
+                lookback_bars=_lookback(
+                    "param", "period bars", param="period", default=14
+                ),
                 leakage_warnings=["Rolling mean uses current and previous bars only."],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period"],
@@ -706,11 +814,17 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="source value at the current bar",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "EMA span period", param="period", default=14),
+                lookback_bars=_lookback(
+                    "param", "EMA span period", param="period", default=14
+                ),
                 stateful=True,
-                leakage_warnings=["EMA is sequential over past/current bars; do not seed it from future data."],
+                leakage_warnings=[
+                    "EMA is sequential over past/current bars; do not seed it from future data."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period"],
@@ -725,10 +839,19 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="current source value versus rolling mean and standard deviation",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "period bars for rolling mean and standard deviation", param="period", default=14),
-                leakage_warnings=["Rolling z-score uses current and previous bars only; do not standardize with future rows."],
+                lookback_bars=_lookback(
+                    "param",
+                    "period bars for rolling mean and standard deviation",
+                    param="period",
+                    default=14,
+                ),
+                leakage_warnings=[
+                    "Rolling z-score uses current and previous bars only; do not standardize with future rows."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period"],
@@ -743,10 +866,19 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="rolling quantile of source values through the current bar",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "period bars for rolling quantile", param="period", default=14),
-                leakage_warnings=["Rolling percentile must not use future rows outside the configured window."],
+                lookback_bars=_lookback(
+                    "param",
+                    "period bars for rolling quantile",
+                    param="period",
+                    default=14,
+                ),
+                leakage_warnings=[
+                    "Rolling percentile must not use future rows outside the configured window."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period", "percentile"],
@@ -761,10 +893,19 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="rolling mean and standard deviation through the current source bar",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "period bars for rolling mean and standard deviation", param="period", default=20),
-                leakage_warnings=["Bollinger values are descriptive rolling statistics; do not trade before the source bar is available."],
+                lookback_bars=_lookback(
+                    "param",
+                    "period bars for rolling mean and standard deviation",
+                    param="period",
+                    default=20,
+                ),
+                leakage_warnings=[
+                    "Bollinger values are descriptive rolling statistics; do not trade before the source bar is available."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period", "stddev"],
@@ -781,10 +922,16 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="source value at the current bar and period-bars-ago source value",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "period bars for pct_change", param="period", default=14),
-                leakage_warnings=["pct_change must not use a future return label as a tradable predictor."],
+                lookback_bars=_lookback(
+                    "param", "period bars for pct_change", param="period", default=14
+                ),
+                leakage_warnings=[
+                    "pct_change must not use a future return label as a tradable predictor."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period"],
@@ -800,9 +947,13 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 availability_time="after the current calendar month-end source bar is available",
                 earliest_trade_time="the next configured session after the month-end close",
                 lookback_bars=_lookback("calendar", "completed month-end observations"),
-                leakage_warnings=["Only completed month-end observations may enter the return calculation."],
+                leakage_warnings=[
+                    "Only completed month-end observations may enter the return calculation."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_dates_and_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_dates_and_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["start_lag", "end_lag"],
@@ -817,10 +968,16 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="current and prior source returns inside the rolling window",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "period bars of returns", param="period", default=14),
-                leakage_warnings=["Rolling volatility is descriptive; do not treat it as known before the bar closes unless the execution contract allows it."],
+                lookback_bars=_lookback(
+                    "param", "period bars of returns", param="period", default=14
+                ),
+                leakage_warnings=[
+                    "Rolling volatility is descriptive; do not treat it as known before the bar closes unless the execution contract allows it."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period"],
@@ -835,11 +992,21 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="current high/low values and previous close inside the ATR window",
                 availability_time="after the current high/low/close bar is available",
                 earliest_trade_time="not before the current OHLC bar is available; ATR-derived signals normally trade the next configured bar unless a reviewed same-session execution path proves the signal was known earlier",
-                lookback_bars=_lookback("param", "period true-range observations", param="period", default=14),
+                lookback_bars=_lookback(
+                    "param",
+                    "period true-range observations",
+                    param="period",
+                    default=14,
+                ),
                 stateful=True,
-                leakage_warnings=["ATR uses the current bar high and low; do not use it for an entry earlier in the same bar unless the strategy rule is calendar/pre-known and does not depend on that bar's completed range."],
+                leakage_warnings=[
+                    "ATR uses the current bar high and low; do not use it for an entry earlier in the same bar unless the strategy rule is calendar/pre-known and does not depend on that bar's completed range."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields", "average_true_range"]),
+            implementation=_implementation(
+                path,
+                ["compute_feature_fields_with_market_fields", "average_true_range"],
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period"],
@@ -854,10 +1021,16 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                 observation_time="current and previous source values inside the RSI window",
                 availability_time="after the current source bar is available",
                 earliest_trade_time="not before the source bar is available; close-derived signals usually trade the next configured bar unless a reviewed same-session execution path applies",
-                lookback_bars=_lookback("param", "period bars", param="period", default=14),
-                leakage_warnings=["Current RSI support is top-level computed_fields[] only, then referenced by name."],
+                lookback_bars=_lookback(
+                    "param", "period bars", param="period", default=14
+                ),
+                leakage_warnings=[
+                    "Current RSI support is top-level computed_fields[] only, then referenced by name."
+                ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["period"],
@@ -884,7 +1057,9 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
                     "Use output=line, output=signal, or output=histogram; do not use a separate MACD signal op.",
                 ],
             ),
-            implementation=_implementation(path, ["compute_feature_fields_with_market_fields"]),
+            implementation=_implementation(
+                path, ["compute_feature_fields_with_market_fields"]
+            ),
             evidence_paths=evidence,
             safety_warnings=warnings,
             optimizable_params=["fastperiod", "slowperiod", "signalperiod"],
@@ -913,7 +1088,10 @@ def _derived_feature_blocks() -> List[Dict[str, Any]]:
                 "type": "object",
                 "additionalProperties": True,
                 "required": ["source", "value"],
-                "properties": {"source": {"type": "string", "minLength": 1}, "value": {"type": "number"}},
+                "properties": {
+                    "source": {"type": "string", "minLength": 1},
+                    "value": {"type": "number"},
+                },
             },
             "transforms.rs",
             [],
@@ -923,11 +1101,36 @@ def _derived_feature_blocks() -> List[Dict[str, Any]]:
         ("rolling.max", _rolling_params(), "indicators.rs", ["period"]),
         ("rolling.sum", _rolling_params(), "indicators.rs", ["period"]),
         ("rolling.median", _rolling_params(), "indicators.rs", ["period"]),
-        ("rolling.correlation", _rolling_params(correlation=True), "indicators.rs", ["period"]),
-        ("cross_section.rank", _cross_section_params("cross_section.rank"), "cross_section.rs", []),
-        ("cross_section.percentile", _cross_section_params("cross_section.percentile"), "cross_section.rs", []),
-        ("cross_section.zscore", _cross_section_params("cross_section.zscore"), "cross_section.rs", []),
-        ("cross_section.winsorize", _cross_section_params("cross_section.winsorize"), "cross_section.rs", ["lower", "upper"]),
+        (
+            "rolling.correlation",
+            _rolling_params(correlation=True),
+            "indicators.rs",
+            ["period"],
+        ),
+        (
+            "cross_section.rank",
+            _cross_section_params("cross_section.rank"),
+            "cross_section.rs",
+            [],
+        ),
+        (
+            "cross_section.percentile",
+            _cross_section_params("cross_section.percentile"),
+            "cross_section.rs",
+            [],
+        ),
+        (
+            "cross_section.zscore",
+            _cross_section_params("cross_section.zscore"),
+            "cross_section.rs",
+            [],
+        ),
+        (
+            "cross_section.winsorize",
+            _cross_section_params("cross_section.winsorize"),
+            "cross_section.rs",
+            ["lower", "upper"],
+        ),
     ]
     blocks = []
     for canonical_id, params_schema, filename, optimizable_params in definitions:
@@ -943,8 +1146,13 @@ def _derived_feature_blocks() -> List[Dict[str, Any]]:
                     observation_time="the latest source values required by the operation",
                     availability_time="after every source value used by the operation is available",
                     earliest_trade_time="not before all source values are available; close-derived results normally trade on the next configured bar",
-                    lookback_bars=_lookback("operation", "depends on source fields and any configured period"),
-                    leakage_warnings=["Do not use a derived field before all of its source fields are available."],
+                    lookback_bars=_lookback(
+                        "operation",
+                        "depends on source fields and any configured period",
+                    ),
+                    leakage_warnings=[
+                        "Do not use a derived field before all of its source fields are available."
+                    ],
                 ),
                 implementation=_implementation(path, ["compute"]),
                 evidence_paths=evidence,
@@ -960,7 +1168,10 @@ def _derived_feature_blocks() -> List[Dict[str, Any]]:
 
 def _condition_blocks() -> List[Dict[str, Any]]:
     path = "rust/lo2cin4bt_core/src/daily_rank.rs"
-    evidence = ["rust/lo2cin4bt_core/src/daily_rank.rs", "tests/test_engine_request_rust_runtime.py"]
+    evidence = [
+        "rust/lo2cin4bt_core/src/daily_rank.rs",
+        "tests/test_engine_request_rust_runtime.py",
+    ]
     comparator_specs = [
         ("gt", [">"], ["gt", ">"], ["gt"]),
         ("ge", [">="], ["ge", ">="], ["ge"]),
@@ -969,7 +1180,12 @@ def _condition_blocks() -> List[Dict[str, Any]]:
         ("eq", ["=="], ["eq", "=="], ["eq"]),
         ("ne", ["!="], ["ne", "!="], ["ne"]),
         ("cross_up", ["crosses_above"], ["cross_up", "crosses_above"], ["cross_up"]),
-        ("cross_down", ["crosses_below"], ["cross_down", "crosses_below"], ["cross_down"]),
+        (
+            "cross_down",
+            ["crosses_below"],
+            ["cross_down", "crosses_below"],
+            ["cross_down"],
+        ),
     ]
     blocks: List[Dict[str, Any]] = []
     for canonical_id, aliases, multi_names, node_names in comparator_specs:
@@ -978,8 +1194,16 @@ def _condition_blocks() -> List[Dict[str, Any]]:
                 canonical_id=canonical_id,
                 aliases=aliases,
                 usage_sites=[
-                    _site(MULTI_ASSET_CONDITION, multi_names, notes="Multi-asset selection or signal condition comparator."),
-                    _site(EVENT_DRIVEN_CONDITION, node_names, notes="Event-driven entry/exit comparator."),
+                    _site(
+                        MULTI_ASSET_CONDITION,
+                        multi_names,
+                        notes="Multi-asset selection or signal condition comparator.",
+                    ),
+                    _site(
+                        EVENT_DRIVEN_CONDITION,
+                        node_names,
+                        notes="Event-driven entry/exit comparator.",
+                    ),
                 ],
                 params_schema=_condition_params(),
                 output_type="boolean_mask",
@@ -987,12 +1211,18 @@ def _condition_blocks() -> List[Dict[str, Any]]:
                     observation_time="left and right operands at the current bar",
                     availability_time="after both operands are available",
                     earliest_trade_time="no earlier than the latest operand availability; close-derived conditions usually trade the next configured bar unless a reviewed same-session execution path applies",
-                    lookback_bars=_lookback("operands", "depends on the left/right operand building blocks"),
-                    leakage_warnings=["Cross operators compare current and previous operand values only."],
+                    lookback_bars=_lookback(
+                        "operands", "depends on the left/right operand building blocks"
+                    ),
+                    leakage_warnings=[
+                        "Cross operators compare current and previous operand values only."
+                    ],
                 ),
                 implementation=_implementation(path, ["evaluate_condition"]),
                 evidence_paths=evidence,
-                safety_warnings=["False masks can result from missing or NaN operands; validate data health before interpreting results."],
+                safety_warnings=[
+                    "False masks can result from missing or NaN operands; validate data health before interpreting results."
+                ],
             )
         )
 
@@ -1007,8 +1237,16 @@ def _condition_blocks() -> List[Dict[str, Any]]:
                 canonical_id=canonical_id,
                 aliases=aliases,
                 usage_sites=[
-                    _site(MULTI_ASSET_CONDITION, multi_names, notes="Multi-asset logical condition. all/any/not are field-shaped in this runtime path."),
-                    _site(EVENT_DRIVEN_CONDITION, node_names, notes="Event-driven logical condition using op-shaped nodes."),
+                    _site(
+                        MULTI_ASSET_CONDITION,
+                        multi_names,
+                        notes="Multi-asset logical condition. all/any/not are field-shaped in this runtime path.",
+                    ),
+                    _site(
+                        EVENT_DRIVEN_CONDITION,
+                        node_names,
+                        notes="Event-driven logical condition using op-shaped nodes.",
+                    ),
                 ],
                 params_schema=_logic_params(canonical_id),
                 output_type="boolean_mask",
@@ -1016,12 +1254,18 @@ def _condition_blocks() -> List[Dict[str, Any]]:
                     observation_time="child condition masks at the current bar",
                     availability_time="after child condition masks are available",
                     earliest_trade_time="no earlier than the latest child-condition availability; close-derived conditions usually trade the next configured bar unless a reviewed same-session execution path applies",
-                    lookback_bars=_lookback("children", "depends on child building blocks"),
-                    leakage_warnings=["Logical composition does not repair leakage in child conditions."],
+                    lookback_bars=_lookback(
+                        "children", "depends on child building blocks"
+                    ),
+                    leakage_warnings=[
+                        "Logical composition does not repair leakage in child conditions."
+                    ],
                 ),
                 implementation=_implementation(path, ["evaluate_condition"]),
                 evidence_paths=evidence,
-                safety_warnings=["Empty logical child lists evaluate differently by runtime path; keep configs explicit."],
+                safety_warnings=[
+                    "Empty logical child lists evaluate differently by runtime path; keep configs explicit."
+                ],
             )
         )
     return blocks
@@ -1030,9 +1274,16 @@ def _condition_blocks() -> List[Dict[str, Any]]:
 def _calendar_blocks() -> List[Dict[str, Any]]:
     implementation = _implementation(
         "utils/calendar_events.py",
-        ["CalendarEventResolver.materialize", "CalendarEventResolver.trigger_sessions", "CalendarEventResolver.event_frame"],
+        [
+            "CalendarEventResolver.materialize",
+            "CalendarEventResolver.trigger_sessions",
+            "CalendarEventResolver.event_frame",
+        ],
     )
-    evidence = ["tests/test_multi_asset_portfolio_engine.py", "tests/test_strategy_run_examples_runtime.py"]
+    evidence = [
+        "tests/test_multi_asset_portfolio_engine.py",
+        "tests/test_strategy_run_examples_runtime.py",
+    ]
     calendar_ids = [
         "calendar.every_session",
         "calendar.first_session",
@@ -1052,7 +1303,11 @@ def _calendar_blocks() -> List[Dict[str, Any]]:
     blocks: List[Dict[str, Any]] = []
     for canonical_id in calendar_ids:
         aliases = ["every_session"] if canonical_id == "calendar.every_session" else []
-        rebalance_names = [canonical_id, "every_session"] if canonical_id == "calendar.every_session" else [canonical_id]
+        rebalance_names = (
+            [canonical_id, "every_session"]
+            if canonical_id == "calendar.every_session"
+            else [canonical_id]
+        )
         optimizable = []
         if canonical_id in {
             "calendar.month_in",
@@ -1077,10 +1332,26 @@ def _calendar_blocks() -> List[Dict[str, Any]]:
                 canonical_id=canonical_id,
                 aliases=aliases,
                 usage_sites=[
-                    _site(MULTI_ASSET_CONDITION, [canonical_id], notes="Calendar condition mask over the multi-asset date index."),
-                    _site(MULTI_ASSET_REBALANCE_TRIGGER, rebalance_names, notes="Calendar trigger for multi-asset rebalance dates."),
-                    _site(MULTI_ASSET_CALENDAR_EVENT_OVERLAY, [canonical_id], notes="Calendar event node for event overlay accounting."),
-                    _site(EVENT_DRIVEN_CONDITION, [canonical_id], notes="Calendar condition mask over the event-driven date index."),
+                    _site(
+                        MULTI_ASSET_CONDITION,
+                        [canonical_id],
+                        notes="Calendar condition mask over the multi-asset date index.",
+                    ),
+                    _site(
+                        MULTI_ASSET_REBALANCE_TRIGGER,
+                        rebalance_names,
+                        notes="Calendar trigger for multi-asset rebalance dates.",
+                    ),
+                    _site(
+                        MULTI_ASSET_CALENDAR_EVENT_OVERLAY,
+                        [canonical_id],
+                        notes="Calendar event node for event overlay accounting.",
+                    ),
+                    _site(
+                        EVENT_DRIVEN_CONDITION,
+                        [canonical_id],
+                        notes="Calendar condition mask over the event-driven date index.",
+                    ),
                 ],
                 params_schema=_calendar_params(canonical_id),
                 output_type="boolean_mask_or_session_list",
@@ -1088,14 +1359,21 @@ def _calendar_blocks() -> List[Dict[str, Any]]:
                     observation_time="calendar date/session on the caller-provided index",
                     availability_time="known from the configured calendar input before signal evaluation",
                     earliest_trade_time="runtime execution timing decides open/close/same-session use",
-                    lookback_bars=_lookback("calendar", "no price lookback; event-date files may add external date provenance"),
+                    lookback_bars=_lookback(
+                        "calendar",
+                        "no price lookback; event-date files may add external date provenance",
+                    ),
                     calendar="caller-provided trading/session index",
                     timezone="calendar dates are normalized after caller data timezone handling",
-                    leakage_warnings=["External event-date files must be point-in-time safe before they are used as tradable events."],
+                    leakage_warnings=[
+                        "External event-date files must be point-in-time safe before they are used as tradable events."
+                    ],
                 ),
                 implementation=implementation,
                 evidence_paths=evidence,
-                safety_warnings=["Calendar support is session-date support, not intraday fill proof."],
+                safety_warnings=[
+                    "Calendar support is session-date support, not intraday fill proof."
+                ],
                 optimizable_params=optimizable,
             )
         )
@@ -1107,11 +1385,27 @@ def _same_session_block() -> Dict[str, Any]:
         canonical_id="session.same_session_close",
         aliases=[],
         usage_sites=[
-            _site(MULTI_ASSET_CONDITION, ["session.same_session_close"], notes="Exit sentinel recognized by multi-asset same-session execution detection."),
-            _site(EVENT_DRIVEN_CONDITION, ["session.same_session_close"], notes="Exit sentinel recognized by same-session event-driven execution detection."),
-            _site(SAME_SESSION_EXECUTION, ["session.same_session_close"], notes="Execution contract marker for same-session close handling."),
+            _site(
+                MULTI_ASSET_CONDITION,
+                ["session.same_session_close"],
+                notes="Exit sentinel recognized by multi-asset same-session execution detection.",
+            ),
+            _site(
+                EVENT_DRIVEN_CONDITION,
+                ["session.same_session_close"],
+                notes="Exit sentinel recognized by same-session event-driven execution detection.",
+            ),
+            _site(
+                SAME_SESSION_EXECUTION,
+                ["session.same_session_close"],
+                notes="Execution contract marker for same-session close handling.",
+            ),
         ],
-        params_schema={"type": "object", "additionalProperties": False, "properties": {}},
+        params_schema={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {},
+        },
         output_type="execution_sentinel",
         temporal_metadata=_temporal(
             observation_time="same session as the paired entry signal",
@@ -1119,7 +1413,9 @@ def _same_session_block() -> Dict[str, Any]:
             earliest_trade_time="same session close in same-session accounting paths",
             lookback_bars=_lookback("none", "no lookback; execution sentinel only"),
             stateful=True,
-            leakage_warnings=["Daily candle same-session open/close is a historical convention, not an executable intraday fill guarantee."],
+            leakage_warnings=[
+                "Daily candle same-session open/close is a historical convention, not an executable intraday fill guarantee."
+            ],
         ),
         implementation=_implementation(
             "rust/lo2cin4bt_core/src/engine_runtime.rs",
@@ -1129,8 +1425,13 @@ def _same_session_block() -> Dict[str, Any]:
                 "calendar_same_session_candidate",
             ],
         ),
-        evidence_paths=["rust/lo2cin4bt_core/src/signal_timeline.rs", "tests/test_engine_request_rust_runtime.py"],
-        safety_warnings=["Same-session close changes accounting semantics; do not treat it as live-trading execution readiness."],
+        evidence_paths=[
+            "rust/lo2cin4bt_core/src/signal_timeline.rs",
+            "tests/test_engine_request_rust_runtime.py",
+        ],
+        safety_warnings=[
+            "Same-session close changes accounting semantics; do not treat it as live-trading execution readiness."
+        ],
     )
 
 
@@ -1146,13 +1447,19 @@ def _rebalance_trigger_blocks() -> List[Dict[str, Any]]:
                     notes="Refresh target weights only when the desired target vector changes.",
                 )
             ],
-            params_schema={"type": "object", "additionalProperties": False, "properties": {}},
+            params_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {},
+            },
             output_type="rebalance_session_list",
             temporal_metadata=_temporal(
                 observation_time="signal-derived target weights at the current bar",
                 availability_time="after the entry, exit, selection, and allocation inputs are available",
                 earliest_trade_time="configured rebalance execution time after the signal target vector is known",
-                lookback_bars=_lookback("signals", "depends on child signal and selection building blocks"),
+                lookback_bars=_lookback(
+                    "signals", "depends on child signal and selection building blocks"
+                ),
                 stateful=True,
                 leakage_warnings=[
                     "Signal-change triggers must be derived from available signal rows only.",
@@ -1166,7 +1473,10 @@ def _rebalance_trigger_blocks() -> List[Dict[str, Any]]:
                     "target_change_flags",
                 ],
             ),
-            evidence_paths=["rust/lo2cin4bt_core/src/daily_rank.rs", "tests/test_engine_request_rust_runtime.py"],
+            evidence_paths=[
+                "rust/lo2cin4bt_core/src/daily_rank.rs",
+                "tests/test_engine_request_rust_runtime.py",
+            ],
             safety_warnings=[
                 "A target-change rebalance trigger is accounting logic, not evidence that a strategy is profitable."
             ],
@@ -1174,7 +1484,9 @@ def _rebalance_trigger_blocks() -> List[Dict[str, Any]]:
     ]
 
 
-def _strategy_template_params(properties: Dict[str, Any], required_extra: Iterable[str]) -> Dict[str, Any]:
+def _strategy_template_params(
+    properties: Dict[str, Any], required_extra: Iterable[str]
+) -> Dict[str, Any]:
     common_properties: Dict[str, Any] = {
         "provider": {"type": "string", "minLength": 1},
         "bar_time": {
@@ -1206,9 +1518,19 @@ def _strategy_template_params(properties: Dict[str, Any], required_extra: Iterab
                 "decision_stream_id": {"type": "string", "minLength": 1},
             },
         },
-        "universe": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "universe": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1},
+        },
         "universe_provenance": {"type": "object", "additionalProperties": True},
-        "benchmark": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "object"}, {"type": "null"}]},
+        "benchmark": {
+            "oneOf": [
+                {"type": "string", "minLength": 1},
+                {"type": "object"},
+                {"type": "null"},
+            ]
+        },
         "execution_timing": {"type": "object", "additionalProperties": True},
         "cost_model": {"type": "object", "additionalProperties": True},
         "slippage_model": {"type": "object", "additionalProperties": True},
@@ -1242,7 +1564,16 @@ def _strategy_template_blocks() -> List[Dict[str, Any]]:
         _block(
             canonical_id="template.single_asset_ma_cross",
             aliases=["single_asset_ma_cross", "dual_ma_cross"],
-            usage_sites=[_site("ai.strategy_authoring", ["template.single_asset_ma_cross", "single_asset_ma_cross", "dual_ma_cross"])],
+            usage_sites=[
+                _site(
+                    "ai.strategy_authoring",
+                    [
+                        "template.single_asset_ma_cross",
+                        "single_asset_ma_cross",
+                        "dual_ma_cross",
+                    ],
+                )
+            ],
             params_schema=_strategy_template_params(
                 {
                     "short_ma": _integer_or_param_ref(minimum=1),
@@ -1257,25 +1588,156 @@ def _strategy_template_blocks() -> List[Dict[str, Any]]:
                 availability_time="after the current bar is available",
                 earliest_trade_time="next configured execution time",
                 lookback_bars=_lookback("param", "long_ma bars", param="long_ma"),
-                leakage_warnings=["short_ma and long_ma parameter searches are in-sample diagnostics unless WFA artifacts exist."],
+                leakage_warnings=[
+                    "short_ma and long_ma parameter searches are in-sample diagnostics unless WFA artifacts exist."
+                ],
             ),
             implementation=_implementation(
                 "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
                 ["strategy run example config"],
             ),
-            evidence_paths=["tests/test_strategy_run_config.py", "tests/test_app_runtime_smoke.py"],
+            evidence_paths=[
+                "tests/test_strategy_run_config.py",
+                "tests/test_app_runtime_smoke.py",
+            ],
             safety_warnings=warnings,
             optimizable_params=["short_ma", "long_ma"],
         ),
         _block(
+            canonical_id="template.intraday_drop_hold",
+            aliases=["intraday_drop_hold", "drop_hold_matrix"],
+            usage_sites=[
+                _site(
+                    "ai.strategy_authoring",
+                    [
+                        "template.intraday_drop_hold",
+                        "intraday_drop_hold",
+                        "drop_hold_matrix",
+                    ],
+                )
+            ],
+            params_schema=_strategy_template_params(
+                {
+                    "entry_drop_pct": {
+                        "oneOf": [
+                            {"type": "number", "exclusiveMinimum": 0},
+                            _param_ref_schema(),
+                        ]
+                    },
+                    "hold_bars": _integer_or_param_ref(minimum=1),
+                    "symbol": {"type": "string", "minLength": 1},
+                },
+                required_extra=["entry_drop_pct", "hold_bars", "symbol"],
+            ),
+            output_type="strategy_run_config_template",
+            temporal_metadata=_temporal(
+                observation_time="completed intraday return bar",
+                availability_time="after the drop bar close",
+                earliest_trade_time="next eligible intraday open",
+                lookback_bars=_lookback(
+                    "fixed",
+                    "one completed return bar plus the configured holding window",
+                    bars=1,
+                ),
+                stateful=True,
+                leakage_warnings=[
+                    "Parameter Matrix ranking is in-sample diagnostics until an explicit WFA OOS artifact exists.",
+                    "Holding timers reset only when the position policy explicitly requests reset_timer.",
+                ],
+            ),
+            implementation=_implementation(
+                "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
+                ["strategy run example config"],
+            ),
+            evidence_paths=[
+                "tests/test_v230_phase4_large_minute_matrix_wfa.py",
+                "tests/test_v230_phase6_templates_frontend_acceptance.py",
+            ],
+            safety_warnings=warnings,
+            optimizable_params=["entry_drop_pct", "hold_bars"],
+        ),
+        _block(
+            canonical_id="template.cross_market_reference_signed_target",
+            aliases=[
+                "cross_market_reference_signed_target",
+                "cross_market_signed_target",
+            ],
+            usage_sites=[
+                _site(
+                    "ai.strategy_authoring",
+                    [
+                        "template.cross_market_reference_signed_target",
+                        "cross_market_reference_signed_target",
+                        "cross_market_signed_target",
+                    ],
+                )
+            ],
+            params_schema=_strategy_template_params(
+                {
+                    "execution_symbol": {"type": "string", "minLength": 1},
+                    "reference_feature_id": {"type": "string", "minLength": 1},
+                    "reference_provider": {"type": "string", "minLength": 1},
+                    "reference_symbol": {"type": "string", "minLength": 1},
+                    "reference_calendar_id": {"type": "string", "minLength": 1},
+                    "destination_calendar_id": {"type": "string", "minLength": 1},
+                    "max_age": {"type": "string", "minLength": 1},
+                },
+                required_extra=[
+                    "execution_symbol",
+                    "reference_feature_id",
+                    "reference_provider",
+                    "reference_symbol",
+                    "reference_calendar_id",
+                    "destination_calendar_id",
+                    "max_age",
+                ],
+            ),
+            output_type="strategy_run_config_template",
+            temporal_metadata=_temporal(
+                observation_time="completed source-market reference bar",
+                availability_time="sealed source available-time evidence after the source session",
+                earliest_trade_time="destination open only when cutoff, freshness, and official-session eligibility pass",
+                lookback_bars=_lookback(
+                    "indicators",
+                    "depends on the source-domain computed-field chain",
+                ),
+                stateful=True,
+                leakage_warnings=[
+                    "Reference values must be computed on the source domain before destination projection.",
+                    "Ineligible or stale source rows remain null and must never carry into another destination session.",
+                ],
+            ),
+            implementation=_implementation(
+                "backtester/contracts/strategy/examples/strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
+                ["strategy run example config"],
+            ),
+            evidence_paths=[
+                "tests/test_engine_request_rust_runtime.py",
+                "tests/test_v230_phase6_templates_frontend_acceptance.py",
+            ],
+            safety_warnings=warnings,
+            optimizable_params=[],
+        ),
+        _block(
             canonical_id="template.monthly_nth_weekday_same_session",
             aliases=["monthly_nth_weekday_same_session", "calendar_same_session"],
-            usage_sites=[_site("ai.strategy_authoring", ["template.monthly_nth_weekday_same_session", "monthly_nth_weekday_same_session", "calendar_same_session"])],
+            usage_sites=[
+                _site(
+                    "ai.strategy_authoring",
+                    [
+                        "template.monthly_nth_weekday_same_session",
+                        "monthly_nth_weekday_same_session",
+                        "calendar_same_session",
+                    ],
+                )
+            ],
             params_schema=_strategy_template_params(
                 {
                     "weekday": _string_or_integer_or_param_ref(minimum=0, maximum=6),
                     "ordinal": _integer_or_param_ref(minimum=-5, maximum=5),
-                    "months": _calendar_params("calendar.month_in")["properties"]["months"],
+                    "months": _calendar_params("calendar.month_in")["properties"][
+                        "months"
+                    ],
                 },
                 required_extra=["weekday", "ordinal"],
             ),
@@ -1284,22 +1746,38 @@ def _strategy_template_blocks() -> List[Dict[str, Any]]:
                 observation_time="calendar session and same-session OHLC data",
                 availability_time="entry is known from calendar; exit close is known at session close in historical data",
                 earliest_trade_time="same-session path when configured",
-                lookback_bars=_lookback("calendar", "no price lookback; calendar event grid may be sparse"),
+                lookback_bars=_lookback(
+                    "calendar", "no price lookback; calendar event grid may be sparse"
+                ),
                 stateful=True,
-                leakage_warnings=["Daily candle same-session examples are research conventions, not live fill proof."],
+                leakage_warnings=[
+                    "Daily candle same-session examples are research conventions, not live fill proof."
+                ],
             ),
             implementation=_implementation(
                 "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
                 ["strategy run example config"],
             ),
-            evidence_paths=["tests/test_strategy_run_config.py", "tests/test_strategy_run_examples_runtime.py"],
+            evidence_paths=[
+                "tests/test_strategy_run_config.py",
+                "tests/test_strategy_run_examples_runtime.py",
+            ],
             safety_warnings=warnings,
             optimizable_params=["weekday", "ordinal", "months"],
         ),
         _block(
             canonical_id="template.fixed_allocation_rebalance",
             aliases=["fixed_allocation_rebalance", "periodic_rebalance"],
-            usage_sites=[_site("ai.strategy_authoring", ["template.fixed_allocation_rebalance", "fixed_allocation_rebalance", "periodic_rebalance"])],
+            usage_sites=[
+                _site(
+                    "ai.strategy_authoring",
+                    [
+                        "template.fixed_allocation_rebalance",
+                        "fixed_allocation_rebalance",
+                        "periodic_rebalance",
+                    ],
+                )
+            ],
             params_schema=_strategy_template_params(
                 {
                     "weights": {"type": "object"},
@@ -1312,21 +1790,37 @@ def _strategy_template_blocks() -> List[Dict[str, Any]]:
                 observation_time="configured target weights and rebalance calendar",
                 availability_time="known from config and local market data",
                 earliest_trade_time="configured rebalance execution time",
-                lookback_bars=_lookback("none", "fixed weights do not need indicator lookback"),
-                leakage_warnings=["Fixed allocations without tunable parameters should use rolling validation, not WFA optimization claims."],
+                lookback_bars=_lookback(
+                    "none", "fixed weights do not need indicator lookback"
+                ),
+                leakage_warnings=[
+                    "Fixed allocations without tunable parameters should use rolling validation, not WFA optimization claims."
+                ],
             ),
             implementation=_implementation(
                 "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
                 ["strategy run example config"],
             ),
-            evidence_paths=["tests/test_strategy_run_config.py", "tests/test_multi_asset_portfolio_engine.py"],
+            evidence_paths=[
+                "tests/test_strategy_run_config.py",
+                "tests/test_multi_asset_portfolio_engine.py",
+            ],
             safety_warnings=warnings,
             optimizable_params=[],
         ),
         _block(
             canonical_id="template.momentum_rotation",
             aliases=["momentum_rotation", "rank_rotation"],
-            usage_sites=[_site("ai.strategy_authoring", ["template.momentum_rotation", "momentum_rotation", "rank_rotation"])],
+            usage_sites=[
+                _site(
+                    "ai.strategy_authoring",
+                    [
+                        "template.momentum_rotation",
+                        "momentum_rotation",
+                        "rank_rotation",
+                    ],
+                )
+            ],
             params_schema=_strategy_template_params(
                 {
                     "rank_by": {"type": "string"},
@@ -1340,14 +1834,21 @@ def _strategy_template_blocks() -> List[Dict[str, Any]]:
                 observation_time="ranking and eligibility indicators after their source bars are available",
                 availability_time="after all ranking/eligibility inputs are available",
                 earliest_trade_time="configured rebalance execution time",
-                lookback_bars=_lookback("indicators", "depends on momentum and eligibility building blocks"),
-                leakage_warnings=["Ranking indicators must be computed from available bars only; WFA selection must remain train-only."],
+                lookback_bars=_lookback(
+                    "indicators", "depends on momentum and eligibility building blocks"
+                ),
+                leakage_warnings=[
+                    "Ranking indicators must be computed from available bars only; WFA selection must remain train-only."
+                ],
             ),
             implementation=_implementation(
                 "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
                 ["strategy run example config"],
             ),
-            evidence_paths=["tests/test_strategy_run_config.py", "tests/test_unified_portfolio_wfa_runner.py"],
+            evidence_paths=[
+                "tests/test_strategy_run_config.py",
+                "tests/test_unified_portfolio_wfa_runner.py",
+            ],
             safety_warnings=warnings,
             optimizable_params=["rank_by", "top_n"],
         ),
@@ -1373,44 +1874,106 @@ class StrategyBuildingBlockRegistry:
     def _add_spec(self, spec: Dict[str, Any], *, source: str) -> None:
         canonical_id = _norm(spec.get("canonical_id"))
         if not canonical_id:
-            self.conflicts.append({"source": source, "op": "", "reason": "missing canonical_id"})
+            self.conflicts.append(
+                {"source": source, "op": "", "reason": "missing canonical_id"}
+            )
             return
-        names_to_claim = _unique_names([canonical_id, *list(spec.get("aliases", []) or [])])
+        names_to_claim = _unique_names(
+            [canonical_id, *list(spec.get("aliases", []) or [])]
+        )
         for name in names_to_claim:
             owner = self._alias_to_id.get(name)
             if owner is not None:
-                self.conflicts.append({"source": source, "op": canonical_id, "reason": f"name '{name}' already owned by '{owner}'"})
+                self.conflicts.append(
+                    {
+                        "source": source,
+                        "op": canonical_id,
+                        "reason": f"name '{name}' already owned by '{owner}'",
+                    }
+                )
                 return
         if source != "core":
             if not canonical_id.startswith(("workspace.", "user.")):
-                self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block ids must start with workspace. or user."})
+                self.conflicts.append(
+                    {
+                        "source": source,
+                        "op": canonical_id,
+                        "reason": "workspace building block ids must start with workspace. or user.",
+                    }
+                )
                 return
-            implementation = spec.get("implementation", {}) if isinstance(spec.get("implementation"), dict) else {}
+            implementation = (
+                spec.get("implementation", {})
+                if isinstance(spec.get("implementation"), dict)
+                else {}
+            )
             impl_path = str(implementation.get("path") or "")
             if not _is_workspace_ops_path(impl_path):
-                self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block implementation must stay under workspace/ops/"})
+                self.conflicts.append(
+                    {
+                        "source": source,
+                        "op": canonical_id,
+                        "reason": "workspace building block implementation must stay under workspace/ops/",
+                    }
+                )
                 return
             if not _is_sha256(implementation.get("source_hash")):
-                self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block implementation source_hash must be a sha256 hex digest"})
+                self.conflicts.append(
+                    {
+                        "source": source,
+                        "op": canonical_id,
+                        "reason": "workspace building block implementation source_hash must be a sha256 hex digest",
+                    }
+                )
                 return
             source_hashes = implementation.get("source_hashes", {})
             if not isinstance(source_hashes, dict) or not source_hashes:
-                self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block implementation source_hashes is required"})
+                self.conflicts.append(
+                    {
+                        "source": source,
+                        "op": canonical_id,
+                        "reason": "workspace building block implementation source_hashes is required",
+                    }
+                )
                 return
             for source_path, source_hash in source_hashes.items():
                 if not _is_workspace_ops_path(source_path):
-                    self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block source_hashes paths must stay under workspace/ops/"})
+                    self.conflicts.append(
+                        {
+                            "source": source,
+                            "op": canonical_id,
+                            "reason": "workspace building block source_hashes paths must stay under workspace/ops/",
+                        }
+                    )
                     return
                 if not _is_sha256(source_hash):
-                    self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block source_hashes values must be sha256 hex digests"})
+                    self.conflicts.append(
+                        {
+                            "source": source,
+                            "op": canonical_id,
+                            "reason": "workspace building block source_hashes values must be sha256 hex digests",
+                        }
+                    )
                     return
             evidence_paths = spec.get("evidence_paths", [])
             if not isinstance(evidence_paths, list) or not evidence_paths:
-                self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block evidence_paths must be a non-empty list"})
+                self.conflicts.append(
+                    {
+                        "source": source,
+                        "op": canonical_id,
+                        "reason": "workspace building block evidence_paths must be a non-empty list",
+                    }
+                )
                 return
             for evidence_path in evidence_paths:
                 if not _is_repo_relative_path(evidence_path):
-                    self.conflicts.append({"source": source, "op": canonical_id, "reason": "workspace building block evidence_paths must be repo-relative paths"})
+                    self.conflicts.append(
+                        {
+                            "source": source,
+                            "op": canonical_id,
+                            "reason": "workspace building block evidence_paths must be repo-relative paths",
+                        }
+                    )
                     return
         record = deepcopy(spec)
         record["canonical_id"] = canonical_id
@@ -1434,7 +1997,9 @@ class StrategyBuildingBlockRegistry:
     def is_supported(self, op_name: str, usage_site: Optional[str] = None) -> bool:
         return bool(self.support_report(op_name, usage_site=usage_site)["supported"])
 
-    def support_report(self, op_name: str, usage_site: Optional[str] = None) -> Dict[str, Any]:
+    def support_report(
+        self, op_name: str, usage_site: Optional[str] = None
+    ) -> Dict[str, Any]:
         normalized = _norm(op_name)
         spec = self.resolve(normalized)
         if spec is None:
@@ -1454,7 +2019,14 @@ class StrategyBuildingBlockRegistry:
                 "supported": False,
                 "reason": "usage_site is required because Strategy Building Blocks can be supported in one runtime path and unsupported in another",
             }
-        site = next((item for item in spec.get("usage_sites", []) if item.get("site") == usage_site), None)
+        site = next(
+            (
+                item
+                for item in spec.get("usage_sites", [])
+                if item.get("site") == usage_site
+            ),
+            None,
+        )
         if site is None:
             return {
                 "op": normalized,
@@ -1469,7 +2041,10 @@ class StrategyBuildingBlockRegistry:
                 "canonical_id": canonical_id,
                 "usage_site": usage_site,
                 "supported": False,
-                "reason": str(site.get("notes") or f"{canonical_id} is unsupported at {usage_site}"),
+                "reason": str(
+                    site.get("notes")
+                    or f"{canonical_id} is unsupported at {usage_site}"
+                ),
             }
         accepted = set(site.get("accepted_names", []))
         if normalized not in accepted:
@@ -1505,7 +2080,9 @@ class StrategyBuildingBlockRegistry:
         }
 
 
-def build_registry(extra_specs: Optional[Iterable[Dict[str, Any]]] = None) -> StrategyBuildingBlockRegistry:
+def build_registry(
+    extra_specs: Optional[Iterable[Dict[str, Any]]] = None,
+) -> StrategyBuildingBlockRegistry:
     return StrategyBuildingBlockRegistry(extra_specs=extra_specs)
 
 

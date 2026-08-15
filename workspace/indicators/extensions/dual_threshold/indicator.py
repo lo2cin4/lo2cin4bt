@@ -46,16 +46,24 @@ class DualThresholdIndicator:
         params.add_param("primary_column", primary_column, param_type="string")
         params.add_param("confirm_column", confirm_column, param_type="string")
         params.add_param(
-            "primary_threshold", float(config.get("primary_threshold")), param_type="numeric"
+            "primary_threshold",
+            float(config.get("primary_threshold")),
+            param_type="numeric",
         )
         params.add_param(
-            "confirm_threshold", float(config.get("confirm_threshold")), param_type="numeric"
+            "confirm_threshold",
+            float(config.get("confirm_threshold")),
+            param_type="numeric",
         )
         params.add_param(
-            "primary_op", str(config.get("primary_op", "gt")).lower(), param_type="string"
+            "primary_op",
+            str(config.get("primary_op", "gt")).lower(),
+            param_type="string",
         )
         params.add_param(
-            "confirm_op", str(config.get("confirm_op", "gt")).lower(), param_type="string"
+            "confirm_op",
+            str(config.get("confirm_op", "gt")).lower(),
+            param_type="string",
         )
         params.add_param("strat_idx", 1, param_type="numeric")
         return [params]
@@ -92,9 +100,9 @@ class DualThresholdIndicator:
 
         primary_values = self.data[primary_column].astype(float).to_numpy()
         confirm_values = self.data[confirm_column].astype(float).to_numpy()
-        combined = self._compare(primary_values, primary_threshold, primary_op) & self._compare(
-            confirm_values, confirm_threshold, confirm_op
-        )
+        combined = self._compare(
+            primary_values, primary_threshold, primary_op
+        ) & self._compare(confirm_values, confirm_threshold, confirm_op)
         previous = np.roll(combined, 1)
         previous[0] = False
 

@@ -1,0 +1,312 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/python-connector-transport-v1.schema.json",
+  "title": "UntrustedPythonConnectorTransportV1",
+  "description": "Internal untrusted Arrow IPC transport. Only Rust may emit market_data_ingress_batch.v1 or a sealed canonical artifact.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "contract_id", "trust_state", "transport", "provider_id",
+    "connector_id", "stream_role", "request_identity", "native_payload",
+    "scratch", "resource_limits", "attempts", "batches", "transport_content_hash"
+  ],
+  "properties": {
+    "schema_version": {"const": "python_connector_transport.v1"},
+    "contract_id": {"const": "lo2cin4bt.python_connector_transport.v1"},
+    "trust_state": {"const": "untrusted_python_transport"},
+    "transport": {"const": "arrow_ipc_stream"},
+    "provider_id": {"enum": ["yfinance", "futu", "ibkr", "xlsx"]},
+    "connector_id": {
+      "enum": [
+        "yfinance_python_v1", "futu_python_v1", "ibkr_python_v1",
+        "xlsx_python_v1"
+      ]
+    },
+    "stream_role": {"enum": ["execution", "reference"]},
+    "request_identity": {"$ref": "#/$defs/requestIdentity"},
+    "native_payload": {
+      "oneOf": [
+        {"$ref": "#/$defs/executionNativePayload"},
+        {"$ref": "#/$defs/referenceNativePayload"},
+        {"$ref": "#/$defs/explicitReferenceNativePayload"}
+      ]
+    },
+    "scratch": {"$ref": "#/$defs/scratchIdentity"},
+    "resource_limits": {"$ref": "#/$defs/resourceLimits"},
+    "attempts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/attemptLedgerEntry"}
+    },
+    "batches": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/untrustedBatch"}
+    },
+    "transport_content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"stream_role": {"const": "execution"}}, "required": ["stream_role"]},
+      "then": {"properties": {"native_payload": {"$ref": "#/$defs/executionNativePayload"}}}
+    },
+    {
+      "if": {"properties": {"stream_role": {"const": "reference"}}, "required": ["stream_role"]},
+      "then": {
+        "properties": {
+          "native_payload": {
+            "oneOf": [
+              {"$ref": "#/$defs/referenceNativePayload"},
+              {"$ref": "#/$defs/explicitReferenceNativePayload"}
+            ]
+          },
+          "request_identity": {"$ref": "#/$defs/referenceRequestIdentity"}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "fixedWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end_exclusive", "boundary"],
+      "properties": {
+        "start": {"type": "string", "format": "date-time"},
+        "end_exclusive": {"type": "string", "format": "date-time"},
+        "boundary": {"const": "left_closed_right_open"}
+      }
+    },
+    "requestIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id", "window", "symbols", "bar_spec", "price_basis",
+        "source_calendar_id", "native_timezone"
+      ],
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1},
+        "window": {"$ref": "#/$defs/fixedWindow"},
+        "symbols": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "bar_spec": {"type": "object"},
+        "price_basis": {"type": "string", "minLength": 1},
+        "source_calendar_id": {"type": "string", "minLength": 1},
+        "native_timezone": {"type": "string", "minLength": 1},
+        "session_windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["session_label", "open_timestamp", "close_timestamp"],
+            "properties": {
+              "session_label": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+              "open_timestamp": {"type": "string", "format": "date-time"},
+              "close_timestamp": {"type": "string", "format": "date-time"}
+            }
+          }
+        },
+        "availability_assumption": {
+          "oneOf": [
+            {"$ref": "#/$defs/availabilityAssumption"},
+            {"$ref": "#/$defs/explicitAvailabilityAssumption"}
+          ]
+        },
+        "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "provider_contract_identity": {"type": "object"}
+      }
+    },
+    "referenceRequestIdentity": {
+      "allOf": [
+        {"$ref": "#/$defs/requestIdentity"},
+        {"required": ["availability_assumption", "feature_id"]}
+      ]
+    },
+    "availabilityAssumption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model", "lag", "lag_semantics", "identity_component",
+        "event_time_field", "source_calendar_field", "native_timezone_field"
+      ],
+      "properties": {
+        "model": {"const": "source_session_close_plus_lag"},
+        "lag": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "unit"],
+          "properties": {
+            "value": {"type": "integer", "minimum": 0},
+            "unit": {"enum": ["second", "minute", "hour", "day"]}
+          }
+        },
+        "lag_semantics": {"const": "elapsed_after_source_session_close"},
+        "identity_component": {"type": "string", "minLength": 1},
+        "event_time_field": {"const": "native_event_key"},
+        "source_calendar_field": {"const": "source_calendar_id"},
+        "native_timezone_field": {"const": "native_timezone"}
+      }
+    },
+    "explicitAvailabilityAssumption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model", "lag", "lag_semantics", "identity_component",
+        "event_time_field", "available_time_field"
+      ],
+      "properties": {
+        "model": {"const": "explicit_column"},
+        "lag": {"const": "PT0S"},
+        "lag_semantics": {"const": "not_applicable_explicit_column"},
+        "identity_component": {"const": "explicit_available_time"},
+        "event_time_field": {"const": "native_event_key"},
+        "available_time_field": {"const": "native_available_key"}
+      }
+    },
+    "executionNativePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "physical_schema"],
+      "properties": {
+        "kind": {"const": "execution_native_bars"},
+        "physical_schema": {"const": [
+          {"name": "source_unit_id", "arrow_type": "utf8", "nullable": false},
+          {"name": "source_unit_ordinal", "arrow_type": "uint64", "nullable": false},
+          {"name": "symbol", "arrow_type": "utf8", "nullable": false},
+          {"name": "native_event_key", "arrow_type": "utf8", "nullable": false},
+          {"name": "open", "arrow_type": "float64", "nullable": false},
+          {"name": "high", "arrow_type": "float64", "nullable": false},
+          {"name": "low", "arrow_type": "float64", "nullable": false},
+          {"name": "close", "arrow_type": "float64", "nullable": false},
+          {"name": "volume", "arrow_type": "float64", "nullable": false},
+          {"name": "native_row_ordinal", "arrow_type": "uint64", "nullable": false}
+        ]}
+      }
+    },
+    "referenceNativePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "physical_schema"],
+      "properties": {
+        "kind": {"const": "reference_native_scalars"},
+        "physical_schema": {"const": [
+          {"name": "source_unit_id", "arrow_type": "utf8", "nullable": false},
+          {"name": "source_unit_ordinal", "arrow_type": "uint64", "nullable": false},
+          {"name": "feature_id", "arrow_type": "utf8", "nullable": false},
+          {"name": "symbol", "arrow_type": "utf8", "nullable": false},
+          {"name": "native_event_key", "arrow_type": "utf8", "nullable": false},
+          {"name": "value", "arrow_type": "float64", "nullable": false},
+          {"name": "availability_evidence", "arrow_type": "utf8", "nullable": false},
+          {"name": "native_row_ordinal", "arrow_type": "uint64", "nullable": false}
+        ]}
+      }
+    },
+    "explicitReferenceNativePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "physical_schema"],
+      "properties": {
+        "kind": {"const": "reference_native_explicit_timestamps"},
+        "physical_schema": {"const": [
+          {"name": "source_unit_id", "arrow_type": "utf8", "nullable": false},
+          {"name": "source_unit_ordinal", "arrow_type": "uint64", "nullable": false},
+          {"name": "feature_id", "arrow_type": "utf8", "nullable": false},
+          {"name": "symbol", "arrow_type": "utf8", "nullable": false},
+          {"name": "native_event_key", "arrow_type": "utf8", "nullable": false},
+          {"name": "native_available_key", "arrow_type": "utf8", "nullable": false},
+          {"name": "value", "arrow_type": "float64", "nullable": false},
+          {"name": "availability_evidence", "arrow_type": "utf8", "nullable": false},
+          {"name": "native_row_ordinal", "arrow_type": "uint64", "nullable": false}
+        ]}
+      }
+    },
+    "scratchIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contained_relative_path", "ownership_token_hash", "exclusive_create",
+        "writer_closed", "fsync_completed", "manifest_schema_hash"
+      ],
+      "properties": {
+        "contained_relative_path": {
+          "type": "string", "minLength": 1,
+          "not": {"pattern": "(^[A-Za-z]:)|(^[/\\\\])|(\\.\\.)"}
+        },
+        "ownership_token_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "exclusive_create": {"const": true},
+        "writer_closed": {"const": true},
+        "fsync_completed": {"const": true},
+        "manifest_schema_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "resourceLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "batch_rows", "python_live_bytes", "rust_live_bytes",
+        "native_response_rows", "native_response_bytes"
+      ],
+      "properties": {
+        "batch_rows": {"const": 8192},
+        "python_live_bytes": {"const": 67108864},
+        "rust_live_bytes": {"const": 67108864},
+        "native_response_rows": {"type": "integer", "minimum": 1, "maximum": 8192},
+        "native_response_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864}
+      }
+    },
+    "attemptLedgerEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attempt_ordinal", "connector_id", "endpoint_family", "window",
+        "symbols", "price_basis", "reason", "outcome"
+      ],
+      "properties": {
+        "attempt_ordinal": {"type": "integer", "minimum": 1},
+        "connector_id": {
+          "enum": [
+            "yfinance_python_v1", "futu_python_v1", "ibkr_python_v1",
+            "xlsx_python_v1"
+          ]
+        },
+        "endpoint_family": {"type": "string", "minLength": 1},
+        "window": {"$ref": "#/$defs/fixedWindow"},
+        "symbols": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "price_basis": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "outcome": {"enum": ["success", "empty", "partial", "error", "canceled"]}
+      }
+    },
+    "untrustedBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence", "row_count", "encoded_bytes", "source_units", "payload_hash"
+      ],
+      "properties": {
+        "sequence": {"type": "integer", "minimum": 0},
+        "row_count": {"type": "integer", "minimum": 1, "maximum": 8192},
+        "encoded_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
+        "source_units": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_unit_id", "source_unit_ordinal"],
+            "properties": {
+              "source_unit_id": {"type": "string", "minLength": 1},
+              "source_unit_ordinal": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "payload_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    }
+  }
+}

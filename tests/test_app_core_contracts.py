@@ -75,7 +75,9 @@ def test_run_registry_example_carries_required_app_fields() -> None:
     assert payload["schema_version"] == "1.0"
     assert payload["status"] == "completed"
     assert payload["config_snapshot_dir"].startswith("outputs/app/run_snapshots/")
-    assert payload["artifact_manifest_path"].startswith("outputs/app/artifact_manifests/")
+    assert payload["artifact_manifest_path"].startswith(
+        "outputs/app/artifact_manifests/"
+    )
     assert payload["dataloader_health_path"].endswith("/dataloader_health.json")
     assert payload["data_lineage_manifest_path"].endswith("/data_lineage_manifest.json")
     assert payload["lineage_status"] in {"complete", "partial", "unknown", "pending"}
@@ -148,7 +150,9 @@ def test_ai_readable_output_example_embeds_future_metric_catalog() -> None:
 
     assert payload["contract_id"] == "lo2cin4bt-app-ai-readable-output-v1"
     assert "metrics_overview_payload" in payload["source_payloads"]
-    assert payload["payload_index"][0]["schema_version"] == METRICS_OVERVIEW_SCHEMA_VERSION
+    assert (
+        payload["payload_index"][0]["schema_version"] == METRICS_OVERVIEW_SCHEMA_VERSION
+    )
     assert (
         payload["source_payloads"]["metrics_overview_payload"]["schema_version"]
         == METRICS_OVERVIEW_SCHEMA_VERSION
@@ -174,7 +178,9 @@ def test_page_artifact_matrix_covers_foundation_pages() -> None:
     }
     assert expected_pages.issubset(page_map.keys())
     assert "backtester_parquet" in page_map["backtest_explorer"]["required_artifacts"]
-    assert "metricstracker_parquet" in page_map["metrics_explorer"]["required_artifacts"]
+    assert (
+        "metricstracker_parquet" in page_map["metrics_explorer"]["required_artifacts"]
+    )
     assert page_map["metrics_explorer"]["fallback_policy"]["allow_ui_rebuild"] is False
     assert page_map["run_center"]["fallback_policy"]["allow_ui_rebuild"] is False
 
@@ -186,8 +192,7 @@ def test_page_artifact_matrix_supports_blocked_partial_and_renderable_states() -
 
     assert _page_state(backtest_page, {"run_registry"}) == "blocked"
     assert (
-        _page_state(backtest_page, {"run_registry", "backtester_parquet"})
-        == "partial"
+        _page_state(backtest_page, {"run_registry", "backtester_parquet"}) == "partial"
     )
     assert (
         _page_state(
@@ -208,9 +213,11 @@ def test_page_artifact_matrix_supports_blocked_partial_and_renderable_states() -
 
 def test_app_docs_lock_immediate_cutover_boundary() -> None:
     readme = (CONTRACT_ROOT / "README.md").read_text(encoding="utf-8").lower()
-    docs = (REPO_ROOT / "docs" / "app-core-contracts.md").read_text(
-        encoding="utf-8"
-    ).lower()
+    docs = (
+        (REPO_ROOT / "docs" / "app-core-contracts.md")
+        .read_text(encoding="utf-8")
+        .lower()
+    )
 
     assert "immediate cutover" in readme
     assert "new runs" in readme

@@ -46,13 +46,41 @@ Rust owns result-changing calculations:
 Python remains an active control plane, not a second backtester:
 
 - public config validation and normalization
-- provider/file market-data loading and alignment
+- provider/file connector orchestration and raw-ingress handoff
 - scheduler and persistent Rust service transport
 - artifact, manifest, registry, API, and payload-index I/O
 - WFA window orchestration and optional statistical-analysis orchestration
 
+The shared Rust market-data kernel owns timestamp normalization, session and
+calendar binding, cross-market eligibility, availability cutoffs, freshness,
+reference alignment, quality validation, and MDBv3 atomic sealing. Its replay
+validator streams each accepted Arrow batch directly into the in-memory runtime
+view; production never validates a Parquet table and then reopens that file for
+execution. Python must not project or carry external-feature values onto the
+execution timeline.
+
+Runtime route selection is exact and fail-closed. A request must match one
+typed route. Same-session pair spreads use their complete open/close action
+schedule, calendar overlays use their explicit overlay allocation contract,
+and reset-timer requests are excluded from both calendar routes. Route priority
+must never be used to resolve an overlap.
+
+The internal implementation is split by ownership: `runtime_route.rs` owns
+classification, `engine_runtime/runtime_table_access.rs` owns validated table
+access, and `market_data_logical_hash.rs` owns the one canonical Arrow logical
+row hash used by all ingress connectors.
+
+The Rust execution facade delegates to cohesive modules under
+`engine_runtime/`: bar-time audit, workflow windows, batch plans, identity,
+position decisions, calendar execution, rank/signal execution, decision-bar
+graphs and accounting inputs. The MDBv3 facade delegates to
+`market_data_kernel/`: public contracts, ingress validation, eligibility,
+replay, atomic ingress, sealing, recovery, manifest validation and table
+validation. These are internal boundaries; callers use the existing public
+facades only.
+
 Production integration is a persistent process/JSON/parquet boundary through
-`backtester/RustCoreBridge_backtester.py` and `engine_service_cli`. It is not a
+`runtime_transport/rust_core_bridge.py` and `engine_service_cli`. It is not a
 PyO3 or maturin extension path. Do not teach one-shot per-strategy CLI programs
 as public execution routes.
 

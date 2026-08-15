@@ -1,4 +1,5 @@
 import importlib
+import os
 import subprocess
 import sys
 import threading
@@ -14,7 +15,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def test_rust_accounting_bridge_computes_rotation_turnover():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -47,7 +48,7 @@ def test_rust_accounting_bridge_computes_rotation_turnover():
 
 
 def test_rust_bridge_uses_release_profile_by_default(tmp_path):
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     binary = tmp_path / "missing_binary.exe"
 
     command = bridge._rust_bin_command(binary, "engine_service_cli")
@@ -58,8 +59,19 @@ def test_rust_bridge_uses_release_profile_by_default(tmp_path):
     assert "--bin" in command
 
 
+def test_rust_bridge_startup_timeout_env_is_fail_safe(monkeypatch):
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
+
+    monkeypatch.setenv("LO2CIN4BT_INVALID_TIMEOUT", "not-a-number")
+    assert bridge._positive_int_env("LO2CIN4BT_INVALID_TIMEOUT", 600) == 600
+    monkeypatch.setenv("LO2CIN4BT_INVALID_TIMEOUT", "0")
+    assert bridge._positive_int_env("LO2CIN4BT_INVALID_TIMEOUT", 600) == 600
+    monkeypatch.setenv("LO2CIN4BT_INVALID_TIMEOUT", "17")
+    assert bridge._positive_int_env("LO2CIN4BT_INVALID_TIMEOUT", 600) == 17
+
+
 def test_rust_timeline_bridge_reuses_server_for_multiple_requests():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -100,7 +112,7 @@ def test_rust_timeline_bridge_reuses_server_for_multiple_requests():
 
 
 def test_rust_signal_timeline_bridge_reuses_server_for_multiple_requests():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -128,7 +140,7 @@ def test_rust_signal_timeline_bridge_reuses_server_for_multiple_requests():
 
 
 def test_rust_signal_timeline_batch_bridge_returns_summary_and_full_results():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -188,17 +200,18 @@ def test_rust_signal_timeline_batch_bridge_returns_summary_and_full_results():
     assert "cagr" in batch["results"][0]
     assert "max_drawdown" in batch["results"][0]
     assert (
-        batch["results"][1]["candidate_id"]
-        == "signal_probe:parameter_matrix:no_trade"
+        batch["results"][1]["candidate_id"] == "signal_probe:parameter_matrix:no_trade"
     )
     assert batch["results"][1]["final_equity"] == pytest.approx(100.0)
-    assert full_batch["results"][0]["timeline"]["final_equity"] == pytest.approx(single["final_equity"])
+    assert full_batch["results"][0]["timeline"]["final_equity"] == pytest.approx(
+        single["final_equity"]
+    )
     assert len(full_batch["results"][0]["timeline"]["daily_events"]) == 3
     assert len(full_batch["results"][0]["timeline"]["events"]) == 6
 
 
 def test_rust_reset_timer_batch_bridge_reuses_server_for_multiple_requests():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -234,15 +247,14 @@ def test_rust_reset_timer_batch_bridge_reuses_server_for_multiple_requests():
     second = bridge.run_reset_timer_batch_via_cli(payload, timeout=300)
 
     assert first["candidate_count"] == 1
-    assert (
-        first["results"][0]["candidate_id"]
-        == "signal_probe:single_backtest:fixed"
+    assert first["results"][0]["candidate_id"] == "signal_probe:single_backtest:fixed"
+    assert second["results"][0]["final_equity"] == pytest.approx(
+        first["results"][0]["final_equity"]
     )
-    assert second["results"][0]["final_equity"] == pytest.approx(first["results"][0]["final_equity"])
 
 
 def test_rust_metrics_batch_bridge_returns_full_metric_rows():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -256,8 +268,12 @@ def test_rust_metrics_batch_bridge_returns_full_metric_rows():
         "equity": [100.0, 110.0, 121.0, 100.0, 90.0, 99.0],
         "bah_equity": [100.0, 105.0, 110.0, 100.0, 95.0, 100.0],
         "session_labels": [
-            "2024-01-01", "2024-01-02", "2024-01-03",
-            "2024-01-01", "2024-01-02", "2024-01-03",
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
         ],
         "trade_actions": [0.0, 1.0, 4.0, 0.0, 1.0, 4.0],
         "trade_returns": [None, None, 0.10, None, None, -0.05],
@@ -280,7 +296,7 @@ def test_rust_metrics_batch_bridge_returns_full_metric_rows():
 
 
 def test_calendar_same_session_bridge_uses_unified_engine_service(monkeypatch):
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
 
     monkeypatch.setattr(bridge, "rust_core_available", lambda: True)
     monkeypatch.setattr(
@@ -295,7 +311,9 @@ def test_calendar_same_session_bridge_uses_unified_engine_service(monkeypatch):
     )
 
     def _unexpected_subprocess(*args, **kwargs):
-        raise AssertionError("calendar same-session bridge should not fall back to subprocess CLI")
+        raise AssertionError(
+            "calendar same-session bridge should not fall back to subprocess CLI"
+        )
 
     monkeypatch.setattr(bridge.subprocess, "run", _unexpected_subprocess)
 
@@ -309,7 +327,7 @@ def test_calendar_same_session_bridge_uses_unified_engine_service(monkeypatch):
 
 
 def test_rank_selection_bridge_uses_unified_engine_service(monkeypatch):
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
 
     monkeypatch.setattr(bridge, "rust_core_available", lambda: True)
     monkeypatch.setattr(
@@ -324,7 +342,9 @@ def test_rank_selection_bridge_uses_unified_engine_service(monkeypatch):
     )
 
     def _unexpected_subprocess(*args, **kwargs):
-        raise AssertionError("rank-selection bridge should not fall back to subprocess CLI")
+        raise AssertionError(
+            "rank-selection bridge should not fall back to subprocess CLI"
+        )
 
     monkeypatch.setattr(bridge.subprocess, "run", _unexpected_subprocess)
 
@@ -338,7 +358,7 @@ def test_rank_selection_bridge_uses_unified_engine_service(monkeypatch):
 
 
 def test_engine_service_client_enforces_request_timeout():
-    from backtester.EngineServiceClient_backtester import EngineServiceClient
+    from runtime_transport import EngineServiceClient
 
     stopped = threading.Event()
 
@@ -382,8 +402,268 @@ def test_engine_service_client_enforces_request_timeout():
     client.close()
 
 
+def test_engine_service_startup_readiness_precedes_request_deadline_and_drains_stderr():
+    import json
+    import queue
+    import time
+
+    from runtime_transport import EngineServiceClient
+
+    responses: queue.Queue[str | None] = queue.Queue()
+    stderr_drained = threading.Event()
+    operation_deadline_remaining: list[float] = []
+
+    class _Input:
+        def write(self, value):
+            envelope = json.loads(value)
+            if envelope["command"] == "health":
+                threading.Timer(
+                    1.1,
+                    lambda: responses.put(
+                        json.dumps(
+                            {
+                                "protocol_version": "engine_service.v1",
+                                "request_id": envelope["request_id"],
+                                "status": "ok",
+                                "result": {"status": "ready"},
+                            }
+                        )
+                    ),
+                ).start()
+            else:
+                operation_deadline_remaining.append(
+                    envelope["deadline_unix_ms"] / 1000 - time.time()
+                )
+                responses.put(
+                    json.dumps(
+                        {
+                            "protocol_version": "engine_service.v1",
+                            "request_id": envelope["request_id"],
+                            "status": "ok",
+                            "result": {"ready": True},
+                        }
+                    )
+                )
+            return len(value)
+
+        def flush(self):
+            return None
+
+    class _Output:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            value = responses.get()
+            if value is None:
+                raise StopIteration
+            return value
+
+    class _ErrorOutput:
+        def __iter__(self):
+            yield "cargo compiling\n"
+            yield "engine ready\n"
+            stderr_drained.set()
+
+    class _Process:
+        stdin = _Input()
+        stdout = _Output()
+        stderr = _ErrorOutput()
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+            responses.put(None)
+
+        def wait(self, timeout):
+            return self.returncode
+
+        def kill(self):
+            self.terminate()
+
+    client = EngineServiceClient(
+        lambda: _Process(),
+        availability_check=lambda: True,
+        readiness_timeout=3,
+    )
+
+    assert client.execute("rank_selection", {}, timeout=1) == {"ready": True}
+    assert operation_deadline_remaining[0] > 0.8
+    assert stderr_drained.wait(timeout=1)
+    assert client.recent_stderr == ("cargo compiling", "engine ready")
+    client.close()
+
+
+def test_engine_service_client_kills_owned_windows_process_tree(monkeypatch):
+    if os.name != "nt":
+        pytest.skip("Windows process-tree contract")
+    from runtime_transport import EngineServiceClient
+
+    calls: list[list[str]] = []
+
+    class _Process:
+        pid = 4321
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout):
+            self.returncode = 0
+            return 0
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    EngineServiceClient._terminate_process(_Process())
+    assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
+
+
+def test_rust_engine_spawn_uses_owned_process_group(monkeypatch):
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
+    captured: dict = {}
+
+    class _Process:
+        pass
+
+    monkeypatch.setattr(
+        bridge, "_rust_bin_command", lambda *args, **kwargs: ["engine_service_cli"]
+    )
+    monkeypatch.setattr(
+        bridge.subprocess,
+        "Popen",
+        lambda command, **kwargs: captured.update(command=command, kwargs=kwargs)
+        or _Process(),
+    )
+    bridge._spawn_engine_service_process()
+    if os.name == "nt":
+        assert (
+            captured["kwargs"]["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        assert captured["kwargs"]["start_new_session"] is True
+
+
+def test_engine_service_client_tracks_large_validate_as_cancelable_worker():
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    import queue
+
+    from runtime_transport import EngineServiceClient, EngineServiceError
+
+    responses: queue.Queue[str | None] = queue.Queue()
+    validate_accepted = threading.Event()
+    holder: dict[str, EngineServiceClient] = {}
+
+    class _Input:
+        def write(self, value):
+            envelope = json.loads(value)
+            request_id = envelope["request_id"]
+            if envelope["command"] == "validate_engine_request":
+                assert request_id in holder["client"]._active_worker_requests
+                responses.put(
+                    json.dumps(
+                        {
+                            "protocol_version": "engine_service.v1",
+                            "request_id": request_id,
+                            "status": "progress",
+                            "operation": None,
+                            "result": {"stage": "accepted"},
+                        }
+                    )
+                )
+                validate_accepted.set()
+            elif envelope["command"] == "cancel":
+                target = envelope["payload"]["target_request_id"]
+                responses.put(
+                    json.dumps(
+                        {
+                            "protocol_version": "engine_service.v1",
+                            "request_id": target,
+                            "status": "error",
+                            "operation": None,
+                            "error": {
+                                "code": "canceled",
+                                "message": "request canceled by control command",
+                                "retryable": False,
+                            },
+                        }
+                    )
+                )
+                responses.put(
+                    json.dumps(
+                        {
+                            "protocol_version": "engine_service.v1",
+                            "request_id": request_id,
+                            "status": "ok",
+                            "operation": None,
+                            "result": {"accepted": True, "target_request_id": target},
+                        }
+                    )
+                )
+            return len(value)
+
+        def flush(self):
+            return None
+
+    class _Output:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            value = responses.get()
+            if value is None:
+                raise StopIteration
+            return value
+
+    class _Process:
+        stdin = _Input()
+        stdout = _Output()
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+            responses.put(None)
+
+        def wait(self, timeout):
+            return self.returncode
+
+        def kill(self):
+            self.terminate()
+
+    client = EngineServiceClient(lambda: _Process(), availability_check=lambda: True)
+    holder["client"] = client
+    progress: list[dict] = []
+    request_id = "large-validate-worker"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            client.request,
+            "validate_engine_request",
+            {"blob": "x" * (1024 * 1024)},
+            timeout=10,
+            request_id=request_id,
+            progress_callback=progress.append,
+        )
+        assert validate_accepted.wait(timeout=5)
+        assert client.cancel_all(timeout=5) == [request_id]
+        with pytest.raises(EngineServiceError) as exc_info:
+            future.result(timeout=5)
+    assert exc_info.value.code == "canceled"
+    assert progress == [{"stage": "accepted"}]
+    assert client._active_worker_requests == set()
+    client.close()
+
+
 def test_engine_service_emits_progress_and_recovers_after_process_exit():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
     client = bridge._ENGINE_SERVICE_CLIENT
@@ -423,7 +703,7 @@ def test_engine_service_emits_progress_and_recovers_after_process_exit():
 def test_engine_service_multiplexes_concurrent_requests_by_request_id():
     from concurrent.futures import ThreadPoolExecutor
 
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
     client = bridge._ENGINE_SERVICE_CLIENT
@@ -456,9 +736,9 @@ def test_engine_service_multiplexes_concurrent_requests_by_request_id():
 def test_engine_service_accepts_cancel_while_request_is_running():
     from concurrent.futures import ThreadPoolExecutor
 
-    from backtester.EngineServiceClient_backtester import EngineServiceError
+    from runtime_transport import EngineServiceError
 
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
     client = bridge._ENGINE_SERVICE_CLIENT
@@ -500,7 +780,7 @@ def test_engine_service_accepts_cancel_while_request_is_running():
 
 
 def test_daily_rank_accounting_bridge_uses_unified_engine_service(monkeypatch):
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
 
     monkeypatch.setattr(bridge, "rust_core_available", lambda: True)
     monkeypatch.setattr(
@@ -515,7 +795,9 @@ def test_daily_rank_accounting_bridge_uses_unified_engine_service(monkeypatch):
     )
 
     def _unexpected_subprocess(*args, **kwargs):
-        raise AssertionError("daily-rank accounting bridge should not fall back to subprocess CLI")
+        raise AssertionError(
+            "daily-rank accounting bridge should not fall back to subprocess CLI"
+        )
 
     monkeypatch.setattr(bridge.subprocess, "run", _unexpected_subprocess)
 
@@ -529,7 +811,7 @@ def test_daily_rank_accounting_bridge_uses_unified_engine_service(monkeypatch):
 
 
 def test_calendar_overlay_batch_bridge_uses_unified_engine_service(monkeypatch):
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
 
     monkeypatch.setattr(bridge, "rust_core_available", lambda: True)
     monkeypatch.setattr(
@@ -544,7 +826,9 @@ def test_calendar_overlay_batch_bridge_uses_unified_engine_service(monkeypatch):
     )
 
     def _unexpected_subprocess(*args, **kwargs):
-        raise AssertionError("calendar-overlay batch bridge should not fall back to subprocess CLI")
+        raise AssertionError(
+            "calendar-overlay batch bridge should not fall back to subprocess CLI"
+        )
 
     monkeypatch.setattr(bridge.subprocess, "run", _unexpected_subprocess)
 
@@ -558,7 +842,7 @@ def test_calendar_overlay_batch_bridge_uses_unified_engine_service(monkeypatch):
 
 
 def test_daily_rank_batch_bridge_uses_unified_engine_service(monkeypatch):
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
 
     monkeypatch.setattr(bridge, "rust_core_available", lambda: True)
     monkeypatch.setattr(
@@ -573,7 +857,9 @@ def test_daily_rank_batch_bridge_uses_unified_engine_service(monkeypatch):
     )
 
     def _unexpected_subprocess(*args, **kwargs):
-        raise AssertionError("daily-rank batch bridge should not fall back to subprocess CLI")
+        raise AssertionError(
+            "daily-rank batch bridge should not fall back to subprocess CLI"
+        )
 
     monkeypatch.setattr(bridge.subprocess, "run", _unexpected_subprocess)
 
@@ -587,7 +873,7 @@ def test_daily_rank_batch_bridge_uses_unified_engine_service(monkeypatch):
 
 
 def test_rust_metrics_trade_stats_only_use_closed_trade_returns():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -598,8 +884,11 @@ def test_rust_metrics_trade_stats_only_use_closed_trade_returns():
         "equity": [100.0, 100.0, 110.0, 110.0, 99.0],
         "bah_equity": [100.0, 100.0, 100.0, 100.0, 100.0],
         "session_labels": [
-            "2024-01-01", "2024-01-02", "2024-01-03",
-            "2024-01-04", "2024-01-05",
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-04",
+            "2024-01-05",
         ],
         "trade_actions": [0.0, 1.0, 4.0, 1.0, 4.0],
         "trade_returns": [None, 9.99, 0.10, -9.99, -0.10],
@@ -619,13 +908,22 @@ def test_rust_metrics_trade_stats_only_use_closed_trade_returns():
 
 
 def test_rust_metrics_parquet_bridge_reuses_server_for_multiple_requests(tmp_path):
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
     frame = pd.DataFrame(
         {
-            "Time": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-01", "2024-01-02", "2024-01-03"]),
+            "Time": pd.to_datetime(
+                [
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-03",
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-03",
+                ]
+            ),
             "Backtest_id": [
                 "a:parameter_matrix:fixed",
                 "a:parameter_matrix:fixed",
@@ -635,8 +933,12 @@ def test_rust_metrics_parquet_bridge_reuses_server_for_multiple_requests(tmp_pat
                 "b:parameter_matrix:fixed",
             ],
             "Session_label": [
-                "2024-01-01", "2024-01-02", "2024-01-03",
-                "2024-01-01", "2024-01-02", "2024-01-03",
+                "2024-01-01",
+                "2024-01-02",
+                "2024-01-03",
+                "2024-01-01",
+                "2024-01-02",
+                "2024-01-03",
             ],
             "Equity_value": [100.0, 110.0, 121.0, 100.0, 95.0, 100.0],
             "Close": [100.0, 110.0, 121.0, 100.0, 95.0, 100.0],
@@ -662,7 +964,7 @@ def test_rust_metrics_parquet_bridge_reuses_server_for_multiple_requests(tmp_pat
 
 
 def test_rust_calendar_same_session_batch_bridge_returns_full_results():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -713,7 +1015,7 @@ def test_rust_calendar_same_session_batch_bridge_returns_full_results():
 
 
 def test_rust_rank_selection_bridge_matches_daily_rank_rules():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -740,7 +1042,7 @@ def test_rust_rank_selection_bridge_matches_daily_rank_rules():
 
 
 def test_rust_daily_rank_accounting_bridge_returns_equity_events():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -771,7 +1073,7 @@ def test_rust_daily_rank_accounting_bridge_returns_equity_events():
 
 
 def test_rust_plot_bundle_bridge_preserves_multiple_series_and_provenance():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -812,7 +1114,7 @@ def test_rust_plot_bundle_bridge_preserves_multiple_series_and_provenance():
 
 
 def test_rust_backtest_detail_bridge_pairs_trade_and_preserves_equity():
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 

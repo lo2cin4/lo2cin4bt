@@ -91,7 +91,7 @@ def test_engine_request_v2_carries_typed_bar_time_and_stream_binding() -> None:
     assert request["schema_version"] == "engine_request.v2"
     assert request["contract_id"] == "lo2cin4bt.engine_request.v2"
     assert request["data_requirements"]["bundle_schema_version"] == (
-        "market_data_bundle.v2"
+        "market_data_bundle.v3"
     )
     assert request["data_requirements"]["bar_time"] == _daily_bar_time()
     assert request["strategy"]["stream_binding"] == {
@@ -140,14 +140,16 @@ def test_stream_binding_must_reference_declared_streams_and_execution_role() -> 
     decision_stream["stream_id"] = "decision_daily"
     decision_stream["role"] = "decision"
     unbound_external_decision["data"]["bar_time"]["streams"].append(decision_stream)
-    unbound_external_decision["data"]["stream_binding"][
-        "decision_stream_id"
-    ] = "decision_daily"
+    unbound_external_decision["data"]["stream_binding"]["decision_stream_id"] = (
+        "decision_daily"
+    )
     with pytest.raises(ValueError, match="derive from execution_stream_id"):
         mod.build_engine_request(unbound_external_decision)
 
 
-def test_engine_request_v2_accepts_one_minute_execution_and_derived_five_minute_decision() -> None:
+def test_engine_request_v2_accepts_one_minute_execution_and_derived_five_minute_decision() -> (
+    None
+):
     mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     config = _v2_config()
     execution = config["data"]["bar_time"]["streams"][0]
@@ -173,5 +175,7 @@ def test_engine_request_v2_accepts_one_minute_execution_and_derived_five_minute_
 
     request = mod.build_engine_request(config)
 
-    assert request["strategy"]["stream_binding"]["execution_stream_id"] == "execution_1m"
+    assert (
+        request["strategy"]["stream_binding"]["execution_stream_id"] == "execution_1m"
+    )
     assert request["strategy"]["stream_binding"]["decision_stream_id"] == "decision_5m"

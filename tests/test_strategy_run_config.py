@@ -35,6 +35,8 @@ def _load(path: str):
 def _typed_daily_data(provider: str = "yfinance", **extra) -> dict:
     return {
         "provider": provider,
+        "start_date": "2020-01-01",
+        "end_date": "2024-01-01",
         "bar_time": {
             "schema_version": "bar_time_contract.v1",
             "contract_id": "lo2cin4bt.bar_time_contract.v1",
@@ -197,11 +199,65 @@ def _external_breadth_timer_example() -> dict:
             start_policy="common_available",
             external_features=[
                 {
-                    "name": "market_breadth",
-                    "path": "workspace/datasets/MARKET_BREADTH_1D.csv",
-                    "time_column": "time",
-                    "value_column": "close",
-                    "scope": "market",
+                    "schema_version": "external_feature_time.v1",
+                    "contract_id": "lo2cin4bt.external_feature_time.v1",
+                    "feature_id": "market_breadth",
+                    "source": {
+                        "kind": "local_file",
+                        "path": "workspace/datasets/MARKET_BREADTH_1D.csv",
+                        "event_time_column": "time",
+                        "available_time_column": "time",
+                    },
+                    "field": "close",
+                    "bar_spec": {
+                        "aggregation": "time",
+                        "step": 1,
+                        "unit": "day",
+                        "price_type": "last",
+                        "partial_final_bar_policy": "omit",
+                    },
+                    "calendar_id": "XNYS",
+                    "timezone": "America/New_York",
+                    "availability": {
+                        "model": "explicit_column",
+                        "lag": "PT0S",
+                        "lag_semantics": "not_applicable_explicit_column",
+                        "identity_component": "explicit_available_time",
+                        "display_value": "Explicit available_timestamp column",
+                        "event_time_field": "event_timestamp",
+                        "available_time_field": "available_timestamp",
+                        "max_age": "P1D",
+                    },
+                    "alignment": {
+                        "destination_execution_stream_id": "execution_daily",
+                        "destination_calendar_id": "XNYS",
+                        "destination_timezone": "America/New_York",
+                        "session_relation": "same_official_session_label",
+                        "carry_policy": "forbidden",
+                        "order_cutoff": {
+                            "model": "explicit_utc_timestamp_evidence",
+                            "timestamp_field": "order_cutoff_timestamp",
+                            "destination_open_field": "destination_open_timestamp",
+                            "comparison": "available_time <= order_cutoff < destination_session_open",
+                        },
+                        "close_action": "pre_scheduled_destination_session_close",
+                        "missing_destination_close": "fail_run",
+                    },
+                    "validator_replay": {
+                        "source": "raw_market_data_bundle_v3_tables",
+                        "policy": "non_circular_recompute",
+                        "evidence_fields": [
+                            "source_row_id",
+                            "value",
+                            "event_timestamp",
+                            "available_timestamp",
+                            "source_session_label",
+                            "destination_session_label",
+                            "order_cutoff_timestamp",
+                            "destination_open_timestamp",
+                            "scheduled_close_timestamp",
+                        ],
+                    },
                 }
             ],
             benchmark={
@@ -393,7 +449,9 @@ def test_strategy_run_normalizer_rejects_legacy_aliases_in_current_config() -> N
         mod.normalize_strategy_run_config(strategy)
 
 
-def test_strategy_run_normalizer_rejects_metadata_legacy_backtester_in_current_config() -> None:
+def test_strategy_run_normalizer_rejects_metadata_legacy_backtester_in_current_config() -> (
+    None
+):
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     strategy = _load(VOO_GLD_ROTATION_EXAMPLE)
     strategy["metadata"]["legacy_backtester"] = {"Backtest_id": "legacy_probe"}
@@ -405,7 +463,11 @@ def test_strategy_run_normalizer_rejects_metadata_legacy_backtester_in_current_c
 def test_strategy_run_normalizer_rejects_legacy_multi_asset_runtime_wrapper() -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     legacy_runtime_config = {
-        "dataloader": {"source": "multi_asset", "start_date": "2020-01-01", "frequency": "1D"},
+        "dataloader": {
+            "source": "multi_asset",
+            "start_date": "2020-01-01",
+            "frequency": "1D",
+        },
         "backtester": {
             "strategy_mode": "multi_asset_portfolio",
             "Backtest_id": "legacy_wrapper_probe",
@@ -426,14 +488,18 @@ def test_strategy_run_normalizer_rejects_legacy_multi_asset_runtime_wrapper() ->
         },
     }
 
-    with pytest.raises(mod.StrategyRunConfigError, match="canonical strategy run config"):
+    with pytest.raises(
+        mod.StrategyRunConfigError, match="canonical strategy run config"
+    ):
         mod.normalize_strategy_run_config(legacy_runtime_config)
 
 
 def test_normalizes_single_asset_ma_config_to_strategy_run():
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     path = _REPO_ROOT / QQQ_SMA_EXAMPLE
-    normalized = mod.normalize_strategy_run_config(_load(str(path.relative_to(_REPO_ROOT))), source_path=path)
+    normalized = mod.normalize_strategy_run_config(
+        _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+    )
 
     assert normalized["schema_version"] == "strategy_run"
     assert normalized["platform"]["strategy_mode_id"] == "multi_asset_portfolio"
@@ -446,12 +512,24 @@ def test_normalizes_single_asset_ma_config_to_strategy_run():
     assert normalized["allocation"]["target_weight"] == 1.0
     assert normalized["rebalance"] == {}
     assert set(normalized["parameter_domains"]) == {"short_ma", "long_ma"}
-    assert normalized["parameter_domains"]["short_ma"] == {"type": "range", "start": 20, "end": 100, "step": 10}
-    assert normalized["parameter_domains"]["long_ma"] == {"type": "range", "start": 120, "end": 300, "step": 10}
+    assert normalized["parameter_domains"]["short_ma"] == {
+        "type": "range",
+        "start": 20,
+        "end": 100,
+        "step": 10,
+    }
+    assert normalized["parameter_domains"]["long_ma"] == {
+        "type": "range",
+        "start": 120,
+        "end": 300,
+        "step": 10,
+    }
     assert normalized["signals"]["entry"]["op"] == "crosses_above"
     assert normalized["signals"]["exit"]["op"] == "crosses_below"
     assert normalized["metadata"]["local_research_only"] is True
-    assert any("not a profitability claim" in note for note in normalized["metadata"]["notes"])
+    assert any(
+        "not a profitability claim" in note for note in normalized["metadata"]["notes"]
+    )
 
 
 def test_single_asset_signal_preset_compiles_into_selection_timing_profile():
@@ -476,7 +554,12 @@ def test_single_asset_signal_preset_compiles_into_selection_timing_profile():
         "fill_model": {
             "timing": "timeline",
             "actions": [
-                {"signal": "entry", "offset_bars": 1, "price": "open", "action": "enter"},
+                {
+                    "signal": "entry",
+                    "offset_bars": 1,
+                    "price": "open",
+                    "action": "enter",
+                },
                 {"signal": "exit", "offset_bars": 1, "price": "open", "action": "exit"},
             ],
         },
@@ -497,13 +580,18 @@ def test_single_asset_signal_preset_compiles_into_selection_timing_profile():
     assert plan["strategy_preset_id"] == "single_asset_signal"
     assert plan["result_type"] == "single_asset"
     assert plan["canonical_runtime_plan"]["preset_id"] == "single_asset_signal"
-    assert plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"] == "selection_timing"
+    assert (
+        plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"]
+        == "selection_timing"
+    )
 
 
 @pytest.mark.parametrize(
     "mutator",
     [
-        lambda config: config["platform"].update({"strategy_mode_id": "single_asset_signal"}),
+        lambda config: config["platform"].update(
+            {"strategy_mode_id": "single_asset_signal"}
+        ),
         lambda config: config["platform"].update({"workflow_id": "matrix"}),
         lambda config: config["allocation"].update({"method": "signal_state"}),
         lambda config: config["rebalance"].update({"trigger": {"op": "signal.change"}}),
@@ -551,7 +639,9 @@ def test_public_sector_long_short_example_is_strategy_run_contract():
 
 
 def test_adjusted_momentum_research_config_uses_generic_computed_field_chain():
-    config_mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
+    config_mod = __import__(
+        "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
+    )
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     schema = _load("backtester/contracts/strategy/strategy-run.schema.json")
     request_schema = _load("backtester/contracts/runtime/engine-request-v2.schema.json")
@@ -581,7 +671,10 @@ def test_adjusted_momentum_research_config_uses_generic_computed_field_chain():
         "math.add",
         "math.multiply",
     }
-    assert request["strategy"]["decision_plan"]["computed_fields"] == normalized["computed_fields"]
+    assert (
+        request["strategy"]["decision_plan"]["computed_fields"]
+        == normalized["computed_fields"]
+    )
 
 
 def test_all_default_runnable_strategies_charge_point_one_percent_transaction_cost():
@@ -628,9 +721,7 @@ def test_btcusdt_1m_sma_public_default_matches_complete_month_golden_contract():
         (action["signal"], action["offset_bars"], action["price"])
         for action in normalized["fill_model"]["actions"]
     } == {("entry", 1, "open"), ("exit", 1, "open")}
-    assert normalized["fill_model"]["cost"]["transaction_cost"] == pytest.approx(
-        0.001
-    )
+    assert normalized["fill_model"]["cost"]["transaction_cost"] == pytest.approx(0.001)
     assert normalized["fill_model"]["cost"]["slippage"] == pytest.approx(0.0005)
     assert normalized["metricstracker"] == {
         "enable_metrics_analysis": True,
@@ -642,12 +733,19 @@ def test_btcusdt_1m_sma_public_default_matches_complete_month_golden_contract():
 def test_normalizes_calendar_matrix_config_and_preserves_same_session_contract():
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     path = _REPO_ROOT / BTCUSDT_MONTHLY_NTH_WEEKDAY_EXAMPLE
-    normalized = mod.normalize_strategy_run_config(_load(str(path.relative_to(_REPO_ROOT))), source_path=path)
+    normalized = mod.normalize_strategy_run_config(
+        _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+    )
 
     assert normalized["platform"]["strategy_mode_id"] == "multi_asset_portfolio"
     assert normalized["platform"]["workflow_id"] == "parameter_matrix"
     assert normalized["universe"]["symbols"] == ["BTC-USD"]
-    assert normalized["parameter_domains"]["month_week"] == {"type": "range", "start": 1, "end": 4, "step": 1}
+    assert normalized["parameter_domains"]["month_week"] == {
+        "type": "range",
+        "start": 1,
+        "end": 4,
+        "step": 1,
+    }
     assert normalized["parameter_domains"]["weekday"]["values"] == [
         "monday",
         "tuesday",
@@ -658,7 +756,20 @@ def test_normalizes_calendar_matrix_config_and_preserves_same_session_contract()
         "sunday",
     ]
     assert normalized["signals"]["entry"]["op"] == "calendar.nth_weekday_of_month"
-    assert normalized["signals"]["entry"]["months"] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    assert normalized["signals"]["entry"]["months"] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+    ]
     assert normalized["signals"]["entry"]["ordinal"] == {"param_ref": "month_week"}
     assert normalized["signals"]["entry"]["weekday"] == {"param_ref": "weekday"}
     assert normalized["signals"]["exit"]["op"] == "session.same_session_close"
@@ -684,13 +795,17 @@ def test_normalizes_calendar_matrix_config_and_preserves_same_session_contract()
     ]
     assert normalized["risk"]["allow_short"] is False
     assert normalized["metadata"]["local_research_only"] is True
-    assert any("not a profitability claim" in note for note in normalized["metadata"]["notes"])
+    assert any(
+        "not a profitability claim" in note for note in normalized["metadata"]["notes"]
+    )
 
 
 def test_normalizes_multi_asset_portfolio_matrix_config():
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     path = _REPO_ROOT / VOO_GLD_ROTATION_EXAMPLE
-    normalized = mod.normalize_strategy_run_config(_load(str(path.relative_to(_REPO_ROOT))), source_path=path)
+    normalized = mod.normalize_strategy_run_config(
+        _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+    )
 
     assert normalized["platform"]["strategy_mode_id"] == "multi_asset_portfolio"
     assert normalized["platform"]["workflow_id"] == "single_backtest"
@@ -702,20 +817,17 @@ def test_normalizes_multi_asset_portfolio_matrix_config():
     assert normalized["selection"]["rank_by"] == "return_momentum"
     assert normalized["data"]["benchmark"]["symbol"] == "SPY"
     assert normalized["metadata"]["local_research_only"] is True
-    assert any("not a profitability claim" in note for note in normalized["metadata"]["notes"])
+    assert any(
+        "not a profitability claim" in note for note in normalized["metadata"]["notes"]
+    )
 
 
 def test_market_data_spec_preserves_external_features():
     config = {
         "data": _typed_daily_data(
             start_date="2020-01-01",
-            external_features=[
-                {
-                    "name": "market_breadth",
-                    "path": "workspace/datasets/MARKET_BREADTH_1D.csv",
-                    "time_column": "Date",
-                    "value_column": "breadth",
-                }
+            external_features=_external_breadth_timer_example()["data"][
+                "external_features"
             ],
         ),
         "universe": {"symbols": ["SPY", "GLD"]},
@@ -723,41 +835,42 @@ def test_market_data_spec_preserves_external_features():
 
     spec = market_data_spec_from_requirements(
         {
-                "provider": config["data"]["provider"],
-                "provider_config": config["data"],
-                "symbols": config["universe"]["symbols"],
-                "bar_time": config["data"]["bar_time"],
-                "external_features": config["data"]["external_features"],
+            "provider": config["data"]["provider"],
+            "provider_config": config["data"],
+            "symbols": config["universe"]["symbols"],
+            "bar_time": config["data"]["bar_time"],
+            "external_features": config["data"]["external_features"],
         },
-        {
-            "execution_stream_id": config["data"]["bar_time"]["streams"][0][
-                "stream_id"
-            ]
-        },
+        {"execution_stream_id": config["data"]["bar_time"]["streams"][0]["stream_id"]},
     )
 
     assert spec["provider"] == "yfinance"
     assert spec["symbols"] == ["SPY", "GLD"]
-    assert spec["external_features"][0]["name"] == "market_breadth"
+    assert spec["external_features"][0]["feature_id"] == "market_breadth"
 
 
 def test_external_breadth_timer_example_uses_raw_external_feature_file():
     config = _external_breadth_timer_example()
-    strategy_mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
+    strategy_mod = __import__(
+        "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
+    )
     checker_mod = __import__("backtester.ops.support_checker", fromlist=["dummy"])
     normalized = strategy_mod.normalize_strategy_run_config(
         config,
-        source_path=_REPO_ROOT / "tests" / "fixtures" / "external_breadth_timer_strategy_run.json",
+        source_path=_REPO_ROOT
+        / "tests"
+        / "fixtures"
+        / "external_breadth_timer_strategy_run.json",
     )
 
     feature = normalized["data"]["external_features"][0]
     spec = market_data_spec_from_requirements(
         {
-                "provider": normalized["data"]["provider"],
-                "provider_config": normalized["data"],
-                "symbols": normalized["universe"]["symbols"],
-                "bar_time": normalized["data"]["bar_time"],
-                "external_features": normalized["data"]["external_features"],
+            "provider": normalized["data"]["provider"],
+            "provider_config": normalized["data"],
+            "symbols": normalized["universe"]["symbols"],
+            "bar_time": normalized["data"]["bar_time"],
+            "external_features": normalized["data"]["external_features"],
         },
         {
             "execution_stream_id": normalized["data"]["bar_time"]["streams"][0][
@@ -767,20 +880,25 @@ def test_external_breadth_timer_example_uses_raw_external_feature_file():
     )
     restore_action = normalized["fill_model"]["actions"][2]
 
-    assert feature["path"] == "workspace/datasets/MARKET_BREADTH_1D.csv"
-    assert feature["time_column"] == "time"
-    assert feature["value_column"] == "close"
+    assert feature["source"]["path"] == "workspace/datasets/MARKET_BREADTH_1D.csv"
+    assert feature["source"]["event_time_column"] == "time"
+    assert feature["field"] == "close"
     assert normalized["rebalance"]["trigger"]["op"] == "calendar.first_session"
     assert restore_action["offset_bars"] == {"param_ref": "delay_bars"}
-    assert normalized["fill_model"]["position_policy"]["on_entry_signal_while_holding"] == "reset_timer"
-    assert spec["external_features"][0]["value_column"] == "close"
+    assert (
+        normalized["fill_model"]["position_policy"]["on_entry_signal_while_holding"]
+        == "reset_timer"
+    )
+    assert spec["external_features"][0]["field"] == "close"
     assert checker_mod.strategy_run_support_report(normalized)["supported"] is True
 
 
 def test_fixed_allocation_without_parameters_plans_as_explicit_rolling_validation():
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     path = _REPO_ROOT / VOO_GLD_ROTATION_EXAMPLE
-    normalized = mod.normalize_strategy_run_config(_load(str(path.relative_to(_REPO_ROOT))), source_path=path)
+    normalized = mod.normalize_strategy_run_config(
+        _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+    )
     normalized["platform"]["workflow_id"] = "rolling_validation"
     plan = mod.plan_strategy_execution(normalized)
 
@@ -794,7 +912,9 @@ def test_fixed_allocation_without_parameters_plans_as_explicit_rolling_validatio
 def test_annual_fixed_etf_allocation_example_is_strategy_run_contract():
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     path = _REPO_ROOT / ANNUAL_FIXED_ETF_EXAMPLE
-    normalized = mod.normalize_strategy_run_config(_load(str(path.relative_to(_REPO_ROOT))), source_path=path)
+    normalized = mod.normalize_strategy_run_config(
+        _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+    )
     plan = mod.plan_strategy_execution(normalized)
 
     assert normalized["platform"]["strategy_mode_id"] == "multi_asset_portfolio"
@@ -819,7 +939,9 @@ def test_annual_fixed_etf_allocation_example_is_strategy_run_contract():
     assert normalized["outputs"]["holdings"] is True
     assert normalized["outputs"]["asset_contribution"] is True
     assert normalized["metadata"]["local_research_only"] is True
-    assert any("not a profitability claim" in note for note in normalized["metadata"]["notes"])
+    assert any(
+        "not a profitability claim" in note for note in normalized["metadata"]["notes"]
+    )
     assert plan["result_type"] == "portfolio"
     assert plan["requires_portfolio_accounting"] is True
 
@@ -830,10 +952,15 @@ def test_execution_planner_uses_vector_hybrid_for_single_and_portfolio():
     portfolio_path = _REPO_ROOT / VOO_GLD_ROTATION_EXAMPLE
 
     single_plan = mod.plan_strategy_execution(
-        mod.normalize_strategy_run_config(_load(str(single_path.relative_to(_REPO_ROOT))), source_path=single_path)
+        mod.normalize_strategy_run_config(
+            _load(str(single_path.relative_to(_REPO_ROOT))), source_path=single_path
+        )
     )
     portfolio_plan = mod.plan_strategy_execution(
-        mod.normalize_strategy_run_config(_load(str(portfolio_path.relative_to(_REPO_ROOT))), source_path=portfolio_path)
+        mod.normalize_strategy_run_config(
+            _load(str(portfolio_path.relative_to(_REPO_ROOT))),
+            source_path=portfolio_path,
+        )
     )
 
     assert single_plan["result_type"] == "single_asset"
@@ -842,19 +969,58 @@ def test_execution_planner_uses_vector_hybrid_for_single_and_portfolio():
     assert portfolio_plan["requires_portfolio_accounting"] is True
     assert single_plan["stages"][-1]["id"] == "portfolio_accounting"
     assert portfolio_plan["stages"][-1]["backend"] == "sequential"
-    assert single_plan["normalized_strategy_plan"]["schema_version"] == "normalized_strategy_plan.v1"
-    assert single_plan["normalized_strategy_plan"]["canonical_runtime_plan"]["schema_version"] == "canonical_runtime_plan.v1"
-    assert single_plan["normalized_strategy_plan"]["output_contracts"]["result_bundle"] == "canonical_result_bundle.v1"
-    assert single_plan["canonical_runtime_plan"]["schema_version"] == "canonical_runtime_plan.v1"
-    assert portfolio_plan["resolved_strategy_snapshot"]["schema_version"] == "resolved_strategy_snapshot.v1"
-    assert single_plan["engine_capability_requirements"]["schema_version"] == "engine_capability_requirements.v1"
+    assert (
+        single_plan["normalized_strategy_plan"]["schema_version"]
+        == "normalized_strategy_plan.v1"
+    )
+    assert (
+        single_plan["normalized_strategy_plan"]["canonical_runtime_plan"][
+            "schema_version"
+        ]
+        == "canonical_runtime_plan.v1"
+    )
+    assert (
+        single_plan["normalized_strategy_plan"]["output_contracts"]["result_bundle"]
+        == "canonical_result_bundle.v1"
+    )
+    assert (
+        single_plan["canonical_runtime_plan"]["schema_version"]
+        == "canonical_runtime_plan.v1"
+    )
+    assert (
+        portfolio_plan["resolved_strategy_snapshot"]["schema_version"]
+        == "resolved_strategy_snapshot.v1"
+    )
+    assert (
+        single_plan["engine_capability_requirements"]["schema_version"]
+        == "engine_capability_requirements.v1"
+    )
     assert isinstance(single_plan["param_axes"], list)
     assert single_plan["param_axes"][0]["name"] == "long_ma"
-    assert isinstance(single_plan["plan_hash"], str) and len(single_plan["plan_hash"]) == 64
-    assert single_plan["canonical_runtime_plan"]["universe_shape"]["scope"] == "single_asset"
-    assert portfolio_plan["canonical_runtime_plan"]["universe_shape"]["scope"] == "portfolio"
-    assert single_plan["engine_capability_requirements"]["workflow_support"]["parameter_matrix"] is True
-    assert portfolio_plan["engine_capability_requirements"]["workflow_support"]["single_backtest"] is True
+    assert (
+        isinstance(single_plan["plan_hash"], str)
+        and len(single_plan["plan_hash"]) == 64
+    )
+    assert (
+        single_plan["canonical_runtime_plan"]["universe_shape"]["scope"]
+        == "single_asset"
+    )
+    assert (
+        portfolio_plan["canonical_runtime_plan"]["universe_shape"]["scope"]
+        == "portfolio"
+    )
+    assert (
+        single_plan["engine_capability_requirements"]["workflow_support"][
+            "parameter_matrix"
+        ]
+        is True
+    )
+    assert (
+        portfolio_plan["engine_capability_requirements"]["workflow_support"][
+            "single_backtest"
+        ]
+        is True
+    )
     assert portfolio_plan["combo_guard"]["estimated_total_combos"] == 0
 
 
@@ -881,9 +1047,7 @@ def test_factor_pipeline_is_retired_and_fails_closed():
     retired_schema = _load(
         "backtester/contracts/strategy/factor-pipeline-v1.schema.json"
     )
-    assert not Draft202012Validator(retired_schema).is_valid(
-        config["factor_pipeline"]
-    )
+    assert not Draft202012Validator(retired_schema).is_valid(config["factor_pipeline"])
 
     with pytest.raises(
         mod.StrategyRunConfigError,
@@ -892,7 +1056,9 @@ def test_factor_pipeline_is_retired_and_fails_closed():
         mod.normalize_strategy_run_config(config)
 
 
-def test_selection_timing_portfolio_profile_normalizes_under_multi_asset_portfolio() -> None:
+def test_selection_timing_portfolio_profile_normalizes_under_multi_asset_portfolio() -> (
+    None
+):
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = {
         "schema_version": "strategy_run",
@@ -904,7 +1070,12 @@ def test_selection_timing_portfolio_profile_normalizes_under_multi_asset_portfol
         "data": _typed_daily_data(),
         "universe": {"symbols": ["AAA", "BBB", "CCC"]},
         "computed_fields": [
-            {"name": "momentum_20", "op": "indicator.momentum", "source": "close", "period": 20}
+            {
+                "name": "momentum_20",
+                "op": "indicator.momentum",
+                "source": "close",
+                "period": 20,
+            }
         ],
         "selection": {
             "eligible": {"field": "close", "op": "gt", "value": 0},
@@ -914,8 +1085,15 @@ def test_selection_timing_portfolio_profile_normalizes_under_multi_asset_portfol
         },
         "allocation": {"method": "equal_weight", "position_limit": 0.5},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 2, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 2,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
         "metadata": {"strategy_id": "selection_timing_profile_probe"},
@@ -935,9 +1113,15 @@ def test_selection_timing_portfolio_profile_normalizes_under_multi_asset_portfol
         "selection_timing_compile",
     ]
     assert plan["resolved_strategy_snapshot"]["selection"]["top_n"] == 2
-    assert plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"] == "selection_timing"
+    assert (
+        plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"]
+        == "selection_timing"
+    )
     assert plan["canonical_runtime_plan"]["profile_contract"]["holdings_cap"] == 2
-    assert plan["resolved_strategy_snapshot"]["profile_contract"]["ranking_key"] == "momentum_20"
+    assert (
+        plan["resolved_strategy_snapshot"]["profile_contract"]["ranking_key"]
+        == "momentum_20"
+    )
 
 
 def test_selection_timing_portfolio_profile_applies_authoring_defaults() -> None:
@@ -952,7 +1136,12 @@ def test_selection_timing_portfolio_profile_applies_authoring_defaults() -> None
         "data": _typed_daily_data(),
         "universe": {"symbols": ["AAA", "BBB", "CCC", "DDD"]},
         "computed_fields": [
-            {"name": "momentum_90", "op": "indicator.momentum", "source": "close", "period": 90}
+            {
+                "name": "momentum_90",
+                "op": "indicator.momentum",
+                "source": "close",
+                "period": 90,
+            }
         ],
         "selection": {
             "eligible": {"field": "close", "op": "gt", "value": 0},
@@ -989,8 +1178,13 @@ def test_selection_timing_portfolio_profile_applies_authoring_defaults() -> None
     assert normalized["risk"]["max_gross_exposure"] == 1.0
     assert normalized["risk"]["long_short"] == "long_only"
     assert normalized["risk"]["allow_short"] is False
-    assert plan["canonical_runtime_plan"]["allocation_shape"]["method"] == "equal_weight"
-    assert plan["resolved_strategy_snapshot"]["rebalance"]["trigger_op"] == "calendar.every_session"
+    assert (
+        plan["canonical_runtime_plan"]["allocation_shape"]["method"] == "equal_weight"
+    )
+    assert (
+        plan["resolved_strategy_snapshot"]["rebalance"]["trigger_op"]
+        == "calendar.every_session"
+    )
 
 
 def test_selection_timing_portfolio_profile_requires_holdings_cap() -> None:
@@ -1012,7 +1206,10 @@ def test_selection_timing_portfolio_profile_requires_holdings_cap() -> None:
         },
         "allocation": {"method": "equal_weight", "position_limit": 0.5},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
         "risk": {"max_gross_exposure": 1.0, "long_short": "long_only"},
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
@@ -1023,7 +1220,9 @@ def test_selection_timing_portfolio_profile_requires_holdings_cap() -> None:
         mod.normalize_strategy_run_config(config)
 
 
-def test_selection_timing_portfolio_profile_accepts_per_asset_signals_for_shared_compiler() -> None:
+def test_selection_timing_portfolio_profile_accepts_per_asset_signals_for_shared_compiler() -> (
+    None
+):
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = {
         "schema_version": "strategy_run",
@@ -1035,7 +1234,12 @@ def test_selection_timing_portfolio_profile_accepts_per_asset_signals_for_shared
         "data": _typed_daily_data(),
         "universe": {"symbols": ["AAA", "BBB", "CCC"]},
         "computed_fields": [
-            {"name": "momentum_20", "op": "indicator.momentum", "source": "close", "period": 20}
+            {
+                "name": "momentum_20",
+                "op": "indicator.momentum",
+                "source": "close",
+                "period": 20,
+            }
         ],
         "signals": {
             "entry": {"field": "close", "op": "gt", "value": 0},
@@ -1048,8 +1252,15 @@ def test_selection_timing_portfolio_profile_accepts_per_asset_signals_for_shared
         },
         "allocation": {"method": "equal_weight", "position_limit": 0.5},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 2, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 2,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
         "metadata": {"strategy_id": "selection_timing_profile_signal_gate"},
@@ -1122,7 +1333,9 @@ def _monthly_long_short_rotation_config() -> dict:
 def test_rotation_profile_accepts_monthly_long_short_building_blocks() -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
 
-    normalized = mod.normalize_strategy_run_config(_monthly_long_short_rotation_config())
+    normalized = mod.normalize_strategy_run_config(
+        _monthly_long_short_rotation_config()
+    )
 
     assert normalized["computed_fields"][0]["op"] == "indicator.calendar_return"
     assert normalized["selection"]["long_top_n"] == 2
@@ -1135,15 +1348,23 @@ def test_rotation_profile_accepts_monthly_long_short_building_blocks() -> None:
     ("mutate", "message"),
     [
         (lambda config: config["risk"].update({"allow_short": False}), "allow_short"),
-        (lambda config: config["risk"].update({"max_gross_exposure": 0.75}), "gross exposure"),
-        (lambda config: config["computed_fields"][0].update({"start_lag": 1}), "start_lag"),
+        (
+            lambda config: config["risk"].update({"max_gross_exposure": 0.75}),
+            "gross exposure",
+        ),
+        (
+            lambda config: config["computed_fields"][0].update({"start_lag": 1}),
+            "start_lag",
+        ),
         (
             lambda config: config["fill_model"]["cost"].pop("short_borrow_rate_annual"),
             "short_borrow_rate_annual",
         ),
     ],
 )
-def test_monthly_long_short_contract_rejects_inconsistent_config(mutate, message: str) -> None:
+def test_monthly_long_short_contract_rejects_inconsistent_config(
+    mutate, message: str
+) -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _monthly_long_short_rotation_config()
     mutate(config)
@@ -1188,7 +1409,11 @@ def test_pair_spread_portfolio_profile_normalizes_under_multi_asset_portfolio() 
                 },
             ],
         },
-        "risk": {"allow_short": True, "long_short": "market_neutral", "max_gross_exposure": 2.0},
+        "risk": {
+            "allow_short": True,
+            "long_short": "market_neutral",
+            "max_gross_exposure": 2.0,
+        },
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
         "metadata": {"strategy_id": "pair_spread_profile_probe"},
@@ -1201,10 +1426,21 @@ def test_pair_spread_portfolio_profile_normalizes_under_multi_asset_portfolio() 
     assert plan["strategy_profile_id"] == "pair_spread_portfolio"
     assert plan["canonical_runtime_plan"]["profile_id"] == "pair_spread_portfolio"
     assert plan["canonical_runtime_plan"]["universe_shape"]["symbol_count"] == 2
-    assert "pair_spread_compile" in plan["engine_capability_requirements"]["producer_requirements"]
-    assert plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"] == "pair_spread"
-    assert plan["canonical_runtime_plan"]["profile_contract"]["has_negative_weight_leg"] is True
-    assert plan["canonical_runtime_plan"]["profile_contract"]["event_phases"] == ["open"]
+    assert (
+        "pair_spread_compile"
+        in plan["engine_capability_requirements"]["producer_requirements"]
+    )
+    assert (
+        plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"]
+        == "pair_spread"
+    )
+    assert (
+        plan["canonical_runtime_plan"]["profile_contract"]["has_negative_weight_leg"]
+        is True
+    )
+    assert plan["canonical_runtime_plan"]["profile_contract"]["event_phases"] == [
+        "open"
+    ]
 
 
 def test_multi_leg_event_profile_requires_non_empty_timeline_actions() -> None:
@@ -1220,7 +1456,7 @@ def test_multi_leg_event_profile_requires_non_empty_timeline_actions() -> None:
         "universe": {"symbols": ["QQQ", "TLT", "GLD"]},
         "computed_fields": [],
         "signals": {"entry": {"field": "close", "op": "gt", "value": 0}},
-        "allocation": {"method": "fixed_weights"},
+        "allocation": {"method": "calendar_event_overlay"},
         "rebalance": {},
         "fill_model": {"timing": "timeline", "actions": []},
         "risk": {"max_gross_exposure": 1.0},
@@ -1229,7 +1465,9 @@ def test_multi_leg_event_profile_requires_non_empty_timeline_actions() -> None:
         "metadata": {"strategy_id": "multi_leg_profile_missing_actions"},
     }
 
-    with pytest.raises(mod.StrategyRunConfigError, match="non-empty fill_model.actions"):
+    with pytest.raises(
+        mod.StrategyRunConfigError, match="non-empty fill_model.actions"
+    ):
         mod.normalize_strategy_run_config(config)
 
 
@@ -1252,7 +1490,7 @@ def test_multi_leg_event_profile_emits_profile_contract() -> None:
                 "weekday": "friday",
             }
         },
-        "allocation": {"method": "fixed_weights"},
+        "allocation": {"method": "calendar_event_overlay"},
         "fill_model": {
             "timing": "timeline",
             "actions": [
@@ -1281,28 +1519,51 @@ def test_multi_leg_event_profile_emits_profile_contract() -> None:
     normalized = mod.normalize_strategy_run_config(config)
     plan = mod.plan_strategy_execution(normalized)
 
-    assert "multi_leg_timeline_compile" in plan["engine_capability_requirements"]["producer_requirements"]
-    assert plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"] == "multi_leg_event"
-    assert plan["canonical_runtime_plan"]["profile_contract"]["timeline_actions_count"] == 2
-    assert plan["canonical_runtime_plan"]["profile_contract"]["event_phases"] == ["open", "close"]
-    assert plan["canonical_runtime_plan"]["profile_contract"]["restore_actions_defined"] is True
+    assert (
+        "multi_leg_timeline_compile"
+        in plan["engine_capability_requirements"]["producer_requirements"]
+    )
+    assert (
+        plan["canonical_runtime_plan"]["profile_contract"]["contract_kind"]
+        == "multi_leg_event"
+    )
+    assert (
+        plan["canonical_runtime_plan"]["profile_contract"]["timeline_actions_count"]
+        == 2
+    )
+    assert plan["canonical_runtime_plan"]["profile_contract"]["event_phases"] == [
+        "open",
+        "close",
+    ]
+    assert (
+        plan["canonical_runtime_plan"]["profile_contract"]["restore_actions_defined"]
+        is True
+    )
 
 
 def test_rotation_example_runtime_packet_describes_rolling_validation_support() -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     path = _REPO_ROOT / VOO_GLD_ROTATION_EXAMPLE
-    normalized = mod.normalize_strategy_run_config(_load(str(path.relative_to(_REPO_ROOT))), source_path=path)
+    normalized = mod.normalize_strategy_run_config(
+        _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+    )
     plan = mod.plan_strategy_execution(normalized)
 
-    assert plan["canonical_runtime_plan"]["allocation_shape"]["method"] == "equal_weight"
-    assert plan["canonical_runtime_plan"]["decision_shape"]["rank_by"] == "return_momentum"
+    assert (
+        plan["canonical_runtime_plan"]["allocation_shape"]["method"] == "equal_weight"
+    )
+    assert (
+        plan["canonical_runtime_plan"]["decision_shape"]["rank_by"] == "return_momentum"
+    )
     assert plan["engine_capability_requirements"]["supports_parameter_matrix"] is False
     assert plan["engine_capability_requirements"]["supports_rolling_validation"] is True
     assert plan["resolved_strategy_snapshot"]["allocation"]["method"] == "equal_weight"
     assert plan["resolved_strategy_snapshot"]["benchmark_symbol"] == "SPY"
 
 
-def test_wfa_without_parameter_domains_is_rejected_instead_of_silently_reclassified() -> None:
+def test_wfa_without_parameter_domains_is_rejected_instead_of_silently_reclassified() -> (
+    None
+):
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     strategy_path = _REPO_ROOT / VOO_GLD_ROTATION_EXAMPLE
     strategy = mod.normalize_strategy_run_config(
@@ -1318,14 +1579,34 @@ def test_wfa_without_parameter_domains_is_rejected_instead_of_silently_reclassif
 def test_wfa_config_normalizes_to_wfa_run_with_strategy_reference():
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     cases = [
-        (QQQ_SMA_WFA_EXAMPLE, QQQ_SMA_EXAMPLE, 60, "research diagnostics only", "walk_forward_analysis"),
-        (VOO_GLD_ROTATION_WFA_EXAMPLE, VOO_GLD_ROTATION_EXAMPLE, 1, "rolling validation", "rolling_validation"),
-        (BTCUSDT_MONTHLY_NTH_WEEKDAY_WFA_EXAMPLE, BTCUSDT_MONTHLY_NTH_WEEKDAY_EXAMPLE, 28, "month_week 1-4", "walk_forward_analysis"),
+        (
+            QQQ_SMA_WFA_EXAMPLE,
+            QQQ_SMA_EXAMPLE,
+            60,
+            "research diagnostics only",
+            "walk_forward_analysis",
+        ),
+        (
+            VOO_GLD_ROTATION_WFA_EXAMPLE,
+            VOO_GLD_ROTATION_EXAMPLE,
+            1,
+            "rolling validation",
+            "rolling_validation",
+        ),
+        (
+            BTCUSDT_MONTHLY_NTH_WEEKDAY_WFA_EXAMPLE,
+            BTCUSDT_MONTHLY_NTH_WEEKDAY_EXAMPLE,
+            28,
+            "month_week 1-4",
+            "walk_forward_analysis",
+        ),
     ]
 
     for wfa_path, strategy_path, candidate_limit, expected_note, workflow_id in cases:
         path = _REPO_ROOT / wfa_path
-        normalized = mod.normalize_wfa_run_config(_load(str(path.relative_to(_REPO_ROOT))), source_path=path)
+        normalized = mod.normalize_wfa_run_config(
+            _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+        )
 
         assert normalized["schema_version"] == "wfa_run"
         assert normalized["engine"] == "unified_portfolio_wfa"
@@ -1346,14 +1627,26 @@ def test_wfa_config_accepts_strategy_run_path_as_primary_reference_field() -> No
             "schema_version": "wfa_run",
             "strategy_run_path": "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
             "platform": {"workflow_id": "walk_forward_analysis"},
-            "windowing": {"mode": "rolling", "train_ratio": 0.6, "test_ratio": 0.2, "step_size": 126},
+            "windowing": {
+                "mode": "rolling",
+                "train_ratio": 0.6,
+                "test_ratio": 0.2,
+                "step_size": 126,
+            },
             "optimizer": {"objectives": ["sharpe", "calmar"]},
             "acceptance": {},
-            "outputs": {"selected_optimum": True, "candidate_diagnostics": True, "window_backtests": False},
+            "outputs": {
+                "selected_optimum": True,
+                "candidate_diagnostics": True,
+                "window_backtests": False,
+            },
         }
     )
 
-    assert normalized["strategy_run_path"] == "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    assert (
+        normalized["strategy_run_path"]
+        == "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )
 
 
 def test_wfa_config_requires_an_explicit_validation_workflow_id() -> None:
@@ -1397,7 +1690,10 @@ def test_resolve_wfa_strategy_run_path_uses_strategy_run_path_only() -> None:
         }
     )
 
-    assert resolved == "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    assert (
+        resolved
+        == "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )
 
 
 def test_wfa_config_rejects_legacy_strategy_config_path_alias() -> None:
@@ -1418,7 +1714,9 @@ def test_wfa_config_rejects_legacy_strategy_config_path_alias() -> None:
 
 
 def test_wfa_loader_embeds_execution_plan_for_strategy_run_shell() -> None:
-    loader_mod = __import__("validation_workflow.ConfigLoader_validation_workflow", fromlist=["dummy"])
+    loader_mod = __import__(
+        "validation_workflow.ConfigLoader_validation_workflow", fromlist=["dummy"]
+    )
     path = _REPO_ROOT / VOO_GLD_ROTATION_WFA_EXAMPLE
 
     loaded = loader_mod.ConfigLoader().load_config(str(path))
@@ -1428,8 +1726,16 @@ def test_wfa_loader_embeds_execution_plan_for_strategy_run_shell() -> None:
     assert isinstance(execution_plan, dict)
     assert execution_plan["schema_version"] == "execution_plan.v1"
     assert execution_plan["workflow_id"] == "rolling_validation"
-    assert execution_plan["canonical_runtime_plan"]["workflow_shape"]["is_rolling_validation"] is True
-    assert execution_plan["resolved_strategy_snapshot"]["strategy_mode_id"] == "multi_asset_portfolio"
+    assert (
+        execution_plan["canonical_runtime_plan"]["workflow_shape"][
+            "is_rolling_validation"
+        ]
+        is True
+    )
+    assert (
+        execution_plan["resolved_strategy_snapshot"]["strategy_mode_id"]
+        == "multi_asset_portfolio"
+    )
 
 
 def test_invalid_strategy_mode_fails_fast():
@@ -1438,7 +1744,10 @@ def test_invalid_strategy_mode_fails_fast():
         mod.validate_strategy_run_config(
             {
                 "schema_version": "strategy_run",
-                "platform": {"strategy_mode_id": "walk_forward_analysis", "workflow_id": "single_backtest"},
+                "platform": {
+                    "strategy_mode_id": "walk_forward_analysis",
+                    "workflow_id": "single_backtest",
+                },
                 "data": _typed_daily_data(),
                 "universe": {"symbols": ["QQQ"]},
                 "computed_fields": [],
@@ -1452,7 +1761,9 @@ def test_invalid_strategy_mode_fails_fast():
 
 
 def test_autorunner_validator_accepts_strategy_run_primary_config(tmp_path):
-    validator_mod = __import__("autorunner.ConfigValidator_autorunner", fromlist=["dummy"])
+    validator_mod = __import__(
+        "autorunner.ConfigValidator_autorunner", fromlist=["dummy"]
+    )
     config = {
         "schema_version": "strategy_run",
         "platform": {
@@ -1463,7 +1774,12 @@ def test_autorunner_validator_accepts_strategy_run_primary_config(tmp_path):
         "data": _typed_daily_data("local", benchmark="SPY"),
         "universe": {"symbols": ["VOO", "GLD"]},
         "computed_fields": [
-            {"name": "return_momentum", "op": "indicator.momentum", "source": "close", "period": 20}
+            {
+                "name": "return_momentum",
+                "op": "indicator.momentum",
+                "source": "close",
+                "period": 20,
+            }
         ],
         "selection": {
             "eligible": {"field": "close", "op": "gt", "value": 0},
@@ -1473,8 +1789,15 @@ def test_autorunner_validator_accepts_strategy_run_primary_config(tmp_path):
         },
         "allocation": {"method": "equal_weight", "position_limit": 1.0},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {
             "return_lookback": {"type": "range", "start": 10, "end": 20, "step": 10}
         },
@@ -1489,9 +1812,15 @@ def test_autorunner_validator_accepts_strategy_run_primary_config(tmp_path):
 
 
 def test_autorunner_validator_rejects_legacy_runtime_shell(tmp_path):
-    validator_mod = __import__("autorunner.ConfigValidator_autorunner", fromlist=["dummy"])
+    validator_mod = __import__(
+        "autorunner.ConfigValidator_autorunner", fromlist=["dummy"]
+    )
     config = {
-        "dataloader": {"source": "multi_asset", "frequency": "1D", "start_date": "2024-01-02"},
+        "dataloader": {
+            "source": "multi_asset",
+            "frequency": "1D",
+            "start_date": "2024-01-02",
+        },
         "backtester": {
             "strategy_mode": "multi_asset_portfolio",
             "Backtest_id": "legacy_subdaily_probe",
@@ -1533,7 +1862,12 @@ def test_autorunner_loader_accepts_strategy_run_primary_config(tmp_path):
         "data": _typed_daily_data(start_date="2020-01-01"),
         "universe": {"symbols": ["VOO", "GLD"]},
         "computed_fields": [
-            {"name": "return_momentum", "op": "indicator.momentum", "source": "close", "period": 20}
+            {
+                "name": "return_momentum",
+                "op": "indicator.momentum",
+                "source": "close",
+                "period": 20,
+            }
         ],
         "selection": {
             "eligible": {"field": "close", "op": "gt", "value": 0},
@@ -1543,8 +1877,15 @@ def test_autorunner_loader_accepts_strategy_run_primary_config(tmp_path):
         },
         "allocation": {"method": "equal_weight", "position_limit": 1.0},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {
             "return_lookback": {"type": "range", "start": 10, "end": 20, "step": 10}
         },
@@ -1559,8 +1900,13 @@ def test_autorunner_loader_accepts_strategy_run_primary_config(tmp_path):
     assert loaded.dataloader_config["source"] == "multi_asset"
     assert loaded.dataloader_config["asset_symbols"] == ["VOO", "GLD"]
     assert loaded.engine_request["schema_version"] == "engine_request.v2"
-    assert loaded.engine_request["strategy"]["strategy_mode_id"] == "multi_asset_portfolio"
-    assert loaded.engine_request["strategy"]["strategy_profile_id"] == "selection_timing_portfolio"
+    assert (
+        loaded.engine_request["strategy"]["strategy_mode_id"] == "multi_asset_portfolio"
+    )
+    assert (
+        loaded.engine_request["strategy"]["strategy_profile_id"]
+        == "selection_timing_portfolio"
+    )
     assert "engine_request" not in loaded.backtester_config
     assert "strategy_run_config" not in loaded.backtester_config
     assert "condition_pairs" not in loaded.backtester_config
@@ -1576,7 +1922,9 @@ def test_autorunner_loader_uses_internal_market_loader_for_calendar_example():
     assert loaded is not None
     assert loaded.dataloader_config["source"] == "multi_asset"
     assert loaded.dataloader_config["asset_symbols"] == ["BTC-USD"]
-    assert loaded.engine_request["strategy"]["strategy_mode_id"] == "multi_asset_portfolio"
+    assert (
+        loaded.engine_request["strategy"]["strategy_mode_id"] == "multi_asset_portfolio"
+    )
     assert loaded.engine_request["data_requirements"]["provider"] == "coinbase"
     assert "engine_request" not in loaded.backtester_config
     assert "strategy_run_config" not in loaded.backtester_config
@@ -1585,13 +1933,18 @@ def test_autorunner_loader_uses_internal_market_loader_for_calendar_example():
 
 
 def test_wfa_loader_keeps_strategy_run_shell_free_of_legacy_defaults():
-    loader_mod = __import__("validation_workflow.ConfigLoader_validation_workflow", fromlist=["dummy"])
+    loader_mod = __import__(
+        "validation_workflow.ConfigLoader_validation_workflow", fromlist=["dummy"]
+    )
     path = _REPO_ROOT / VOO_GLD_ROTATION_WFA_EXAMPLE
 
     loaded = loader_mod.ConfigLoader().load_config(str(path))
 
     assert loaded is not None
-    assert loaded.backtester_config["strategy_run_config"]["schema_version"] == "strategy_run"
+    assert (
+        loaded.backtester_config["strategy_run_config"]["schema_version"]
+        == "strategy_run"
+    )
     assert "strategy_config" not in loaded.backtester_config
     assert "portfolio_config" not in loaded.backtester_config
     assert "condition_pairs" not in loaded.backtester_config
@@ -1599,7 +1952,9 @@ def test_wfa_loader_keeps_strategy_run_shell_free_of_legacy_defaults():
 
 
 def test_wfa_validator_rejects_referenced_subdaily_strategy_run(tmp_path):
-    validator_mod = __import__("validation_workflow.ConfigValidator_validation_workflow", fromlist=["dummy"])
+    validator_mod = __import__(
+        "validation_workflow.ConfigValidator_validation_workflow", fromlist=["dummy"]
+    )
     strategy_path = tmp_path / "strategy_subdaily.json"
     wfa_path = tmp_path / "wfa_subdaily.json"
     strategy_config = {
@@ -1614,8 +1969,15 @@ def test_wfa_validator_rejects_referenced_subdaily_strategy_run(tmp_path):
         "selection": {},
         "allocation": {"method": "equal_weight", "position_limit": 1.0},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
         "metadata": {"strategy_id": "subdaily_strategy_probe"},
@@ -1624,10 +1986,19 @@ def test_wfa_validator_rejects_referenced_subdaily_strategy_run(tmp_path):
         "schema_version": "wfa_run",
         "strategy_run_path": strategy_path.name,
         "platform": {"workflow_id": "rolling_validation"},
-        "windowing": {"mode": "rolling", "train_ratio": 0.6, "test_ratio": 0.2, "step_size": 30},
+        "windowing": {
+            "mode": "rolling",
+            "train_ratio": 0.6,
+            "test_ratio": 0.2,
+            "step_size": 30,
+        },
         "optimizer": {"objectives": ["sharpe", "calmar"]},
         "acceptance": {},
-        "outputs": {"selected_optimum": True, "candidate_diagnostics": True, "window_backtests": False},
+        "outputs": {
+            "selected_optimum": True,
+            "candidate_diagnostics": True,
+            "window_backtests": False,
+        },
     }
     strategy_path.write_text(json.dumps(strategy_config), encoding="utf-8")
     wfa_path.write_text(json.dumps(wfa_config), encoding="utf-8")
@@ -1635,11 +2006,16 @@ def test_wfa_validator_rejects_referenced_subdaily_strategy_run(tmp_path):
     validator = validator_mod.ConfigValidator()
 
     assert validator.validate_config(str(wfa_path)) is False
-    assert any("legacy time fields" in message for message in validator.get_validation_errors(str(wfa_path)))
+    assert any(
+        "legacy time fields" in message
+        for message in validator.get_validation_errors(str(wfa_path))
+    )
 
 
 def test_wfa_loader_rejects_referenced_subdaily_strategy_run(tmp_path):
-    loader_mod = __import__("validation_workflow.ConfigLoader_validation_workflow", fromlist=["dummy"])
+    loader_mod = __import__(
+        "validation_workflow.ConfigLoader_validation_workflow", fromlist=["dummy"]
+    )
     strategy_path = tmp_path / "strategy_subdaily.json"
     wfa_path = tmp_path / "wfa_subdaily.json"
     strategy_config = {
@@ -1654,8 +2030,15 @@ def test_wfa_loader_rejects_referenced_subdaily_strategy_run(tmp_path):
         "selection": {},
         "allocation": {"method": "equal_weight", "position_limit": 1.0},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
         "metadata": {"strategy_id": "subdaily_loader_probe"},
@@ -1663,10 +2046,19 @@ def test_wfa_loader_rejects_referenced_subdaily_strategy_run(tmp_path):
     wfa_config = {
         "schema_version": "wfa_run",
         "strategy_run_path": strategy_path.name,
-        "windowing": {"mode": "rolling", "train_ratio": 0.6, "test_ratio": 0.2, "step_size": 30},
+        "windowing": {
+            "mode": "rolling",
+            "train_ratio": 0.6,
+            "test_ratio": 0.2,
+            "step_size": 30,
+        },
         "optimizer": {"objectives": ["sharpe", "calmar"]},
         "acceptance": {},
-        "outputs": {"selected_optimum": True, "candidate_diagnostics": True, "window_backtests": False},
+        "outputs": {
+            "selected_optimum": True,
+            "candidate_diagnostics": True,
+            "window_backtests": False,
+        },
     }
     strategy_path.write_text(json.dumps(strategy_config), encoding="utf-8")
     wfa_path.write_text(json.dumps(wfa_config), encoding="utf-8")

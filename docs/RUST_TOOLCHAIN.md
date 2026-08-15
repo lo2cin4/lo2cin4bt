@@ -73,7 +73,7 @@ The active integration boundary is subprocess-based:
 - Python launches Rust binaries from `rust/lo2cin4bt_core/target/...` or falls
   back to `cargo run --bin ...` during local development.
 - Long-running kernels can stay alive as `--server` subprocesses managed by
-  `backtester/RustCoreBridge_backtester.py`.
+  `runtime_transport/rust_core_bridge.py`.
 - Payloads cross the boundary as JSON or parquet-backed file references.
 
 The supported production runtime is not a PyO3/maturin extension wheel.

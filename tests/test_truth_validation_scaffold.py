@@ -11,7 +11,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from verification.scripts.prepare_truth_validation_fixtures import prepare_fixtures
-from verification.scripts.run_truth_validation_batch import initialize_batch, load_manifest
+from verification.scripts.run_truth_validation_batch import (
+    initialize_batch,
+    load_manifest,
+)
 
 
 def test_truth_validation_manifest_has_expected_first_round_cases():
@@ -36,19 +39,25 @@ def test_prepare_truth_validation_fixtures_creates_expected_files(tmp_path):
     assert (fixture_root / "statanalyser" / "boxer_score_slice.xlsx").exists()
     assert (fixture_root / "statanalyser" / "correlation_truth_dataset.csv").exists()
     assert (fixture_root / "backtester" / "mini_ohlc_nday_truth.csv").exists()
-    daily_columns = pd.read_csv(fixture_root / "dataloader" / "price_daily_overlap_2024.csv").columns.tolist()
+    daily_columns = pd.read_csv(
+        fixture_root / "dataloader" / "price_daily_overlap_2024.csv"
+    ).columns.tolist()
     assert daily_columns == ["time", "open", "high", "low", "close", "volume"]
 
 
 def test_prepare_truth_validation_fixtures_keeps_5m_fixture_columns_lowercase(tmp_path):
     fixture_root = Path(prepare_fixtures(tmp_path / "fixtures")["fixture_root"])
-    columns = pd.read_csv(fixture_root / "dataloader" / "price_5m_overlap_20250924.csv").columns.tolist()
+    columns = pd.read_csv(
+        fixture_root / "dataloader" / "price_5m_overlap_20250924.csv"
+    ).columns.tolist()
     assert columns == ["time", "open", "high", "low", "close", "volume"]
 
 
 def test_initialize_truth_validation_batch_writes_summary(tmp_path):
     manifest = load_manifest()
-    enabled_case_count = sum(1 for case in manifest["cases"] if case.get("enabled", True))
+    enabled_case_count = sum(
+        1 for case in manifest["cases"] if case.get("enabled", True)
+    )
     summary = initialize_batch("test_first_round", manifest, tmp_path / "fixtures")
     results_root = PROJECT_ROOT / "verification" / "results" / "test_first_round"
     assert summary["status"] == "INITIALIZED"

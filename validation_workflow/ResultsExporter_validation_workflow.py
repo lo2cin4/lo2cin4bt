@@ -1,5 +1,3 @@
-
-
 import logging
 import json
 import random
@@ -23,8 +21,6 @@ _AUDIT_PARQUET_COMPRESSION: Literal["zstd"] = "zstd"
 
 
 class ResultsExporter:
-
-
     def __init__(
         self,
         results: Dict[str, Any],
@@ -33,18 +29,19 @@ class ResultsExporter:
         logger: Optional[logging.Logger] = None,
         data: Optional[pd.DataFrame] = None,
     ):
-
         self.results = results
         self.output_dir = Path(output_dir)
         self.config_data = config_data
-        self.logger = logger or logging.getLogger("lo2cin4bt.validation_workflow.exporter")
+        self.logger = logger or logging.getLogger(
+            "lo2cin4bt.validation_workflow.exporter"
+        )
         self.data = data  # NOTE: translated to English.
 
         # NOTE: translated to English.
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         # NOTE: translated to English.
-        if config_data and hasattr(config_data, 'wfa_config'):
+        if config_data and hasattr(config_data, "wfa_config"):
             self.output_csv = config_data.wfa_config.get("output_csv", True)
         else:
             self.output_csv = True  # NOTE: translated to English.
@@ -53,7 +50,9 @@ class ResultsExporter:
         self.filename_base_prefix = self._generate_filename_base_prefix()
 
         # NOTE: translated to English.
-        self.shared_random_code = ''.join(random.choices(string.ascii_lowercase + string.digits, k=8))
+        self.shared_random_code = "".join(
+            random.choices(string.ascii_lowercase + string.digits, k=8)
+        )
 
     @staticmethod
     def _sidecar_base_path(primary_path: Path) -> Path:
@@ -101,7 +100,9 @@ class ResultsExporter:
         sidecar_base = self._sidecar_base_path(primary_path)
         metadata_path = sidecar_base.with_name(sidecar_base.name + "_metadata.json")
         audit_json_path = sidecar_base.with_name(sidecar_base.name + "_audit.json")
-        audit_parquet_path = sidecar_base.with_name(sidecar_base.name + "_audit.parquet")
+        audit_parquet_path = sidecar_base.with_name(
+            sidecar_base.name + "_audit.parquet"
+        )
         payload = {
             "schema_version": "1.0",
             "artifact_type": primary_artifact,
@@ -110,16 +111,32 @@ class ResultsExporter:
             "generated_at": datetime.now().isoformat(),
             "row_count": int(len(df)),
             "summary_index_fields": summary_columns,
-            "strategy_mode": str(df["strategy_mode"].iloc[0]) if "strategy_mode" in df.columns and len(df) else "",
-            "feature_contract_path": str(df["feature_contract_path"].iloc[0]) if "feature_contract_path" in df.columns and len(df) else "",
-            "feature_contract_hash": str(df["feature_contract_hash"].iloc[0]) if "feature_contract_hash" in df.columns and len(df) else "",
-            "execution_plan_hash": str(df["execution_plan_hash"].iloc[0]) if "execution_plan_hash" in df.columns and len(df) else "",
-            "source_audit_id": str(df["source_audit_id"].iloc[0]) if "source_audit_id" in df.columns and len(df) else "",
-            "semantic_combo_count": int(df["semantic_combo"].fillna("{}").astype(str).nunique()) if "semantic_combo" in df.columns else 0,
+            "strategy_mode": str(df["strategy_mode"].iloc[0])
+            if "strategy_mode" in df.columns and len(df)
+            else "",
+            "feature_contract_path": str(df["feature_contract_path"].iloc[0])
+            if "feature_contract_path" in df.columns and len(df)
+            else "",
+            "feature_contract_hash": str(df["feature_contract_hash"].iloc[0])
+            if "feature_contract_hash" in df.columns and len(df)
+            else "",
+            "execution_plan_hash": str(df["execution_plan_hash"].iloc[0])
+            if "execution_plan_hash" in df.columns and len(df)
+            else "",
+            "source_audit_id": str(df["source_audit_id"].iloc[0])
+            if "source_audit_id" in df.columns and len(df)
+            else "",
+            "semantic_combo_count": int(
+                df["semantic_combo"].fillna("{}").astype(str).nunique()
+            )
+            if "semantic_combo" in df.columns
+            else 0,
             "audit_parquet_compression": _AUDIT_PARQUET_COMPRESSION,
             "audit_json_inline_row_limit": _AUDIT_JSON_INLINE_ROW_LIMIT,
         }
-        metadata_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        metadata_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         audit_rows: List[Dict[str, Any]] = [
             {str(key): value for key, value in row.items()}
             for row in audit_df.to_dict(orient="records")
@@ -136,7 +153,10 @@ class ResultsExporter:
                 sidecar_base=sidecar_base,
                 audit_rows=audit_rows,
             )
-        audit_json_path.write_text(json.dumps(audit_json_payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        audit_json_path.write_text(
+            json.dumps(audit_json_payload, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
         audit_df.to_parquet(
             audit_parquet_path,
             index=False,
@@ -144,7 +164,9 @@ class ResultsExporter:
         )
 
     @staticmethod
-    def _chunk_records(records: List[Dict[str, Any]], chunk_size: int) -> List[List[Dict[str, Any]]]:
+    def _chunk_records(
+        records: List[Dict[str, Any]], chunk_size: int
+    ) -> List[List[Dict[str, Any]]]:
         if chunk_size <= 0:
             return [records]
         return [records[i : i + chunk_size] for i in range(0, len(records), chunk_size)]
@@ -174,7 +196,6 @@ class ResultsExporter:
         return manifests
 
     def export(self) -> None:
-
         try:
             show_info("WFANALYSER", "💾 開始導出 WFA 結果")
 
@@ -212,7 +233,9 @@ class ResultsExporter:
                 grid_region = window_result.get("grid_region", {})
 
                 # NOTE: translated to English.
-                all_condition_pair_results = test_result.get("all_condition_pair_results", {})
+                all_condition_pair_results = test_result.get(
+                    "all_condition_pair_results", {}
+                )
                 self.logger.info(
                     f"[DEBUG] 導出窗口 {window_info.get('window_id')} {objective}: "
                     f"all_condition_pair_results 的鍵: {list(all_condition_pair_results.keys())}, "
@@ -224,8 +247,12 @@ class ResultsExporter:
 
                 # NOTE: translated to English.
                 all_params = grid_region.get("all_params", [])
-                individual_is_metrics = grid_region.get("individual_metrics", [])  # NOTE: translated to English.
-                individual_full_metrics = grid_region.get("individual_full_metrics", [])  # NOTE: translated to English.
+                individual_is_metrics = grid_region.get(
+                    "individual_metrics", []
+                )  # NOTE: translated to English.
+                individual_full_metrics = grid_region.get(
+                    "individual_full_metrics", []
+                )  # NOTE: translated to English.
                 individual_oos_results = test_result.get("individual_results", [])
 
                 # NOTE: translated to English.
@@ -248,7 +275,11 @@ class ResultsExporter:
                     )
                     # NOTE: translated to English.
                     # NOTE: translated to English.
-                    condition_pairs_to_process = all_condition_pair_results if all_condition_pair_results else all_grid_regions
+                    condition_pairs_to_process = (
+                        all_condition_pair_results
+                        if all_condition_pair_results
+                        else all_grid_regions
+                    )
 
                     for strategy_idx in condition_pairs_to_process.keys():
                         self.logger.info(
@@ -256,7 +287,11 @@ class ResultsExporter:
                         )
 
                         # NOTE: translated to English.
-                        condition_pair_result = all_condition_pair_results.get(strategy_idx, {}) if all_condition_pair_results else {}
+                        condition_pair_result = (
+                            all_condition_pair_results.get(strategy_idx, {})
+                            if all_condition_pair_results
+                            else {}
+                        )
                         pair_grid_region = condition_pair_result.get("grid_region")
                         if not pair_grid_region:
                             pair_grid_region = all_grid_regions.get(strategy_idx, {})
@@ -269,14 +304,28 @@ class ResultsExporter:
 
                         # NOTE: translated to English.
                         # NOTE: translated to English.
-                        test_result = condition_pair_result.get("test_result", {}) if condition_pair_result else {}
-                        pair_oos_results = test_result.get("individual_results", []) if test_result else []
-                        pair_test_metrics = test_result.get("metrics", {}) if test_result else {}
+                        test_result = (
+                            condition_pair_result.get("test_result", {})
+                            if condition_pair_result
+                            else {}
+                        )
+                        pair_oos_results = (
+                            test_result.get("individual_results", [])
+                            if test_result
+                            else []
+                        )
+                        pair_test_metrics = (
+                            test_result.get("metrics", {}) if test_result else {}
+                        )
 
                         # NOTE: translated to English.
                         pair_all_params = pair_grid_region.get("all_params", [])
-                        pair_individual_is_metrics = pair_grid_region.get("individual_metrics", [])
-                        pair_individual_full_metrics = pair_grid_region.get("individual_full_metrics", [])
+                        pair_individual_is_metrics = pair_grid_region.get(
+                            "individual_metrics", []
+                        )
+                        pair_individual_full_metrics = pair_grid_region.get(
+                            "individual_full_metrics", []
+                        )
 
                         if not pair_all_params:
                             self.logger.warning(
@@ -298,8 +347,16 @@ class ResultsExporter:
                             param_dict = self._extract_params_dict(params)
 
                             # NOTE: translated to English.
-                            is_metric = pair_individual_is_metrics[param_idx] if param_idx < len(pair_individual_is_metrics) else None
-                            full_metrics = pair_individual_full_metrics[param_idx] if param_idx < len(pair_individual_full_metrics) else None
+                            is_metric = (
+                                pair_individual_is_metrics[param_idx]
+                                if param_idx < len(pair_individual_is_metrics)
+                                else None
+                            )
+                            full_metrics = (
+                                pair_individual_full_metrics[param_idx]
+                                if param_idx < len(pair_individual_full_metrics)
+                                else None
+                            )
 
                             # NOTE: translated to English.
                             if full_metrics:
@@ -309,29 +366,63 @@ class ResultsExporter:
                                 is_total_return = full_metrics.get("total_return")
                                 is_mdd = full_metrics.get("max_drawdown")
                             else:
-                                is_sharpe = is_metric if objective == "sharpe" and is_metric is not None else None
-                                is_calmar = is_metric if objective == "calmar" and is_metric is not None else None
+                                is_sharpe = (
+                                    is_metric
+                                    if objective == "sharpe" and is_metric is not None
+                                    else None
+                                )
+                                is_calmar = (
+                                    is_metric
+                                    if objective == "calmar" and is_metric is not None
+                                    else None
+                                )
                                 is_sortino = None
                                 is_total_return = None
                                 is_mdd = None
 
                             # NOTE: translated to English.
                             oos_result = pair_oos_result_map.get(param_idx)
-                            oos_sharpe = oos_result.get("sharpe") if oos_result and "sharpe" in oos_result else pair_test_metrics.get("sharpe")
-                            oos_calmar = oos_result.get("calmar") if oos_result and "calmar" in oos_result else pair_test_metrics.get("calmar")
-                            oos_sortino = oos_result.get("sortino") if oos_result and "sortino" in oos_result else pair_test_metrics.get("sortino")
-                            oos_mdd = oos_result.get("max_drawdown") if oos_result and "max_drawdown" in oos_result else pair_test_metrics.get("max_drawdown")
+                            oos_sharpe = (
+                                oos_result.get("sharpe")
+                                if oos_result and "sharpe" in oos_result
+                                else pair_test_metrics.get("sharpe")
+                            )
+                            oos_calmar = (
+                                oos_result.get("calmar")
+                                if oos_result and "calmar" in oos_result
+                                else pair_test_metrics.get("calmar")
+                            )
+                            oos_sortino = (
+                                oos_result.get("sortino")
+                                if oos_result and "sortino" in oos_result
+                                else pair_test_metrics.get("sortino")
+                            )
+                            oos_mdd = (
+                                oos_result.get("max_drawdown")
+                                if oos_result and "max_drawdown" in oos_result
+                                else pair_test_metrics.get("max_drawdown")
+                            )
 
                             # NOTE: translated to English.
-                            train_start_date = self._get_date_from_index(window_info.get("train_start"))
-                            train_end_date = self._get_date_from_index(window_info.get("train_end"))
-                            test_start_date = self._get_date_from_index(window_info.get("test_start"))
-                            test_end_date = self._get_date_from_index(window_info.get("test_end"))
+                            train_start_date = self._get_date_from_index(
+                                window_info.get("train_start")
+                            )
+                            train_end_date = self._get_date_from_index(
+                                window_info.get("train_end")
+                            )
+                            test_start_date = self._get_date_from_index(
+                                window_info.get("test_start")
+                            )
+                            test_end_date = self._get_date_from_index(
+                                window_info.get("test_end")
+                            )
 
                             row = {
                                 "window_id": window_info.get("window_id"),
-                                "condition_pair_id": strategy_idx + 1,  # NOTE: translated to English.
-                                "param_combination_id": param_idx + 1,  # NOTE: translated to English.
+                                "condition_pair_id": strategy_idx
+                                + 1,  # NOTE: translated to English.
+                                "param_combination_id": param_idx
+                                + 1,  # NOTE: translated to English.
                                 "train_start": window_info.get("train_start"),
                                 "train_end": window_info.get("train_end"),
                                 "test_start": window_info.get("test_start"),
@@ -349,16 +440,22 @@ class ResultsExporter:
                                 "oos_sharpe": oos_sharpe,
                                 "oos_calmar": oos_calmar,
                                 "oos_sortino": oos_sortino,
-                                "oos_total_return": oos_result.get("return") if oos_result else pair_test_metrics.get("total_return"),
+                                "oos_total_return": oos_result.get("return")
+                                if oos_result
+                                else pair_test_metrics.get("total_return"),
                                 "oos_mdd": oos_mdd,
                             }
 
                             # NOTE: translated to English.
                             param_dict_str = self._format_params_dict(param_dict)
                             row["optimal_params"] = param_dict_str
-                            row["semantic_combo"] = self._extract_semantic_combo_json(params)
+                            row["semantic_combo"] = self._extract_semantic_combo_json(
+                                params
+                            )
                             row.update(self._build_audit_columns(window_result))
-                            row["window_result_hash"] = self._extract_window_result_hash(window_result)
+                            row["window_result_hash"] = (
+                                self._extract_window_result_hash(window_result)
+                            )
 
                             # NOTE: translated to English.
 
@@ -393,10 +490,18 @@ class ResultsExporter:
                         param_dict = self._extract_params_dict(params)
 
                         # NOTE: translated to English.
-                        is_metric = individual_is_metrics[param_idx] if param_idx < len(individual_is_metrics) else None
+                        is_metric = (
+                            individual_is_metrics[param_idx]
+                            if param_idx < len(individual_is_metrics)
+                            else None
+                        )
 
                         # NOTE: translated to English.
-                        full_metrics = individual_full_metrics[param_idx] if param_idx < len(individual_full_metrics) else None
+                        full_metrics = (
+                            individual_full_metrics[param_idx]
+                            if param_idx < len(individual_full_metrics)
+                            else None
+                        )
 
                         # NOTE: translated to English.
                         if full_metrics is None:
@@ -423,7 +528,11 @@ class ResultsExporter:
                             is_mdd = full_metrics.get("max_drawdown")
 
                             # NOTE: translated to English.
-                            if is_sharpe is None or is_calmar is None or is_total_return is None:
+                            if (
+                                is_sharpe is None
+                                or is_calmar is None
+                                or is_total_return is None
+                            ):
                                 self.logger.warning(
                                     f"窗口 {window_info.get('window_id')} 參數組合 {param_idx}: "
                                     f"full_metrics 中有 None 值: sharpe={is_sharpe}, calmar={is_calmar}, return={is_total_return}"
@@ -434,28 +543,61 @@ class ResultsExporter:
                                 f"窗口 {window_info.get('window_id')} 參數組合 {param_idx}: "
                                 f"使用回退邏輯，train_metrics={train_metrics}"
                             )
-                            is_sharpe = is_metric if objective == "sharpe" and is_metric is not None else train_metrics.get("sharpe")
-                            is_calmar = is_metric if objective == "calmar" and is_metric is not None else train_metrics.get("calmar")
+                            is_sharpe = (
+                                is_metric
+                                if objective == "sharpe" and is_metric is not None
+                                else train_metrics.get("sharpe")
+                            )
+                            is_calmar = (
+                                is_metric
+                                if objective == "calmar" and is_metric is not None
+                                else train_metrics.get("calmar")
+                            )
                             is_sortino = train_metrics.get("sortino")
                             is_total_return = train_metrics.get("total_return")
                             is_mdd = train_metrics.get("max_drawdown")
 
                         # NOTE: translated to English.
                         # NOTE: translated to English.
-                        oos_sharpe = oos_result.get("sharpe") if oos_result and "sharpe" in oos_result else test_metrics.get("sharpe")
-                        oos_calmar = oos_result.get("calmar") if oos_result and "calmar" in oos_result else test_metrics.get("calmar")
-                        oos_sortino = oos_result.get("sortino") if oos_result and "sortino" in oos_result else test_metrics.get("sortino")
-                        oos_mdd = oos_result.get("max_drawdown") if oos_result and "max_drawdown" in oos_result else test_metrics.get("max_drawdown")
+                        oos_sharpe = (
+                            oos_result.get("sharpe")
+                            if oos_result and "sharpe" in oos_result
+                            else test_metrics.get("sharpe")
+                        )
+                        oos_calmar = (
+                            oos_result.get("calmar")
+                            if oos_result and "calmar" in oos_result
+                            else test_metrics.get("calmar")
+                        )
+                        oos_sortino = (
+                            oos_result.get("sortino")
+                            if oos_result and "sortino" in oos_result
+                            else test_metrics.get("sortino")
+                        )
+                        oos_mdd = (
+                            oos_result.get("max_drawdown")
+                            if oos_result and "max_drawdown" in oos_result
+                            else test_metrics.get("max_drawdown")
+                        )
 
                         # NOTE: translated to English.
-                        train_start_date = self._get_date_from_index(window_info.get("train_start"))
-                        train_end_date = self._get_date_from_index(window_info.get("train_end"))
-                        test_start_date = self._get_date_from_index(window_info.get("test_start"))
-                        test_end_date = self._get_date_from_index(window_info.get("test_end"))
+                        train_start_date = self._get_date_from_index(
+                            window_info.get("train_start")
+                        )
+                        train_end_date = self._get_date_from_index(
+                            window_info.get("train_end")
+                        )
+                        test_start_date = self._get_date_from_index(
+                            window_info.get("test_start")
+                        )
+                        test_end_date = self._get_date_from_index(
+                            window_info.get("test_end")
+                        )
 
                         row = {
                             "window_id": window_info.get("window_id"),
-                            "param_combination_id": param_idx + 1,  # NOTE: translated to English.
+                            "param_combination_id": param_idx
+                            + 1,  # NOTE: translated to English.
                             "train_start": window_info.get("train_start"),
                             "train_end": window_info.get("train_end"),
                             "test_start": window_info.get("test_start"),
@@ -473,16 +615,22 @@ class ResultsExporter:
                             "oos_sharpe": oos_sharpe,
                             "oos_calmar": oos_calmar,
                             "oos_sortino": oos_sortino,
-                            "oos_total_return": oos_result.get("return") if oos_result else test_metrics.get("total_return"),
+                            "oos_total_return": oos_result.get("return")
+                            if oos_result
+                            else test_metrics.get("total_return"),
                             "oos_mdd": oos_mdd,
                         }
 
                         # NOTE: translated to English.
                         param_dict_str = self._format_params_dict(param_dict)
                         row["optimal_params"] = param_dict_str
-                        row["semantic_combo"] = self._extract_semantic_combo_json(params)
+                        row["semantic_combo"] = self._extract_semantic_combo_json(
+                            params
+                        )
                         row.update(self._build_audit_columns(window_result))
-                        row["window_result_hash"] = self._extract_window_result_hash(window_result)
+                        row["window_result_hash"] = self._extract_window_result_hash(
+                            window_result
+                        )
 
                         # NOTE: translated to English.
 
@@ -494,10 +642,18 @@ class ResultsExporter:
                     param_dict_str = self._format_params_dict(param_dict)
 
                     # NOTE: translated to English.
-                    train_start_date = self._get_date_from_index(window_info.get("train_start"))
-                    train_end_date = self._get_date_from_index(window_info.get("train_end"))
-                    test_start_date = self._get_date_from_index(window_info.get("test_start"))
-                    test_end_date = self._get_date_from_index(window_info.get("test_end"))
+                    train_start_date = self._get_date_from_index(
+                        window_info.get("train_start")
+                    )
+                    train_end_date = self._get_date_from_index(
+                        window_info.get("train_end")
+                    )
+                    test_start_date = self._get_date_from_index(
+                        window_info.get("test_start")
+                    )
+                    test_end_date = self._get_date_from_index(
+                        window_info.get("test_end")
+                    )
 
                     row = {
                         "window_id": window_info.get("window_id"),
@@ -521,10 +677,14 @@ class ResultsExporter:
                         "oos_total_return": test_metrics.get("total_return"),
                         "oos_mdd": test_metrics.get("max_drawdown"),
                         "optimal_params": param_dict_str,
-                        "semantic_combo": self._extract_semantic_combo_json(optimal_params),
+                        "semantic_combo": self._extract_semantic_combo_json(
+                            optimal_params
+                        ),
                     }
                     row.update(self._build_audit_columns(window_result))
-                    row["window_result_hash"] = self._extract_window_result_hash(window_result)
+                    row["window_result_hash"] = self._extract_window_result_hash(
+                        window_result
+                    )
 
                     # NOTE: translated to English.
 
@@ -537,7 +697,9 @@ class ResultsExporter:
 
             # NOTE: translated to English.
             # NOTE: translated to English.
-            filename_base = f"{self.filename_base_prefix}_wfa_{objective}_{self.shared_random_code}"
+            filename_base = (
+                f"{self.filename_base_prefix}_wfa_{objective}_{self.shared_random_code}"
+            )
 
             # NOTE: translated to English.
             parquet_path = self.output_dir / f"{filename_base}.parquet"
@@ -550,7 +712,10 @@ class ResultsExporter:
             )
 
             # NOTE: translated to English.
-            export_msg_lines = [f"✅ {objective.upper()} 結果已導出:", f"   Parquet: {parquet_path}"]
+            export_msg_lines = [
+                f"✅ {objective.upper()} 結果已導出:",
+                f"   Parquet: {parquet_path}",
+            ]
 
             if self.output_csv:
                 csv_path = self.output_dir / f"{filename_base}.csv"
@@ -596,7 +761,9 @@ class ResultsExporter:
             return
 
         df = pd.DataFrame(rows)
-        filename_base = f"{self.filename_base_prefix}_wfa_{objective}_{self.shared_random_code}"
+        filename_base = (
+            f"{self.filename_base_prefix}_wfa_{objective}_{self.shared_random_code}"
+        )
         parquet_path = self.output_dir / f"{filename_base}.parquet"
         df.to_parquet(parquet_path, index=False)
         self._write_audit_sidecars(
@@ -639,7 +806,9 @@ class ResultsExporter:
             export_msg_lines.append(f"   Diagnostics: {diagnostic_parquet_path}")
             if self.output_csv:
                 diagnostic_csv_path = self.output_dir / f"{diagnostic_base}.csv"
-                diagnostic_df.to_csv(diagnostic_csv_path, index=False, encoding="utf-8-sig")
+                diagnostic_df.to_csv(
+                    diagnostic_csv_path, index=False, encoding="utf-8-sig"
+                )
                 self._write_audit_sidecars(
                     primary_path=diagnostic_csv_path,
                     primary_artifact="wfa_candidate_diagnostics_csv",
@@ -690,7 +859,9 @@ class ResultsExporter:
             "train_end": window_info.get("train_end"),
             "test_start": window_info.get("test_start"),
             "test_end": window_info.get("test_end"),
-            "train_start_date": self._get_date_from_index(window_info.get("train_start")),
+            "train_start_date": self._get_date_from_index(
+                window_info.get("train_start")
+            ),
             "train_end_date": self._get_date_from_index(window_info.get("train_end")),
             "test_start_date": self._get_date_from_index(window_info.get("test_start")),
             "test_end_date": self._get_date_from_index(window_info.get("test_end")),
@@ -741,7 +912,9 @@ class ResultsExporter:
         individual_full_metrics = candidate_region.get("individual_full_metrics", [])
         diagnostic_rows: List[Dict[str, Any]] = []
         for param_idx, params in enumerate(all_params):
-            param_dict = self._extract_params_dict(params) if isinstance(params, dict) else {}
+            param_dict = (
+                self._extract_params_dict(params) if isinstance(params, dict) else {}
+            )
             is_metric = (
                 individual_is_metrics[param_idx]
                 if param_idx < len(individual_is_metrics)
@@ -766,9 +939,15 @@ class ResultsExporter:
                 "train_end": window_info.get("train_end"),
                 "test_start": window_info.get("test_start"),
                 "test_end": window_info.get("test_end"),
-                "train_start_date": self._get_date_from_index(window_info.get("train_start")),
-                "train_end_date": self._get_date_from_index(window_info.get("train_end")),
-                "test_start_date": self._get_date_from_index(window_info.get("test_start")),
+                "train_start_date": self._get_date_from_index(
+                    window_info.get("train_start")
+                ),
+                "train_end_date": self._get_date_from_index(
+                    window_info.get("train_end")
+                ),
+                "test_start_date": self._get_date_from_index(
+                    window_info.get("test_start")
+                ),
                 "test_end_date": self._get_date_from_index(window_info.get("test_end")),
                 "is_sharpe": full_metrics.get("sharpe"),
                 "is_calmar": full_metrics.get("calmar"),
@@ -795,23 +974,39 @@ class ResultsExporter:
         audit = self.results.get("contract_audit", {})
         if not isinstance(audit, dict):
             audit = {}
-        backtester_cfg = getattr(self.config_data, "backtester_config", {}) if self.config_data else {}
+        backtester_cfg = (
+            getattr(self.config_data, "backtester_config", {})
+            if self.config_data
+            else {}
+        )
         if not isinstance(backtester_cfg, dict):
             backtester_cfg = {}
         row_audit = window_result.get("contract_audit", {})
         if isinstance(row_audit, dict):
             merged = dict(audit)
-            merged.update({k: v for k, v in row_audit.items() if isinstance(v, str) and v.strip()})
+            merged.update(
+                {k: v for k, v in row_audit.items() if isinstance(v, str) and v.strip()}
+            )
             audit = merged
-        strategy_mode = audit.get("strategy_mode") or backtester_cfg.get("strategy_mode")
-        strategy_contract_path = audit.get("strategy_contract_path") or backtester_cfg.get("strategy_contract_path")
-        feature_contract_path = audit.get("feature_contract_path") or backtester_cfg.get("feature_contract_path")
+        strategy_mode = audit.get("strategy_mode") or backtester_cfg.get(
+            "strategy_mode"
+        )
+        strategy_contract_path = audit.get(
+            "strategy_contract_path"
+        ) or backtester_cfg.get("strategy_contract_path")
+        feature_contract_path = audit.get(
+            "feature_contract_path"
+        ) or backtester_cfg.get("feature_contract_path")
         execution_plan_path = audit.get("execution_plan_path")
         execution_plan_hash = audit.get("execution_plan_hash")
         execution_plan_id = audit.get("execution_plan_id")
         feature_contract_hash = audit.get("feature_contract_hash")
         source_audit_id = audit.get("source_audit_id")
-        if isinstance(execution_plan_hash, str) and execution_plan_hash.strip() and not execution_plan_id:
+        if (
+            isinstance(execution_plan_hash, str)
+            and execution_plan_hash.strip()
+            and not execution_plan_id
+        ):
             execution_plan_id = execution_plan_hash[:12]
         return {
             "strategy_mode": strategy_mode or "",
@@ -824,10 +1019,17 @@ class ResultsExporter:
             "source_audit_id": source_audit_id or "",
         }
 
-    def _export_ranking_report(self, objective: str, df: pd.DataFrame, filename_base: str) -> None:
+    def _export_ranking_report(
+        self, objective: str, df: pd.DataFrame, filename_base: str
+    ) -> None:
         """Export top-N combo ranking report for parameter sweep inspection."""
-        wfa_cfg = getattr(self.config_data, "wfa_config", {}) if self.config_data else {}
-        if isinstance(wfa_cfg, dict) and wfa_cfg.get("export_ranking_report", True) is False:
+        wfa_cfg = (
+            getattr(self.config_data, "wfa_config", {}) if self.config_data else {}
+        )
+        if (
+            isinstance(wfa_cfg, dict)
+            and wfa_cfg.get("export_ranking_report", True) is False
+        ):
             return
         if df.empty:
             return
@@ -845,7 +1047,10 @@ class ResultsExporter:
             raise ValueError(f"WFA ranking report requires {metric_col}")
 
         ranking_df = df.copy()
-        if ranking_df["semantic_combo"].isna().any() or ranking_df["semantic_combo"].astype(str).str.strip().eq("").any():
+        if (
+            ranking_df["semantic_combo"].isna().any()
+            or ranking_df["semantic_combo"].astype(str).str.strip().eq("").any()
+        ):
             raise ValueError("WFA ranking report requires semantic_combo for every row")
         ranking_df["semantic_combo"] = ranking_df["semantic_combo"].astype(str)
         ranking_df[metric_col] = pd.to_numeric(ranking_df[metric_col], errors="coerce")
@@ -863,10 +1068,14 @@ class ResultsExporter:
             "window_id": "nunique",
         }
         if "oos_total_return" in ranking_df.columns:
-            ranking_df["oos_total_return"] = pd.to_numeric(ranking_df["oos_total_return"], errors="coerce")
+            ranking_df["oos_total_return"] = pd.to_numeric(
+                ranking_df["oos_total_return"], errors="coerce"
+            )
             agg_spec["oos_total_return"] = "mean"
         if "is_total_return" in ranking_df.columns:
-            ranking_df["is_total_return"] = pd.to_numeric(ranking_df["is_total_return"], errors="coerce")
+            ranking_df["is_total_return"] = pd.to_numeric(
+                ranking_df["is_total_return"], errors="coerce"
+            )
             agg_spec["is_total_return"] = "mean"
 
         grouped = (
@@ -876,7 +1085,9 @@ class ResultsExporter:
         )
         if grouped.empty:
             return
-        grouped = grouped.sort_values("ranking_score", ascending=False).reset_index(drop=True)
+        grouped = grouped.sort_values("ranking_score", ascending=False).reset_index(
+            drop=True
+        )
         grouped["rank"] = grouped.index + 1
         grouped["objective"] = objective
         grouped = grouped.head(ranking_top_n)
@@ -924,7 +1135,11 @@ class ResultsExporter:
 
     @staticmethod
     def _extract_window_result_hash(window_result: Dict[str, Any]) -> str:
-        value = window_result.get("window_result_hash") if isinstance(window_result, dict) else ""
+        value = (
+            window_result.get("window_result_hash")
+            if isinstance(window_result, dict)
+            else ""
+        )
         if isinstance(value, str):
             return value
         return ""
@@ -969,22 +1184,23 @@ class ResultsExporter:
 
         return param_dict
 
-    def _extract_params_dict_from_optimal(self, optimal_params: Dict[str, Any]) -> Dict[str, str]:
-
+    def _extract_params_dict_from_optimal(
+        self, optimal_params: Dict[str, Any]
+    ) -> Dict[str, str]:
         return self._extract_params_dict(optimal_params)
 
     def _format_params_dict(self, param_dict: Dict[str, str]) -> str:
-
         if not param_dict:
             return "{}"
 
         # NOTE: translated to English.
         # NOTE: translated to English.
-        formatted = "{" + ", ".join(f"'{k}': '{v}'" for k, v in param_dict.items()) + "}"
+        formatted = (
+            "{" + ", ".join(f"'{k}': '{v}'" for k, v in param_dict.items()) + "}"
+        )
         return formatted
 
     def _generate_filename_base_prefix(self) -> str:
-
         try:
             # NOTE: translated to English.
             date_str = datetime.now().strftime("%Y%m%d")
@@ -1052,16 +1268,19 @@ class ResultsExporter:
 
             # NOTE: translated to English.
             filename_base_prefix = "_".join(
-                safe_filename_part(part, fallback="unknown") for part in filename_parts if part
+                safe_filename_part(part, fallback="unknown")
+                for part in filename_parts
+                if part
             )
-            return bounded_filename_stem(filename_base_prefix, max_length=80, fallback="wfa")
+            return bounded_filename_stem(
+                filename_base_prefix, max_length=80, fallback="wfa"
+            )
 
         except Exception as e:
             self.logger.error("無法建立正式 WFA 匯出檔名: %s", e)
             raise RuntimeError("Unable to build canonical WFA result filename") from e
 
     def _get_date_from_index(self, index: Optional[int]) -> Optional[str]:
-
         if index is None or self.data is None:
             return None
 
@@ -1085,11 +1304,15 @@ class ResultsExporter:
             # NOTE: translated to English.
             if isinstance(date_value, pd.Timestamp):
                 # NOTE: translated to English.
-                if date_value.hour == 0 and date_value.minute == 0 and date_value.second == 0:
+                if (
+                    date_value.hour == 0
+                    and date_value.minute == 0
+                    and date_value.second == 0
+                ):
                     return date_value.strftime("%Y-%m-%d")
                 else:
                     return date_value.strftime("%Y-%m-%d %H:%M:%S")
-            elif hasattr(date_value, 'strftime'):
+            elif hasattr(date_value, "strftime"):
                 return date_value.strftime("%Y-%m-%d %H:%M:%S")
             else:
                 return str(date_value)

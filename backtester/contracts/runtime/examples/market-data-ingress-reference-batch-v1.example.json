@@ -1,0 +1,53 @@
+{
+  "schema_version": "market_data_ingress_batch.v1",
+  "contract_id": "lo2cin4bt.market_data_ingress_batch.v1",
+  "batch_id": "yfinance-ks11-reference-000001",
+  "source_id": "reference_market_direction",
+  "stream_role": "reference",
+  "provider_id": "yfinance",
+  "connector_id": "yfinance_python_v1",
+  "transport": "arrow_record_batch",
+  "sequence": 0,
+  "row_count": 5,
+  "time_range": {
+    "basis": "event_timestamp",
+    "timestamp_resolution": "microsecond",
+    "end_exclusive_rule": "max_event_plus_one_resolution_unit",
+    "start": "2024-03-08T06:30:00Z",
+    "end_exclusive": "2024-07-05T06:30:00.000001Z"
+  },
+  "payload": {
+    "kind": "scalar_reference_rows",
+    "feature_id": "reference_market_direction",
+    "columns": [
+      "feature_id", "symbol", "value", "event_timestamp", "available_timestamp",
+      "source_session_label", "source_row_id"
+    ]
+  },
+  "reference_metadata": {
+    "source": {"kind": "provider_bars", "provider_id": "yfinance", "symbol": "^KS11"},
+    "availability_identity": {
+      "model": "provider_session_close_plus_assumed_lag",
+      "lag": "PT1S",
+      "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+      "identity_component": "assumed_lag_pt1s",
+      "event_time_field": "event_timestamp",
+      "available_time_field": "available_timestamp",
+      "max_age": "P1D"
+    }
+  },
+  "source_hash": "e60eeed553f5cd0ddb8ea2ac863a50b248628f49a18716f18c17ed33db4b4053",
+  "progress": {
+    "rows_completed_semantics": "batch_completed",
+    "rows_completed": 5,
+    "pages_completed": 1,
+    "source_unit_kind": "source_page",
+    "source_unit_id": "yfinance-ks11-page-000001",
+    "source_unit_ordinal": 1,
+    "through_timestamp": "2024-07-05T06:30:01Z"
+  },
+  "cancellation": {
+    "token_id": "cancel-run-cross-market-001",
+    "checkpoint": "between_batches"
+  }
+}

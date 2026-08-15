@@ -14,6 +14,64 @@ from dataloader.market_data_loader import MarketDataContractError
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_run_center_publishes_market_data_preflight_before_connector_io(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "preflight-before-io"
+    emitted: list[tuple[str, str]] = []
+    config_path = (
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "examples"
+        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    )
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
+
+    class PreflightProbeLoader:
+        def __init__(self, logger: object) -> None:
+            self.logger = logger
+
+        def load_market_data_bundle(self, *_args: object, **kwargs: object) -> None:
+            callback = kwargs.get("preflight_callback")
+            assert callable(callback)
+            callback(
+                {
+                    "connector_id": "binance_rust_v1",
+                    "estimated_rows": 43_200,
+                    "estimated_pages": 44,
+                    "estimated_requests": None,
+                }
+            )
+            stage = runtime.registry.load_stage_status(run_id)
+            assert stage["market_data_preflight"]["estimated_rows"] == 43_200
+            dataloader = next(
+                item for item in stage["stages"] if item["stage"] == "dataloader"
+            )
+            assert dataloader["market_data_preflight"]["estimated_pages"] == 44
+            assert any("Request preflight" in message for _, message in emitted)
+            raise MarketDataContractError(
+                "probe_stop",
+                "connector I/O probe stopped",
+                provider="binance",
+            )
+
+    monkeypatch.setattr(
+        "app.runtime.run_orchestration._autorunner_data_loader_cls",
+        lambda: PreflightProbeLoader,
+    )
+    result = runtime.run_autorunner_config(
+        str(config_path),
+        lambda stage, message: emitted.append((stage, message)),
+    )
+
+    assert result["status"] == "failed"
+    assert result["failure"]["error_code"] == "probe_stop"
+
+
 def _typed_daily_data(provider: str, **extra: object) -> dict[str, object]:
     stream_id = "execution_daily"
     return {
@@ -104,7 +162,9 @@ def _valid_result_report(result_hash: str = "a" * 64) -> dict:
     }
 
 
-def test_result_validation_stage_is_mandatory_and_writes_batch_report(tmp_path: Path) -> None:
+def test_result_validation_stage_is_mandatory_and_writes_batch_report(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(tmp_path)
     run_id = "validated_run"
     stage_status = runtime._new_stage_status(run_id, "autorunner")  # noqa: SLF001
@@ -122,15 +182,22 @@ def test_result_validation_stage_is_mandatory_and_writes_batch_report(tmp_path: 
 
     assert payload["status"] == "valid"
     assert payload["validated_results"] == 1
-    valid_stage = next(item for item in stage_status["stages"] if item["stage"] == "valid")
+    valid_stage = next(
+        item for item in stage_status["stages"] if item["stage"] == "valid"
+    )
     assert valid_stage["status"] == "completed"
     assert valid_stage["optional"] is False
     assert emitted[-1][0] == "valid"
-    written = runtime.registry.build_run_paths(run_id)["snapshot_dir"] / "result_validation_report.json"
+    written = (
+        runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+        / "result_validation_report.json"
+    )
     assert json.loads(written.read_text(encoding="utf-8"))["validated_results"] == 1
 
 
-def test_result_validation_stage_fails_closed_when_report_is_missing(tmp_path: Path) -> None:
+def test_result_validation_stage_fails_closed_when_report_is_missing(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(tmp_path)
     stage_status = runtime._new_stage_status("invalid_run", "autorunner")  # noqa: SLF001
     result = SimpleNamespace(validation_report={})
@@ -186,7 +253,7 @@ def test_metricstracker_stage_is_mandatory(
             }
 
     monkeypatch.setattr(
-        "app.runtime.runtime._autorunner_metrics_runner_cls",
+        "app.runtime.run_orchestration._autorunner_metrics_runner_cls",
         lambda: SuccessfulMetricsRunner,
     )
 
@@ -227,7 +294,7 @@ def test_metricstracker_stage_fails_closed(
             }
 
     monkeypatch.setattr(
-        "app.runtime.runtime._autorunner_metrics_runner_cls",
+        "app.runtime.run_orchestration._autorunner_metrics_runner_cls",
         lambda: FailedMetricsRunner,
     )
 
@@ -246,12 +313,16 @@ def test_metricstracker_stage_fails_closed(
     assert metrics_stage["status"] == "failed"
 
 
-def test_result_validation_stage_taxonomy_keeps_wfa_as_optional_workflow(tmp_path: Path) -> None:
+def test_result_validation_stage_taxonomy_keeps_wfa_as_optional_workflow(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(tmp_path)
     autorunner = runtime._new_stage_status("autorunner", "autorunner")  # noqa: SLF001
     wfa = runtime._new_stage_status("wfa", VALIDATION_WORKFLOW_CANONICAL)  # noqa: SLF001
 
-    autorunner_valid = next(item for item in autorunner["stages"] if item["stage"] == "valid")
+    autorunner_valid = next(
+        item for item in autorunner["stages"] if item["stage"] == "valid"
+    )
     wfa_valid = next(item for item in wfa["stages"] if item["stage"] == "valid")
     assert autorunner_valid == {
         "stage": "valid",
@@ -260,12 +331,19 @@ def test_result_validation_stage_taxonomy_keeps_wfa_as_optional_workflow(tmp_pat
         "message": None,
     }
     assert wfa_valid["status"] == "skipped"
-    assert next(
-        item for item in wfa["stages"] if item["stage"] == VALIDATION_WORKFLOW_CANONICAL
-    )["status"] == "pending"
+    assert (
+        next(
+            item
+            for item in wfa["stages"]
+            if item["stage"] == VALIDATION_WORKFLOW_CANONICAL
+        )["status"]
+        == "pending"
+    )
 
 
-def test_app_registry_cleanup_removes_screenshot_bundle_with_run(tmp_path: Path) -> None:
+def test_app_registry_cleanup_removes_screenshot_bundle_with_run(
+    tmp_path: Path,
+) -> None:
     registry = AppRegistry(tmp_path)
     run_id = "cleanup_with_screenshots"
     paths = registry.build_run_paths(run_id)
@@ -279,7 +357,9 @@ def test_app_registry_cleanup_removes_screenshot_bundle_with_run(tmp_path: Path)
     )
     registry.write_stage_status(run_id, {"run_id": run_id, "status": "completed"})
     registry.write_artifact_manifest(run_id, {"run_id": run_id, "status": "completed"})
-    registry.write_snapshot_file(run_id, "strategy_run.json", {"schema_version": "strategy_run"})
+    registry.write_snapshot_file(
+        run_id, "strategy_run.json", {"schema_version": "strategy_run"}
+    )
     (paths["chart_payload_dir"] / "payload.json").write_text("{}", encoding="utf-8")
     (paths["ai_review_dir"] / "ai_review_pack.json").write_text("{}", encoding="utf-8")
     capture_dir = paths["screenshot_dir"] / "capture"
@@ -311,7 +391,12 @@ def test_app_registry_closes_interrupted_runs(tmp_path: Path) -> None:
         "status": "running",
         "current_stage": "config_validation",
         "stages": [
-            {"stage": "config_validation", "status": "pending", "optional": False, "message": None},
+            {
+                "stage": "config_validation",
+                "status": "pending",
+                "optional": False,
+                "message": None,
+            },
             {
                 "stage": VALIDATION_WORKFLOW_CANONICAL,
                 "status": "pending",
@@ -347,7 +432,9 @@ def test_app_registry_closes_interrupted_runs(tmp_path: Path) -> None:
     assert updated_stage["stages"][0]["message"] == "interrupted"
 
 
-def test_app_registry_cleanup_skips_current_session_and_direct_runtime(tmp_path: Path) -> None:
+def test_app_registry_cleanup_skips_current_session_and_direct_runtime(
+    tmp_path: Path,
+) -> None:
     registry = AppRegistry(tmp_path)
     keep_ids = ["same_session_run", "direct_runtime_run"]
     for run_id in keep_ids:
@@ -359,8 +446,18 @@ def test_app_registry_cleanup_skips_current_session_and_direct_runtime(tmp_path:
                 "status": "running",
                 "current_stage": "backtester",
                 "stages": [
-                    {"stage": "config_validation", "status": "completed", "optional": False, "message": "ok"},
-                    {"stage": "backtester", "status": "running", "optional": False, "message": "still computing"},
+                    {
+                        "stage": "config_validation",
+                        "status": "completed",
+                        "optional": False,
+                        "message": "ok",
+                    },
+                    {
+                        "stage": "backtester",
+                        "status": "running",
+                        "optional": False,
+                        "message": "still computing",
+                    },
                 ],
             },
         )
@@ -416,11 +513,21 @@ def test_app_runtime_lists_workspace_configs() -> None:
     assert all(item["value"].endswith(".json") for item in run_configs)
     assert all(item["value"].endswith(".json") for item in wfa_configs)
     assert not any(
-        item["value"].endswith("strategy-run-btcusdt-binance-daily-dual-ma-example.json")
+        item["value"].endswith(
+            "strategy-run-btcusdt-binance-daily-dual-ma-example.json"
+        )
         for item in run_configs
     )
     assert any(
-        item["value"].endswith("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json")
+        item["value"].endswith(
+            "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+        )
+        for item in run_configs
+    )
+    assert any(
+        item["value"].endswith(
+            "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json"
+        )
         for item in run_configs
     )
     assert any(
@@ -434,11 +541,21 @@ def test_app_runtime_lists_workspace_configs() -> None:
         for item in wfa_configs
     )
     assert any(
-        item["value"].endswith("wfa-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json")
+        item["value"].endswith(
+            "wfa-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json"
+        )
         for item in wfa_configs
     )
     assert any(
-        item["value"].endswith("wfa-run-btcusdt-binance-monthly-nth-weekday-same-session-example.json")
+        item["value"].endswith(
+            "wfa-run-btcusdt-binance-monthly-nth-weekday-same-session-example.json"
+        )
+        for item in wfa_configs
+    )
+    assert any(
+        item["value"].endswith(
+            "wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json"
+        )
         for item in wfa_configs
     )
 
@@ -471,15 +588,20 @@ def test_app_runtime_rejects_corrupt_config_metadata(tmp_path: Path) -> None:
         AppRuntimeService._load_app_config_metadata(config_path)  # noqa: SLF001
 
 
-def test_app_runtime_materializes_included_examples_into_empty_workspace(tmp_path: Path) -> None:
+def test_app_runtime_materializes_included_examples_into_empty_workspace(
+    tmp_path: Path,
+) -> None:
     import shutil
 
     repo = tmp_path / "repo"
     examples = repo / "backtester" / "contracts" / "strategy" / "examples"
     examples.mkdir(parents=True)
     expected_runs = [
+        "strategy-run-btcusd-binance-1m-sma-matrix-example.json",
+        "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
         "strategy-run-btcusdt-binance-1m-sma-10-20-example.json",
         "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
+        "strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
         "strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json",
         "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
         "strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json",
@@ -491,14 +613,17 @@ def test_app_runtime_materializes_included_examples_into_empty_workspace(tmp_pat
     from app.runtime.runtime import INCLUDED_STRATEGY_EXAMPLE_FILENAMES
 
     assert set(expected_runs) == set(INCLUDED_STRATEGY_EXAMPLE_FILENAMES)
-    assert len(INCLUDED_STRATEGY_EXAMPLE_FILENAMES) == 9
+    assert len(INCLUDED_STRATEGY_EXAMPLE_FILENAMES) == 12
     public_examples = REPO_ROOT / "backtester" / "contracts" / "strategy" / "examples"
-    assert len(list(public_examples.glob("strategy-run-*.json"))) == 9
-    assert "9 個公開內建回測範例" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "nine backtest examples" in (REPO_ROOT / "README.en.md").read_text(
+    assert len(list(public_examples.glob("strategy-run-*.json"))) == 12
+    assert "12 個公開內建回測範例" in (REPO_ROOT / "README.md").read_text(
+        encoding="utf-8"
+    )
+    assert "twelve backtest examples" in (REPO_ROOT / "README.en.md").read_text(
         encoding="utf-8"
     )
     expected_wfas = [
+        "wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json",
         "wfa-run-qqq-yfinance-daily-sma-cross-example.json",
         "wfa-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
         "wfa-run-btcusdt-binance-monthly-nth-weekday-same-session-example.json",
@@ -587,7 +712,9 @@ def test_app_runtime_compiles_multi_strategy_run_to_same_engine_request() -> Non
     assert request["workflow"]["run_scope"] == "single"
 
 
-def test_app_runtime_routes_unified_selection_profile_through_bundle_dataloader() -> None:
+def test_app_runtime_routes_unified_selection_profile_through_bundle_dataloader() -> (
+    None
+):
     runtime = AppRuntimeService(REPO_ROOT)
     config = {
         "schema_version": "strategy_run",
@@ -612,15 +739,25 @@ def test_app_runtime_rejects_legacy_frequency_before_engine_request() -> None:
 
     config = {
         "schema_version": "strategy_run",
-        "platform": {"strategy_mode_id": "multi_asset_portfolio", "workflow_id": "single_backtest"},
+        "platform": {
+            "strategy_mode_id": "multi_asset_portfolio",
+            "workflow_id": "single_backtest",
+        },
         "data": {"provider": "yfinance", "frequency": "5m", "start_date": "2020-01-01"},
         "universe": {"symbols": ["VOO", "GLD"]},
         "computed_fields": [],
         "selection": {},
         "allocation": {"method": "equal_weight", "position_limit": 1.0},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
         "metadata": {"strategy_id": "subdaily_app_runtime_probe"},
@@ -655,7 +792,10 @@ def test_app_runtime_backtest_stage_message_describes_full_matrix_work() -> None
 def test_app_runtime_counts_large_parameter_matrix_candidates() -> None:
     config = {
         "schema_version": "strategy_run",
-        "platform": {"strategy_mode_id": "multi_asset_portfolio", "workflow_id": "parameter_matrix"},
+        "platform": {
+            "strategy_mode_id": "multi_asset_portfolio",
+            "workflow_id": "parameter_matrix",
+        },
         "parameter_domains": {
             "fast_window": {"type": "range", "start": 10, "end": 35, "step": 1},
             "slow_window": {"type": "range", "start": 100, "end": 200, "step": 10},
@@ -713,9 +853,24 @@ def test_app_runtime_default_init_does_not_close_live_runs(tmp_path: Path) -> No
             "status": "running",
             "current_stage": "backtester",
             "stages": [
-                {"stage": "config_validation", "status": "completed", "optional": False, "message": "ok"},
-                {"stage": "dataloader", "status": "completed", "optional": False, "message": "ok"},
-                {"stage": "backtester", "status": "running", "optional": False, "message": "still computing"},
+                {
+                    "stage": "config_validation",
+                    "status": "completed",
+                    "optional": False,
+                    "message": "ok",
+                },
+                {
+                    "stage": "dataloader",
+                    "status": "completed",
+                    "optional": False,
+                    "message": "ok",
+                },
+                {
+                    "stage": "backtester",
+                    "status": "running",
+                    "optional": False,
+                    "message": "still computing",
+                },
             ],
         },
     )
@@ -785,7 +940,9 @@ def test_app_runtime_classifies_shortened_portfolio_artifacts(tmp_path: Path) ->
     metrics_metadata = metrics_dir / "backtest_demo_portfolio-metadata_ab12cd.json"
 
     assert runtime._classify_artifact(summary)[0] == "portfolio_matrix_summary_json"  # pylint: disable=protected-access
-    assert runtime._classify_artifact(portfolio_metadata)[0] == "portfolio_metadata_json"  # pylint: disable=protected-access
+    assert (
+        runtime._classify_artifact(portfolio_metadata)[0] == "portfolio_metadata_json"
+    )  # pylint: disable=protected-access
     assert runtime._classify_artifact(metrics_metadata)[0] != "portfolio_metadata_json"  # pylint: disable=protected-access
 
 
@@ -793,7 +950,9 @@ def test_data_lineage_manifest_hashes_local_file_source(tmp_path: Path) -> None:
     runtime = AppRuntimeService(tmp_path)
     data_path = tmp_path / "workspace" / "datasets" / "prices.csv"
     data_path.parent.mkdir(parents=True, exist_ok=True)
-    data_path.write_text("Time,Close\n2026-01-01,100\n2026-01-02,101\n", encoding="utf-8")
+    data_path.write_text(
+        "Time,Close\n2026-01-01,100\n2026-01-02,101\n", encoding="utf-8"
+    )
     data = pd.DataFrame(
         {
             "Time": pd.to_datetime(["2026-01-01", "2026-01-02"]),
@@ -828,12 +987,18 @@ def test_data_lineage_manifest_hashes_local_file_source(tmp_path: Path) -> None:
     source = manifest["input_sources"][0]
     assert source["source_type"] == "file"
     assert source["content_hash"]
-    assert source["uri_or_path"] == "workspace\\datasets\\prices.csv" or source["uri_or_path"] == "workspace/datasets/prices.csv"
+    assert (
+        source["uri_or_path"] == "workspace\\datasets\\prices.csv"
+        or source["uri_or_path"] == "workspace/datasets/prices.csv"
+    )
     assert source["actual_start"].startswith("2026-01-01")
     assert manifest["audit"]["row_count"] == 2
     assert manifest["validity_flags"]["survivorship_known"] is False
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "high"
-    assert "Configured universe symbols may be a current/static list with survivorship bias." in manifest["lineage_claims"]["unknown"]
+    assert (
+        "Configured universe symbols may be a current/static list with survivorship bias."
+        in manifest["lineage_claims"]["unknown"]
+    )
 
 
 def test_data_lineage_manifest_keeps_provider_source_partial() -> None:
@@ -867,10 +1032,15 @@ def test_data_lineage_manifest_keeps_provider_source_partial() -> None:
     assert manifest["input_sources"][0]["source_type"] == "provider"
     assert manifest["input_sources"][0]["content_hash"] is None
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "high"
-    assert "Provider content hash is not available." in manifest["lineage_claims"]["unknown"]
+    assert (
+        "Provider content hash is not available."
+        in manifest["lineage_claims"]["unknown"]
+    )
 
 
-def test_data_lineage_manifest_writes_consumed_provider_snapshot(tmp_path: Path) -> None:
+def test_data_lineage_manifest_writes_consumed_provider_snapshot(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(tmp_path)
     data = pd.DataFrame(
         {
@@ -904,7 +1074,10 @@ def test_data_lineage_manifest_writes_consumed_provider_snapshot(tmp_path: Path)
     assert (tmp_path / snapshot["path"]).is_file()
     assert manifest["input_sources"][0]["content_hash"] == snapshot["content_hash"]
     assert manifest["input_sources"][0]["cache"]["status"] == "captured"
-    assert "Provider content hash is not available." not in manifest["lineage_claims"]["unknown"]
+    assert (
+        "Provider content hash is not available."
+        not in manifest["lineage_claims"]["unknown"]
+    )
 
 
 def test_consumed_data_snapshot_has_no_csv_fallback(
@@ -931,13 +1104,13 @@ def test_consumed_data_snapshot_has_no_csv_fallback(
     assert not (snapshot_dir / "consumed_market_data.csv").exists()
 
 
-def test_data_lineage_manifest_point_in_time_universe_sets_low_survivorship_risk(tmp_path: Path) -> None:
+def test_data_lineage_manifest_point_in_time_universe_sets_low_survivorship_risk(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(REPO_ROOT)
     constituents_path = tmp_path / "historical_constituents.csv"
     constituents_path.write_text(
-        "symbol,effective_start,effective_end\n"
-        "AAA,2019-01-01,\n"
-        "BBB,2019-01-01,\n",
+        "symbol,effective_start,effective_end\nAAA,2019-01-01,\nBBB,2019-01-01,\n",
         encoding="utf-8",
     )
     data = pd.DataFrame(
@@ -973,19 +1146,24 @@ def test_data_lineage_manifest_point_in_time_universe_sets_low_survivorship_risk
 
     assert manifest["validity_flags"]["point_in_time_known"] is True
     assert manifest["validity_flags"]["survivorship_known"] is True
-    assert manifest["universe_provenance"]["source_type"] == "historical_universe_constituents"
+    assert (
+        manifest["universe_provenance"]["source_type"]
+        == "historical_universe_constituents"
+    )
     assert manifest["universe_provenance"]["point_in_time_constituents"] is True
-    assert manifest["universe_provenance"]["constituents_validation"]["status"] == "valid"
+    assert (
+        manifest["universe_provenance"]["constituents_validation"]["status"] == "valid"
+    )
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "low"
 
 
-def test_data_lineage_manifest_snapshot_date_only_constituents_require_exact_as_of(tmp_path: Path) -> None:
+def test_data_lineage_manifest_snapshot_date_only_constituents_require_exact_as_of(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(REPO_ROOT)
     constituents_path = tmp_path / "historical_constituents.csv"
     constituents_path.write_text(
-        "symbol,snapshot_date\n"
-        "AAA,2019-01-01\n"
-        "BBB,2019-01-01\n",
+        "symbol,snapshot_date\nAAA,2019-01-01\nBBB,2019-01-01\n",
         encoding="utf-8",
     )
     data = pd.DataFrame(
@@ -1024,11 +1202,18 @@ def test_data_lineage_manifest_snapshot_date_only_constituents_require_exact_as_
     assert manifest["validity_flags"]["survivorship_known"] is False
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "medium"
     assert validation["status"] == "invalid"
-    assert "historical_constituents_exact_as_of_snapshot_missing" in validation["errors"]
-    assert "historical_constituents_content_validation_failed" in manifest["audit"]["warnings"]
+    assert (
+        "historical_constituents_exact_as_of_snapshot_missing" in validation["errors"]
+    )
+    assert (
+        "historical_constituents_content_validation_failed"
+        in manifest["audit"]["warnings"]
+    )
 
 
-def test_data_lineage_manifest_current_provider_source_cannot_prove_survivorship() -> None:
+def test_data_lineage_manifest_current_provider_source_cannot_prove_survivorship() -> (
+    None
+):
     runtime = AppRuntimeService(REPO_ROOT)
     data = pd.DataFrame(
         {
@@ -1065,7 +1250,10 @@ def test_data_lineage_manifest_current_provider_source_cannot_prove_survivorship
     assert manifest["validity_flags"]["point_in_time_known"] is False
     assert manifest["validity_flags"]["survivorship_known"] is False
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "medium"
-    assert "current_or_static_universe_source_not_point_in_time" in manifest["audit"]["warnings"]
+    assert (
+        "current_or_static_universe_source_not_point_in_time"
+        in manifest["audit"]["warnings"]
+    )
 
 
 def test_data_lineage_manifest_factor_audit_blocks_unproven_pit_factor() -> None:
@@ -1096,8 +1284,14 @@ def test_data_lineage_manifest_factor_audit_blocks_unproven_pit_factor() -> None
 
     assert manifest["factor_feature_audit"]["status"] == "invalid"
     assert manifest["validity_flags"]["feature_lag_verified"] is False
-    assert "factor_point_in_time_metadata_missing" in manifest["factor_feature_audit"]["errors"]
-    assert "Factor point-in-time metadata or feature lag audit is not valid." in manifest["lineage_claims"]["unknown"]
+    assert (
+        "factor_point_in_time_metadata_missing"
+        in manifest["factor_feature_audit"]["errors"]
+    )
+    assert (
+        "Factor point-in-time metadata or feature lag audit is not valid."
+        in manifest["lineage_claims"]["unknown"]
+    )
 
 
 def test_data_lineage_manifest_fixed_source_type_cannot_prove_survivorship() -> None:
@@ -1130,10 +1324,15 @@ def test_data_lineage_manifest_fixed_source_type_cannot_prove_survivorship() -> 
 
     assert manifest["validity_flags"]["survivorship_known"] is False
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "medium"
-    assert "current_or_static_universe_source_not_point_in_time" in manifest["audit"]["warnings"]
+    assert (
+        "current_or_static_universe_source_not_point_in_time"
+        in manifest["audit"]["warnings"]
+    )
 
 
-def test_data_lineage_manifest_historical_constituents_path_requires_as_of_date() -> None:
+def test_data_lineage_manifest_historical_constituents_path_requires_as_of_date() -> (
+    None
+):
     runtime = AppRuntimeService(REPO_ROOT)
 
     manifest = runtime._build_data_lineage_manifest(  # pylint: disable=protected-access
@@ -1161,7 +1360,10 @@ def test_data_lineage_manifest_historical_constituents_path_requires_as_of_date(
 
     assert manifest["validity_flags"]["point_in_time_known"] is False
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "medium"
-    assert "point_in_time_universe_claim_missing_as_of_date" in manifest["audit"]["warnings"]
+    assert (
+        "point_in_time_universe_claim_missing_as_of_date"
+        in manifest["audit"]["warnings"]
+    )
 
 
 def test_data_lineage_manifest_internal_strategy_loader_is_partial() -> None:
@@ -1188,7 +1390,10 @@ def test_data_lineage_manifest_internal_strategy_loader_is_partial() -> None:
     assert manifest["lineage_status"] == "partial"
     assert manifest["input_sources"][0]["source_type"] == "generated"
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "high"
-    assert "Internal market loader did not expose a consumed data content snapshot." in manifest["lineage_claims"]["unknown"]
+    assert (
+        "Internal market loader did not expose a consumed data content snapshot."
+        in manifest["lineage_claims"]["unknown"]
+    )
 
 
 def test_data_lineage_manifest_captures_wfa_windows() -> None:
@@ -1228,22 +1433,30 @@ def test_data_lineage_manifest_captures_wfa_windows() -> None:
     assert manifest["windows"][0]["window_id"] == 1
     assert manifest["windows"][0]["train_start"].startswith("2020-01-01")
     assert manifest["universe_provenance"]["window_count"] == 1
-    assert manifest["windows"][0]["universe_provenance"]["survivorship_bias_risk"] == "high"
-    assert "wfa_windows_use_run_level_universe_without_point_in_time_constituents" in manifest["audit"]["warnings"]
+    assert (
+        manifest["windows"][0]["universe_provenance"]["survivorship_bias_risk"]
+        == "high"
+    )
+    assert (
+        "wfa_windows_use_run_level_universe_without_point_in_time_constituents"
+        in manifest["audit"]["warnings"]
+    )
 
 
-def test_data_lineage_manifest_wfa_uses_referenced_strategy_universe(tmp_path: Path) -> None:
+def test_data_lineage_manifest_wfa_uses_referenced_strategy_universe(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(tmp_path)
     strategy_path = tmp_path / "workspace" / "runs" / "strategy_run.json"
     wfa_path = tmp_path / "workspace" / "wfa" / "wfa_run.json"
-    constituents_path = tmp_path / "workspace" / "universe" / "historical_constituents.csv"
+    constituents_path = (
+        tmp_path / "workspace" / "universe" / "historical_constituents.csv"
+    )
     strategy_path.parent.mkdir(parents=True, exist_ok=True)
     wfa_path.parent.mkdir(parents=True, exist_ok=True)
     constituents_path.parent.mkdir(parents=True, exist_ok=True)
     constituents_path.write_text(
-        "symbol,effective_start,effective_end\n"
-        "AAA,2019-01-01,\n"
-        "BBB,2019-01-01,\n",
+        "symbol,effective_start,effective_end\nAAA,2019-01-01,\nBBB,2019-01-01,\n",
         encoding="utf-8",
     )
     strategy_path.write_text(
@@ -1254,15 +1467,15 @@ def test_data_lineage_manifest_wfa_uses_referenced_strategy_universe(tmp_path: P
                     "strategy_mode_id": "multi_asset_portfolio",
                     "workflow_id": "single_backtest",
                 },
-                    "data": _typed_daily_data("yfinance"),
-                    "universe": {
-                        "symbols": ["AAA", "BBB"],
-                        "universe_policy": "point_in_time_snapshot",
-                        "historical_constituents_path": "workspace/universe/historical_constituents.csv",
-                        "as_of_date": "2020-01-01",
-                        "delisted_policy": "include_when_historically_tradable",
+                "data": _typed_daily_data("yfinance"),
+                "universe": {
+                    "symbols": ["AAA", "BBB"],
+                    "universe_policy": "point_in_time_snapshot",
+                    "historical_constituents_path": "workspace/universe/historical_constituents.csv",
+                    "as_of_date": "2020-01-01",
+                    "delisted_policy": "include_when_historically_tradable",
                 },
-                    "computed_fields": [],
+                "computed_fields": [],
                 "selection": {},
                 "allocation": {},
                 "rebalance": {},
@@ -1314,7 +1527,9 @@ def test_data_lineage_manifest_wfa_uses_referenced_strategy_universe(tmp_path: P
     assert manifest["universe_provenance"]["survivorship_bias_risk"] == "low"
     assert manifest["validity_flags"]["survivorship_known"] is True
     assert manifest["windows"][0]["symbols"] == ["AAA", "BBB"]
-    assert manifest["windows"][0]["universe_provenance"]["survivorship_bias_risk"] == "low"
+    assert (
+        manifest["windows"][0]["universe_provenance"]["survivorship_bias_risk"] == "low"
+    )
 
 
 def test_failed_run_writes_unknown_data_lineage_manifest(tmp_path: Path) -> None:
@@ -1385,10 +1600,14 @@ def test_failed_run_projects_structured_data_error_for_frontend_and_ai(
     assert failed_stage["failure"]["details"]["missing_bar_count"] == 1
 
 
-def test_app_export_reads_json_artifacts_through_fail_closed_reader(tmp_path: Path) -> None:
+def test_app_export_reads_json_artifacts_through_fail_closed_reader(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(tmp_path)
     artifact = tmp_path / "artifact.json"
-    artifact.write_text('{"schema_version":"canonical_result_bundle.v1"}', encoding="utf-8")
+    artifact.write_text(
+        '{"schema_version":"canonical_result_bundle.v1"}', encoding="utf-8"
+    )
 
     assert runtime._read_json_artifact(artifact) == {  # noqa: SLF001
         "schema_version": "canonical_result_bundle.v1"
@@ -1442,7 +1661,7 @@ def test_app_export_accepts_empty_optional_benchmark_series(
         return {"schema_version": "PlotBundle.v1", **request}
 
     monkeypatch.setattr(
-        "backtester.RustCoreBridge_backtester.run_plot_bundle_via_cli",
+        "runtime_transport.rust_core_bridge.run_plot_bundle_via_cli",
         fake_plot_bundle,
     )
 
@@ -1508,7 +1727,7 @@ def test_intraday_chart_uses_execution_equity_instead_of_session_close_curve(
             }
         ),
         encoding="utf-8",
-        )
+    )
 
     def fake_plot_bundle(request: dict, **_kwargs: object) -> dict:
         strategy = next(
@@ -1526,7 +1745,7 @@ def test_intraday_chart_uses_execution_equity_instead_of_session_close_curve(
         return {"schema_version": "PlotBundle.v1", **request}
 
     monkeypatch.setattr(
-        "backtester.RustCoreBridge_backtester.run_plot_bundle_via_cli",
+        "runtime_transport.rust_core_bridge.run_plot_bundle_via_cli",
         fake_plot_bundle,
     )
 
@@ -1538,7 +1757,9 @@ def test_intraday_chart_uses_execution_equity_instead_of_session_close_curve(
     assert len(artifacts) == 1
 
 
-def test_canonical_execution_equity_filename_remains_classifiable(tmp_path: Path) -> None:
+def test_canonical_execution_equity_filename_remains_classifiable(
+    tmp_path: Path,
+) -> None:
     runtime = AppRuntimeService(tmp_path)
     artifact_type, required_pages, optional = runtime._classify_artifact(
         Path(

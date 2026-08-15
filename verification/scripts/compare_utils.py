@@ -96,7 +96,11 @@ def compare_dataframes(
     right_df = right_df[[column for column in right_df.columns if column not in ignore]]
 
     if sort_by:
-        usable_sort = [column for column in sort_by if column in left_df.columns and column in right_df.columns]
+        usable_sort = [
+            column
+            for column in sort_by
+            if column in left_df.columns and column in right_df.columns
+        ]
         if usable_sort:
             left_df = left_df.sort_values(usable_sort).reset_index(drop=True)
             right_df = right_df.sort_values(usable_sort).reset_index(drop=True)
@@ -140,13 +144,17 @@ def compare_dataframes(
         left_series = left_df[column].iloc[:sample_limit]
         right_series = right_df[column].iloc[:sample_limit]
 
-        if pd.api.types.is_numeric_dtype(left_series) and pd.api.types.is_numeric_dtype(right_series):
+        if pd.api.types.is_numeric_dtype(left_series) and pd.api.types.is_numeric_dtype(
+            right_series
+        ):
             left_numeric = left_series.astype(float)
             right_numeric = right_series.astype(float)
             matching_missing = left_numeric.isna() & right_numeric.isna()
             one_sided_missing = left_numeric.isna() ^ right_numeric.isna()
             delta = (left_numeric - right_numeric).abs()
-            failing = one_sided_missing | (~matching_missing & ~delta.le(float_tolerance))
+            failing = one_sided_missing | (
+                ~matching_missing & ~delta.le(float_tolerance)
+            )
             if failing.any():
                 position = next(index for index, value in enumerate(failing) if value)
                 left_value = left_numeric.iloc[position]
@@ -169,7 +177,9 @@ def compare_dataframes(
             if left_values != right_values:
                 mismatch_index = next(
                     index
-                    for index, (left_value, right_value) in enumerate(zip(left_values, right_values))
+                    for index, (left_value, right_value) in enumerate(
+                        zip(left_values, right_values)
+                    )
                     if left_value != right_value
                 )
                 result["pass"] = False

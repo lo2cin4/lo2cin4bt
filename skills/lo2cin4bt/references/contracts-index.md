@@ -25,8 +25,8 @@ Use this to find schemas and contract docs before creating or interpreting confi
 - `app/contracts/generated/op-registry-v1.json`
 - `backtester/contracts/ops/`: reviewed Rust strategy building-block registry.
 - `backtester/contracts/runtime/engine-request-v2.schema.json`
-- `backtester/contracts/runtime/market-data-bundle-v2.schema.json`
-- `backtester/contracts/runtime/examples/market-data-bundle-v2.example.json`
+- `backtester/contracts/runtime/position-decision-same-session-action-v1.schema.json`
+- `backtester/contracts/runtime/examples/position-decision-same-session-action-v1.example.json`
 - `backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json`
 - `app/contracts/`
 

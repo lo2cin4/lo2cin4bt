@@ -16,7 +16,9 @@ def _long_text(prefix: str) -> str:
 def test_statanalyser_save_data_bounds_long_filename(tmp_path: Path) -> None:
     generator = ReportGenerator(output_dir=str(tmp_path))
 
-    generator.save_data(pd.DataFrame({"value": [1]}), filename=_long_text("processed_data"))
+    generator.save_data(
+        pd.DataFrame({"value": [1]}), filename=_long_text("processed_data")
+    )
     generator.save_report({}, filename=f"{_long_text('stats_report')}.txt")
 
     files = list(tmp_path.glob("*.csv"))
@@ -52,7 +54,9 @@ def test_unified_rust_direct_bundle_metadata_bounds_long_run_id(tmp_path: Path) 
     equity_path = output_dir / "equity_curve.parquet"
     risk_gate_events_path = output_dir / "risk_gate_events.parquet"
     output_dir.mkdir()
-    pd.DataFrame({"Time": pd.date_range("2024-01-01", periods=1), "Equity_value": [100.0]}).to_parquet(
+    pd.DataFrame(
+        {"Time": pd.date_range("2024-01-01", periods=1), "Equity_value": [100.0]}
+    ).to_parquet(
         equity_path,
         index=False,
     )
@@ -63,13 +67,13 @@ def test_unified_rust_direct_bundle_metadata_bounds_long_run_id(tmp_path: Path) 
 
     runner = UnifiedBacktestRunnerBacktester()
     paths = runner._export_rust_direct_signal_bundle_metadata(
-            artifact_bundle={
-                "run_id": _long_text("portfolio_matrix"),
-                "bundle_paths": {
-                    "equity_curve": str(equity_path),
-                    "risk_gate_events": str(risk_gate_events_path),
-                },
+        artifact_bundle={
+            "run_id": _long_text("portfolio_matrix"),
+            "bundle_paths": {
+                "equity_curve": str(equity_path),
+                "risk_gate_events": str(risk_gate_events_path),
             },
+        },
         items=[
             {
                 "candidate_id": "filename_bounds:parameter_matrix:fixed",
@@ -91,18 +95,18 @@ def test_unified_rust_direct_bundle_metadata_bounds_long_run_id(tmp_path: Path) 
             }
         ],
         variants=[
-            {
-                "config": {
-                    "strategy_id": "filename_bounds:parameter_matrix:fixed"
-                }
-            }
+            {"config": {"strategy_id": "filename_bounds:parameter_matrix:fixed"}}
         ],
         cost_rate=0.0,
     )
 
-    metadata_files = [Path(path) for path in paths if path.endswith("_portfolio_matrix_metadata.json")]
+    metadata_files = [
+        Path(path) for path in paths if path.endswith("_portfolio_matrix_metadata.json")
+    ]
     validation_files = [
-        Path(path) for path in paths if path.endswith("_portfolio_matrix_run_validation_report.json")
+        Path(path)
+        for path in paths
+        if path.endswith("_portfolio_matrix_run_validation_report.json")
     ]
     assert len(metadata_files) == 1
     assert len(validation_files) == 1

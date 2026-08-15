@@ -7,7 +7,7 @@ from typing import Any, Dict
 import numpy as np
 import pandas as pd
 
-from backtester.RustCoreBridge_backtester import run_metrics_batch_via_cli
+from runtime_transport.rust_core_bridge import run_metrics_batch_via_cli
 
 
 def compute_metrics_for_frame(
@@ -23,13 +23,17 @@ def compute_metrics_for_frame(
         raise ValueError("Rust metrics frame requires Equity_value")
     if "Session_label" not in frame.columns:
         raise ValueError("Rust metrics frame requires canonical Session_label")
-    equity = pd.to_numeric(frame["Equity_value"], errors="coerce").to_numpy(dtype=np.float64)
+    equity = pd.to_numeric(frame["Equity_value"], errors="coerce").to_numpy(
+        dtype=np.float64
+    )
     session_labels = frame["Session_label"].astype(str).tolist()
+
     def optional(name: str) -> list[float | None]:
         values = pd.to_numeric(
             frame.get(name, pd.Series(np.nan, index=frame.index)), errors="coerce"
         ).to_numpy(dtype=np.float64)
         return [float(value) if np.isfinite(value) else None for value in values]
+
     summary = run_metrics_batch_via_cli(
         {
             "time_unit": int(time_unit),

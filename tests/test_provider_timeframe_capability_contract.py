@@ -10,13 +10,9 @@ from jsonschema import Draft202012Validator
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_CONTRACT_ROOT = REPO_ROOT / "backtester" / "contracts" / "runtime"
-SCHEMA_PATH = (
-    RUNTIME_CONTRACT_ROOT / "provider-timeframe-capability-v1.schema.json"
-)
+SCHEMA_PATH = RUNTIME_CONTRACT_ROOT / "provider-timeframe-capability-v1.schema.json"
 EXAMPLE_PATH = (
-    RUNTIME_CONTRACT_ROOT
-    / "examples"
-    / "provider-timeframe-capability-v1.example.json"
+    RUNTIME_CONTRACT_ROOT / "examples" / "provider-timeframe-capability-v1.example.json"
 )
 
 

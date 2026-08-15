@@ -99,7 +99,10 @@ class ConfigSelector:
             with open(config_file, "r", encoding="utf-8-sig") as f:
                 config_data = json.load(f)
 
-            if not isinstance(config_data, dict) or config_data.get("schema_version") != "strategy_run":
+            if (
+                not isinstance(config_data, dict)
+                or config_data.get("schema_version") != "strategy_run"
+            ):
                 raise ValueError("Config must use schema_version=strategy_run")
             platform = config_data.get("platform", {})
             data = config_data.get("data", {})

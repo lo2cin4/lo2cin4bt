@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/market-data-ingress-batch-v1.schema.json",
+  "title": "MarketDataIngressBatchV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "contract_id", "batch_id", "source_id", "stream_role",
+    "provider_id", "connector_id", "transport", "sequence", "row_count",
+    "time_range", "payload", "source_hash", "progress", "cancellation"
+  ],
+  "properties": {
+    "schema_version": {"const": "market_data_ingress_batch.v1"},
+    "contract_id": {"const": "lo2cin4bt.market_data_ingress_batch.v1"},
+    "batch_id": {"type": "string", "minLength": 1},
+    "source_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+    "stream_role": {"enum": ["execution", "reference"]},
+    "provider_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+    "connector_id": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]*$"},
+    "transport": {"const": "arrow_record_batch"},
+    "sequence": {"type": "integer", "minimum": 0},
+    "row_count": {"type": "integer", "minimum": 1},
+    "time_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basis", "timestamp_resolution", "end_exclusive_rule", "start",
+        "end_exclusive"
+      ],
+      "properties": {
+        "basis": {"const": "event_timestamp"},
+        "timestamp_resolution": {"const": "microsecond"},
+        "end_exclusive_rule": {"const": "max_event_plus_one_resolution_unit"},
+        "start": {"type": "string", "format": "date-time"},
+        "end_exclusive": {"type": "string", "format": "date-time"}
+      }
+    },
+    "payload": {
+      "oneOf": [
+        {"$ref": "#/$defs/executionPayload"},
+        {"$ref": "#/$defs/referencePayload"}
+      ]
+    },
+    "reference_metadata": {"$ref": "#/$defs/referenceMetadata"},
+    "source_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows_completed_semantics", "rows_completed", "pages_completed",
+        "source_unit_kind", "source_unit_id", "source_unit_ordinal",
+        "through_timestamp"
+      ],
+      "properties": {
+        "rows_completed_semantics": {"const": "batch_completed"},
+        "rows_completed": {"type": "integer", "minimum": 1},
+        "pages_completed": {"type": "integer", "minimum": 1},
+        "source_unit_kind": {"enum": ["source_page", "file_chunk"]},
+        "source_unit_id": {"type": "string", "minLength": 1},
+        "source_unit_ordinal": {"type": "integer", "minimum": 1},
+        "through_timestamp": {"type": "string", "format": "date-time"}
+      }
+    },
+    "cancellation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token_id", "checkpoint"],
+      "properties": {
+        "token_id": {"type": "string", "minLength": 1},
+        "checkpoint": {"const": "between_batches"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"stream_role": {"const": "execution"}}, "required": ["stream_role"]},
+      "then": {
+        "properties": {"payload": {"$ref": "#/$defs/executionPayload"}},
+        "not": {"required": ["reference_metadata"]}
+      }
+    },
+    {
+      "if": {"properties": {"stream_role": {"const": "reference"}}, "required": ["stream_role"]},
+      "then": {
+        "required": ["reference_metadata"],
+        "properties": {"payload": {"$ref": "#/$defs/referencePayload"}}
+      }
+    }
+  ],
+  "$defs": {
+    "columns": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "referenceMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "availability_identity"],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "properties": {"kind": {"const": "local_file"}},
+                "required": ["kind"]
+              }
+            },
+            "required": ["source"]
+          },
+          "then": {
+            "required": ["source_calendar_id", "timezone", "columns"]
+          }
+        }
+      ],
+      "properties": {
+        "source": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "provider_id", "symbol"],
+              "properties": {
+                "kind": {"const": "provider_bars"},
+                "provider_id": {"type": "string", "minLength": 1},
+                "symbol": {"type": "string", "minLength": 1}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind", "path", "event_time_column", "available_time_column"
+              ],
+              "properties": {
+                "kind": {"const": "local_file"},
+                "path": {"type": "string", "minLength": 1},
+                "event_time_column": {"type": "string", "minLength": 1},
+                "available_time_column": {"type": "string", "minLength": 1}
+              }
+            }
+          ]
+        },
+        "source_calendar_id": {"type": "string", "minLength": 1},
+        "timezone": {"type": "string", "minLength": 1},
+        "columns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event_timestamp", "available_timestamp", "symbol", "value",
+            "source_session_label", "source_row_id"
+          ],
+          "properties": {
+            "event_timestamp": {"type": "string", "minLength": 1},
+            "available_timestamp": {"type": "string", "minLength": 1},
+            "symbol": {"type": "string", "minLength": 1},
+            "value": {"type": "string", "minLength": 1},
+            "source_session_label": {"type": "string", "minLength": 1},
+            "source_row_id": {"type": "string", "minLength": 1}
+          }
+        },
+        "availability_identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "model", "lag", "lag_semantics", "identity_component",
+            "event_time_field", "available_time_field", "max_age"
+          ],
+          "properties": {
+            "model": {"type": "string", "minLength": 1},
+            "lag": {"type": "string", "minLength": 1},
+            "lag_semantics": {"type": "string", "minLength": 1},
+            "identity_component": {"type": "string", "minLength": 1},
+            "event_time_field": {"const": "event_timestamp"},
+            "available_time_field": {"const": "available_timestamp"},
+            "max_age": {"type": "string", "pattern": "^P(?:T[1-9][0-9]*[SMH]|[1-9][0-9]*D)$"}
+          }
+        }
+      }
+    },
+    "executionPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "columns"],
+      "properties": {
+        "kind": {"const": "execution_ohlcv_bars"},
+        "columns": {
+          "allOf": [
+            {"$ref": "#/$defs/columns"},
+            {"minItems": 10},
+            {"contains": {"const": "event_timestamp"}},
+            {"contains": {"const": "available_timestamp"}},
+            {"contains": {"const": "session_label"}},
+            {"contains": {"const": "symbol"}},
+            {"contains": {"const": "open"}},
+            {"contains": {"const": "high"}},
+            {"contains": {"const": "low"}},
+            {"contains": {"const": "close"}},
+            {"contains": {"const": "volume"}},
+            {"contains": {"const": "source_row_id"}}
+          ]
+        }
+      }
+    },
+    "referencePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "feature_id", "columns"],
+      "properties": {
+        "kind": {"const": "scalar_reference_rows"},
+        "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "columns": {
+          "allOf": [
+            {"$ref": "#/$defs/columns"},
+            {"minItems": 7},
+            {"contains": {"const": "feature_id"}},
+            {"contains": {"const": "symbol"}},
+            {"contains": {"const": "value"}},
+            {"contains": {"const": "event_timestamp"}},
+            {"contains": {"const": "available_timestamp"}},
+            {"contains": {"const": "source_session_label"}},
+            {"contains": {"const": "source_row_id"}}
+          ]
+        }
+      }
+    }
+  }
+}

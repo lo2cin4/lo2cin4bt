@@ -23,12 +23,16 @@ class AutocorrelationTest(BaseStatAnalyser):
         bar_spec: Mapping[str, Any],
         analysis_config: Optional[Dict[str, Any]] = None,
     ) -> None:
-        super().__init__(data, predictor_col, return_col, analysis_config=analysis_config)
+        super().__init__(
+            data, predictor_col, return_col, analysis_config=analysis_config
+        )
         aggregation = str(bar_spec.get("aggregation") or "")
         unit = str(bar_spec.get("unit") or "")
         step = bar_spec.get("step")
         if aggregation != "time":
-            raise ValueError("Autocorrelation requires a time-aggregated decision BarSpec")
+            raise ValueError(
+                "Autocorrelation requires a time-aggregated decision BarSpec"
+            )
         if unit not in {"minute", "hour", "day", "week", "month"}:
             raise ValueError(f"Unsupported autocorrelation BarSpec unit: {unit!r}")
         if isinstance(step, bool) or not isinstance(step, int) or step <= 0:
@@ -54,9 +58,7 @@ class AutocorrelationTest(BaseStatAnalyser):
                     "Autocorrelation lags must contain positive integers"
                 ) from exc
             if any(value <= 0 for value in parsed_lags):
-                raise ValueError(
-                    "Autocorrelation lags must contain positive integers"
-                )
+                raise ValueError("Autocorrelation lags must contain positive integers")
             lags = max(parsed_lags)
         else:
             lags = 0
@@ -96,7 +98,9 @@ class AutocorrelationTest(BaseStatAnalyser):
         acf_sig_lags = [i for i in range(1, lags + 1) if abs(acf_vals[i]) > threshold]
         pacf_sig_lags = [i for i in range(1, lags + 1) if abs(pacf_vals[i]) > threshold]
 
-        stats_table = Table(title="自相關統計摘要", border_style="#dbac30", show_lines=True)
+        stats_table = Table(
+            title="自相關統計摘要", border_style="#dbac30", show_lines=True
+        )
         stats_table.add_column("項目", style="bold white")
         stats_table.add_column("數值", style="bold white")
         stats_table.add_column("說明", style="bold white")
@@ -107,19 +111,25 @@ class AutocorrelationTest(BaseStatAnalyser):
         stats_table.add_row("PACF 顯著滯後", str(len(pacf_sig_lags)), "超過臨界值")
         console.print(stats_table)
 
-        sig_table = Table(title="ACF/PACF 顯著滯後", border_style="#dbac30", show_lines=True)
+        sig_table = Table(
+            title="ACF/PACF 顯著滯後", border_style="#dbac30", show_lines=True
+        )
         sig_table.add_column("類型", style="bold white")
         sig_table.add_column("滯後", style="bold white")
         sig_table.add_column("數值", style="bold white")
         sig_table.add_row(
             "ACF",
             str(acf_sig_lags) if acf_sig_lags else "-",
-            str([round(float(acf_vals[lag]), 4) for lag in acf_sig_lags]) if acf_sig_lags else "-",
+            str([round(float(acf_vals[lag]), 4) for lag in acf_sig_lags])
+            if acf_sig_lags
+            else "-",
         )
         sig_table.add_row(
             "PACF",
             str(pacf_sig_lags) if pacf_sig_lags else "-",
-            str([round(float(pacf_vals[lag]), 4) for lag in pacf_sig_lags]) if pacf_sig_lags else "-",
+            str([round(float(pacf_vals[lag]), 4) for lag in pacf_sig_lags])
+            if pacf_sig_lags
+            else "-",
         )
         console.print(sig_table)
 
@@ -130,7 +140,9 @@ class AutocorrelationTest(BaseStatAnalyser):
             generate_plots = "plots" in output_spec
         else:
             generate_plots = False
-        generate_plots = generate_plots or bool(self.analysis_config.get("include_plots", False))
+        generate_plots = generate_plots or bool(
+            self.analysis_config.get("include_plots", False)
+        )
 
         if generate_plots:
             fig = make_subplots(
@@ -142,7 +154,12 @@ class AutocorrelationTest(BaseStatAnalyser):
                 ),
             )
             fig.add_trace(
-                go.Scatter(x=list(range(lags + 1)), y=acf_vals, mode="lines+markers", name="ACF"),
+                go.Scatter(
+                    x=list(range(lags + 1)),
+                    y=acf_vals,
+                    mode="lines+markers",
+                    name="ACF",
+                ),
                 row=1,
                 col=1,
             )
@@ -169,7 +186,12 @@ class AutocorrelationTest(BaseStatAnalyser):
                     col=1,
                 )
             fig.add_trace(
-                go.Scatter(x=list(range(lags + 1)), y=pacf_vals, mode="lines+markers", name="PACF"),
+                go.Scatter(
+                    x=list(range(lags + 1)),
+                    y=pacf_vals,
+                    mode="lines+markers",
+                    name="PACF",
+                ),
                 row=2,
                 col=1,
             )
@@ -200,13 +222,13 @@ class AutocorrelationTest(BaseStatAnalyser):
             fig.update_xaxes(title_text="Lag", row=2, col=1)
             fig.update_yaxes(title_text="Autocorrelation", row=1, col=1)
             fig.update_yaxes(title_text="Partial Autocorrelation", row=2, col=1)
-            plot_path = self.get_output_dir() / f"autocorrelation_{self.predictor_col}.html"
+            plot_path = (
+                self.get_output_dir() / f"autocorrelation_{self.predictor_col}.html"
+            )
             fig.write_html(str(plot_path))
 
         if acf_sig_lags or pacf_sig_lags:
-            suggestion = (
-                "自相關顯著，建議加入 lag features 或考慮 AR/ARIMA 類模型。"
-            )
+            suggestion = "自相關顯著，建議加入 lag features 或考慮 AR/ARIMA 類模型。"
         else:
             suggestion = "未見明顯自相關，lag features 的收益可能有限。"
         show_info("STATANALYSER", suggestion)
@@ -218,5 +240,7 @@ class AutocorrelationTest(BaseStatAnalyser):
             "plots_generated": generate_plots,
         }
         if generate_plots:
-            self.results["plot_path"] = str(self.get_output_dir() / f"autocorrelation_{self.predictor_col}.html")
+            self.results["plot_path"] = str(
+                self.get_output_dir() / f"autocorrelation_{self.predictor_col}.html"
+            )
         return self.results

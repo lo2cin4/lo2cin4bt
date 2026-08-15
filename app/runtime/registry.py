@@ -173,7 +173,10 @@ class AppRegistry:
             registry_payload = self.load_registry_entry(run_id)
             if not isinstance(registry_payload, dict) or not registry_payload:
                 continue
-            if str(registry_payload.get("status", "")).lower() not in {"queued", "running"}:
+            if str(registry_payload.get("status", "")).lower() not in {
+                "queued",
+                "running",
+            }:
                 continue
             if not self._is_cleanup_candidate(
                 registry_payload,
@@ -204,25 +207,35 @@ class AppRegistry:
                     for stage in stages:
                         if not isinstance(stage, dict):
                             continue
-                        if str(stage.get("status", "")).lower() in {"pending", "running", "queued"}:
+                        if str(stage.get("status", "")).lower() in {
+                            "pending",
+                            "running",
+                            "queued",
+                        }:
                             failed_stage = stage
                             break
                     if failed_stage is None:
                         for stage in stages:
-                            if isinstance(stage, dict) and str(stage.get("status", "")).lower() not in {"completed", "skipped"}:
+                            if isinstance(stage, dict) and str(
+                                stage.get("status", "")
+                            ).lower() not in {"completed", "skipped"}:
                                 failed_stage = stage
                                 break
                     if isinstance(failed_stage, dict):
                         failed_stage["status"] = "failed"
                         failed_stage["message"] = message
-                        stage_status["current_stage"] = failed_stage.get("stage", stage_status.get("current_stage"))
+                        stage_status["current_stage"] = failed_stage.get(
+                            "stage", stage_status.get("current_stage")
+                        )
                 self.write_stage_status(run_id, stage_status)
 
             self.write_registry_entry(registry_payload)
             closed += 1
         return closed
 
-    def _update_latest_runs(self, registry_payload: Dict[str, Any], registry_path: Path) -> None:
+    def _update_latest_runs(
+        self, registry_payload: Dict[str, Any], registry_path: Path
+    ) -> None:
         del registry_payload, registry_path
         self._refresh_latest_runs_cache()
 
@@ -249,7 +262,9 @@ class AppRegistry:
             "display_label": registry_payload.get("display_label"),
             "run_type": registry_payload.get("run_type"),
             "is_default": registry_payload.get("is_default") is True,
-            "data_lineage_manifest_path": registry_payload.get("data_lineage_manifest_path"),
+            "data_lineage_manifest_path": registry_payload.get(
+                "data_lineage_manifest_path"
+            ),
             "lineage_status": registry_payload.get("lineage_status"),
             "warning_count": registry_payload.get("warning_count", 0),
             "error_count": registry_payload.get("error_count", 0),

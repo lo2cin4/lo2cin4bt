@@ -31,6 +31,10 @@ runtime agents.
 - trace every computed field through config schema, operation registry,
   EngineRequest schema, Rust operation enum, Rust runtime, and result tests
 - preserve the Python control-plane/Rust compute boundary
+- treat the Rust market-data kernel and MDBv3 atomic seal as the only
+  authoritative data-normalization and cross-market-alignment route; Python
+  must not project external-feature values onto execution rows or create a
+  second provider/file alignment path
 - preserve direct daily inputs and use only the shared Rust runtime for declared
   derived decision bars; never add a Python aggregation or execution fallback
 - keep execution identity (`run_id` and `request_id`) separate from candidate

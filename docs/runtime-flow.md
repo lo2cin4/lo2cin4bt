@@ -77,9 +77,17 @@ The supported Python/Rust split is contract-based and process-based:
 - Rust owns supported indicators and computed fields, signals, calendar
   triggers, ranking, target weights, sequential simulation/accounting, risk
   actions, canonical result validation, metrics, and PlotBundle projection.
-- `backtester/RustCoreBridge_backtester.py` is the runtime boundary. It manages
+- `runtime_transport/rust_core_bridge.py` is the runtime boundary. It manages
   the repo-pinned persistent `engine_service_cli` process and exchanges
   JSON/parquet-backed contracts with it.
+- `runtime_transport/engine_service_client.py` owns only process lifecycle,
+  readiness, request deadlines, cancellation, and bounded stderr capture.
+- `runtime_contracts/` owns provider authority and timeframe contracts without
+  importing the loader, backtester, metrics, or app layers. Product packages
+  may depend on these neutral contracts, never the reverse.
+- Rust classifies every request into exactly one executable route before any
+  backtest work. Ambiguous route markers fail closed; there is no priority
+  fallback between strategy implementations.
 
 Do not describe the active runtime as a PyO3 or maturin extension path. That is
 not the current production integration model.

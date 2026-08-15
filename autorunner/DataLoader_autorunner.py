@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import pandas as pd
 
 from autorunner.utils import get_console
-from backtester.timeframe_contracts import validate_bar_time_contract
-from dataloader.market_data_bundle import MarketDataBundle
+from dataloader.market_data_bundle import MarketDataBundleV3
 from dataloader.market_data_loader import (
     MultiAssetMarketDataLoader,
     market_data_spec_from_requirements,
+    provider_timeframe_capability,
 )
+from runtime_contracts.provider_authority import canonical_provider_id
+from runtime_contracts.timeframe_contracts import validate_bar_time_contract
 from utils import show_error, show_info
 
 console = get_console()
+
 
 class DataLoaderAutorunner:
     """Current autorunner data boundary.
@@ -41,7 +44,8 @@ class DataLoaderAutorunner:
         *,
         output_root: Path,
         config_file_path: Optional[str] = None,
-    ) -> MarketDataBundle:
+        preflight_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> MarketDataBundleV3:
         """Own the complete data stage and return its immutable runtime artifact."""
 
         from backtester.EngineRequest_backtester import validate_engine_request
@@ -57,6 +61,20 @@ class DataLoaderAutorunner:
         if not isinstance(stream_binding, dict):
             raise ValueError("EngineRequest strategy.stream_binding must be an object")
         spec = market_data_spec_from_requirements(requirements, stream_binding)
+        provider = str(spec.get("provider") or spec.get("source") or "").strip().lower()
+        try:
+            external_provider = canonical_provider_id(provider) if provider else None
+        except ValueError:
+            external_provider = None
+        if external_provider is not None:
+            # `provider_timeframe_capability` is the single current preflight
+            # authority. The former private provider validator was retired
+            # during the v2.3.0 loader split and must not be called here.
+            capability = provider_timeframe_capability(spec)
+            request_preflight = dict(capability["request_preflight"])
+            self.loading_summary = {"request_preflight": request_preflight}
+            if preflight_callback is not None:
+                preflight_callback(request_preflight)
         bundle = MultiAssetMarketDataLoader(repo_root=self.project_root).load_bundle(
             spec,
             output_root=output_root,
@@ -67,17 +85,28 @@ class DataLoaderAutorunner:
         execution_stream = manifest["execution_stream"]
         self.execution_stream_id = str(execution_stream["stream_id"])
         self.bar_spec = dict(execution_stream["bar_spec"])
-        self.source = str(manifest["lineage"]["provider"])
+        self.source = str(
+            execution_stream.get("provider_id")
+            or manifest.get("lineage", {}).get("provider")
+            or ""
+        )
+        row_count = int(manifest["tables"]["execution_rows"]["row_count"])
+        symbols = list(execution_stream.get("symbols") or [])
+        time_range = {
+            "start": str(spec.get("start_date") or ""),
+            "end": str(spec.get("end_date") or ""),
+        }
         self.loading_summary = {
             "schema_version": manifest["schema_version"],
             "bundle_id": manifest["bundle_id"],
-            "content_hash": manifest["content_hash"],
-            "symbols": list(manifest["symbols"]),
-            "row_count": int(manifest["row_count"]),
-            "time_range": dict(manifest["time_range"]),
+            "content_hash": str(manifest["seal"]["content_hash"]),
+            "symbols": symbols,
+            "row_count": row_count,
+            "time_range": time_range,
             "execution_stream_id": self.execution_stream_id,
             "bar_spec": dict(self.bar_spec),
             "manifest_path": str(bundle.manifest_path),
+            "request_preflight": self.loading_summary.get("request_preflight"),
         }
         return bundle
 

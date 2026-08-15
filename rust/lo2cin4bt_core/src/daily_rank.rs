@@ -5,6 +5,7 @@ use crate::artifact_tables::write_result_rows_parquet;
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::simple_return;
 use crate::computed_fields::{compute_fields, ComputedFieldError, ComputedFieldSpec};
+use crate::metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsError};
 use crate::result_validator::{
     validate_result_tables, ResultTableView, ResultValidationError, ResultValidationReport,
 };
@@ -190,10 +191,15 @@ pub struct DailyRankCompactResult {
     pub resolved_params: BTreeMap<String, String>,
     pub final_equity: f64,
     pub total_return: f64,
+    pub cagr: f64,
+    pub sharpe: f64,
+    pub max_drawdown: f64,
     pub days: usize,
     pub active_rebalances: usize,
     pub average_turnover: f64,
     pub average_gross_exposure: f64,
+    pub exposure_ratio: f64,
+    pub nonzero_return_days: usize,
     pub result_validation: ResultValidationReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<DailyRankAccountingSummary>,
@@ -271,6 +277,8 @@ pub enum DailyRankAccountingError {
     InvalidCandidateId(String),
     #[error("duplicate canonical candidate_id: {0}")]
     DuplicateCandidateId(String),
+    #[error(transparent)]
+    Metrics(#[from] MetricsError),
 }
 
 fn map_computed_field_error(error: ComputedFieldError) -> DailyRankAccountingError {
@@ -755,15 +763,21 @@ pub fn run_daily_rank_accounting_batch(
         if export_artifacts {
             full_summaries.push((candidate_id.clone(), summary.clone()));
         }
+        let metrics = compact_metrics(&candidate_id, &summary, &input.config)?;
         results.push(DailyRankCompactResult {
             candidate_id,
             resolved_params: candidate.resolved_params,
             final_equity: summary.final_equity,
-            total_return: summary.total_return,
+            total_return: metrics.total_return,
+            cagr: finite_or_zero(metrics.annualized_return),
+            sharpe: finite_or_zero(metrics.sharpe),
+            max_drawdown: metrics.max_drawdown,
             days: summary.days,
             active_rebalances: summary.active_rebalances,
             average_turnover: summary.average_turnover,
             average_gross_exposure: summary.average_gross_exposure,
+            exposure_ratio: compact_exposure_ratio(&summary),
+            nonzero_return_days: compact_nonzero_return_days(&summary),
             result_validation: summary.result_validation.clone(),
             summary: if input.include_full_results && !export_artifacts {
                 Some(summary)
@@ -789,6 +803,71 @@ pub fn run_daily_rank_accounting_batch(
         results,
         artifact_bundle,
     })
+}
+
+fn compact_metrics(
+    candidate_id: &str,
+    summary: &DailyRankAccountingSummary,
+    config: &AccountingConfig,
+) -> Result<EquityMetricRow, DailyRankAccountingError> {
+    let equity = summary
+        .events
+        .iter()
+        .map(|event| event.equity_after_trade)
+        .collect::<Vec<_>>();
+    let metrics = run_metrics_batch(MetricsBatchInput {
+        time_unit: config.metric_time_unit,
+        risk_free_rate: config.metric_risk_free_rate,
+        backtest_ids: vec![candidate_id.to_string()],
+        bah_equity: equity.clone(),
+        equity,
+        session_labels: summary
+            .events
+            .iter()
+            .map(|event| event.session_label.clone())
+            .collect(),
+        close: vec![],
+        trade_actions: vec![],
+        trade_returns: vec![],
+        position_size: vec![],
+        group_start: vec![0],
+        group_end: vec![summary.events.len()],
+    })?;
+    metrics
+        .metrics
+        .into_iter()
+        .next()
+        .ok_or(DailyRankAccountingError::InvalidShape)
+}
+
+fn finite_or_zero(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn compact_exposure_ratio(summary: &DailyRankAccountingSummary) -> f64 {
+    if summary.events.is_empty() {
+        return 0.0;
+    }
+    summary
+        .events
+        .iter()
+        .filter(|event| event.gross_exposure > 1e-12)
+        .count() as f64
+        / summary.events.len() as f64
+}
+
+fn compact_nonzero_return_days(summary: &DailyRankAccountingSummary) -> usize {
+    summary
+        .events
+        .windows(2)
+        .filter(|events| {
+            simple_return(events[1].equity_after_trade, events[0].equity_after_trade).abs() > 1e-12
+        })
+        .count()
 }
 
 fn export_daily_rank_bundle(

@@ -45,7 +45,8 @@ backtest calculation receives a separate execution path.
 
 Frontend result payloads expose a `strategy_summary` projected from the
 immutable `outputs/app/run_snapshots/{run_id}/strategy_run.json` snapshot.
-Its `display_label` is the saved four-part human-readable strategy identity;
+Its `display_label` is the saved three-part human-readable strategy identity
+(`assets | strategy concept | provider`); run type remains separate metadata;
 its `asset_label` is derived from the normalized universe. Consumers must not
 reconstruct either value from a filename, dropdown text, or strategy-family
 fallback. Detailed Strategy Logic is projected from the same snapshot's

@@ -4,6 +4,28 @@
   "provider_id": "fixture_daily_direct",
   "market_data_kind": "bars",
   "source_kind": "external",
+  "connector": {
+    "source_kind": "provider",
+    "connector_id": "fixture_daily_direct_python_frames_v1",
+    "language": "python",
+    "output_contract": null,
+    "transport_shape": "python_dict_of_wide_dataframes",
+    "supported_scopes": ["execution"],
+    "activation_state": "active",
+    "executable_authority_count": 1
+  },
+  "request_preflight": {
+    "connector_id": "fixture_daily_direct_python_frames_v1",
+    "status": "not_requested",
+    "requested_range": null,
+    "estimated_rows": null,
+    "estimated_pages": null,
+    "estimated_requests": null,
+    "pagination_kind": "not_applicable",
+    "estimate_kind": "not_requested",
+    "estimate_basis": "request_range_incomplete",
+    "size_policy": "explicit_user_visible"
+  },
   "supported_timeframes": [
     {
       "aggregation": "time",

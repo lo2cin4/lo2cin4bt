@@ -18,9 +18,7 @@ from backtester.StrategyRunConfig_backtester import (
 from utils import show_error, show_success, show_warning
 
 
-CANONICAL_WFA_CONFIG_REQUIRED = (
-    "WFA configs must use schema_version=wfa_run; legacy WFA runtime shells are not supported."
-)
+CANONICAL_WFA_CONFIG_REQUIRED = "WFA configs must use schema_version=wfa_run; legacy WFA runtime shells are not supported."
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -49,7 +47,9 @@ class ConfigValidator:
         return self._check_wfa_run_errors(config, config_file=config_path)
 
     @staticmethod
-    def _load_config(config_file: Path) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+    def _load_config(
+        config_file: Path,
+    ) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
         try:
             with config_file.open("r", encoding="utf-8-sig") as handle:
                 payload = json.load(handle)
@@ -101,7 +101,9 @@ class ConfigValidator:
         del context
         show_error("WFANALYSER", message)
 
-    def display_validation_summary(self, config_files: List[str], results: List[bool]) -> None:
+    def display_validation_summary(
+        self, config_files: List[str], results: List[bool]
+    ) -> None:
         success_count = sum(results)
         total_count = len(results)
 
@@ -111,7 +113,9 @@ class ConfigValidator:
         table.add_column("Errors", style="red")
 
         for config_file, validation_result in zip(config_files, results):
-            errors = [] if validation_result else self.get_validation_errors(config_file)
+            errors = (
+                [] if validation_result else self.get_validation_errors(config_file)
+            )
             error_text = "; ".join(errors[:3]) if errors else "-"
             if len(errors) > 3:
                 error_text += f" ... ({len(errors)} total)"
@@ -125,7 +129,9 @@ class ConfigValidator:
 
         get_console().print(table)
         if success_count == total_count:
-            show_success("WFANALYSER", f"All {total_count} config files passed validation")
+            show_success(
+                "WFANALYSER", f"All {total_count} config files passed validation"
+            )
         else:
             show_warning(
                 "WFANALYSER",

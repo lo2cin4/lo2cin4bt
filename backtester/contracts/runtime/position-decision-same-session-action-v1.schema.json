@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "lo2cin4bt.position-decision-same-session-action.v1",
+  "title": "Position Decision Same-Session Action Contract v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract_id",
+    "action",
+    "timing_contract",
+    "risk_contract",
+    "error_contract",
+    "no_action_policy",
+    "accounting_contract",
+    "identity_contract",
+    "genericity_contract",
+    "cases"
+  ],
+  "properties": {
+    "schema_version": {"const": "position_decision_same_session_action.v1"},
+    "contract_id": {"const": "lo2cin4bt.position_decision_same_session_action.v1"},
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "decision", "entry", "exit"],
+      "properties": {
+        "action_id": {"const": "apply_position_decision"},
+        "decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "field", "positive", "negative", "zero", "missing"],
+          "properties": {
+            "kind": {"const": "long_short_flat"},
+            "field": {"type": "string", "minLength": 1},
+            "positive": {"const": "long"},
+            "negative": {"const": "short"},
+            "zero": {"const": "flat"},
+            "missing": {"const": "no_action"}
+          }
+        },
+        "entry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["offset_bars", "price"],
+          "properties": {
+            "offset_bars": {"const": 0},
+            "price": {"const": "open"}
+          }
+        },
+        "exit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "offset_bars", "price"],
+          "properties": {
+            "action": {"const": "flatten"},
+            "offset_bars": {"const": 0},
+            "price": {"const": "close"}
+          }
+        }
+      }
+    },
+    "timing_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dependency_proof",
+        "availability_order",
+        "carry_policy",
+        "ordinary_data_dependent_offset_zero",
+        "proof_cases"
+      ],
+      "properties": {
+        "dependency_proof": {"const": "sealed_pre_session_dependency_proof"},
+        "availability_order": {
+          "const": "available_time <= order_cutoff < destination_session_open"
+        },
+        "carry_policy": {"const": "forbidden"},
+        "ordinary_data_dependent_offset_zero": {"const": "reject"},
+        "proof_cases": {
+          "type": "array",
+          "minItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "case_id",
+              "available_time",
+              "order_cutoff",
+              "destination_session_open",
+              "proof_status",
+              "expected"
+            ],
+            "properties": {
+              "case_id": {"type": "string", "minLength": 1},
+              "available_time": {"type": ["string", "null"]},
+              "order_cutoff": {"type": ["string", "null"]},
+              "destination_session_open": {"type": ["string", "null"]},
+              "proof_status": {"enum": ["sealed", "missing", "tampered"]},
+              "expected": {"enum": ["eligible", "no_action", "reject"]}
+            }
+          }
+        }
+      }
+    },
+    "risk_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target_weight_enforcement",
+        "allow_short_true_negative_target",
+        "allow_short_false_negative_target",
+        "allow_short_false_error_code",
+        "allow_short_false_layers",
+        "direct_public_commands"
+      ],
+      "properties": {
+        "target_weight_enforcement": {
+          "const": "apply_strategy_run_risk_limits"
+        },
+        "allow_short_true_negative_target": {
+          "const": "apply_if_within_strategy_run_risk_limits"
+        },
+        "allow_short_false_negative_target": {"const": "typed_reject"},
+        "allow_short_false_error_code": {
+          "const": "negative_target_short_forbidden"
+        },
+        "allow_short_false_layers": {
+          "const": ["profile", "risk", "account"]
+        },
+        "direct_public_commands": {
+          "const": [
+            "validate_engine_request",
+            "execute_engine_request",
+            "execute_engine_request_batch"
+          ]
+        }
+      }
+    },
+    "error_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pre_session_dependency_proof_invalid",
+        "negative_target_short_forbidden",
+        "sealed_execution_identity_mismatch"
+      ],
+      "properties": {
+        "pre_session_dependency_proof_invalid": {
+          "const": "pre_session_dependency_proof_invalid"
+        },
+        "negative_target_short_forbidden": {
+          "const": "negative_target_short_forbidden"
+        },
+        "sealed_execution_identity_mismatch": {
+          "const": "sealed_execution_identity_mismatch"
+        }
+      }
+    },
+    "no_action_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ineligible",
+        "nan_target",
+        "missing_target",
+        "carry_forward",
+        "sequence_cases"
+      ],
+      "properties": {
+        "ineligible": {"const": "no_action"},
+        "nan_target": {"const": "no_action"},
+        "missing_target": {"const": "no_action"},
+        "carry_forward": {"const": "forbidden"},
+        "sequence_cases": {
+          "type": "array",
+          "minItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "case_id",
+              "previous_session_target_weight",
+              "current_target_state",
+              "current_open_action_count",
+              "current_open_position_weight",
+              "current_close_position_weight"
+            ],
+            "properties": {
+              "case_id": {"type": "string", "minLength": 1},
+              "previous_session_target_weight": {"type": "number"},
+              "current_target_state": {
+                "enum": ["ineligible", "nan", "missing"]
+              },
+              "current_open_action_count": {"const": 0},
+              "current_open_position_weight": {"const": 0.0},
+              "current_close_position_weight": {"const": 0.0}
+            }
+          }
+        }
+      }
+    },
+    "accounting_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry_cost", "exit_cost", "slippage", "close_state"],
+      "properties": {
+        "entry_cost": {"const": "apply"},
+        "exit_cost": {"const": "apply"},
+        "slippage": {"const": "apply_both_legs"},
+        "close_state": {"const": "flat"}
+      }
+    },
+    "identity_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "single",
+        "batch",
+        "exact_fields",
+        "mismatch",
+        "mismatch_error_code",
+        "mismatch_timing",
+        "batch_min_candidates",
+        "batch_order_contract",
+        "mismatch_dimensions"
+      ],
+      "properties": {
+        "single": {"const": "same_candidate_and_sealed_execution_identity"},
+        "batch": {"const": "same_candidate_and_sealed_execution_identity"},
+        "exact_fields": {
+          "const": [
+            "candidate_id",
+            "engine_request_hash",
+            "market_data_bundle_content_hash",
+            "bar_time_contract_hash",
+            "stream_graph_hash",
+            "execution_stream_id",
+            "decision_stream_id"
+          ]
+        },
+        "mismatch": {"const": "typed_error_before_execution"},
+        "mismatch_error_code": {
+          "const": "sealed_execution_identity_mismatch"
+        },
+        "mismatch_timing": {"const": "before_any_timeline_event"},
+        "batch_min_candidates": {"const": 2},
+        "batch_order_contract": {
+          "const": "candidate_id_bound_order_independent"
+        },
+        "mismatch_dimensions": {
+          "const": [
+            "engine_request_hash",
+            "bar_time_contract_hash",
+            "stream_graph_hash",
+            "execution_stream_id",
+            "decision_stream_id",
+            "market_data_bundle_content_hash"
+          ]
+        }
+      }
+    },
+    "genericity_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "public_execution_commands",
+        "required_result_assertions",
+        "forbidden_discriminators",
+        "fixtures"
+      ],
+      "properties": {
+        "public_execution_commands": {
+          "const": [
+            "execute_engine_request",
+            "execute_engine_request_batch"
+          ]
+        },
+        "required_result_assertions": {
+          "const": [
+            "signed_target",
+            "both_leg_costs",
+            "same_session_close_flat"
+          ]
+        },
+        "forbidden_discriminators": {
+          "const": [
+            "base_strategy_id",
+            "strategy_id",
+            "provider_id",
+            "symbol",
+            "feature_id"
+          ]
+        },
+        "fixtures": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fixture_id",
+              "provider_id",
+              "source_feature_id",
+              "source_calendar_id",
+              "execution_symbol",
+              "execution_calendar_id",
+              "target_weight"
+            ],
+            "properties": {
+              "fixture_id": {"type": "string", "minLength": 1},
+              "provider_id": {"type": "string", "minLength": 1},
+              "source_feature_id": {"type": "string", "minLength": 1},
+              "source_calendar_id": {"type": "string", "minLength": 1},
+              "execution_symbol": {"type": "string", "minLength": 1},
+              "execution_calendar_id": {"type": "string", "minLength": 1},
+              "target_weight": {"type": "number"}
+            }
+          }
+        }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 7,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "case_id",
+          "eligible",
+          "allow_short",
+          "target_state",
+          "target_weight",
+          "dependency_proof",
+          "expected",
+          "expected_open_weight"
+        ],
+        "properties": {
+          "case_id": {"type": "string", "minLength": 1},
+          "eligible": {"type": "boolean"},
+          "allow_short": {"type": "boolean"},
+          "target_state": {"enum": ["finite", "nan", "missing", "non_finite"]},
+          "target_weight": {"type": ["number", "null"]},
+          "dependency_proof": {"enum": ["full_pre_session", "ordinary_data_dependent"]},
+          "expected": {"enum": ["apply", "no_action", "reject"]},
+          "expected_open_weight": {"type": ["number", "null"]}
+        }
+      }
+    }
+  }
+}

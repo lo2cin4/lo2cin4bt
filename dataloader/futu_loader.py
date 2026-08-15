@@ -10,6 +10,7 @@ from dataloader.provider_bar_time import (
     normalize_native_bar_open_keys,
     typed_intraday_duration,
 )
+from runtime_contracts.provider_authority import require_explicit_provider_window
 
 
 class FutuMarketDataLoader:
@@ -18,7 +19,14 @@ class FutuMarketDataLoader:
     def load_multi_asset(self, spec: Dict[str, Any]) -> Dict[str, pd.DataFrame]:
         symbols = self._symbols(spec)
         if not symbols:
-            raise ValueError("backtester.market_data.symbols is required for provider=futu")
+            raise ValueError(
+                "backtester.market_data.symbols is required for provider=futu"
+            )
+
+        start_raw, end_raw = require_explicit_provider_window(
+            spec,
+            provider="futu",
+        )
 
         try:
             from futu import (  # type: ignore[import-not-found]
@@ -34,12 +42,8 @@ class FutuMarketDataLoader:
 
         host = str(spec.get("host") or "127.0.0.1")
         port = int(spec.get("port") or 11111)
-        start = str(spec.get("start") or spec.get("start_date") or "")
-        end = str(spec.get("end") or spec.get("end_date") or "")
-        if not start:
-            raise ValueError("FUTU certified history requires explicit start")
-        if not end:
-            end = pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
+        start = str(start_raw)
+        end = str(end_raw)
         ktype = self._futu_ktype(spec, KLType)
         autype = self._futu_autype(
             str(spec.get("adjustment_policy") or ""),
@@ -47,7 +51,9 @@ class FutuMarketDataLoader:
         )
         market = str(spec.get("market") or "US").upper()
         symbol_map_raw = spec.get("symbol_map")
-        symbol_map: Dict[str, Any] = symbol_map_raw if isinstance(symbol_map_raw, dict) else {}
+        symbol_map: Dict[str, Any] = (
+            symbol_map_raw if isinstance(symbol_map_raw, dict) else {}
+        )
 
         close: Dict[str, pd.Series] = {}
         open_: Dict[str, pd.Series] = {}
@@ -58,12 +64,14 @@ class FutuMarketDataLoader:
         quote_ctx = OpenQuoteContext(host=host, port=port)
         try:
             for symbol in symbols:
-                futu_code = str(symbol_map.get(symbol) or self._to_futu_code(symbol, market))
+                futu_code = str(
+                    symbol_map.get(symbol) or self._to_futu_code(symbol, market)
+                )
                 frame = self._request_history_kline(
                     quote_ctx=quote_ctx,
                     code=futu_code,
-                    start=start or None,
-                    end=end or None,
+                    start=start,
+                    end=end,
                     ktype=ktype,
                     autype=autype,
                     ret_ok=RET_OK,
@@ -111,7 +119,9 @@ class FutuMarketDataLoader:
                 page_req_key=page_req_key,
             )
             if ret != ret_ok:
-                raise RuntimeError(f"FUTU request_history_kline failed for {code}: {data}")
+                raise RuntimeError(
+                    f"FUTU request_history_kline failed for {code}: {data}"
+                )
             if isinstance(data, pd.DataFrame) and not data.empty:
                 pages.append(data.copy())
             if page_req_key is None:
@@ -189,19 +199,22 @@ class FutuMarketDataLoader:
         if legacy_fields:
             raise ValueError(
                 "FUTU interval must derive from the typed execution_stream; "
-                "legacy provider time fields are forbidden: "
-                + ", ".join(legacy_fields)
+                "legacy provider time fields are forbidden: " + ", ".join(legacy_fields)
             )
         execution_stream = spec.get("execution_stream")
         if not isinstance(execution_stream, dict):
             raise ValueError("FUTU requires the typed execution_stream")
         bar_spec = execution_stream.get("bar_spec")
         if not isinstance(bar_spec, dict) or bar_spec.get("aggregation") != "time":
-            raise ValueError("FUTU requires a typed time-aggregated execution_stream.bar_spec")
+            raise ValueError(
+                "FUTU requires a typed time-aggregated execution_stream.bar_spec"
+            )
         step = bar_spec.get("step")
         unit = bar_spec.get("unit")
         if not isinstance(step, int) or isinstance(step, bool) or step <= 0:
-            raise ValueError("FUTU execution_stream.bar_spec.step must be a positive integer")
+            raise ValueError(
+                "FUTU execution_stream.bar_spec.step must be a positive integer"
+            )
         if not isinstance(unit, str):
             raise ValueError("FUTU execution_stream.bar_spec.unit must be a string")
         mapping = {
@@ -224,6 +237,4 @@ class FutuMarketDataLoader:
         normalized = value.strip().lower()
         if normalized == "raw":
             return getattr(au_type, "NONE")
-        raise ValueError(
-            "FUTU certification supports adjustment_policy=raw only"
-        )
+        raise ValueError("FUTU certification supports adjustment_policy=raw only")

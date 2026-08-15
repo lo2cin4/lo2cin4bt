@@ -1,5 +1,3 @@
-
-
 from typing import TYPE_CHECKING
 
 from rich.console import Console
@@ -12,7 +10,6 @@ _console_instance = None
 
 
 def get_console() -> Console:
-
     global _console_instance
     if _console_instance is None:
         _console_instance = Console()

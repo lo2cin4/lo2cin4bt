@@ -18,7 +18,9 @@ class AuditReaderBacktester:
 
     @staticmethod
     def _sidecar_base(primary_artifact_path: str | Path) -> Path:
-        return AuditReaderBacktester._primary_path(primary_artifact_path).with_suffix("")
+        return AuditReaderBacktester._primary_path(primary_artifact_path).with_suffix(
+            ""
+        )
 
     @staticmethod
     def _metadata_path(primary_artifact_path: str | Path) -> Path:
@@ -87,7 +89,8 @@ class AuditReaderBacktester:
         return [
             item
             for item in summary
-            if isinstance(item, dict) and str(item.get("feature_field", "")) == str(feature_field)
+            if isinstance(item, dict)
+            and str(item.get("feature_field", "")) == str(feature_field)
         ]
 
     @staticmethod
@@ -137,7 +140,9 @@ class AuditReaderBacktester:
             filled_rows = _required_nonnegative_int(item, "filled_rows", index)
             max_age = _required_nonnegative_int(item, "max_age_bars", index)
             if rows <= 0:
-                raise ValueError(f"feature_audit_summary[{index}].rows must be positive")
+                raise ValueError(
+                    f"feature_audit_summary[{index}].rows must be positive"
+                )
             if stale_rows > rows or filled_rows > rows:
                 raise ValueError(
                     f"feature_audit_summary[{index}] stale_rows/filled_rows cannot exceed rows"
@@ -176,7 +181,9 @@ class AuditReaderBacktester:
             "primary_artifact_path": primary_path,
             "audit_available": True,
             "feature_count": len(feature_summaries),
-            "audit_row_count": _required_nonnegative_int(metadata, "audit_row_count", "metadata"),
+            "audit_row_count": _required_nonnegative_int(
+                metadata, "audit_row_count", "metadata"
+            ),
             "total_rows": total_rows,
             "total_stale_rows": total_stale_rows,
             "total_filled_rows": total_filled_rows,
@@ -190,11 +197,19 @@ class AuditReaderBacktester:
     @staticmethod
     def load_audit_bundle(primary_artifact_path: str | Path) -> Dict[str, Any]:
         return {
-            "primary_artifact_path": str(AuditReaderBacktester._primary_path(primary_artifact_path)),
+            "primary_artifact_path": str(
+                AuditReaderBacktester._primary_path(primary_artifact_path)
+            ),
             "metadata": AuditReaderBacktester.load_metadata(primary_artifact_path),
-            "audit_manifest": AuditReaderBacktester.load_audit_manifest(primary_artifact_path),
-            "audit_frame": AuditReaderBacktester.load_audit_frame(primary_artifact_path),
-            "quality_summary": AuditReaderBacktester.summarize_quality(primary_artifact_path),
+            "audit_manifest": AuditReaderBacktester.load_audit_manifest(
+                primary_artifact_path
+            ),
+            "audit_frame": AuditReaderBacktester.load_audit_frame(
+                primary_artifact_path
+            ),
+            "quality_summary": AuditReaderBacktester.summarize_quality(
+                primary_artifact_path
+            ),
         }
 
 
@@ -216,7 +231,5 @@ def _required_nonnegative_int(item: Dict[str, Any], field: str, index: Any) -> i
             f"feature_audit_summary[{index}].{field} must be an integer"
         ) from exc
     if value < 0:
-        raise ValueError(
-            f"feature_audit_summary[{index}].{field} must be non-negative"
-        )
+        raise ValueError(f"feature_audit_summary[{index}].{field} must be non-negative")
     return value

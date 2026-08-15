@@ -16,7 +16,7 @@ def _write_json(path: Path, payload: object) -> None:
 
 
 def test_metrics_parquet_uses_explicit_external_benchmark(tmp_path: Path) -> None:
-    bridge = pytest.importorskip("backtester.RustCoreBridge_backtester")
+    bridge = pytest.importorskip("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -145,14 +145,14 @@ def _portfolio_contract_run(
     )
     plot_path = paths["chart_payload_dir"] / "asset_curve_compare.json"
     plot_payload = {
-            "schema_version": "plot_bundle.v1",
-            "contract_id": "lo2cin4bt.plot_bundle.v1",
-            "run_id": run_id,
-            "series": series,
-            "source_hashes": [result_hash],
-            "artifact_source_refs": [str(canonical_path)],
-            "generated_at": "2026-07-12T00:00:00Z",
-        }
+        "schema_version": "plot_bundle.v1",
+        "contract_id": "lo2cin4bt.plot_bundle.v1",
+        "run_id": run_id,
+        "series": series,
+        "source_hashes": [result_hash],
+        "artifact_source_refs": [str(canonical_path)],
+        "generated_at": "2026-07-12T00:00:00Z",
+    }
     store = SharedChartSeriesStore(registry)
     store.write_json(plot_path, store.compact_plot_bundle(run_id, plot_payload))
     metadata_path = paths["snapshot_dir"] / "metrics_metadata.json"
@@ -178,9 +178,15 @@ def _portfolio_contract_run(
         run_id,
         {
             "artifacts": [
-                {"artifact_type": "metricstracker_metadata", "path": str(metadata_path)},
+                {
+                    "artifact_type": "metricstracker_metadata",
+                    "path": str(metadata_path),
+                },
                 {"artifact_type": "metricstracker_parquet", "path": str(metrics_path)},
-                {"artifact_type": "portfolio_matrix_summary_json", "path": str(matrix_path)},
+                {
+                    "artifact_type": "portfolio_matrix_summary_json",
+                    "path": str(matrix_path),
+                },
                 {
                     "artifact_type": "portfolio_rebalance_trades_parquet",
                     "path": str(trades_path),
@@ -236,7 +242,7 @@ def test_parameter_matrix_uses_complete_canonical_summary(
 
 
 def test_rust_detail_contract_projects_rich_portfolio_fields() -> None:
-    bridge = pytest.importorskip("backtester.RustCoreBridge_backtester")
+    bridge = pytest.importorskip("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -326,4 +332,6 @@ def test_rust_detail_contract_projects_rich_portfolio_fields() -> None:
     assert payload["closed_trade_rows"]
     assert "drawdown" in payload["drawdown_series"][0]
     assert payload["metrics_matrix"]["annualized_std"] > 0
-    assert payload["metrics_matrix"]["var_95"] <= payload["metrics_matrix"]["best_month"]
+    assert (
+        payload["metrics_matrix"]["var_95"] <= payload["metrics_matrix"]["best_month"]
+    )

@@ -26,7 +26,9 @@ def _record_path(path: Path) -> str:
 def _synthetic_predictor_example() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "Date": pd.date_range("2024-01-17", periods=8, freq="D").strftime("%Y-%m-%d"),
+            "Date": pd.date_range("2024-01-17", periods=8, freq="D").strftime(
+                "%Y-%m-%d"
+            ),
             "X": [1.0, 1.2, 1.1, 1.4, 1.3, 1.5, 1.7, 1.6],
         }
     )
@@ -62,7 +64,9 @@ def _synthetic_etf_balance() -> pd.DataFrame:
 def _synthetic_boxer_score() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "Date": pd.date_range("2021-01-03", periods=12, freq="D").strftime("%Y-%m-%d"),
+            "Date": pd.date_range("2021-01-03", periods=12, freq="D").strftime(
+                "%Y-%m-%d"
+            ),
             "BTC_Price": [
                 33000.0,
                 32050.0,
@@ -77,7 +81,20 @@ def _synthetic_boxer_score() -> pd.DataFrame:
                 34500.0,
                 37300.0,
             ],
-            "BOXER_Score": [0.52, 0.49, 0.56, 0.62, 0.68, 0.71, 0.69, 0.63, 0.58, 0.54, 0.55, 0.6],
+            "BOXER_Score": [
+                0.52,
+                0.49,
+                0.56,
+                0.62,
+                0.68,
+                0.71,
+                0.69,
+                0.63,
+                0.58,
+                0.54,
+                0.55,
+                0.6,
+            ],
         }
     )
 
@@ -85,9 +102,9 @@ def _synthetic_boxer_score() -> pd.DataFrame:
 def _synthetic_predicting_5min() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "time": pd.date_range("2025-09-24 00:00:00", periods=12, freq="5min").strftime(
-                "%Y-%m-%d %H:%M:%S"
-            ),
+            "time": pd.date_range(
+                "2025-09-24 00:00:00", periods=12, freq="5min"
+            ).strftime("%Y-%m-%d %H:%M:%S"),
             "Crypto Open Interest": [
                 12500.0,
                 12520.0,
@@ -117,7 +134,9 @@ def _read_excel_or_existing_fixture(
         return pd.read_excel(fixture), _record_path(fixture)
     if fallback is not None:
         return fallback.copy(), "synthetic_open_source_fallback"
-    raise FileNotFoundError(f"Missing truth-validation source and fixture: {source} / {fixture}")
+    raise FileNotFoundError(
+        f"Missing truth-validation source and fixture: {source} / {fixture}"
+    )
 
 
 def _read_csv_or_existing_fixture(
@@ -131,7 +150,9 @@ def _read_csv_or_existing_fixture(
         return pd.read_csv(fixture), _record_path(fixture)
     if fallback is not None:
         return fallback.copy(), "synthetic_open_source_fallback"
-    raise FileNotFoundError(f"Missing truth-validation source and fixture: {source} / {fixture}")
+    raise FileNotFoundError(
+        f"Missing truth-validation source and fixture: {source} / {fixture}"
+    )
 
 
 def _write_excel(df: pd.DataFrame, path: Path) -> None:
@@ -170,7 +191,9 @@ def prepare_fixtures(fixture_root: Path | None = None) -> dict:
 
     etf_src = IMPORT_ROOT / "etf_balance_1d.csv"
     etf_out = dataloader_dir / "etf_balance_total_slice.csv"
-    etf_df, etf_source = _read_csv_or_existing_fixture(etf_src, etf_out, _synthetic_etf_balance())
+    etf_df, etf_source = _read_csv_or_existing_fixture(
+        etf_src, etf_out, _synthetic_etf_balance()
+    )
     etf_df = etf_df.head(8).copy()
     _write_csv(etf_df[["timestamp", "total"]], etf_out)
     source_map["etf_balance_total_slice"] = {
@@ -180,7 +203,9 @@ def prepare_fixtures(fixture_root: Path | None = None) -> dict:
 
     boxer_src = IMPORT_ROOT / "Boxer_Score_20210103.xlsx"
     boxer_out = statanalyser_dir / "boxer_score_slice.xlsx"
-    boxer_df, boxer_source = _read_excel_or_existing_fixture(boxer_src, boxer_out, _synthetic_boxer_score())
+    boxer_df, boxer_source = _read_excel_or_existing_fixture(
+        boxer_src, boxer_out, _synthetic_boxer_score()
+    )
     boxer_df = boxer_df.head(12).copy()
     _write_excel(boxer_df, boxer_out)
     source_map["boxer_score_slice"] = {
@@ -219,7 +244,9 @@ def prepare_fixtures(fixture_root: Path | None = None) -> dict:
     )
     close_return = stat_corr_df["Close"].pct_change(fill_method=None)
     if close_return.iloc[1:].isna().any():
-        raise ValueError("correlation truth data contains an undefined non-initial return")
+        raise ValueError(
+            "correlation truth data contains an undefined non-initial return"
+        )
     close_return.iloc[0] = 0.0
     stat_corr_df["close_return"] = close_return
     stat_corr_out = statanalyser_dir / "correlation_truth_dataset.csv"
@@ -379,7 +406,9 @@ def prepare_fixtures(fixture_root: Path | None = None) -> dict:
             "max_combinations": 10,
         },
     }
-    strategy_truth_out = fixture_root / "backtester" / "strategy-v2-mini-price-timer.json"
+    strategy_truth_out = (
+        fixture_root / "backtester" / "strategy-v2-mini-price-timer.json"
+    )
     write_json(strategy_truth_out, strategy_truth_payload)
     source_map["strategy_contract_mini_price_timer"] = {
         "source": "synthetic_strategy_contract",
@@ -390,9 +419,14 @@ def prepare_fixtures(fixture_root: Path | None = None) -> dict:
     ensure_directory(wfa_dir)
     wfa_close_df = pd.DataFrame(
         {
-            "Time": pd.date_range("2024-01-01", periods=45, freq="D").strftime("%Y-%m-%d"),
+            "Time": pd.date_range("2024-01-01", periods=45, freq="D").strftime(
+                "%Y-%m-%d"
+            ),
             "AAA": [round(100.0 + idx * 0.3, 4) for idx in range(45)],
-            "BBB": [round(120.0 - idx * 0.1 + max(0, idx - 24) * 0.5, 4) for idx in range(45)],
+            "BBB": [
+                round(120.0 - idx * 0.1 + max(0, idx - 24) * 0.5, 4)
+                for idx in range(45)
+            ],
         }
     )
     wfa_close_out = wfa_dir / "multi_asset_close_truth.csv"
@@ -402,7 +436,10 @@ def prepare_fixtures(fixture_root: Path | None = None) -> dict:
         "output": _record_path(wfa_close_out),
     }
 
-    source_map_payload = {"fixture_root": _record_path(fixture_root), "sources": source_map}
+    source_map_payload = {
+        "fixture_root": _record_path(fixture_root),
+        "sources": source_map,
+    }
     write_json(fixture_root / "source_map.json", source_map_payload)
     return {"fixture_root": str(fixture_root), "sources": source_map}
 

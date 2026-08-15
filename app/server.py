@@ -10,6 +10,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from threading import Timer
 from typing import Sequence
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -62,14 +63,19 @@ def parse_args(argv: Sequence[str] | None = None) -> tuple[str, int, bool]:
     parser.add_argument("--port", type=int, default=APP_PORT)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    hostname = urlsplit(f"//{args.host}").hostname
+    if hostname not in {"127.0.0.1", "localhost", "::1"}:
+        parser.error("--host must be a loopback address (127.0.0.1, localhost, or ::1)")
     return str(args.host), int(args.port), bool(args.no_browser)
 
 
 def console_ui_enabled(no_browser: bool) -> bool:
-    if (
-        str(os.getenv("LO2CIN4BT_SUPPRESS_CONSOLE_UI", "")).strip().lower()
-        in {"1", "true", "yes", "on"}
-    ):
+    if str(os.getenv("LO2CIN4BT_SUPPRESS_CONSOLE_UI", "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
         return False
     if no_browser:
         return False

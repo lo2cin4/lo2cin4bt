@@ -57,6 +57,7 @@ class SeasonalAnalysis(BaseStatAnalyser):
 
     def analyze(self) -> Dict:
         from utils import show_error, show_info, show_step_panel
+
         # NOTE: translated to English.
         panel_content = (
             "🟢 選擇用於統計分析的預測因子\n"

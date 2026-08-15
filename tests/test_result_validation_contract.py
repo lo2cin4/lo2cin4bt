@@ -17,7 +17,7 @@ SCHEMA_PATH = (
 
 
 def test_rust_result_validation_report_matches_public_json_schema() -> None:
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     summary = bridge.run_accounting_via_cli(
         {
             "config": {

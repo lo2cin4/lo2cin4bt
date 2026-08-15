@@ -1,0 +1,49 @@
+{
+  "schema_version": "external_feature_time.v1",
+  "contract_id": "lo2cin4bt.external_feature_time.v1",
+  "feature_id": "reference_market_direction",
+  "source": {
+    "kind": "local_file",
+    "path": "reference_market_direction.csv",
+    "event_time_column": "event_timestamp",
+    "available_time_column": "available_timestamp"
+  },
+  "field": "value",
+  "bar_spec": {"aggregation": "time", "step": 1, "unit": "day", "price_type": "last", "partial_final_bar_policy": "omit"},
+  "calendar_id": "XKRX",
+  "timezone": "Asia/Seoul",
+  "availability": {
+    "model": "explicit_column",
+    "lag": "PT0S",
+    "lag_semantics": "not_applicable_explicit_column",
+    "identity_component": "explicit_available_time",
+    "display_value": "Explicit available_timestamp column",
+    "event_time_field": "event_timestamp",
+    "available_time_field": "available_timestamp",
+    "max_age": "P1D"
+  },
+  "alignment": {
+    "destination_execution_stream_id": "execution_1d",
+    "destination_calendar_id": "XNYS",
+    "destination_timezone": "America/New_York",
+    "session_relation": "same_official_session_label",
+    "carry_policy": "forbidden",
+    "order_cutoff": {
+      "model": "explicit_utc_timestamp_evidence",
+      "timestamp_field": "order_cutoff_timestamp",
+      "destination_open_field": "destination_open_timestamp",
+      "comparison": "available_time <= order_cutoff < destination_session_open"
+    },
+    "close_action": "pre_scheduled_destination_session_close",
+    "missing_destination_close": "fail_run"
+  },
+  "validator_replay": {
+    "source": "raw_market_data_bundle_v3_tables",
+    "policy": "non_circular_recompute",
+    "evidence_fields": [
+      "source_row_id", "value", "event_timestamp", "available_timestamp",
+      "source_session_label", "destination_session_label", "order_cutoff_timestamp",
+      "destination_open_timestamp", "scheduled_close_timestamp"
+    ]
+  }
+}

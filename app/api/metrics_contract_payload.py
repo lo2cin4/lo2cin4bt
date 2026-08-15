@@ -70,7 +70,10 @@ class MetricsContractPayloadService:
         self.shared_series = SharedChartSeriesStore(registry)
 
     def ensure(self, run_id: str, *, force: bool = False) -> Path:
-        output_path = self.registry.resolve_run_paths(run_id)["chart_payload_dir"] / "metrics_overview_payload.json"
+        output_path = (
+            self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
+            / "metrics_overview_payload.json"
+        )
         if output_path.exists() and not force:
             cached = self._read_json(output_path, {})
             if (
@@ -93,7 +96,10 @@ class MetricsContractPayloadService:
                 ):
                     return output_path
 
-        plot_path = self.registry.resolve_run_paths(run_id)["chart_payload_dir"] / "asset_curve_compare.json"
+        plot_path = (
+            self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
+            / "asset_curve_compare.json"
+        )
         if not plot_path.is_file():
             raise FileNotFoundError(
                 f"metrics overview PlotBundle index not found for run {run_id}"
@@ -104,14 +110,20 @@ class MetricsContractPayloadService:
         canonical_path = self._validated_canonical_source(plot_bundle)
         metadata_path = self._artifact_path(run_id, "metricstracker_metadata")
         if metadata_path is None:
-            raise FileNotFoundError("metrics contract requires metricstracker artifact metadata")
+            raise FileNotFoundError(
+                "metrics contract requires metricstracker artifact metadata"
+            )
         metadata_rows = self._read_json(metadata_path, [])
         if not isinstance(metadata_rows, list) or not metadata_rows:
-            raise FileNotFoundError("metrics contract metadata JSON is missing or empty")
+            raise FileNotFoundError(
+                "metrics contract metadata JSON is missing or empty"
+            )
         annualization = self._annualization_contract(metadata_rows)
 
         matrix_path = self._artifact_path(run_id, "portfolio_matrix_summary_json")
-        matrix_summary = self._read_json(matrix_path, {}) if matrix_path is not None else {}
+        matrix_summary = (
+            self._read_json(matrix_path, {}) if matrix_path is not None else {}
+        )
         matrix_rows = (
             matrix_summary.get("rows", [])
             if isinstance(matrix_summary, dict)
@@ -124,7 +136,9 @@ class MetricsContractPayloadService:
             for item in matrix_rows
             if isinstance(item, dict)
         }
-        rows = [self._metric_row(item) for item in metadata_rows if isinstance(item, dict)]
+        rows = [
+            self._metric_row(item) for item in metadata_rows if isinstance(item, dict)
+        ]
         for row in rows:
             matrix_row = matrix_by_id.get(str(row.get("backtest_id") or ""))
             if not isinstance(matrix_row, dict):
@@ -188,7 +202,9 @@ class MetricsContractPayloadService:
         }
         for row in rows:
             source_series = series_by_id.get(str(row.get("backtest_id") or ""), {})
-            x_values = source_series.get("x", []) if isinstance(source_series, dict) else []
+            x_values = (
+                source_series.get("x", []) if isinstance(source_series, dict) else []
+            )
             if isinstance(x_values, list) and x_values:
                 row["date_range_start"] = str(x_values[0])
                 row["date_range_end"] = str(x_values[-1])
@@ -224,9 +240,7 @@ class MetricsContractPayloadService:
                 else "single_asset_backtest"
             ),
             "strategy_summary": strategy_summary,
-            "time_context": copy.deepcopy(
-                strategy_summary.get("time_context")
-            ),
+            "time_context": copy.deepcopy(strategy_summary.get("time_context")),
             "annualization": annualization,
             "default_category": "top_3_sharpe",
             "available_categories": [
@@ -254,7 +268,9 @@ class MetricsContractPayloadService:
                 "matrix_summary": {
                     "row_count": matrix_summary.get("row_count"),
                     "variant_count": matrix_summary.get("variant_count"),
-                    "retained_result_count": matrix_summary.get("retained_result_count"),
+                    "retained_result_count": matrix_summary.get(
+                        "retained_result_count"
+                    ),
                     "compact_result_count": matrix_summary.get("compact_result_count"),
                     "coverage": matrix_summary.get("coverage"),
                 },
@@ -316,7 +332,10 @@ class MetricsContractPayloadService:
     def _strategy_summary(
         self, run_id: str, registry_entry: Dict[str, Any]
     ) -> Dict[str, Any]:
-        strategy_path = self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "strategy_run.json"
+        strategy_path = (
+            self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+            / "strategy_run.json"
+        )
         config = self._read_json(strategy_path, {})
         if (
             isinstance(config, dict)
@@ -371,32 +390,42 @@ class MetricsContractPayloadService:
         steps: list[Dict[str, str]] = []
         universe = config.get("universe")
         if isinstance(universe, dict) and universe.get("symbols"):
-            steps.append({
-                "kind": "Universe",
-                "label": "Tradable universe",
-                "detail": ", ".join(str(value) for value in universe["symbols"]),
-            })
+            steps.append(
+                {
+                    "kind": "Universe",
+                    "label": "Tradable universe",
+                    "detail": ", ".join(str(value) for value in universe["symbols"]),
+                }
+            )
         computed_fields = config.get("computed_fields")
         if isinstance(computed_fields, list):
             for field in computed_fields:
                 if not isinstance(field, dict) or not field.get("name"):
                     continue
-                steps.append({
-                    "kind": "Indicator",
-                    "label": str(field["name"]),
-                    "detail": cls._render_config_value(
-                        {key: value for key, value in field.items() if key != "name"}
-                    ),
-                })
+                steps.append(
+                    {
+                        "kind": "Indicator",
+                        "label": str(field["name"]),
+                        "detail": cls._render_config_value(
+                            {
+                                key: value
+                                for key, value in field.items()
+                                if key != "name"
+                            }
+                        ),
+                    }
+                )
         signals = config.get("signals")
         if isinstance(signals, dict):
             for name, rule in signals.items():
                 if rule:
-                    steps.append({
-                        "kind": "Signal",
-                        "label": str(name),
-                        "detail": cls._render_config_value(rule),
-                    })
+                    steps.append(
+                        {
+                            "kind": "Signal",
+                            "label": str(name),
+                            "detail": cls._render_config_value(rule),
+                        }
+                    )
         for section, kind in (
             ("selection", "Selection"),
             ("allocation", "Allocation"),
@@ -404,11 +433,13 @@ class MetricsContractPayloadService:
         ):
             value = config.get(section)
             if isinstance(value, dict) and value:
-                steps.append({
-                    "kind": kind,
-                    "label": section,
-                    "detail": cls._render_config_value(value),
-                })
+                steps.append(
+                    {
+                        "kind": kind,
+                        "label": section,
+                        "detail": cls._render_config_value(value),
+                    }
+                )
         fill_model = config.get("fill_model")
         if isinstance(fill_model, dict):
             execution_model = {
@@ -417,50 +448,64 @@ class MetricsContractPayloadService:
                 if key in fill_model
             }
             if execution_model:
-                steps.append({
-                    "kind": "Execution",
-                    "label": "Execution model",
-                    "detail": cls._render_config_value(execution_model),
-                })
+                steps.append(
+                    {
+                        "kind": "Execution",
+                        "label": "Execution model",
+                        "detail": cls._render_config_value(execution_model),
+                    }
+                )
             for index, action in enumerate(fill_model.get("actions") or [], start=1):
                 if isinstance(action, dict):
-                    steps.append({
-                        "kind": "Action",
-                        "label": f"Execution {index}",
-                        "detail": cls._render_timeline_action(action, config),
-                    })
+                    steps.append(
+                        {
+                            "kind": "Action",
+                            "label": f"Execution {index}",
+                            "detail": cls._render_timeline_action(action, config),
+                        }
+                    )
             cost = fill_model.get("cost")
             if isinstance(cost, dict) and cost:
-                steps.append({
-                    "kind": "Costs",
-                    "label": "Trading costs",
-                    "detail": cls._render_config_value(cost),
-                })
+                steps.append(
+                    {
+                        "kind": "Costs",
+                        "label": "Trading costs",
+                        "detail": cls._render_config_value(cost),
+                    }
+                )
         risk = config.get("risk")
         if isinstance(risk, dict) and risk:
-            steps.append({
-                "kind": "Risk",
-                "label": "Risk controls",
-                "detail": cls._render_config_value(risk),
-            })
+            steps.append(
+                {
+                    "kind": "Risk",
+                    "label": "Risk controls",
+                    "detail": cls._render_config_value(risk),
+                }
+            )
         parameters = config.get("parameter_domains")
         if isinstance(parameters, dict) and parameters:
-            steps.append({
-                "kind": "Parameters",
-                "label": "Search domains",
-                "detail": cls._render_config_value(parameters),
-            })
+            steps.append(
+                {
+                    "kind": "Parameters",
+                    "label": "Search domains",
+                    "detail": cls._render_config_value(parameters),
+                }
+            )
         return steps
 
     @classmethod
-    def _render_timeline_action(cls, action: Dict[str, Any], config: Dict[str, Any]) -> str:
+    def _render_timeline_action(
+        cls, action: Dict[str, Any], config: Dict[str, Any]
+    ) -> str:
         signal = str(action.get("signal") or "").strip()
         price = str(action.get("price") or "").strip()
         offset = action.get("offset_bars")
         if isinstance(offset, dict) and offset.get("param_ref"):
             timing = f"{offset['param_ref']} bars after signal at {price}"
         elif offset == 0 and signal == "rebalance":
-            timing = f"current session {price} (pre-scheduled initialization or rebalance)"
+            timing = (
+                f"current session {price} (pre-scheduled initialization or rebalance)"
+            )
         elif offset == 0 and timeline_action_is_pre_session_known(action, config):
             timing = f"current session {price} (calendar event known before session)"
         elif isinstance(offset, (int, float)):
@@ -477,7 +522,8 @@ class MetricsContractPayloadService:
             parts.append(
                 "weights: "
                 + ", ".join(
-                    f"{symbol} {float(weight):.0%}" for symbol, weight in weights.items()
+                    f"{symbol} {float(weight):.0%}"
+                    for symbol, weight in weights.items()
                 )
             )
         return "; ".join(parts)
@@ -491,7 +537,8 @@ class MetricsContractPayloadService:
             for key, item in value.items():
                 if key == "weights" and isinstance(item, dict):
                     rendered = ", ".join(
-                        f"{symbol} {float(weight):.0%}" for symbol, weight in item.items()
+                        f"{symbol} {float(weight):.0%}"
+                        for symbol, weight in item.items()
                     )
                 else:
                     rendered = cls._render_config_value(item)
@@ -512,7 +559,9 @@ class MetricsContractPayloadService:
         target = value.get("value")
         if isinstance(target, dict) and target.get("param_ref"):
             target = target["param_ref"]
-        return " ".join(str(item) for item in (field, operation, target) if item not in (None, ""))
+        return " ".join(
+            str(item) for item in (field, operation, target) if item not in (None, "")
+        )
 
     @classmethod
     def _render_exit_rule(cls, actions: Any) -> str:
@@ -527,10 +576,13 @@ class MetricsContractPayloadService:
             if offset in (None, ""):
                 continue
             weights = action.get("weights", {})
-            target = ", ".join(
-                f"{asset}={float(weight):.0%}"
-                for asset, weight in weights.items()
-            ) if isinstance(weights, dict) else ""
+            target = (
+                ", ".join(
+                    f"{asset}={float(weight):.0%}" for asset, weight in weights.items()
+                )
+                if isinstance(weights, dict)
+                else ""
+            )
             return f"after {offset} bars -> {target}".strip()
         return ""
 
@@ -566,27 +618,32 @@ class MetricsContractPayloadService:
                 and payload.get("result_hashes") == plot_bundle.get("source_hashes")
             ):
                 return path
-        raise ValueError("PlotBundle does not reference a matching validated canonical result")
+        raise ValueError(
+            "PlotBundle does not reference a matching validated canonical result"
+        )
 
     @staticmethod
     def _validate_plot_bundle(payload: Any) -> None:
-        if not isinstance(payload, dict) or payload.get("schema_version") != "plot_bundle.v1":
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema_version") != "plot_bundle.v1"
+        ):
             raise ValueError("metrics overview requires PlotBundle.v1")
         if payload.get("contract_id") != "lo2cin4bt.plot_bundle.v1":
             raise ValueError("PlotBundle contract_id is invalid")
         if not isinstance(payload.get("series"), list) or not payload["series"]:
             raise ValueError("PlotBundle series is empty")
         hashes = payload.get("source_hashes")
-        if not isinstance(hashes, list) or not hashes or any(
-            len(str(value)) != 64 for value in hashes
+        if (
+            not isinstance(hashes, list)
+            or not hashes
+            or any(len(str(value)) != 64 for value in hashes)
         ):
             raise ValueError("PlotBundle source hashes are invalid")
 
     @staticmethod
     def _metric_row(metric_row: Dict[str, Any]) -> Dict[str, Any]:
-        candidate_id = validate_canonical_candidate_id(
-            metric_row.get("Backtest_id")
-        )
+        candidate_id = validate_canonical_candidate_id(metric_row.get("Backtest_id"))
         row: Dict[str, Any] = {
             "backtest_id": candidate_id,
             "label": candidate_id,
@@ -600,7 +657,9 @@ class MetricsContractPayloadService:
             "annualization": copy.deepcopy(metric_row.get("Annualization")),
         }
         for public_key, rust_key in METRIC_KEYS.items():
-            row[public_key] = MetricsContractPayloadService._finite(metric_row.get(rust_key))
+            row[public_key] = MetricsContractPayloadService._finite(
+                metric_row.get(rust_key)
+            )
         if row["trade_count"] is not None:
             row["trade_count"] = int(row["trade_count"])
         for public_key, rust_key in (
@@ -617,9 +676,7 @@ class MetricsContractPayloadService:
     @staticmethod
     def _annualization_contract(metadata_rows: list[Any]) -> Dict[str, Any]:
         contracts = [
-            row.get("Annualization")
-            for row in metadata_rows
-            if isinstance(row, dict)
+            row.get("Annualization") for row in metadata_rows if isinstance(row, dict)
         ]
         if (
             len(contracts) != len(metadata_rows)
@@ -641,8 +698,7 @@ class MetricsContractPayloadService:
         if (
             expected.get("schema_version") != "metrics_annualization.v1"
             or expected.get("basis") != "session_close_projection"
-            or expected.get("projection_policy")
-            != "last_accepted_equity_per_session"
+            or expected.get("projection_policy") != "last_accepted_equity_per_session"
         ):
             raise ValueError("metrics overview Annualization contract is invalid")
         periods_per_year = MetricsContractPayloadService._finite(
@@ -651,11 +707,7 @@ class MetricsContractPayloadService:
         risk_free_rate = MetricsContractPayloadService._finite(
             expected.get("risk_free_rate_annual")
         )
-        if (
-            periods_per_year is None
-            or periods_per_year <= 0
-            or risk_free_rate is None
-        ):
+        if periods_per_year is None or periods_per_year <= 0 or risk_free_rate is None:
             raise ValueError("metrics overview Annualization values are invalid")
         return copy.deepcopy(expected)
 

@@ -6,7 +6,9 @@ import math
 from typing import Any, ClassVar, Dict, Iterable, List, Optional, Tuple
 
 from validation_workflow.RobustSelector_validation_workflow import RobustSelector
-from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import WFAAcceptanceEvaluator
+from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import (
+    WFAAcceptanceEvaluator,
+)
 
 
 OBJECTIVE_FIELDS = [
@@ -71,7 +73,7 @@ def _safe_pstdev(values: Iterable[Any]) -> float:
         return 0.0
     mean_value = sum(clean) / len(clean)
     variance = sum((value - mean_value) ** 2 for value in clean) / len(clean)
-    return float(variance ** 0.5)
+    return float(variance**0.5)
 
 
 class HeatmapMatrixBuilder:
@@ -98,7 +100,12 @@ class HeatmapMatrixBuilder:
                 "plateau_weight": 0.5,
                 "drawdown_penalty_weight": 0.35,
             },
-            "sort_priority": ["stability_score", "local_plateau_score", "robust_score", "sharpe"],
+            "sort_priority": [
+                "stability_score",
+                "local_plateau_score",
+                "robust_score",
+                "sharpe",
+            ],
         },
         "performance_first": {
             "weights": {
@@ -114,7 +121,12 @@ class HeatmapMatrixBuilder:
                 "plateau_weight": 0.35,
                 "drawdown_penalty_weight": 0.5,
             },
-            "sort_priority": ["robust_score", "max_drawdown", "local_plateau_score", "sharpe"],
+            "sort_priority": [
+                "robust_score",
+                "max_drawdown",
+                "local_plateau_score",
+                "sharpe",
+            ],
         },
     }
 
@@ -133,19 +145,27 @@ class HeatmapMatrixBuilder:
     ) -> Dict[str, Any]:
         materialized_rows = [self._normalize_row(row, param_axes) for row in rows]
         if not materialized_rows:
-            raise FileNotFoundError("metrics overview rows missing for parameter heatmap payload")
+            raise FileNotFoundError(
+                "metrics overview rows missing for parameter heatmap payload"
+            )
         self._validate_candidate_coordinates(materialized_rows, param_axes)
         resolved_ranking = self._resolve_ranking_config(ranking_config)
-        resolved_acceptance = self._resolve_pre_review_acceptance_config(acceptance_config)
+        resolved_acceptance = self._resolve_pre_review_acceptance_config(
+            acceptance_config
+        )
 
         axis_values = {
-            axis: self._sorted_unique([row["params"].get(axis) for row in materialized_rows])
+            axis: self._sorted_unique(
+                [row["params"].get(axis) for row in materialized_rows]
+            )
             for axis in param_axes
         }
         default_x, default_y = self._default_axes(param_axes)
 
         row_by_id = {str(row.get("backtest_id", "")): row for row in materialized_rows}
-        plateau_summary = self._build_plateau_summary(materialized_rows, default_x, default_y)
+        plateau_summary = self._build_plateau_summary(
+            materialized_rows, default_x, default_y
+        )
         plateau_scores = plateau_summary["plateau_scores"]
         for row in materialized_rows:
             backtest_id = str(row["backtest_id"])
@@ -172,9 +192,14 @@ class HeatmapMatrixBuilder:
         for rank, row in enumerate(ranked_rows, start=1):
             row["rank"] = rank
 
-        study_summary = self._build_study_summary(ranked_rows, param_axes, resolved_ranking)
+        study_summary = self._build_study_summary(
+            ranked_rows, param_axes, resolved_ranking
+        )
         parameter_importance = self._build_parameter_importance(ranked_rows, param_axes)
-        clustering_input = [self._to_cluster_candidate(row) for row in ranked_rows[: max(20, min(100, len(ranked_rows)))]]
+        clustering_input = [
+            self._to_cluster_candidate(row)
+            for row in ranked_rows[: max(20, min(100, len(ranked_rows)))]
+        ]
         cluster_payload = self.robust_selector.cluster_candidates(
             clustering_input,
             representative_mode="cluster_median",
@@ -190,8 +215,13 @@ class HeatmapMatrixBuilder:
             strategy: self._build_wfa_pack_preview(shortlist_rows, strategy)
             for strategy in self.WFA_PACK_STRATEGIES
         }
-        default_pack_preview = wfa_pack_previews.get(self.DEFAULT_WFA_PACK_STRATEGY, {"rows": []})
-        default_pack_keys = {str(item.get("candidate_key", "")) for item in default_pack_preview.get("rows", [])}
+        default_pack_preview = wfa_pack_previews.get(
+            self.DEFAULT_WFA_PACK_STRATEGY, {"rows": []}
+        )
+        default_pack_keys = {
+            str(item.get("candidate_key", ""))
+            for item in default_pack_preview.get("rows", [])
+        }
         preview_reason_map = {
             str(item.get("candidate_key", "")): str(item.get("inclusion_reason", ""))
             for item in default_pack_preview.get("rows", [])
@@ -250,7 +280,9 @@ class HeatmapMatrixBuilder:
         reduction_mode: str = "fixed",
     ) -> Dict[str, Any]:
         rows_list = [row for row in rows if isinstance(row, dict)]
-        filtered = self._apply_fixed_filters(rows_list, x_axis, y_axis, fixed_params or {}, reduction_mode)
+        filtered = self._apply_fixed_filters(
+            rows_list, x_axis, y_axis, fixed_params or {}, reduction_mode
+        )
         x_values = self._sorted_unique([row["params"].get(x_axis) for row in filtered])
         y_values = self._sorted_unique([row["params"].get(y_axis) for row in filtered])
         cell_map: Dict[Tuple[Any, Any], List[float]] = defaultdict(list)
@@ -293,7 +325,9 @@ class HeatmapMatrixBuilder:
             "plateau_scores": plateau_scores,
         }
 
-    def _normalize_row(self, row: Dict[str, Any], param_axes: List[str]) -> Dict[str, Any]:
+    def _normalize_row(
+        self, row: Dict[str, Any], param_axes: List[str]
+    ) -> Dict[str, Any]:
         semantic_combo = row.get("semantic_combo", {}) or {}
         params = {axis: semantic_combo.get(axis) for axis in param_axes}
         normalized = {
@@ -308,7 +342,8 @@ class HeatmapMatrixBuilder:
             "date_range_end": row.get("date_range_end"),
             "last_trade_time": row.get("last_trade_time"),
             "strategy_id": row.get("strategy_id"),
-            "strategy_display_label": row.get("strategy_display_label") or row.get("label"),
+            "strategy_display_label": row.get("strategy_display_label")
+            or row.get("label"),
             "semantic_combo": semantic_combo,
             "result_type": row.get("result_type"),
             "result_materialization": row.get("result_materialization"),
@@ -334,7 +369,9 @@ class HeatmapMatrixBuilder:
             if not backtest_id:
                 raise ValueError("Heatmap candidate requires a non-empty backtest_id")
             if backtest_id in seen_ids:
-                raise ValueError(f"Heatmap candidate backtest_id is duplicated: {backtest_id}")
+                raise ValueError(
+                    f"Heatmap candidate backtest_id is duplicated: {backtest_id}"
+                )
             seen_ids.add(backtest_id)
             missing_axes = [
                 axis for axis in param_axes if row.get("params", {}).get(axis) is None
@@ -370,7 +407,9 @@ class HeatmapMatrixBuilder:
             score_value = _safe_mean(values)
             if values and score_value is not None:
                 cell_scores[key] = score_value
-        sorted_cells = sorted(cell_scores.items(), key=lambda item: item[1], reverse=True)
+        sorted_cells = sorted(
+            cell_scores.items(), key=lambda item: item[1], reverse=True
+        )
         plateau_scores: Dict[str, float] = {}
         for key, backtest_ids in cell_backtests.items():
             neighbors = self._neighbor_values(key, cell_scores)
@@ -385,7 +424,9 @@ class HeatmapMatrixBuilder:
                 "y": cell_key[1],
                 "score": float(score),
                 "sample_count": len(cell_backtests.get(cell_key, [])),
-                "plateau_score": self._compute_plateau_score(score, self._neighbor_values(cell_key, cell_scores)),
+                "plateau_score": self._compute_plateau_score(
+                    score, self._neighbor_values(cell_key, cell_scores)
+                ),
             }
             for cell_key, score in sorted_cells[:12]
         ]
@@ -416,7 +457,9 @@ class HeatmapMatrixBuilder:
         return neighbors
 
     @staticmethod
-    def _compute_plateau_score(center_score: Optional[float], neighbors: List[float]) -> float:
+    def _compute_plateau_score(
+        center_score: Optional[float], neighbors: List[float]
+    ) -> float:
         if center_score is None or not neighbors:
             return 0.0
         neighbor_mean = _safe_mean(neighbors)
@@ -456,7 +499,9 @@ class HeatmapMatrixBuilder:
             4,
         )
 
-    def _build_robust_score(self, row: Dict[str, Any], ranking_config: Dict[str, Any]) -> float:
+    def _build_robust_score(
+        self, row: Dict[str, Any], ranking_config: Dict[str, Any]
+    ) -> float:
         weights = ranking_config.get("weights", {})
         sharpe = _required_float(row, "sharpe")
         plateau = _required_float(row, "local_plateau_score")
@@ -472,7 +517,9 @@ class HeatmapMatrixBuilder:
             4,
         )
 
-    def _classify_acceptance(self, row: Dict[str, Any], acceptance_config: Dict[str, Any]) -> Dict[str, str]:
+    def _classify_acceptance(
+        self, row: Dict[str, Any], acceptance_config: Dict[str, Any]
+    ) -> Dict[str, str]:
         result = WFAAcceptanceEvaluator(acceptance_config).evaluate(
             {
                 "mean_oos_sharpe": row.get("mean_oos_sharpe"),
@@ -490,10 +537,21 @@ class HeatmapMatrixBuilder:
             return {"state": "Pass", "reason": "meets_acceptance_gates"}
         plateau = _required_float(row, "local_plateau_score")
         if plateau >= 0.45 or _required_float(row, "sharpe") >= 0.75:
-            return {"state": "Review", "reason": ",".join(result.reasons) or "needs_wfa_validation"}
-        return {"state": "Fail", "reason": ",".join(result.reasons) or "below_threshold"}
+            return {
+                "state": "Review",
+                "reason": ",".join(result.reasons) or "needs_wfa_validation",
+            }
+        return {
+            "state": "Fail",
+            "reason": ",".join(result.reasons) or "below_threshold",
+        }
 
-    def _build_study_summary(self, rows: List[Dict[str, Any]], param_axes: List[str], ranking_config: Dict[str, Any]) -> Dict[str, Any]:
+    def _build_study_summary(
+        self,
+        rows: List[Dict[str, Any]],
+        param_axes: List[str],
+        ranking_config: Dict[str, Any],
+    ) -> Dict[str, Any]:
         best = rows[0] if rows else {}
         warnings: List[str] = []
         if len(param_axes) > 4:
@@ -509,15 +567,21 @@ class HeatmapMatrixBuilder:
             "pruned_trials": 0,
             "best_robust_score": _float_or_none(best.get("robust_score")),
             "best_params": best.get("params", {}),
-            "accepted_candidate_count": sum(1 for row in rows if row.get("acceptance") == "Pass"),
+            "accepted_candidate_count": sum(
+                1 for row in rows if row.get("acceptance") == "Pass"
+            ),
             "cluster_count": None,
             "ranking_profile": ranking_config.get("profile"),
             "sort_priority": ranking_config.get("sort_priority", []),
             "warnings": warnings,
         }
 
-    def _build_parameter_importance(self, rows: List[Dict[str, Any]], param_axes: List[str]) -> List[Dict[str, Any]]:
-        scored_rows = [row for row in rows if _float_or_none(row.get("robust_score")) is not None]
+    def _build_parameter_importance(
+        self, rows: List[Dict[str, Any]], param_axes: List[str]
+    ) -> List[Dict[str, Any]]:
+        scored_rows = [
+            row for row in rows if _float_or_none(row.get("robust_score")) is not None
+        ]
         if not scored_rows:
             return []
         overall_mean = _safe_mean(
@@ -531,7 +595,13 @@ class HeatmapMatrixBuilder:
             for row in scored_rows:
                 key = str(row.get("params", {}).get(axis))
                 grouped[key].append(_required_float(row, "robust_score"))
-            group_means = [value for value in (_safe_mean(values) for values in grouped.values() if values) if value is not None]
+            group_means = [
+                value
+                for value in (
+                    _safe_mean(values) for values in grouped.values() if values
+                )
+                if value is not None
+            ]
             dispersion = _safe_pstdev(group_means)
             normalized = min(1.0, abs(dispersion) / max(1.0, abs(overall_mean) + 0.001))
             output.append(
@@ -573,7 +643,13 @@ class HeatmapMatrixBuilder:
         shortlist: List[Dict[str, Any]] = []
         seen: set[str] = set()
 
-        def add_row(base_row: Dict[str, Any], representative_type: str, source: str, *, select_default: bool) -> None:
+        def add_row(
+            base_row: Dict[str, Any],
+            representative_type: str,
+            source: str,
+            *,
+            select_default: bool,
+        ) -> None:
             backtest_id = str(base_row.get("backtest_id", ""))
             unique_key = f"{representative_type}:{backtest_id}"
             if not backtest_id or unique_key in seen:
@@ -593,7 +669,9 @@ class HeatmapMatrixBuilder:
                     "stability_score": _float_or_none(base_row.get("stability_score")),
                     "cluster_id": base_row.get("cluster_id"),
                     "cluster_size": base_row.get("cluster_size"),
-                    "local_plateau_score": _float_or_none(base_row.get("local_plateau_score")),
+                    "local_plateau_score": _float_or_none(
+                        base_row.get("local_plateau_score")
+                    ),
                     "total_return": _float_or_none(base_row.get("total_return")),
                     "cagr": _float_or_none(base_row.get("cagr")),
                     "calmar": _float_or_none(base_row.get("calmar")),
@@ -624,12 +702,25 @@ class HeatmapMatrixBuilder:
             reverse=True,
         )
         if plateau_ranked:
-            add_row(plateau_ranked[0], "Plateau Center", "Heatmap Plateau", select_default=True)
+            add_row(
+                plateau_ranked[0],
+                "Plateau Center",
+                "Heatmap Plateau",
+                select_default=True,
+            )
         if len(plateau_ranked) > 1:
-            add_row(plateau_ranked[1], "Plateau Edge", "Heatmap Plateau", select_default=False)
+            add_row(
+                plateau_ranked[1],
+                "Plateau Edge",
+                "Heatmap Plateau",
+                select_default=False,
+            )
 
         cluster_reps = cluster_payload.get("representatives", [])
-        cluster_rows = {int(cluster.get("cluster_id", -1)): cluster for cluster in cluster_payload.get("clusters", [])}
+        cluster_rows = {
+            int(cluster.get("cluster_id", -1)): cluster
+            for cluster in cluster_payload.get("clusters", [])
+        }
         for rep in cluster_reps:
             params = rep.get("params", {}) or {}
             match = self._find_matching_row(rows, params)
@@ -640,7 +731,9 @@ class HeatmapMatrixBuilder:
             match = dict(match)
             match["cluster_id"] = cluster_id
             match["cluster_size"] = cluster_info.get("size")
-            add_row(match, "Cluster Median", "Cluster", select_default=len(shortlist) < 3)
+            add_row(
+                match, "Cluster Median", "Cluster", select_default=len(shortlist) < 3
+            )
 
         shortlist.sort(
             key=lambda row: (
@@ -661,7 +754,9 @@ class HeatmapMatrixBuilder:
         shortlist_rows: List[Dict[str, Any]],
         strategy: str,
     ) -> Dict[str, Any]:
-        normalized_strategy = str(strategy or self.DEFAULT_WFA_PACK_STRATEGY).strip().lower()
+        normalized_strategy = (
+            str(strategy or self.DEFAULT_WFA_PACK_STRATEGY).strip().lower()
+        )
         candidate_rows = [dict(row) for row in shortlist_rows if isinstance(row, dict)]
         if not candidate_rows:
             return {
@@ -693,7 +788,10 @@ class HeatmapMatrixBuilder:
             if not allow_duplicate_cluster:
                 cluster_id = row.get("cluster_id")
                 if cluster_id is not None:
-                    if any(existing.get("cluster_id") == cluster_id for existing in selected):
+                    if any(
+                        existing.get("cluster_id") == cluster_id
+                        for existing in selected
+                    ):
                         return
             seen_keys.add(candidate_key)
             selected.append(
@@ -709,7 +807,14 @@ class HeatmapMatrixBuilder:
                 }
             )
 
-        top_ranked = next((row for row in accepted_or_review if str(row.get("representative_type", "")).lower() == "top trial"), None)
+        top_ranked = next(
+            (
+                row
+                for row in accepted_or_review
+                if str(row.get("representative_type", "")).lower() == "top trial"
+            ),
+            None,
+        )
         plateau_rows = [
             row
             for row in accepted_or_review
@@ -722,7 +827,10 @@ class HeatmapMatrixBuilder:
         ]
         if normalized_strategy == "minimal":
             add_row(top_ranked, "Composite score leader for the current review pool.")
-            add_row(plateau_rows[0] if plateau_rows else None, "Stable region representative for a minimal WFA sanity check.")
+            add_row(
+                plateau_rows[0] if plateau_rows else None,
+                "Stable region representative for a minimal WFA sanity check.",
+            )
         elif normalized_strategy == "stability_first":
             ordered = sorted(
                 accepted_or_review,
@@ -738,18 +846,35 @@ class HeatmapMatrixBuilder:
         elif normalized_strategy == "cluster_coverage":
             add_row(top_ranked, "Composite score leader kept as a baseline reference.")
             for row in cluster_medians:
-                add_row(row, "Typical representative for a distinct parameter family.", allow_duplicate_cluster=False)
+                add_row(
+                    row,
+                    "Typical representative for a distinct parameter family.",
+                    allow_duplicate_cluster=False,
+                )
             if len(selected) < 4:
                 for row in plateau_rows:
-                    add_row(row, "Stable region representative added to cover local robustness.")
+                    add_row(
+                        row,
+                        "Stable region representative added to cover local robustness.",
+                    )
                     if len(selected) >= 4:
                         break
         else:
             add_row(top_ranked, "Composite score leader for the review pool.")
-            add_row(plateau_rows[0] if plateau_rows else None, "Primary stable-region representative.")
-            add_row(plateau_rows[1] if len(plateau_rows) > 1 else None, "Secondary stable-region representative for boundary checking.")
+            add_row(
+                plateau_rows[0] if plateau_rows else None,
+                "Primary stable-region representative.",
+            )
+            add_row(
+                plateau_rows[1] if len(plateau_rows) > 1 else None,
+                "Secondary stable-region representative for boundary checking.",
+            )
             for row in cluster_medians[:2]:
-                add_row(row, "Typical representative for a major parameter family.", allow_duplicate_cluster=False)
+                add_row(
+                    row,
+                    "Typical representative for a major parameter family.",
+                    allow_duplicate_cluster=False,
+                )
 
         return {
             "strategy": normalized_strategy,
@@ -763,7 +888,9 @@ class HeatmapMatrixBuilder:
         return str(value or "").replace("_", " ").title()
 
     @staticmethod
-    def _find_matching_row(rows: List[Dict[str, Any]], params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _find_matching_row(
+        rows: List[Dict[str, Any]], params: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
         for row in rows:
             if row.get("params", {}) == params:
                 return row
@@ -778,16 +905,14 @@ class HeatmapMatrixBuilder:
             return 2
         return 1
 
-    def _row_rank_key(self, row: Dict[str, Any], ranking_config: Dict[str, Any]) -> Tuple[float, ...]:
+    def _row_rank_key(
+        self, row: Dict[str, Any], ranking_config: Dict[str, Any]
+    ) -> Tuple[float, ...]:
         output: List[float] = []
         for key in ranking_config.get("sort_priority", []):
             if key == "max_drawdown":
                 raw_value = _float_or_none(row.get("max_drawdown"))
-                value = (
-                    -abs(raw_value)
-                    if raw_value is not None
-                    else float("-inf")
-                )
+                value = -abs(raw_value) if raw_value is not None else float("-inf")
             else:
                 raw_value = _float_or_none(row.get(key))
                 if raw_value is None:
@@ -797,12 +922,18 @@ class HeatmapMatrixBuilder:
             output.append(value)
         return tuple(output)
 
-    def _resolve_ranking_config(self, ranking_config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    def _resolve_ranking_config(
+        self, ranking_config: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
         config = copy.deepcopy(ranking_config or {})
-        profile = str(
-            config.get("profile", self.DEFAULT_RANKING_PROFILE)
-            or self.DEFAULT_RANKING_PROFILE
-        ).strip().lower()
+        profile = (
+            str(
+                config.get("profile", self.DEFAULT_RANKING_PROFILE)
+                or self.DEFAULT_RANKING_PROFILE
+            )
+            .strip()
+            .lower()
+        )
         if profile not in self.RANKING_PROFILES:
             raise ValueError(f"Unknown heatmap ranking profile: {profile}")
         base = copy.deepcopy(self.RANKING_PROFILES[profile])
@@ -810,10 +941,18 @@ class HeatmapMatrixBuilder:
         if isinstance(overrides, dict):
             weights = base.get("weights")
             if isinstance(weights, dict):
-                weights.update({key: value for key, value in overrides.items() if value is not None})
+                weights.update(
+                    {
+                        key: value
+                        for key, value in overrides.items()
+                        if value is not None
+                    }
+                )
         sort_priority = config.get("sort_priority")
         if isinstance(sort_priority, list) and sort_priority:
-            base["sort_priority"] = [str(item) for item in sort_priority if str(item).strip()]
+            base["sort_priority"] = [
+                str(item) for item in sort_priority if str(item).strip()
+            ]
         base["profile"] = profile
         return base
 
@@ -855,8 +994,10 @@ class HeatmapMatrixBuilder:
             return float(min(ordered))
         if aggregation == "std":
             mean_value = sum(ordered) / len(ordered)
-            variance = sum((value - mean_value) ** 2 for value in ordered) / len(ordered)
-            return float(variance ** 0.5)
+            variance = sum((value - mean_value) ** 2 for value in ordered) / len(
+                ordered
+            )
+            return float(variance**0.5)
         if aggregation == "median":
             mid = len(ordered) // 2
             if len(ordered) % 2:

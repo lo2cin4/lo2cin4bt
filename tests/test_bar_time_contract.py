@@ -107,9 +107,9 @@ def test_source_shape_is_discriminated_and_fail_closed() -> None:
     assert _errors(derived_without_parent)
 
     derived_without_shared_rust = _example()
-    derived_without_shared_rust["streams"][1]["source"][
-        "aggregation_engine"
-    ] = "python_resample"
+    derived_without_shared_rust["streams"][1]["source"]["aggregation_engine"] = (
+        "python_resample"
+    )
     assert _errors(derived_without_shared_rust)
 
     derived_without_final_bar_policy = _example()
@@ -125,9 +125,9 @@ def test_source_shape_is_discriminated_and_fail_closed() -> None:
     Draft202012Validator(_schema()).validate(derived_emits_partial_final_bar)
 
     invalid_partial_final_policy = _example()
-    invalid_partial_final_policy["streams"][1]["source"][
-        "partial_final_bar_policy"
-    ] = "implicit"
+    invalid_partial_final_policy["streams"][1]["source"]["partial_final_bar_policy"] = (
+        "implicit"
+    )
     assert _errors(invalid_partial_final_policy)
 
 
@@ -229,7 +229,9 @@ def test_phase_zero_rejects_ambiguous_empty_bars_and_calendar_alignment() -> Non
     assert _errors(payload)
 
 
-def test_phase_zero_session_scope_is_regular_or_24x7_and_rejects_non_session_bars() -> None:
+def test_phase_zero_session_scope_is_regular_or_24x7_and_rejects_non_session_bars() -> (
+    None
+):
     payload = _example()
     payload["session_model"]["session_scope"] = "extended"
     assert _errors(payload)

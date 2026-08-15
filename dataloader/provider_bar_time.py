@@ -74,9 +74,7 @@ def resolve_xnys_session_bar_bounds(
     utc_keys = row_keys.tz_convert("UTC")
     first = utc_keys.min().normalize() - pd.Timedelta(days=7)
     last = utc_keys.max().normalize() + pd.Timedelta(days=7)
-    schedule = calendar.schedule.loc[
-        first.tz_localize(None) : last.tz_localize(None)
-    ]
+    schedule = calendar.schedule.loc[first.tz_localize(None) : last.tz_localize(None)]
     opens: list[pd.Timestamp] = []
     closes: list[pd.Timestamp] = []
     labels: list[str] = []
@@ -103,9 +101,7 @@ def resolve_xnys_session_bar_bounds(
             closed = row_key
             if closed == session_close:
                 elapsed = session_close - session_open
-                bucket_index = int(
-                    (elapsed - pd.Timedelta(1, unit="ns")) // duration
-                )
+                bucket_index = int((elapsed - pd.Timedelta(1, unit="ns")) // duration)
                 opened = session_open + bucket_index * duration
             else:
                 opened = closed - duration

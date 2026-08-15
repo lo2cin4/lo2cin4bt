@@ -10,7 +10,7 @@ The canonical metric math is implemented in Rust:
 - Rust transport: `metricstracker/RustMetrics_metricstracker.py`
 - Artifact writer: `metricstracker/MetricsArtifactWriter_metricstracker.py`
 - Runtime boundary: persistent engine-service bridge through
-  `backtester/RustCoreBridge_backtester.py`
+  `runtime_transport/rust_core_bridge.py`
 
 Python remains responsible for orchestration only:
 

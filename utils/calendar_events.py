@@ -186,7 +186,9 @@ class CalendarConditionMaterializer:
         weekday = self._weekday_code(node.get("weekday"))
         if weekday is None:
             return np.zeros(len(self._dates), dtype=np.bool_)
-        return (self._dates.dt.weekday == weekday).fillna(False).to_numpy(dtype=np.bool_)
+        return (
+            (self._dates.dt.weekday == weekday).fillna(False).to_numpy(dtype=np.bool_)
+        )
 
     def _period_boundary(
         self,
@@ -200,15 +202,21 @@ class CalendarConditionMaterializer:
             period_freq=period_freq,
             boundary=boundary,
         )
-        return self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        return (
+            self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        )
 
     def _last_weekday_of_month(self, node: Dict[str, Any]) -> np.ndarray:
         weekday = self._weekday_code(node.get("weekday"))
         if weekday is None:
             return np.zeros(len(self._dates), dtype=np.bool_)
         months = self._int_set(node.get("months"))
-        targets = self._calendar_weekday_targets(weekday=weekday, months=months, ordinal=-1)
-        return self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        targets = self._calendar_weekday_targets(
+            weekday=weekday, months=months, ordinal=-1
+        )
+        return (
+            self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        )
 
     def _nth_weekday_of_month(self, node: Dict[str, Any]) -> np.ndarray:
         weekday = self._weekday_code(node.get("weekday"))
@@ -216,8 +224,12 @@ class CalendarConditionMaterializer:
         if weekday is None or ordinal is None or ordinal == 0:
             return np.zeros(len(self._dates), dtype=np.bool_)
         months = self._int_set(node.get("months"))
-        targets = self._calendar_weekday_targets(weekday=weekday, months=months, ordinal=ordinal)
-        return self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        targets = self._calendar_weekday_targets(
+            weekday=weekday, months=months, ordinal=ordinal
+        )
+        return (
+            self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        )
 
     def _calendar_weekday_targets(
         self,
@@ -271,7 +283,9 @@ class CalendarConditionMaterializer:
             for row in self._event_date_audit_rows(node)
             if row.get("triggered") and row.get("resolved_session_date")
         }
-        return self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        return (
+            self._normalized_dates.isin(targets).fillna(False).to_numpy(dtype=np.bool_)
+        )
 
     def _session_offset_from_month_end(self, node: Dict[str, Any]) -> np.ndarray:
         offset = self._session_offset_value(node)
@@ -315,7 +329,9 @@ class CalendarConditionMaterializer:
                     "resolved_session_date": self._date_string(target),
                     "triggered": True,
                     "skip_reason": None,
-                    "weekday": WEEKDAY_NAMES.get(int(target.weekday()), str(target.weekday())),
+                    "weekday": WEEKDAY_NAMES.get(
+                        int(target.weekday()), str(target.weekday())
+                    ),
                     "ordinal": None,
                     "months": [],
                     "period": str(target.to_period("M")),
@@ -452,7 +468,9 @@ class CalendarConditionMaterializer:
                 "resolved_session_date": self._date_string(target),
                 "triggered": True,
                 "skip_reason": None,
-                "weekday": WEEKDAY_NAMES.get(int(target.weekday()), str(target.weekday())),
+                "weekday": WEEKDAY_NAMES.get(
+                    int(target.weekday()), str(target.weekday())
+                ),
                 "ordinal": None,
                 "months": [],
                 "period": str(target.to_period("M")),
@@ -486,7 +504,9 @@ class CalendarConditionMaterializer:
                     "resolved_session_date": self._date_string(target),
                     "triggered": True,
                     "skip_reason": None,
-                    "weekday": WEEKDAY_NAMES.get(int(target.weekday()), str(target.weekday())),
+                    "weekday": WEEKDAY_NAMES.get(
+                        int(target.weekday()), str(target.weekday())
+                    ),
                     "ordinal": None,
                     "months": sorted(self._int_set(node.get("months"))),
                     "period": str(target.to_period(period_freq)),
@@ -500,7 +520,11 @@ class CalendarConditionMaterializer:
     def _weekday_target_audit_rows(self, node: Dict[str, Any]) -> List[Dict[str, Any]]:
         op = str(node.get("op", "")).strip().lower()
         weekday = self._weekday_code(node.get("weekday"))
-        ordinal = -1 if op == "calendar.last_weekday_of_month" else self._ordinal_value(node.get("ordinal"))
+        ordinal = (
+            -1
+            if op == "calendar.last_weekday_of_month"
+            else self._ordinal_value(node.get("ordinal"))
+        )
         if weekday is None or ordinal is None or ordinal == 0:
             return []
         months = self._int_set(node.get("months"))
@@ -521,7 +545,9 @@ class CalendarConditionMaterializer:
                     "calendar_op": op,
                     "raw_event_date": None,
                     "target_date": self._date_string(target),
-                    "resolved_session_date": self._date_string(target) if triggered else None,
+                    "resolved_session_date": self._date_string(target)
+                    if triggered
+                    else None,
                     "triggered": bool(triggered),
                     "skip_reason": None if triggered else "target_session_missing",
                     "weekday": WEEKDAY_NAMES.get(weekday, str(weekday)),
@@ -551,7 +577,9 @@ class CalendarConditionMaterializer:
                     "resolved_session_date": self._date_string(target),
                     "triggered": True,
                     "skip_reason": None,
-                    "weekday": WEEKDAY_NAMES.get(int(target.weekday()), str(target.weekday())),
+                    "weekday": WEEKDAY_NAMES.get(
+                        int(target.weekday()), str(target.weekday())
+                    ),
                     "ordinal": None,
                     "months": sorted(self._int_set(node.get("months"))),
                     "period": str(target.to_period("M")),
@@ -563,7 +591,11 @@ class CalendarConditionMaterializer:
         return rows
 
     def _event_date_audit_rows(self, node: Dict[str, Any]) -> List[Dict[str, Any]]:
-        policy = str(node.get("adjustment_policy") or node.get("adjustment") or "skip").strip().lower()
+        policy = (
+            str(node.get("adjustment_policy") or node.get("adjustment") or "skip")
+            .strip()
+            .lower()
+        )
         if policy in {"previous", "previous_trading_day", "prev"}:
             policy = "previous_trading_day"
         elif policy in {"next", "next_trading_day"}:
@@ -580,10 +612,14 @@ class CalendarConditionMaterializer:
                     "calendar_op": "calendar.event_date",
                     "raw_event_date": self._date_string(raw_date),
                     "target_date": self._date_string(raw_date),
-                    "resolved_session_date": self._date_string(resolved) if resolved is not None else None,
+                    "resolved_session_date": self._date_string(resolved)
+                    if resolved is not None
+                    else None,
                     "triggered": resolved is not None,
                     "skip_reason": skip_reason,
-                    "weekday": WEEKDAY_NAMES.get(int(raw_date.weekday()), str(raw_date.weekday())),
+                    "weekday": WEEKDAY_NAMES.get(
+                        int(raw_date.weekday()), str(raw_date.weekday())
+                    ),
                     "ordinal": None,
                     "months": [int(raw_date.month)],
                     "period": str(raw_date.to_period("M")),
@@ -603,11 +639,15 @@ class CalendarConditionMaterializer:
         if raw_date in self._available_dates:
             return raw_date, None
         if policy == "previous_trading_day":
-            candidates = [date for date in self._available_dates_sorted if date < raw_date]
+            candidates = [
+                date for date in self._available_dates_sorted if date < raw_date
+            ]
             if candidates:
                 return candidates[-1], "adjusted_previous_trading_day"
         elif policy == "next_trading_day":
-            candidates = [date for date in self._available_dates_sorted if date > raw_date]
+            candidates = [
+                date for date in self._available_dates_sorted if date > raw_date
+            ]
             if candidates:
                 return candidates[0], "adjusted_next_trading_day"
         return None, "target_session_missing"
@@ -638,7 +678,9 @@ class CalendarConditionMaterializer:
 
     @staticmethod
     def _safe_event_role(value: Any) -> str:
-        text = str(value or "signal").strip().lower().replace("-", "_").replace(" ", "_")
+        text = (
+            str(value or "signal").strip().lower().replace("-", "_").replace(" ", "_")
+        )
         return text if text.isidentifier() else "signal"
 
     def _event_dates(self, node: Dict[str, Any]) -> set[pd.Timestamp]:

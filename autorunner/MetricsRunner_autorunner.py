@@ -25,6 +25,7 @@ import logging
 import os
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from rich.table import Table
@@ -41,6 +42,7 @@ console = get_console()
 @dataclass
 class MetricsTaskResult:
     """指標計算任務結果數據類"""
+
     source_path: str
     output_path: Optional[str]
     status: str
@@ -53,6 +55,7 @@ class MetricsRunnerAutorunner:
     def __init__(self, logger: Optional[logging.Logger] = None):
         self.logger = logger or logging.getLogger("lo2cin4bt.autorunner.metrics")
         from autorunner.utils import get_console
+
         self.console = get_console()
         self.panel_title = "[bold #8f1511]Metrics Analysis[/bold #8f1511]"
         self.panel_error_style = "#8f1511"
@@ -157,7 +160,10 @@ class MetricsRunnerAutorunner:
                     payload = json.load(handle)
             except (OSError, json.JSONDecodeError):
                 continue
-            if not isinstance(payload, dict) or payload.get("schema_version") != "canonical_result_bundle.v1":
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema_version") != "canonical_result_bundle.v1"
+            ):
                 continue
             validation = payload.get("validation")
             result_hashes = payload.get("result_hashes")
@@ -173,9 +179,15 @@ class MetricsRunnerAutorunner:
                 or len(candidates) != candidate_count
                 or len(str(payload.get("bundle_hash") or "")) != 64
             ):
-                raise ValueError("canonical result bundle validation contract is invalid")
+                raise ValueError(
+                    "canonical result bundle validation contract is invalid"
+                )
             for candidate in candidates:
-                run_validation = candidate.get("run_validation") if isinstance(candidate, dict) else None
+                run_validation = (
+                    candidate.get("run_validation")
+                    if isinstance(candidate, dict)
+                    else None
+                )
                 report = (
                     run_validation.get("result_validation")
                     if isinstance(run_validation, dict)
@@ -276,6 +288,21 @@ class MetricsRunnerAutorunner:
         with open(manifest_path, encoding="utf-8") as handle:
             manifest = json.load(handle)
         tables = manifest.get("tables") or {}
+        execution = manifest.get("execution_stream") or {}
+        execution_symbols = {
+            str(value) for value in execution.get("symbols") or []
+        }
+        execution_provider = str(execution.get("provider_id") or "")
+        configured_provider = str(
+            (context.get("benchmark_provider") or "")
+        ).strip()
+        if symbol in execution_symbols and (
+            not configured_provider or configured_provider == execution_provider
+        ):
+            execution_table = tables.get("execution_rows") or {}
+            relative = str(execution_table.get("path") or "").strip()
+            if relative:
+                return str((Path(manifest_path).parent / relative).resolve()), symbol
         benchmark_table = tables.get("benchmark_close") or {}
         close_table = tables.get("close") or {}
         selected_table = (
@@ -293,14 +320,18 @@ class MetricsRunnerAutorunner:
 
     def _derive_output_path(self, parquet_path: str) -> str:
         orig_name = os.path.splitext(os.path.basename(parquet_path))[0]
-        output_stem = bounded_filename_stem(orig_name, max_length=96, fallback="metrics")
+        output_stem = bounded_filename_stem(
+            orig_name, max_length=96, fallback="metrics"
+        )
         out_dir = os.path.join(
             os.path.dirname(os.path.dirname(parquet_path)), "metricstracker"
         )
         return os.path.join(out_dir, f"{output_stem}_metrics.parquet")
 
     def _display_summary(self, task_results: List[MetricsTaskResult]) -> None:
-        table = Table(title="Metrics Analysis Summary", show_lines=True, border_style="#dbac30")
+        table = Table(
+            title="Metrics Analysis Summary", show_lines=True, border_style="#dbac30"
+        )
         table.add_column("檔案", style="white")
         table.add_column("輸出", style="#1e90ff")
         table.add_column("狀態", style="white")
@@ -316,7 +347,6 @@ class MetricsRunnerAutorunner:
 
         self.console.print(table)
 
-
     def _display_info(self, title: str, details: Optional[List[str]] = None) -> None:
         content = title
         if details:
@@ -328,6 +358,7 @@ class MetricsRunnerAutorunner:
 
     def _display_warning(self, message: str) -> None:
         from utils import show_warning as ui_show_warning
+
         ui_show_warning("METRICSTRACKER", message)
 
     def _display_error(self, message: str) -> None:

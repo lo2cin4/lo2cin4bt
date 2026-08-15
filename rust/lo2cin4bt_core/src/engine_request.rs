@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -7,14 +8,36 @@ use sha2::{Digest, Sha256};
 use crate::candidate_identity::{
     canonical_parameter_suffix, parse_candidate_id, validate_base_strategy_id,
 };
-use crate::config::{ConfigError, StrategyModeId, StrategyPresetId, StrategyProfileId, WorkflowId};
+use crate::config::{
+    ConfigError, ReferenceMaxAgeDurationError, StrategyModeId, StrategyPresetId, StrategyProfileId,
+    WorkflowId,
+};
 
 pub const ENGINE_REQUEST_SCHEMA_VERSION: &str = "engine_request.v2";
 pub const ENGINE_REQUEST_CONTRACT_ID: &str = "lo2cin4bt.engine_request.v2";
 pub const BAR_TIME_CONTRACT_SCHEMA_VERSION: &str = "bar_time_contract.v1";
 pub const BAR_TIME_CONTRACT_ID: &str = "lo2cin4bt.bar_time_contract.v1";
-pub const MARKET_DATA_BUNDLE_SCHEMA_VERSION: &str = "market_data_bundle.v2";
-pub const MARKET_DATA_BUNDLE_CONTRACT_ID: &str = "lo2cin4bt.market_data_bundle.v2";
+pub const MARKET_DATA_BUNDLE_SCHEMA_VERSION: &str = "market_data_bundle.v3";
+pub const MARKET_DATA_BUNDLE_CONTRACT_ID: &str = "lo2cin4bt.market_data_bundle.v3";
+#[cfg(test)]
+pub(crate) const MARKET_DATA_BUNDLE_V2_SCHEMA_VERSION: &str = "market_data_bundle.v2";
+#[cfg(test)]
+pub(crate) const MARKET_DATA_BUNDLE_V2_CONTRACT_ID: &str = "lo2cin4bt.market_data_bundle.v2";
+pub const EXTERNAL_FEATURE_TIME_SCHEMA_VERSION: &str = "external_feature_time.v1";
+pub const EXTERNAL_FEATURE_TIME_CONTRACT_ID: &str = "lo2cin4bt.external_feature_time.v1";
+pub const EXTERNAL_FEATURE_ORDER_CUTOFF_COMPARISON: &str =
+    "available_time <= order_cutoff < destination_session_open";
+const EXTERNAL_FEATURE_REPLAY_EVIDENCE_FIELDS: [&str; 9] = [
+    "source_row_id",
+    "value",
+    "event_timestamp",
+    "available_timestamp",
+    "source_session_label",
+    "destination_session_label",
+    "order_cutoff_timestamp",
+    "destination_open_timestamp",
+    "scheduled_close_timestamp",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +117,18 @@ impl EngineRequestV2 {
             &self.data_requirements.provider,
             &self.strategy.stream_binding,
         )?;
+        let session_model = &self.data_requirements.bar_time.session_model;
+        let mut external_feature_ids = BTreeSet::new();
+        for feature in &self.data_requirements.external_features {
+            feature.validate(&self.strategy.stream_binding, session_model)?;
+            ensure(
+                external_feature_ids.insert(feature.feature_id.as_str()),
+                format!(
+                    "EngineRequest external feature identity feature_id must be unique: {}",
+                    feature.feature_id
+                ),
+            )?;
+        }
         ensure(
             self.simulation.account.starting_balance.is_finite()
                 && self.simulation.account.starting_balance > 0.0,
@@ -160,6 +195,9 @@ impl EngineRequestV2 {
             action_count == self.strategy.decision_plan.required_actions.len(),
             "strategy.decision_plan.required_actions must be unique",
         )?;
+        validate_position_decision_contract(self)?;
+        validate_timeline_target_actions(self)?;
+        validate_allocation_route(self)?;
 
         if self.workflow.run_scope == RunScopeId::MatrixBatch {
             ensure(
@@ -766,7 +804,15 @@ pub struct WorkflowRequestV1 {
     pub parameter_domains: BTreeMap<String, Value>,
     pub resolved_parameters: BTreeMap<String, Value>,
     pub combo_guard: Value,
-    pub window: Option<RequestWindowV1>,
+    pub window: Option<WorkflowWindowV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowWindowV1 {
+    pub history_start: String,
+    pub start: String,
+    pub end: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,6 +820,345 @@ pub struct WorkflowRequestV1 {
 pub struct RequestWindowV1 {
     pub start: String,
     pub end: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalFeatureTimeV1 {
+    pub schema_version: String,
+    pub contract_id: String,
+    pub feature_id: String,
+    pub source: ExternalFeatureSourceV1,
+    pub field: String,
+    pub bar_spec: ExternalFeatureBarSpecV1,
+    pub calendar_id: String,
+    pub timezone: String,
+    pub availability: ExternalFeatureAvailabilityV1,
+    pub alignment: ExternalFeatureAlignmentV1,
+    pub validator_replay: ExternalFeatureValidatorReplayV1,
+}
+
+impl ExternalFeatureTimeV1 {
+    fn validate(
+        &self,
+        binding: &StrategyStreamBindingV1,
+        session_model: &BarSessionModelV1,
+    ) -> Result<(), ConfigError> {
+        ensure(
+            self.schema_version == EXTERNAL_FEATURE_TIME_SCHEMA_VERSION,
+            format!(
+                "EngineRequest external feature identity schema_version must be {EXTERNAL_FEATURE_TIME_SCHEMA_VERSION}"
+            ),
+        )?;
+        ensure(
+            self.contract_id == EXTERNAL_FEATURE_TIME_CONTRACT_ID,
+            format!(
+                "EngineRequest external feature identity contract_id must be {EXTERNAL_FEATURE_TIME_CONTRACT_ID}"
+            ),
+        )?;
+        ensure(
+            valid_stream_id(&self.feature_id),
+            format!(
+                "EngineRequest external feature identity has invalid feature_id: {}",
+                self.feature_id
+            ),
+        )?;
+        ensure(
+            !self.field.trim().is_empty()
+                && !self.calendar_id.trim().is_empty()
+                && !self.timezone.trim().is_empty(),
+            format!(
+                "EngineRequest external feature identity {} requires field, calendar_id and timezone",
+                self.feature_id
+            ),
+        )?;
+        self.source.validate(&self.feature_id)?;
+        self.bar_spec.validate(&self.feature_id)?;
+        self.availability.validate(&self.source, &self.feature_id)?;
+        self.alignment
+            .validate(&self.feature_id, binding, session_model)?;
+        self.validator_replay.validate(&self.feature_id)
+    }
+
+    pub(crate) fn result_identity_value(&self) -> Result<Value, ConfigError> {
+        let mut identity = serde_json::to_value(self)
+            .map_err(|error| ConfigError::EngineRequestSerialization(error.to_string()))?;
+        let availability = identity
+            .get_mut("availability")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                ConfigError::EngineRequestSerialization(
+                    "external feature identity availability did not serialize as an object"
+                        .to_string(),
+                )
+            })?;
+        availability.remove("display_value").ok_or_else(|| {
+            ConfigError::EngineRequestSerialization(
+                "external feature identity display_value is missing".to_string(),
+            )
+        })?;
+        Ok(identity)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExternalFeatureSourceV1 {
+    ProviderBars {
+        provider_id: String,
+        symbol: String,
+        window: ExternalFeatureProviderWindowV1,
+    },
+    LocalFile {
+        path: String,
+        event_time_column: String,
+        available_time_column: String,
+    },
+}
+
+impl ExternalFeatureSourceV1 {
+    fn validate(&self, feature_id: &str) -> Result<(), ConfigError> {
+        match self {
+            Self::ProviderBars {
+                provider_id,
+                symbol,
+                window,
+            } => {
+                ensure(
+                    !provider_id.trim().is_empty() && !symbol.trim().is_empty(),
+                    format!(
+                        "EngineRequest external feature identity {feature_id} provider source requires provider_id and symbol"
+                    ),
+                )?;
+                let start = DateTime::parse_from_rfc3339(&window.start).map_err(|error| {
+                    ConfigError::InvalidEngineRequest(format!(
+                        "EngineRequest external feature identity {feature_id} source.window.start is invalid: {error}"
+                    ))
+                })?;
+                let end = DateTime::parse_from_rfc3339(&window.end_exclusive).map_err(|error| {
+                    ConfigError::InvalidEngineRequest(format!(
+                        "EngineRequest external feature identity {feature_id} source.window.end_exclusive is invalid: {error}"
+                    ))
+                })?;
+                ensure(
+                    start < end,
+                    format!(
+                        "EngineRequest external feature identity {feature_id} requires source.window.start < source.window.end_exclusive"
+                    ),
+                )
+            }
+            Self::LocalFile {
+                path,
+                event_time_column,
+                available_time_column,
+            } => ensure(
+                !path.trim().is_empty()
+                    && !event_time_column.trim().is_empty()
+                    && !available_time_column.trim().is_empty(),
+                format!(
+                    "EngineRequest external feature identity {feature_id} local source requires path and timestamp columns"
+                ),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalFeatureProviderWindowV1 {
+    pub start: String,
+    pub end_exclusive: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalFeatureBarSpecV1 {
+    pub aggregation: String,
+    pub step: usize,
+    pub unit: String,
+    pub price_type: String,
+    pub partial_final_bar_policy: String,
+}
+
+impl ExternalFeatureBarSpecV1 {
+    fn validate(&self, feature_id: &str) -> Result<(), ConfigError> {
+        ensure(
+            self.aggregation == "time"
+                && self.step > 0
+                && matches!(
+                    self.unit.as_str(),
+                    "minute" | "hour" | "session" | "day" | "week" | "month"
+                )
+                && self.price_type == "last"
+                && matches!(self.partial_final_bar_policy.as_str(), "emit" | "omit"),
+            format!("EngineRequest external feature identity {feature_id} bar_spec is invalid"),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "model", deny_unknown_fields)]
+pub enum ExternalFeatureAvailabilityV1 {
+    #[serde(rename = "provider_session_close_plus_assumed_lag")]
+    ProviderSessionClosePlusAssumedLag {
+        lag: String,
+        lag_semantics: String,
+        identity_component: String,
+        display_value: String,
+        event_time_field: String,
+        available_time_field: String,
+        max_age: String,
+    },
+    #[serde(rename = "explicit_column")]
+    ExplicitColumn {
+        lag: String,
+        lag_semantics: String,
+        identity_component: String,
+        display_value: String,
+        event_time_field: String,
+        available_time_field: String,
+        max_age: String,
+    },
+}
+
+impl ExternalFeatureAvailabilityV1 {
+    fn validate(
+        &self,
+        source: &ExternalFeatureSourceV1,
+        feature_id: &str,
+    ) -> Result<(), ConfigError> {
+        let common_valid = match self {
+            Self::ProviderSessionClosePlusAssumedLag {
+                display_value,
+                event_time_field,
+                available_time_field,
+                ..
+            }
+            | Self::ExplicitColumn {
+                display_value,
+                event_time_field,
+                available_time_field,
+                ..
+            } => {
+                !display_value.trim().is_empty()
+                    && event_time_field == "event_timestamp"
+                    && available_time_field == "available_timestamp"
+            }
+        };
+        let compatible = match (source, self) {
+            (
+                ExternalFeatureSourceV1::ProviderBars { .. },
+                Self::ProviderSessionClosePlusAssumedLag {
+                    lag,
+                    lag_semantics,
+                    identity_component,
+                    ..
+                },
+            ) => {
+                valid_pt_seconds(lag)
+                    && lag_semantics == "fixture_assumption_not_historical_provider_fact"
+                    && valid_stream_id(identity_component)
+            }
+            (
+                ExternalFeatureSourceV1::LocalFile { .. },
+                Self::ExplicitColumn {
+                    lag,
+                    lag_semantics,
+                    identity_component,
+                    ..
+                },
+            ) => {
+                lag == "PT0S"
+                    && lag_semantics == "not_applicable_explicit_column"
+                    && identity_component == "explicit_available_time"
+            }
+            _ => false,
+        };
+        ensure(
+            common_valid && compatible,
+            format!(
+                "EngineRequest external feature identity {feature_id} source/availability is invalid"
+            ),
+        )?;
+        let max_age = match self {
+            Self::ProviderSessionClosePlusAssumedLag { max_age, .. }
+            | Self::ExplicitColumn { max_age, .. } => max_age,
+        };
+        parse_external_feature_max_age_ns_typed(max_age)
+            .map(|_| ())
+            .map_err(ConfigError::ReferenceMaxAgeDuration)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalFeatureAlignmentV1 {
+    pub destination_execution_stream_id: String,
+    pub destination_calendar_id: String,
+    pub destination_timezone: String,
+    pub session_relation: String,
+    pub carry_policy: String,
+    pub order_cutoff: ExternalFeatureOrderCutoffV1,
+    pub close_action: String,
+    pub missing_destination_close: String,
+}
+
+impl ExternalFeatureAlignmentV1 {
+    fn validate(
+        &self,
+        feature_id: &str,
+        binding: &StrategyStreamBindingV1,
+        session_model: &BarSessionModelV1,
+    ) -> Result<(), ConfigError> {
+        ensure(
+            self.destination_execution_stream_id == binding.execution_stream_id
+                && self.destination_calendar_id == session_model.calendar_id
+                && self.destination_timezone == session_model.timezone
+                && self.session_relation == "same_official_session_label"
+                && self.carry_policy == "forbidden"
+                && self.order_cutoff.model == "explicit_utc_timestamp_evidence"
+                && self.order_cutoff.timestamp_field == "order_cutoff_timestamp"
+                && self.order_cutoff.destination_open_field == "destination_open_timestamp"
+                && self.order_cutoff.comparison == EXTERNAL_FEATURE_ORDER_CUTOFF_COMPARISON
+                && self.close_action == "pre_scheduled_destination_session_close"
+                && self.missing_destination_close == "fail_run",
+            format!("EngineRequest external feature identity {feature_id} alignment is invalid"),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalFeatureOrderCutoffV1 {
+    pub model: String,
+    pub timestamp_field: String,
+    pub destination_open_field: String,
+    pub comparison: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalFeatureValidatorReplayV1 {
+    pub source: String,
+    pub policy: String,
+    pub evidence_fields: Vec<String>,
+}
+
+impl ExternalFeatureValidatorReplayV1 {
+    fn validate(&self, feature_id: &str) -> Result<(), ConfigError> {
+        ensure(
+            self.source == "raw_market_data_bundle_v3_tables"
+                && self.policy == "non_circular_recompute"
+                && self.evidence_fields
+                    == EXTERNAL_FEATURE_REPLAY_EVIDENCE_FIELDS
+                        .iter()
+                        .map(|field| (*field).to_string())
+                        .collect::<Vec<_>>(),
+            format!(
+                "EngineRequest external feature identity {feature_id} validator_replay is invalid"
+            ),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -788,7 +1173,7 @@ pub struct DataRequirementsV2 {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub start_policy: Option<String>,
-    pub external_features: Vec<Value>,
+    pub external_features: Vec<ExternalFeatureTimeV1>,
     pub benchmark: Value,
 }
 
@@ -915,6 +1300,8 @@ pub enum EventTieBreaker {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TimelineActionId {
+    #[serde(rename = "apply_position_decision")]
+    ApplyPositionDecision,
     #[serde(rename = "enter")]
     Enter,
     #[serde(rename = "exit")]
@@ -923,6 +1310,346 @@ pub enum TimelineActionId {
     Flatten,
     #[serde(rename = "set_target_weights")]
     SetTargetWeights,
+}
+
+fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigError> {
+    let method = request
+        .strategy
+        .decision_plan
+        .allocation
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let executable = [
+        "equal_weight",
+        "equal_weight_long_short",
+        "fixed_weights",
+        "position_state",
+        "calendar_event_overlay",
+    ];
+    ensure(
+        executable.contains(&method),
+        format!(
+            "strategy.decision_plan.allocation.method is not executable in v2.3: {}",
+            if method.is_empty() {
+                "<missing>"
+            } else {
+                method
+            }
+        ),
+    )?;
+
+    let allowed: &[&str] = match request.strategy.strategy_profile_id {
+        StrategyProfileId::AllocationPortfolio => &["equal_weight", "fixed_weights"],
+        StrategyProfileId::RotationPortfolio => &["equal_weight", "equal_weight_long_short"],
+        StrategyProfileId::PairSpreadPortfolio => &["fixed_weights"],
+        StrategyProfileId::MultiLegEventPortfolio => &["calendar_event_overlay"],
+        StrategyProfileId::SelectionTimingPortfolio => &["equal_weight", "position_state"],
+        StrategyProfileId::CalendarEventPortfolio => &["fixed_weights", "position_state"],
+    };
+    ensure(
+        allowed.contains(&method),
+        format!(
+            "strategy profile {:?} does not support allocation.method={method}",
+            request.strategy.strategy_profile_id
+        ),
+    )
+}
+
+fn validate_timeline_target_actions(request: &EngineRequestV2) -> Result<(), ConfigError> {
+    let Some(actions) = request
+        .simulation
+        .fill_model
+        .get("actions")
+        .and_then(Value::as_array)
+    else {
+        return Ok(());
+    };
+    let short_allowed = request
+        .strategy
+        .profile_contract
+        .get("allow_short")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && request
+            .simulation
+            .risk
+            .get("allow_short")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        && request.simulation.account.account_type == AccountType::Margin;
+
+    for action in actions {
+        let offset = action.get("offset_bars").and_then(Value::as_u64);
+        if offset == Some(0)
+            && !timeline_action_is_pre_session_known(action, request)
+            && !timeline_action_has_sealed_pre_session_proof(action, request)
+            && !timeline_action_is_sealed_same_session_flatten(action, request)
+        {
+            return Err(ConfigError::PreSessionDependencyProofInvalid(
+                "data-dependent offset_bars=0 action lacks one sealed reference proof".to_string(),
+            ));
+        }
+        if short_allowed {
+            continue;
+        }
+        if action.get("action").and_then(Value::as_str) == Some("apply_position_decision")
+            && request
+                .strategy
+                .decision_plan
+                .allocation
+                .get("short_weight")
+                .and_then(Value::as_f64)
+                .is_some_and(|weight| weight < 0.0)
+        {
+            return Err(ConfigError::NegativeTargetShortForbidden(
+                "position_decision short_weight is negative".to_string(),
+            ));
+        }
+        if action
+            .get("weights")
+            .and_then(Value::as_object)
+            .is_some_and(|weights| {
+                weights
+                    .values()
+                    .filter_map(Value::as_f64)
+                    .any(|weight| weight < 0.0)
+            })
+        {
+            return Err(ConfigError::NegativeTargetShortForbidden(
+                "static target weights contain a negative value".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), ConfigError> {
+    let decision_plan = &request.strategy.decision_plan;
+    let Some(position) = decision_plan.signals.get("position_decision") else {
+        return Ok(());
+    };
+    let position = position.as_object().ok_or_else(|| {
+        ConfigError::InvalidEngineRequest("signals.position_decision must be an object".to_string())
+    })?;
+    let retired_direct_target_field = ["target", "weight", "field"].join("_");
+    for legacy in ["entry", "exit", retired_direct_target_field.as_str()] {
+        ensure(
+            decision_plan.signals.get(legacy).is_none(),
+            format!(
+                "signals.position_decision cannot be combined with legacy route field {legacy}"
+            ),
+        )?;
+    }
+    let expected = [
+        ("kind", "long_short_flat"),
+        ("positive", "long"),
+        ("negative", "short"),
+        ("zero", "flat"),
+        ("missing", "no_action"),
+    ];
+    ensure(
+        position.len() == expected.len() + 1,
+        "signals.position_decision must contain only kind, field, positive, negative, zero and missing",
+    )?;
+    for (field, required) in expected {
+        ensure(
+            position.get(field).and_then(Value::as_str) == Some(required),
+            format!("signals.position_decision.{field} must be {required}"),
+        )?;
+    }
+    let source_field = position
+        .get("field")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            ConfigError::InvalidEngineRequest(
+                "signals.position_decision.field is required".to_string(),
+            )
+        })?;
+    ensure(
+        decision_plan
+            .computed_fields
+            .iter()
+            .any(|field| field.get("name").and_then(Value::as_str) == Some(source_field)),
+        "signals.position_decision.field must reference one computed field",
+    )?;
+    ensure(
+        decision_plan
+            .allocation
+            .get("method")
+            .and_then(Value::as_str)
+            == Some("position_state"),
+        "signals.position_decision requires allocation.method=position_state",
+    )?;
+    let long_weight = decision_plan
+        .allocation
+        .get("long_weight")
+        .and_then(Value::as_f64);
+    let short_weight = decision_plan
+        .allocation
+        .get("short_weight")
+        .and_then(Value::as_f64);
+    let flat_weight = decision_plan
+        .allocation
+        .get("flat_weight")
+        .and_then(Value::as_f64);
+    ensure(
+        long_weight.is_some_and(|value| value.is_finite() && value > 0.0),
+        "allocation.long_weight must be positive and finite",
+    )?;
+    ensure(
+        short_weight.is_some_and(|value| value.is_finite() && value < 0.0),
+        "allocation.short_weight must be negative and finite",
+    )?;
+    ensure(
+        flat_weight == Some(0.0),
+        "allocation.flat_weight must be zero",
+    )?;
+    ensure(
+        decision_plan
+            .required_actions
+            .contains(&TimelineActionId::ApplyPositionDecision)
+            && decision_plan
+                .required_actions
+                .contains(&TimelineActionId::Flatten),
+        "position_decision requires apply_position_decision and flatten actions",
+    )?;
+    Ok(())
+}
+
+fn timeline_action_is_pre_session_known(action: &Value, request: &EngineRequestV2) -> bool {
+    let signal = action
+        .get("signal")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if signal == "rebalance" {
+        return request.strategy.decision_plan.selection == serde_json::json!({})
+            && condition_is_pre_session_known(
+                request.strategy.decision_plan.rebalance.get("trigger"),
+            );
+    }
+    condition_is_pre_session_known(request.strategy.decision_plan.signals.get(signal))
+}
+
+fn condition_is_pre_session_known(condition: Option<&Value>) -> bool {
+    let Some(condition) = condition else {
+        return false;
+    };
+    for key in ["all", "any"] {
+        if let Some(children) = condition.get(key).and_then(Value::as_array) {
+            return !children.is_empty()
+                && children
+                    .iter()
+                    .all(|child| condition_is_pre_session_known(Some(child)));
+        }
+    }
+    if let Some(child) = condition.get("not") {
+        return condition_is_pre_session_known(Some(child));
+    }
+    condition
+        .get("op")
+        .and_then(Value::as_str)
+        .is_some_and(|op| op.starts_with("calendar.") || op.starts_with("session."))
+}
+
+fn timeline_action_has_sealed_pre_session_proof(action: &Value, request: &EngineRequestV2) -> bool {
+    if action.get("price").and_then(Value::as_str) != Some("open") {
+        return false;
+    }
+    let signal_name = action
+        .get("signal")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let signal_has_proof = condition_has_sealed_reference_proof(
+        request.strategy.decision_plan.signals.get(signal_name),
+        request,
+    );
+    if action.get("action").and_then(Value::as_str) == Some("apply_position_decision") {
+        let Some(field_name) = request
+            .strategy
+            .decision_plan
+            .signals
+            .get(signal_name)
+            .and_then(|value| value.get("field"))
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        return field_has_sealed_reference_proof(field_name, request);
+    }
+    action.get("action").and_then(Value::as_str) == Some("set_target_weights") && signal_has_proof
+}
+
+fn condition_has_sealed_reference_proof(
+    condition: Option<&Value>,
+    request: &EngineRequestV2,
+) -> bool {
+    let Some(condition) = condition else {
+        return false;
+    };
+    for key in ["all", "any"] {
+        if let Some(children) = condition.get(key).and_then(Value::as_array) {
+            return !children.is_empty()
+                && children
+                    .iter()
+                    .all(|child| condition_has_sealed_reference_proof(Some(child), request));
+        }
+    }
+    if let Some(child) = condition.get("not") {
+        return condition_has_sealed_reference_proof(Some(child), request);
+    }
+    condition
+        .get("field")
+        .and_then(Value::as_str)
+        .is_some_and(|field| field_has_sealed_reference_proof(field, request))
+}
+
+fn field_has_sealed_reference_proof(field_name: &str, request: &EngineRequestV2) -> bool {
+    let feature_id = request
+        .strategy
+        .decision_plan
+        .computed_fields
+        .iter()
+        .find(|field| field.get("name").and_then(Value::as_str) == Some(field_name))
+        .and_then(|field| field.get("evaluation_domain"))
+        .filter(|domain| domain.get("kind").and_then(Value::as_str) == Some("reference_stream"))
+        .and_then(|domain| domain.get("feature_id"))
+        .and_then(Value::as_str)
+        .unwrap_or(field_name);
+    request
+        .data_requirements
+        .external_features
+        .iter()
+        .any(|feature| {
+            feature.feature_id == feature_id
+                && feature.alignment.carry_policy == "forbidden"
+                && feature.alignment.order_cutoff.comparison
+                    == EXTERNAL_FEATURE_ORDER_CUTOFF_COMPARISON
+        })
+}
+
+fn timeline_action_is_sealed_same_session_flatten(
+    action: &Value,
+    request: &EngineRequestV2,
+) -> bool {
+    if action.get("action").and_then(Value::as_str) != Some("flatten")
+        || action.get("price").and_then(Value::as_str) != Some("close")
+    {
+        return false;
+    }
+    let signal = action.get("signal").and_then(Value::as_str);
+    request
+        .simulation
+        .fill_model
+        .get("actions")
+        .and_then(Value::as_array)
+        .is_some_and(|actions| {
+            actions.iter().any(|candidate| {
+                candidate.get("signal").and_then(Value::as_str) == signal
+                    && timeline_action_has_sealed_pre_session_proof(candidate, request)
+            })
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1041,8 +1768,12 @@ pub enum OperationId {
     SessionSameSessionClose,
     #[serde(rename = "target.change")]
     TargetChange,
+    #[serde(rename = "template.cross_market_reference_signed_target")]
+    TemplateCrossMarketReferenceSignedTarget,
     #[serde(rename = "template.fixed_allocation_rebalance")]
     TemplateFixedAllocationRebalance,
+    #[serde(rename = "template.intraday_drop_hold")]
+    TemplateIntradayDropHold,
     #[serde(rename = "template.momentum_rotation")]
     TemplateMomentumRotation,
     #[serde(rename = "template.monthly_nth_weekday_same_session")]
@@ -1053,7 +1784,8 @@ pub enum OperationId {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MarketDataBundleV2 {
+#[cfg(test)]
+pub(crate) struct MarketDataBundleV2 {
     pub schema_version: String,
     pub contract_id: String,
     pub bundle_id: String,
@@ -1071,15 +1803,16 @@ pub struct MarketDataBundleV2 {
     pub lineage: MarketDataLineageV2,
 }
 
+#[cfg(test)]
 impl MarketDataBundleV2 {
     pub fn validate(&self) -> Result<(), ConfigError> {
         ensure(
-            self.schema_version == MARKET_DATA_BUNDLE_SCHEMA_VERSION,
-            format!("schema_version must be {MARKET_DATA_BUNDLE_SCHEMA_VERSION}"),
+            self.schema_version == MARKET_DATA_BUNDLE_V2_SCHEMA_VERSION,
+            format!("schema_version must be {MARKET_DATA_BUNDLE_V2_SCHEMA_VERSION}"),
         )?;
         ensure(
-            self.contract_id == MARKET_DATA_BUNDLE_CONTRACT_ID,
-            format!("contract_id must be {MARKET_DATA_BUNDLE_CONTRACT_ID}"),
+            self.contract_id == MARKET_DATA_BUNDLE_V2_CONTRACT_ID,
+            format!("contract_id must be {MARKET_DATA_BUNDLE_V2_CONTRACT_ID}"),
         )?;
         ensure(
             !self.bundle_id.trim().is_empty(),
@@ -1283,6 +2016,7 @@ pub struct MarketDataExecutionStreamV2 {
     pub ohlcv_tables: MarketDataOhlcvBindingsV2,
 }
 
+#[cfg(test)]
 impl MarketDataExecutionStreamV2 {
     fn validate(&self) -> Result<(), ConfigError> {
         ensure(
@@ -1475,6 +2209,72 @@ fn valid_stream_id(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+fn valid_pt_seconds(value: &str) -> bool {
+    let Some(seconds) = value
+        .strip_prefix("PT")
+        .and_then(|candidate| candidate.strip_suffix('S'))
+    else {
+        return false;
+    };
+    if seconds.is_empty() {
+        return false;
+    }
+    let mut parts = seconds.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+    parts.next().is_none()
+        && !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.is_none_or(|digits| {
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+pub(crate) fn parse_external_feature_max_age_ns(value: &str) -> Result<i64, &'static str> {
+    parse_external_feature_max_age_ns_typed(value).map_err(ReferenceMaxAgeDurationError::error_code)
+}
+
+fn parse_external_feature_max_age_ns_typed(
+    value: &str,
+) -> Result<i64, ReferenceMaxAgeDurationError> {
+    let (digits, seconds_per_unit) = if let Some(days) = value
+        .strip_prefix('P')
+        .and_then(|candidate| candidate.strip_suffix('D'))
+    {
+        (days, 86_400_u64)
+    } else if let Some(duration) = value.strip_prefix("PT") {
+        if let Some(seconds) = duration.strip_suffix('S') {
+            (seconds, 1_u64)
+        } else if let Some(minutes) = duration.strip_suffix('M') {
+            (minutes, 60_u64)
+        } else if let Some(hours) = duration.strip_suffix('H') {
+            (hours, 3_600_u64)
+        } else {
+            return Err(ReferenceMaxAgeDurationError::Malformed);
+        }
+    } else {
+        return Err(ReferenceMaxAgeDurationError::Malformed);
+    };
+    if digits.is_empty()
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return Err(ReferenceMaxAgeDurationError::Malformed);
+    }
+    let units = digits
+        .parse::<u64>()
+        .map_err(|_| ReferenceMaxAgeDurationError::Overflow)?;
+    if units == 0 {
+        return Err(ReferenceMaxAgeDurationError::Zero);
+    }
+    let nanoseconds = units
+        .checked_mul(seconds_per_unit)
+        .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+        .ok_or(ReferenceMaxAgeDurationError::Overflow)?;
+    i64::try_from(nanoseconds).map_err(|_| ReferenceMaxAgeDurationError::Overflow)
+}
+
+#[cfg(test)]
 fn valid_session_label(value: &str) -> bool {
     value.len() == 10
         && value.bytes().enumerate().all(|(index, byte)| match index {
@@ -1492,7 +2292,12 @@ fn collect_legacy_time_field_paths(value: &Value, prefix: &str, paths: &mut Vec<
                     key.as_str(),
                     "frequency" | "interval" | "calendar" | "timezone"
                 ) {
-                    paths.push(path);
+                    // A typed external feature owns its source calendar and
+                    // timezone.  These fields are part of the point-in-time
+                    // reference contract, not retired execution-time config.
+                    if !prefix.contains(".external_features[") {
+                        paths.push(path);
+                    }
                 } else {
                     collect_legacy_time_field_paths(item, &path, paths);
                 }
@@ -1515,6 +2320,7 @@ fn ensure(condition: bool, message: impl Into<String>) -> Result<(), ConfigError
     }
 }
 
+#[cfg(test)]
 fn is_sha256(value: &str) -> bool {
     value.len() == 64
         && value
@@ -1529,9 +2335,8 @@ mod tests {
     const PROFILE_FIXTURES: &str = include_str!(
         "../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
     );
-    const MARKET_DATA_BUNDLE_FIXTURE: &str = include_str!(
-        "../../../backtester/contracts/runtime/examples/market-data-bundle-v2.example.json"
-    );
+    const MARKET_DATA_BUNDLE_FIXTURE: &str =
+        include_str!("../tests/fixtures/market-data-bundle-v2-test-only.json");
 
     fn fixture_requests() -> Vec<Value> {
         let payload: Value = serde_json::from_str(PROFILE_FIXTURES).unwrap();

@@ -1,5 +1,3 @@
-
-
 from .ui_utils import (
     get_console,
     show_error,

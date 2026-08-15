@@ -41,7 +41,10 @@ def test_audit_output_contract_example_protects_newbie_default_surface() -> None
     assert payload["placement_policy"]["machine_readable_detailed_audit"] is True
     assert payload["placement_policy"]["audit_parquet_compression"] == "zstd"
     assert payload["placement_policy"]["audit_json_inline_row_limit"] == 1000
-    assert payload["placement_policy"]["audit_json_chunk_suffix"] == "_audit_rows_001.jsonl"
+    assert (
+        payload["placement_policy"]["audit_json_chunk_suffix"]
+        == "_audit_rows_001.jsonl"
+    )
     assert payload["ui_policy"]["hide_detailed_audit_by_default"] is True
     assert payload["ui_policy"]["newbie_default_view"] in {
         "summary_only",

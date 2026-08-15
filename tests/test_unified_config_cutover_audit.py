@@ -62,7 +62,10 @@ def _iter_public_strategy_runs():
     for root in PUBLIC_STRATEGY_CONFIG_PATHS:
         for path in sorted(root.glob("*.json")):
             payload = _load_json(path)
-            if isinstance(payload, dict) and payload.get("schema_version") == "strategy_run":
+            if (
+                isinstance(payload, dict)
+                and payload.get("schema_version") == "strategy_run"
+            ):
                 yield path, payload
 
 
@@ -77,7 +80,11 @@ def _iter_public_wfa_runs():
 def test_public_strategy_run_surfaces_do_not_use_legacy_direct_single_asset_mode():
     offenders = []
     for path, payload in _iter_public_strategy_runs():
-        platform = payload.get("platform", {}) if isinstance(payload.get("platform"), dict) else {}
+        platform = (
+            payload.get("platform", {})
+            if isinstance(payload.get("platform"), dict)
+            else {}
+        )
         mode_id = str(platform.get("strategy_mode_id") or "").strip()
         if mode_id in FORBIDDEN_PUBLIC_DIRECT_MODE_IDS:
             offenders.append(str(path.relative_to(REPO_ROOT)))
@@ -91,7 +98,11 @@ def test_active_workspace_configs_have_creation_date_and_no_redundant_prefix():
     for root in roots:
         for path in sorted(root.glob("*.json")):
             payload = _load_json(path)
-            platform = payload.get("platform", {}) if isinstance(payload.get("platform"), dict) else {}
+            platform = (
+                payload.get("platform", {})
+                if isinstance(payload.get("platform"), dict)
+                else {}
+            )
             display_label = str(platform.get("display_label") or "").strip()
             created_at = str(platform.get("created_at") or "").strip()
             label_parts = [
@@ -112,10 +123,16 @@ def test_active_workspace_configs_have_creation_date_and_no_redundant_prefix():
 def test_public_strategy_run_surfaces_have_explicit_canonical_profile():
     offenders = []
     for path, payload in _iter_public_strategy_runs():
-        platform = payload.get("platform", {}) if isinstance(payload.get("platform"), dict) else {}
+        platform = (
+            payload.get("platform", {})
+            if isinstance(payload.get("platform"), dict)
+            else {}
+        )
         profile_id = str(platform.get("strategy_profile_id") or "").strip()
         if profile_id not in CANONICAL_PROFILE_IDS:
-            offenders.append(f"{path.relative_to(REPO_ROOT)}: {profile_id or '<missing>'}")
+            offenders.append(
+                f"{path.relative_to(REPO_ROOT)}: {profile_id or '<missing>'}"
+            )
 
     assert offenders == []
 
@@ -123,14 +140,24 @@ def test_public_strategy_run_surfaces_have_explicit_canonical_profile():
 def test_single_asset_signal_preset_surfaces_compile_contract_shape():
     offenders = []
     for path, payload in _iter_public_strategy_runs():
-        platform = payload.get("platform", {}) if isinstance(payload.get("platform"), dict) else {}
+        platform = (
+            payload.get("platform", {})
+            if isinstance(payload.get("platform"), dict)
+            else {}
+        )
         preset_id = str(platform.get("strategy_preset_id") or "").strip()
         if preset_id != "single_asset_signal":
             continue
-        if str(platform.get("strategy_mode_id") or "").strip() != "multi_asset_portfolio":
+        if (
+            str(platform.get("strategy_mode_id") or "").strip()
+            != "multi_asset_portfolio"
+        ):
             offenders.append(f"{path.relative_to(REPO_ROOT)}: mode")
             continue
-        if str(platform.get("strategy_profile_id") or "").strip() != "selection_timing_portfolio":
+        if (
+            str(platform.get("strategy_profile_id") or "").strip()
+            != "selection_timing_portfolio"
+        ):
             offenders.append(f"{path.relative_to(REPO_ROOT)}: profile")
 
     assert offenders == []
@@ -142,7 +169,9 @@ def test_autorunner_template_uses_unified_preset_surface():
     assert config.get("schema_version") == "strategy_run"
     assert "backtester" not in config
 
-    platform = config.get("platform", {}) if isinstance(config.get("platform"), dict) else {}
+    platform = (
+        config.get("platform", {}) if isinstance(config.get("platform"), dict) else {}
+    )
     assert platform.get("strategy_mode_id") == "multi_asset_portfolio"
     assert platform.get("strategy_profile_id") == "selection_timing_portfolio"
     assert platform.get("strategy_preset_id") == "single_asset_signal"
@@ -165,18 +194,32 @@ def test_public_wfa_surfaces_present_as_workflow_contracts_referencing_strategy_
             offenders.append(f"{path.relative_to(REPO_ROOT)}: strategy_run_path")
             continue
         if str(payload.get("strategy_config_path") or "").strip():
-            offenders.append(f"{path.relative_to(REPO_ROOT)}: legacy_strategy_config_path_present")
+            offenders.append(
+                f"{path.relative_to(REPO_ROOT)}: legacy_strategy_config_path_present"
+            )
             continue
-        platform = payload.get("platform", {}) if isinstance(payload.get("platform"), dict) else {}
+        platform = (
+            payload.get("platform", {})
+            if isinstance(payload.get("platform"), dict)
+            else {}
+        )
         display_label = str(platform.get("display_label") or "").strip()
         if re.match(r"^(?:Workflow\s*\||Backtest\s*\|)", display_label, re.I):
             offenders.append(f"{path.relative_to(REPO_ROOT)}: display_label")
             continue
-        if not re.match(r"^20\d{2}-\d{2}-\d{2}(?:T.*)?$", str(platform.get("created_at") or "")):
+        if not re.match(
+            r"^20\d{2}-\d{2}-\d{2}(?:T.*)?$", str(platform.get("created_at") or "")
+        ):
             offenders.append(f"{path.relative_to(REPO_ROOT)}: platform.created_at")
             continue
-        metadata = payload.get("metadata", {}) if isinstance(payload.get("metadata"), dict) else {}
-        notes = metadata.get("notes", []) if isinstance(metadata.get("notes"), list) else []
+        metadata = (
+            payload.get("metadata", {})
+            if isinstance(payload.get("metadata"), dict)
+            else {}
+        )
+        notes = (
+            metadata.get("notes", []) if isinstance(metadata.get("notes"), list) else []
+        )
         notes_text = " ".join(str(item) for item in notes)
         if "strategy_run" not in notes_text or "workflow" not in notes_text.lower():
             offenders.append(f"{path.relative_to(REPO_ROOT)}: notes")
@@ -266,7 +309,11 @@ def test_autorunner_config_boundary_has_no_legacy_runtime_fields():
 def test_public_contracts_drop_legacy_mode_taxonomy_and_old_signal_terms():
     offenders = []
     contract_paths = [
-        REPO_ROOT / "backtester" / "contracts" / "strategy" / "strategy-run.schema.json",
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "strategy-run.schema.json",
         REPO_ROOT / "backtester" / "contracts" / "strategy" / "mode-registry-v1.json",
         REPO_ROOT / "docs" / "contracts" / "strategy-mode-and-workflow-contract.md",
     ]
@@ -285,11 +332,17 @@ def test_public_contracts_drop_legacy_mode_taxonomy_and_old_signal_terms():
 
 def test_retired_versioned_schema_alias_files_are_absent():
     retired_aliases = [
-        REPO_ROOT / "backtester" / "contracts" / "strategy" / "strategy-run-v2.schema.json",
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "strategy-run-v2.schema.json",
         REPO_ROOT / "backtester" / "contracts" / "strategy" / "wfa-run-v2.schema.json",
     ]
 
-    assert [str(path.relative_to(REPO_ROOT)) for path in retired_aliases if path.exists()] == []
+    assert [
+        str(path.relative_to(REPO_ROOT)) for path in retired_aliases if path.exists()
+    ] == []
 
 
 def test_active_runtime_does_not_accept_retired_signal_execution_terms():

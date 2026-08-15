@@ -65,17 +65,25 @@ class ConfigValidator:
             with open(config_file, "r", encoding="utf-8-sig") as file_obj:
                 payload = json.load(file_obj)
             if not isinstance(payload, dict):
-                self._display_validation_error("Config root must be an object", Path(config_file).name)
+                self._display_validation_error(
+                    "Config root must be an object", Path(config_file).name
+                )
                 return None
             return payload
         except FileNotFoundError:
-            self._display_validation_error("Config file not found", Path(config_file).name)
+            self._display_validation_error(
+                "Config file not found", Path(config_file).name
+            )
             return None
         except json.JSONDecodeError as exc:
-            self._display_validation_error(f"Invalid JSON: {exc}", Path(config_file).name)
+            self._display_validation_error(
+                f"Invalid JSON: {exc}", Path(config_file).name
+            )
             return None
         except Exception as exc:  # pragma: no cover - defensive
-            self._display_validation_error(f"Failed to load config: {exc}", Path(config_file).name)
+            self._display_validation_error(
+                f"Failed to load config: {exc}", Path(config_file).name
+            )
             return None
 
     def _check_config_errors(self, config: Dict[str, Any]) -> List[str]:
@@ -87,7 +95,9 @@ class ConfigValidator:
         errors.extend(self._check_statanalyser_errors(config.get("statanalyser")))
 
         platform = config.get("platform")
-        workflow_id = str(platform.get("workflow_id") or "") if isinstance(platform, dict) else ""
+        workflow_id = (
+            str(platform.get("workflow_id") or "") if isinstance(platform, dict) else ""
+        )
         statanalyser = config.get("statanalyser")
         if workflow_id == "statanalyser" and not (
             isinstance(statanalyser, dict) and statanalyser.get("enabled") is True
@@ -198,7 +208,10 @@ class ConfigValidator:
                 lags = test_config.get("lags", [])
                 if lags and (
                     not isinstance(lags, list)
-                    or any(isinstance(item, bool) or not isinstance(item, int) or item <= 0 for item in lags)
+                    or any(
+                        isinstance(item, bool) or not isinstance(item, int) or item <= 0
+                        for item in lags
+                    )
                 ):
                     errors.append(
                         "statanalyser.tests.autocorrelation.lags must be a list of positive integers"
@@ -234,7 +247,9 @@ class ConfigValidator:
         table.add_column("Errors", style="red")
 
         for config_file, validation_result in zip(config_files, results):
-            errors = [] if validation_result else self.get_validation_errors(config_file)
+            errors = (
+                [] if validation_result else self.get_validation_errors(config_file)
+            )
             table.add_row(
                 Path(config_file).name,
                 "PASS" if validation_result else "FAIL",
@@ -247,4 +262,7 @@ class ConfigValidator:
         if success_count == total_count:
             show_success("AUTORUNNER", "All config files passed validation")
         else:
-            show_warning("AUTORUNNER", f"Validation complete: {success_count}/{total_count} passed")
+            show_warning(
+                "AUTORUNNER",
+                f"Validation complete: {success_count}/{total_count} passed",
+            )

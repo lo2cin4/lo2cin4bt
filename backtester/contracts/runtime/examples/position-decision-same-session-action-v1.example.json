@@ -1,0 +1,274 @@
+{
+  "schema_version": "position_decision_same_session_action.v1",
+  "contract_id": "lo2cin4bt.position_decision_same_session_action.v1",
+  "action": {
+    "action_id": "apply_position_decision",
+    "decision": {
+      "kind": "long_short_flat",
+      "field": "source_session_return",
+      "positive": "long",
+      "negative": "short",
+      "zero": "flat",
+      "missing": "no_action"
+    },
+    "entry": {"offset_bars": 0, "price": "open"},
+    "exit": {"action": "flatten", "offset_bars": 0, "price": "close"}
+  },
+  "timing_contract": {
+    "dependency_proof": "sealed_pre_session_dependency_proof",
+    "availability_order": "available_time <= order_cutoff < destination_session_open",
+    "carry_policy": "forbidden",
+    "ordinary_data_dependent_offset_zero": "reject",
+    "proof_cases": [
+      {
+        "case_id": "available_equal_cutoff",
+        "available_time": "2024-03-11T13:29:59Z",
+        "order_cutoff": "2024-03-11T13:29:59Z",
+        "destination_session_open": "2024-03-11T13:30:00Z",
+        "proof_status": "sealed",
+        "expected": "eligible"
+      },
+      {
+        "case_id": "available_after_cutoff",
+        "available_time": "2024-03-11T13:30:00Z",
+        "order_cutoff": "2024-03-11T13:29:59Z",
+        "destination_session_open": "2024-03-11T13:30:00Z",
+        "proof_status": "sealed",
+        "expected": "no_action"
+      },
+      {
+        "case_id": "cutoff_equal_destination_open",
+        "available_time": "2024-03-11T13:29:59Z",
+        "order_cutoff": "2024-03-11T13:30:00Z",
+        "destination_session_open": "2024-03-11T13:30:00Z",
+        "proof_status": "sealed",
+        "expected": "reject"
+      },
+      {
+        "case_id": "cutoff_after_destination_open",
+        "available_time": "2024-03-11T13:29:59Z",
+        "order_cutoff": "2024-03-11T13:30:01Z",
+        "destination_session_open": "2024-03-11T13:30:00Z",
+        "proof_status": "sealed",
+        "expected": "reject"
+      },
+      {
+        "case_id": "missing_dependency_proof",
+        "available_time": null,
+        "order_cutoff": null,
+        "destination_session_open": "2024-03-11T13:30:00Z",
+        "proof_status": "missing",
+        "expected": "reject"
+      },
+      {
+        "case_id": "tampered_dependency_proof",
+        "available_time": "2024-03-11T13:29:59Z",
+        "order_cutoff": "2024-03-11T13:29:59Z",
+        "destination_session_open": "2024-03-11T13:30:00Z",
+        "proof_status": "tampered",
+        "expected": "reject"
+      }
+    ]
+  },
+  "risk_contract": {
+    "target_weight_enforcement": "apply_strategy_run_risk_limits",
+    "allow_short_true_negative_target": "apply_if_within_strategy_run_risk_limits",
+    "allow_short_false_negative_target": "typed_reject",
+    "allow_short_false_error_code": "negative_target_short_forbidden",
+    "allow_short_false_layers": ["profile", "risk", "account"],
+    "direct_public_commands": [
+      "validate_engine_request",
+      "execute_engine_request",
+      "execute_engine_request_batch"
+    ]
+  },
+  "error_contract": {
+    "pre_session_dependency_proof_invalid": "pre_session_dependency_proof_invalid",
+    "negative_target_short_forbidden": "negative_target_short_forbidden",
+    "sealed_execution_identity_mismatch": "sealed_execution_identity_mismatch"
+  },
+  "no_action_policy": {
+    "ineligible": "no_action",
+    "nan_target": "no_action",
+    "missing_target": "no_action",
+    "carry_forward": "forbidden",
+    "sequence_cases": [
+      {
+        "case_id": "ineligible_after_prior_long",
+        "previous_session_target_weight": 1.0,
+        "current_target_state": "ineligible",
+        "current_open_action_count": 0,
+        "current_open_position_weight": 0.0,
+        "current_close_position_weight": 0.0
+      },
+      {
+        "case_id": "nan_after_prior_short",
+        "previous_session_target_weight": -1.0,
+        "current_target_state": "nan",
+        "current_open_action_count": 0,
+        "current_open_position_weight": 0.0,
+        "current_close_position_weight": 0.0
+      },
+      {
+        "case_id": "missing_after_prior_long",
+        "previous_session_target_weight": 0.35,
+        "current_target_state": "missing",
+        "current_open_action_count": 0,
+        "current_open_position_weight": 0.0,
+        "current_close_position_weight": 0.0
+      }
+    ]
+  },
+  "accounting_contract": {
+    "entry_cost": "apply",
+    "exit_cost": "apply",
+    "slippage": "apply_both_legs",
+    "close_state": "flat"
+  },
+  "identity_contract": {
+    "single": "same_candidate_and_sealed_execution_identity",
+    "batch": "same_candidate_and_sealed_execution_identity",
+    "exact_fields": [
+      "candidate_id",
+      "engine_request_hash",
+      "market_data_bundle_content_hash",
+      "bar_time_contract_hash",
+      "stream_graph_hash",
+      "execution_stream_id",
+      "decision_stream_id"
+    ],
+    "mismatch": "typed_error_before_execution",
+    "mismatch_error_code": "sealed_execution_identity_mismatch",
+    "mismatch_timing": "before_any_timeline_event",
+    "batch_min_candidates": 2,
+    "batch_order_contract": "candidate_id_bound_order_independent",
+    "mismatch_dimensions": [
+      "engine_request_hash",
+      "bar_time_contract_hash",
+      "stream_graph_hash",
+      "execution_stream_id",
+      "decision_stream_id",
+      "market_data_bundle_content_hash"
+    ]
+  },
+  "genericity_contract": {
+    "public_execution_commands": [
+      "execute_engine_request",
+      "execute_engine_request_batch"
+    ],
+    "required_result_assertions": [
+      "signed_target",
+      "both_leg_costs",
+      "same_session_close_flat"
+    ],
+    "forbidden_discriminators": [
+      "base_strategy_id",
+      "strategy_id",
+      "provider_id",
+      "symbol",
+      "feature_id"
+    ],
+    "fixtures": [
+      {
+        "fixture_id": "cross_market_equity_example",
+        "provider_id": "yfinance",
+        "source_feature_id": "kospi_close",
+        "source_calendar_id": "XKRX",
+        "execution_symbol": "SNDK",
+        "execution_calendar_id": "XNYS",
+        "target_weight": -1.0
+      },
+      {
+        "fixture_id": "provider_neutral_non_kospi_case",
+        "provider_id": "csv",
+        "source_feature_id": "regional_market_close",
+        "source_calendar_id": "XTKS",
+        "execution_symbol": "GENERIC_TARGET",
+        "execution_calendar_id": "XNAS",
+        "target_weight": 0.35
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case_id": "eligible_signed_short",
+      "eligible": true,
+      "allow_short": true,
+      "target_state": "finite",
+      "target_weight": -1.0,
+      "dependency_proof": "full_pre_session",
+      "expected": "apply",
+      "expected_open_weight": -1.0
+    },
+    {
+      "case_id": "eligible_signed_long",
+      "eligible": true,
+      "allow_short": true,
+      "target_state": "finite",
+      "target_weight": 1.0,
+      "dependency_proof": "full_pre_session",
+      "expected": "apply",
+      "expected_open_weight": 1.0
+    },
+    {
+      "case_id": "ineligible_row",
+      "eligible": false,
+      "allow_short": true,
+      "target_state": "finite",
+      "target_weight": 1.0,
+      "dependency_proof": "full_pre_session",
+      "expected": "no_action",
+      "expected_open_weight": null
+    },
+    {
+      "case_id": "nan_target",
+      "eligible": true,
+      "allow_short": true,
+      "target_state": "nan",
+      "target_weight": null,
+      "dependency_proof": "full_pre_session",
+      "expected": "no_action",
+      "expected_open_weight": null
+    },
+    {
+      "case_id": "missing_target",
+      "eligible": true,
+      "allow_short": true,
+      "target_state": "missing",
+      "target_weight": null,
+      "dependency_proof": "full_pre_session",
+      "expected": "no_action",
+      "expected_open_weight": null
+    },
+    {
+      "case_id": "eligible_non_finite_target",
+      "eligible": true,
+      "allow_short": true,
+      "target_state": "non_finite",
+      "target_weight": null,
+      "dependency_proof": "full_pre_session",
+      "expected": "reject",
+      "expected_open_weight": null
+    },
+    {
+      "case_id": "negative_target_when_short_forbidden",
+      "eligible": true,
+      "allow_short": false,
+      "target_state": "finite",
+      "target_weight": -1.0,
+      "dependency_proof": "full_pre_session",
+      "expected": "reject",
+      "expected_open_weight": null
+    },
+    {
+      "case_id": "ordinary_data_dependent_offset_zero",
+      "eligible": true,
+      "allow_short": true,
+      "target_state": "finite",
+      "target_weight": 1.0,
+      "dependency_proof": "ordinary_data_dependent",
+      "expected": "reject",
+      "expected_open_weight": null
+    }
+  ]
+}

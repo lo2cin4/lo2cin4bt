@@ -73,6 +73,9 @@ guardrails selected by the host ProjectManager.
   an older config or document.
 - Python may orchestrate config, data, jobs, artifacts, and API I/O, but must not
   become a second result-changing backtester or metric calculator.
+- The Rust MDBv3 market-data kernel owns canonical normalization, quality,
+  calendar, availability, freshness, eligibility, and atomic sealing. Python
+  loaders hand off descriptors and must not create a competing alignment path.
 - Every candidate must produce a canonical result, pass the mandatory Rust
   validator, and feed the Rust metrics/plot contract before frontend success.
 - Candidate identity is

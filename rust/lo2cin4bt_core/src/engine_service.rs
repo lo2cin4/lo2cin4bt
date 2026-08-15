@@ -1,21 +1,64 @@
 use crate::{
-    execute_engine_request, execute_engine_request_batch, project_backtest_detail_bundle,
-    project_plot_bundle, run_accounting, run_calendar_overlay_batch, run_daily_rank_accounting,
-    run_daily_rank_accounting_batch, run_metrics_batch, run_metrics_parquet, run_rank_selection,
+    execute_engine_request_batch_v3, execute_engine_request_v3,
+    materialize_execution_timeline_from_ingress, project_backtest_detail_bundle,
+    project_plot_bundle, replay_market_data_bundle_v3, run_accounting,
+    run_binance_market_data_ingress, run_binance_market_data_ingress_multi,
+    run_calendar_overlay_batch, run_coinbase_market_data_ingress,
+    run_coinbase_market_data_ingress_multi, run_csv_market_data_ingress, run_daily_rank_accounting,
+    run_daily_rank_accounting_batch, run_metrics_batch, run_metrics_parquet,
+    run_parquet_market_data_ingress, run_python_connector_ingress, run_rank_selection,
     run_reset_timer_batch, run_single_asset_calendar_same_session_batch,
     run_single_asset_next_open_signal_batch, run_single_asset_next_open_signal_timeline,
-    run_timeline_accounting, AccountingInput, BacktestDetailProjectionInput,
-    CalendarOverlayBatchInput, CalendarSameSessionBatchInput, DailyRankAccountingInput,
-    DailyRankBatchInput, EngineRequestBatchExecutionInput, EngineRequestExecutionInput,
-    EngineRequestV2, MetricsBatchInput, MetricsParquetInput, PlotProjectionInput,
-    RankSelectionInput, ResetTimerBatchInput, SingleAssetNextOpenSignalInput,
-    SingleAssetSignalBatchInput, TimelineAccountingInput,
+    run_timeline_accounting, validate_reference_ingress_artifact, AccountingInput,
+    BacktestDetailProjectionInput, BinanceCancellation, BinanceMarketDataIngressInput,
+    BinanceMultiMarketDataIngressInput, BinanceReqwestTransport, CalendarOverlayBatchInput,
+    CalendarSameSessionBatchInput, CoinbaseCancellation, CoinbaseMarketDataIngressInput,
+    CoinbaseMultiMarketDataIngressInput, CoinbaseReqwestTransport, CsvMarketDataIngressInput,
+    DailyRankAccountingInput, DailyRankBatchInput, EngineRequestBatchExecutionV3Input,
+    EngineRequestExecutionV3Input, EngineRequestV2, EngineRuntimeError,
+    MarketDataBundleV3AtomicIngressSealInput, MarketDataBundleV3ReplayInput,
+    MarketDataBundleV3SealInput, MarketDataIngressTimelineInput, MetricsBatchInput,
+    MetricsParquetInput, ParquetMarketDataIngressInput, PlotProjectionInput, RankSelectionInput,
+    ReferenceIngressValidationInput, ResetTimerBatchInput, SingleAssetNextOpenSignalInput,
+    SingleAssetSignalBatchInput, TimelineAccountingInput, MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
+    MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const ENGINE_SERVICE_PROTOCOL_VERSION: &str = "engine_service.v1";
+pub const ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES: usize = 64 * 1024 * 1024;
+pub const ENGINE_SERVICE_MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+pub const MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct JsonByteCounter {
+    bytes: usize,
+}
+
+impl Write for JsonByteCounter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(buffer.len())
+            .ok_or_else(|| io::Error::other("serialized JSON byte count overflow"))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn serialized_json_size<T: Serialize + ?Sized>(value: &T) -> Result<usize, serde_json::Error> {
+    let mut counter = JsonByteCounter::default();
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.bytes)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +90,16 @@ pub enum EngineOperation {
     DailyRankBatch,
     PlotBundle,
     BacktestDetailBundle,
+    CsvMarketDataIngress,
+    ParquetMarketDataIngress,
+    PythonConnectorIngress,
+    BinanceMarketDataIngress,
+    CoinbaseMarketDataIngress,
+    MarketDataIngressTimeline,
+    ReferenceIngressValidate,
+    MarketDataBundleV3Replay,
+    MarketDataBundleV3Seal,
+    MarketDataBundleV3AtomicIngressSeal,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -72,6 +125,31 @@ pub struct EngineServiceRequest {
     pub deadline_unix_ms: Option<u64>,
     #[serde(default)]
     pub resource_budget: EngineResourceBudget,
+}
+
+pub struct MeasuredEngineServiceRequest {
+    request: EngineServiceRequest,
+    payload_bytes: usize,
+}
+
+impl MeasuredEngineServiceRequest {
+    pub fn new(request: EngineServiceRequest) -> Result<Self, Box<(EngineServiceRequest, String)>> {
+        match serialized_json_size(&request.payload) {
+            Ok(payload_bytes) => Ok(Self {
+                request,
+                payload_bytes,
+            }),
+            Err(error) => Err(Box::new((request, error.to_string()))),
+        }
+    }
+
+    pub fn request(&self) -> &EngineServiceRequest {
+        &self.request
+    }
+
+    pub fn payload_bytes(&self) -> usize {
+        self.payload_bytes
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -144,7 +222,136 @@ impl EngineServiceResponse {
     }
 }
 
+struct RequestIdentity {
+    request_id: String,
+    operation: Option<EngineOperation>,
+}
+
+impl RequestIdentity {
+    fn success(&self, result: Value) -> EngineServiceResponse {
+        EngineServiceResponse {
+            protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
+            request_id: self.request_id.clone(),
+            status: EngineServiceStatus::Ok,
+            operation: self.operation,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn failure(&self, code: &str, message: String) -> EngineServiceResponse {
+        EngineServiceResponse {
+            protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
+            request_id: self.request_id.clone(),
+            status: EngineServiceStatus::Error,
+            operation: self.operation,
+            result: None,
+            error: Some(EngineServiceError {
+                code: code.to_string(),
+                message,
+                retryable: false,
+            }),
+        }
+    }
+
+    fn result_or_failure(&self, result: Result<Value, String>) -> EngineServiceResponse {
+        match result {
+            Ok(value) => self.success(value),
+            Err(message) => self.failure(service_error_code_for_message(&message), message),
+        }
+    }
+
+    fn runtime_result_or_failure(
+        &self,
+        result: Result<Value, EngineRuntimeError>,
+    ) -> EngineServiceResponse {
+        match result {
+            Ok(value) => self.success(value),
+            Err(error) => self.failure(error.error_code(), error.to_string()),
+        }
+    }
+}
+
+fn service_error_code_for_message(message: &str) -> &'static str {
+    if message.contains("negative target weight for ")
+        && message.contains("not allowed in long-only timeline accounting")
+    {
+        "negative_target_short_forbidden"
+    } else {
+        "operation_failed"
+    }
+}
+
+fn enforce_post_operation_budget(
+    identity: &RequestIdentity,
+    response: EngineServiceResponse,
+    started: Instant,
+    max_operation_ms: Option<u64>,
+    deadline_unix_ms: Option<u64>,
+) -> EngineServiceResponse {
+    if let Some(max_operation_ms) = max_operation_ms {
+        if started.elapsed().as_millis() > u128::from(max_operation_ms) {
+            return identity.failure(
+                "resource_budget_exceeded",
+                format!("operation exceeded {max_operation_ms}ms budget"),
+            );
+        }
+    }
+    if deadline_unix_ms.is_some_and(|deadline| now_unix_ms() > deadline) {
+        return identity.failure(
+            "deadline_exceeded",
+            "request deadline elapsed during execution".to_string(),
+        );
+    }
+    response
+}
+
+fn require_active_engine_request_bundle_contract(
+    identity: &RequestIdentity,
+    payload: &Value,
+) -> Result<(), Box<EngineServiceResponse>> {
+    let actual = payload
+        .get("market_data_bundle")
+        .and_then(|bundle| bundle.get("schema_version"))
+        .and_then(Value::as_str)
+        .unwrap_or("<missing>");
+    if actual != MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION {
+        return Err(Box::new(identity.failure(
+            "unsupported_contract_version",
+            format!(
+                "market_data_bundle schema {actual} is unsupported; expected {MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION}"
+            ),
+        )));
+    }
+    Ok(())
+}
+
 pub fn handle_engine_service_request(request: EngineServiceRequest) -> EngineServiceResponse {
+    match MeasuredEngineServiceRequest::new(request) {
+        Ok(measured) => handle_measured_engine_service_request(measured),
+        Err(error) => EngineServiceResponse::failure(
+            &error.0,
+            "invalid_request",
+            format!("unable to size request payload: {}", error.1),
+        ),
+    }
+}
+
+pub fn handle_measured_engine_service_request(
+    measured: MeasuredEngineServiceRequest,
+) -> EngineServiceResponse {
+    handle_measured_engine_service_request_with_cancellation(measured, || false)
+}
+
+pub fn handle_measured_engine_service_request_with_cancellation<F>(
+    measured: MeasuredEngineServiceRequest,
+    canceled: F,
+) -> EngineServiceResponse
+where
+    F: Fn() -> bool,
+{
+    let payload_bytes = measured.payload_bytes;
+    let request = measured.request;
     if request.protocol_version != ENGINE_SERVICE_PROTOCOL_VERSION {
         return EngineServiceResponse::failure(
             &request,
@@ -168,9 +375,21 @@ pub fn handle_engine_service_request(request: EngineServiceRequest) -> EngineSer
             );
         }
     }
+    if payload_bytes > ENGINE_SERVICE_MAX_PAYLOAD_BYTES {
+        return EngineServiceResponse::failure(
+            &request,
+            "resource_budget_exceeded",
+            format!("payload uses {payload_bytes} bytes; server ceiling is {ENGINE_SERVICE_MAX_PAYLOAD_BYTES}"),
+        );
+    }
     if let Some(max_bytes) = request.resource_budget.max_payload_bytes {
-        let payload_bytes =
-            serde_json::to_vec(&request.payload).map_or(usize::MAX, |row| row.len());
+        if max_bytes > ENGINE_SERVICE_MAX_PAYLOAD_BYTES {
+            return EngineServiceResponse::failure(
+                &request,
+                "invalid_request",
+                "max_payload_bytes cannot raise the Rust server ceiling".to_string(),
+            );
+        }
         if payload_bytes > max_bytes {
             return EngineServiceResponse::failure(
                 &request,
@@ -179,172 +398,164 @@ pub fn handle_engine_service_request(request: EngineServiceRequest) -> EngineSer
             );
         }
     }
+    if matches!(
+        request.operation,
+        Some(
+            EngineOperation::MarketDataBundleV3Replay
+                | EngineOperation::MarketDataBundleV3Seal
+                | EngineOperation::MarketDataBundleV3AtomicIngressSeal
+        )
+    ) {
+        match request.resource_budget.max_payload_bytes {
+            Some(limit) if limit <= MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES => {}
+            _ => {
+                return EngineServiceResponse::failure(
+                    &request,
+                    "invalid_request",
+                    format!("MarketDataBundle v3 requires max_payload_bytes <= {MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES}"),
+                )
+            }
+        }
+    }
 
-    match request.command {
-        EngineServiceCommand::Health => EngineServiceResponse::success(
-            &request,
+    let EngineServiceRequest {
+        protocol_version: _,
+        request_id,
+        command,
+        operation,
+        payload,
+        deadline_unix_ms,
+        resource_budget,
+    } = request;
+    let identity = RequestIdentity {
+        request_id,
+        operation,
+    };
+
+    match command {
+        EngineServiceCommand::Health => identity.success(
             serde_json::json!({"ready": true, "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION}),
         ),
-        EngineServiceCommand::Capabilities => EngineServiceResponse::success(
-            &request,
-            serde_json::json!({
-                "engine_request_schema_version": crate::engine_request::ENGINE_REQUEST_SCHEMA_VERSION,
-                "engine_request_contract_id": crate::engine_request::ENGINE_REQUEST_CONTRACT_ID,
-                "operations": [
-                    "accounting", "timeline_accounting", "signal_timeline",
-                    "signal_timeline_batch", "calendar_same_session_batch",
-                    "calendar_overlay_batch", "reset_timer_batch", "metrics_batch",
-                    "metrics_parquet", "rank_selection", "daily_rank_accounting",
-                    "daily_rank_batch", "plot_bundle"
-                    , "backtest_detail_bundle"
-                ],
-                "commands": ["health", "capabilities", "validate_engine_request", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
-            }),
-        ),
+        EngineServiceCommand::Capabilities => identity.success(serde_json::json!({
+            "engine_request_schema_version": crate::engine_request::ENGINE_REQUEST_SCHEMA_VERSION,
+            "engine_request_contract_id": crate::engine_request::ENGINE_REQUEST_CONTRACT_ID,
+            "market_data_bundle_schema_version": MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
+            "market_data_bundle_contract_id": MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
+            "operations": [
+                "accounting", "timeline_accounting", "signal_timeline",
+                "signal_timeline_batch", "calendar_same_session_batch",
+                "calendar_overlay_batch", "reset_timer_batch", "metrics_batch",
+                "metrics_parquet", "rank_selection", "daily_rank_accounting",
+                "daily_rank_batch", "plot_bundle", "backtest_detail_bundle",
+                "csv_market_data_ingress", "parquet_market_data_ingress",
+                "python_connector_ingress",
+                "market_data_ingress_timeline",
+                "reference_ingress_validate",
+                "market_data_bundle_v3_replay", "market_data_bundle_v3_seal",
+                "market_data_bundle_v3_atomic_ingress_seal"
+            ],
+            "commands": ["health", "capabilities", "validate_engine_request", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
+        })),
         EngineServiceCommand::ValidateEngineRequest => {
-            let result = serde_json::from_value::<EngineRequestV2>(request.payload.clone())
-                .map_err(|exc| exc.to_string())
-                .and_then(|engine_request| {
-                    engine_request.validate().map_err(|exc| exc.to_string())?;
-                    Ok(serde_json::json!({
+            match serde_json::from_value::<EngineRequestV2>(payload) {
+                Err(error) => identity.failure("invalid_request", error.to_string()),
+                Ok(engine_request) => match engine_request.validate() {
+                    Err(error) => {
+                        identity.failure(error.error_code(), error.to_string())
+                    }
+                    Ok(()) => identity.success(serde_json::json!({
                         "valid": true,
                         "request_id": engine_request.request_id,
                         "request_hash": engine_request.request_hash
-                    }))
-                });
-            result_or_failure(&request, result)
+                    })),
+                },
+            }
         }
         EngineServiceCommand::Execute => {
             let started = Instant::now();
-            let response = match request.operation {
-                Some(operation) => result_or_failure(
-                    &request,
-                    execute_operation(operation, request.payload.clone()),
+            let response = match operation {
+                Some(operation) => identity.result_or_failure(
+                    execute_operation_with_cancellation(operation, payload, &canceled),
                 ),
-                None => EngineServiceResponse::failure(
-                    &request,
+                None => identity.failure(
                     "invalid_request",
                     "execute command requires operation".to_string(),
                 ),
             };
-            if let Some(max_operation_ms) = request.resource_budget.max_operation_ms {
-                if started.elapsed().as_millis() > u128::from(max_operation_ms) {
-                    return EngineServiceResponse::failure(
-                        &request,
-                        "resource_budget_exceeded",
-                        format!("operation exceeded {max_operation_ms}ms budget"),
-                    );
-                }
-            }
-            if request
-                .deadline_unix_ms
-                .is_some_and(|deadline| now_unix_ms() > deadline)
-            {
-                return EngineServiceResponse::failure(
-                    &request,
-                    "deadline_exceeded",
-                    "request deadline elapsed during execution".to_string(),
-                );
-            }
-            response
+            enforce_post_operation_budget(
+                &identity,
+                response,
+                started,
+                resource_budget.max_operation_ms,
+                deadline_unix_ms,
+            )
         }
         EngineServiceCommand::ExecuteEngineRequest => {
             let started = Instant::now();
-            let result =
-                serde_json::from_value::<EngineRequestExecutionInput>(request.payload.clone())
-                    .map_err(|error| error.to_string())
-                    .and_then(|input| {
-                        execute_engine_request(input).map_err(|error| error.to_string())
-                    });
-            let response = result_or_failure(&request, result);
-            if let Some(max_operation_ms) = request.resource_budget.max_operation_ms {
-                if started.elapsed().as_millis() > u128::from(max_operation_ms) {
-                    return EngineServiceResponse::failure(
-                        &request,
-                        "resource_budget_exceeded",
-                        format!("operation exceeded {max_operation_ms}ms budget"),
-                    );
-                }
-            }
-            if request
-                .deadline_unix_ms
-                .is_some_and(|deadline| now_unix_ms() > deadline)
+            let response = match require_active_engine_request_bundle_contract(&identity, &payload)
             {
-                return EngineServiceResponse::failure(
-                    &request,
-                    "deadline_exceeded",
-                    "request deadline elapsed during execution".to_string(),
-                );
-            }
-            response
+                Ok(()) => {
+                    match serde_json::from_value::<EngineRequestExecutionV3Input>(payload) {
+                        Err(error) => identity.failure("invalid_request", error.to_string()),
+                        Ok(input) => identity
+                            .runtime_result_or_failure(execute_engine_request_v3(input)),
+                    }
+                }
+                Err(response) => *response,
+            };
+            enforce_post_operation_budget(
+                &identity,
+                response,
+                started,
+                resource_budget.max_operation_ms,
+                deadline_unix_ms,
+            )
         }
         EngineServiceCommand::ExecuteEngineRequestBatch => {
             let started = Instant::now();
-            let result =
-                serde_json::from_value::<EngineRequestBatchExecutionInput>(request.payload.clone())
-                    .map_err(|error| error.to_string())
-                    .and_then(|input| {
-                        execute_engine_request_batch(input).map_err(|error| error.to_string())
-                    });
-            let response = result_or_failure(&request, result);
-            if let Some(max_operation_ms) = request.resource_budget.max_operation_ms {
-                if started.elapsed().as_millis() > u128::from(max_operation_ms) {
-                    return EngineServiceResponse::failure(
-                        &request,
-                        "resource_budget_exceeded",
-                        format!("operation exceeded {max_operation_ms}ms budget"),
-                    );
-                }
-            }
-            if request
-                .deadline_unix_ms
-                .is_some_and(|deadline| now_unix_ms() > deadline)
+            let response = match require_active_engine_request_bundle_contract(&identity, &payload)
             {
-                return EngineServiceResponse::failure(
-                    &request,
-                    "deadline_exceeded",
-                    "request deadline elapsed during execution".to_string(),
-                );
-            }
-            response
+                Ok(()) => {
+                    match serde_json::from_value::<EngineRequestBatchExecutionV3Input>(payload) {
+                        Err(error) => identity.failure("invalid_request", error.to_string()),
+                        Ok(input) => identity
+                            .runtime_result_or_failure(execute_engine_request_batch_v3(input)),
+                    }
+                }
+                Err(response) => *response,
+            };
+            enforce_post_operation_budget(
+                &identity,
+                response,
+                started,
+                resource_budget.max_operation_ms,
+                deadline_unix_ms,
+            )
         }
         EngineServiceCommand::Cancel => {
-            let target = request
-                .payload
+            let target = payload
                 .get("target_request_id")
                 .and_then(Value::as_str)
-                .unwrap_or_default();
-            if target.trim().is_empty() {
-                EngineServiceResponse::failure(
-                    &request,
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string);
+            match target {
+                Some(target) => identity.success(
+                    serde_json::json!({"accepted": true, "target_request_id": target}),
+                ),
+                None => identity.failure(
                     "invalid_request",
                     "cancel command requires payload.target_request_id".to_string(),
-                )
-            } else {
-                EngineServiceResponse::success(
-                    &request,
-                    serde_json::json!({"accepted": true, "target_request_id": target}),
-                )
+                ),
             }
         }
         EngineServiceCommand::Shutdown => EngineServiceResponse {
             protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
-            request_id: request.request_id,
+            request_id: identity.request_id,
             status: EngineServiceStatus::ShuttingDown,
             operation: None,
             result: Some(serde_json::json!({"accepted": true})),
             error: None,
         },
-    }
-}
-
-fn result_or_failure(
-    request: &EngineServiceRequest,
-    result: Result<Value, String>,
-) -> EngineServiceResponse {
-    match result {
-        Ok(value) => EngineServiceResponse::success(request, value),
-        Err(message) => EngineServiceResponse::failure(request, "operation_failed", message),
     }
 }
 
@@ -359,7 +570,331 @@ where
     serde_json::to_value(output).map_err(|exc| exc.to_string())
 }
 
-fn execute_operation(operation: EngineOperation, payload: Value) -> Result<Value, String> {
+fn required_text(payload: &Value, key: &str) -> Result<String, String> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("{key} is required"))
+}
+
+fn parse_utc(payload: &Value, key: &str) -> Result<DateTime<Utc>, String> {
+    let raw = required_text(payload, key)?;
+    DateTime::parse_from_rfc3339(&raw)
+        .map(|value| value.with_timezone(&Utc))
+        .map_err(|error| format!("{key} must be RFC3339 UTC: {error}"))
+}
+
+fn ingress_output_path(payload: &Value) -> Result<PathBuf, String> {
+    let raw = required_text(payload, "output_path")?;
+    let path = PathBuf::from(raw);
+    if path.file_name().is_none() {
+        return Err("output_path must name a file".to_string());
+    }
+    Ok(path)
+}
+
+fn validate_native_provider_request(
+    payload: &Value,
+    provider_id: &str,
+    connector_id: &str,
+    schema_version: &str,
+) -> Result<(), String> {
+    if required_text(payload, "schema_version")? != schema_version {
+        return Err(format!("schema_version must be {schema_version}"));
+    }
+    if required_text(payload, "provider_id")? != provider_id
+        || required_text(payload, "connector_id")? != connector_id
+    {
+        return Err("provider and connector identity do not match the native route".to_string());
+    }
+    let cancellation = payload
+        .get("cancellation")
+        .ok_or_else(|| "cancellation is required".to_string())?;
+    let token_id = required_text(cancellation, "token_id")?;
+    if token_id.len() > 256 || required_text(cancellation, "checkpoint")? != "between_batches" {
+        return Err(
+            "cancellation requires a bounded token and between_batches checkpoint".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn run_binance_market_data_ingress_service(payload: Value) -> Result<Value, String> {
+    validate_native_provider_request(
+        &payload,
+        "binance",
+        "binance_rust_v1",
+        "binance_market_data_ingress_request.v1",
+    )?;
+    let cancellation = payload
+        .get("cancellation")
+        .ok_or_else(|| "cancellation is required".to_string())?;
+    let symbols = payload
+        .get("symbols")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| vec![required_text(&payload, "symbol").unwrap_or_default()]);
+    if symbols.iter().any(|symbol| symbol.is_empty()) {
+        return Err("symbol is required".to_string());
+    }
+    let source_identity = required_text(&payload, "source_identity")?;
+    let start = parse_utc(&payload, "start")?;
+    let end = parse_utc(&payload, "end")?;
+    let interval = required_text(&payload, "interval")?;
+    let batch_rows = payload
+        .get("batch_rows")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "batch_rows is required".to_string())? as usize;
+    let max_live_bytes = payload
+        .get("max_live_bytes")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "max_live_bytes is required".to_string())? as usize;
+    let max_attempts = payload
+        .get("max_attempts")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "max_attempts is required".to_string())? as usize;
+    let cancellation = BinanceCancellation {
+        token_id: required_text(cancellation, "token_id")?,
+        checkpoint: required_text(cancellation, "checkpoint")?,
+    };
+    let output_path = ingress_output_path(&payload)?;
+    let mut transport = BinanceReqwestTransport::new().map_err(|error| error.to_string())?;
+    if symbols.len() > 1 {
+        let input = BinanceMultiMarketDataIngressInput {
+            symbols,
+            source_identity,
+            start,
+            end,
+            interval,
+            batch_rows,
+            max_live_bytes,
+            max_attempts,
+            cancellation,
+        };
+        let result =
+            run_binance_market_data_ingress_multi(input, &mut transport, |_| false, output_path)
+                .map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({
+            "schema_version": "binance_market_data_ingress_result.v1",
+            "contract_id": "lo2cin4bt.binance_market_data_ingress_result.v1",
+            "trust_state": "rust_validated",
+            "status": "sealed",
+            "provider_id": result.provider_id,
+            "connector_id": result.connector_id,
+            "output_contract": result.output_contract,
+            "ingress_path": result.ingress_path,
+            "atomic_publish": result.atomic_publish,
+            "source_identity": result.source_identity,
+            "symbols": result.symbols,
+            "pages_completed": result.pages_completed,
+            "rows_completed": result.rows_completed,
+            "batch_count": result.batch_count,
+            "attempts_total": result.attempts_total,
+            "peak_live_bytes": result.peak_live_bytes,
+            "source_hash": result.source_hash,
+            "logical_rows_hash": result.logical_rows_hash,
+            "cancellation": {"token_id": result.cancellation.token_id, "checkpoint": result.cancellation.checkpoint},
+            "validation_state": result.validation_state,
+        }));
+    }
+    let input = BinanceMarketDataIngressInput {
+        symbol: symbols[0].clone(),
+        source_identity,
+        start,
+        end,
+        interval,
+        batch_rows,
+        max_live_bytes,
+        max_attempts,
+        cancellation,
+    };
+    let result = run_binance_market_data_ingress(input, &mut transport, |_| false, output_path)
+        .map_err(|error| error.to_string())?;
+    let ingress_path = result
+        .ingress_path
+        .clone()
+        .ok_or_else(|| "native Binance ingress did not publish an artifact".to_string())?;
+    Ok(serde_json::json!({
+        "schema_version": "binance_market_data_ingress_result.v1",
+        "contract_id": "lo2cin4bt.binance_market_data_ingress_result.v1",
+        "trust_state": "rust_validated",
+        "status": "sealed",
+        "provider_id": result.provider_id,
+        "connector_id": result.connector_id,
+        "output_contract": result.output_contract,
+        "ingress_path": ingress_path,
+        "atomic_publish": result.atomic_publish,
+        "source_identity": result.source_identity,
+        "pages_completed": result.pages_completed,
+        "rows_completed": result.rows_completed,
+        "batch_count": result.batch_count,
+        "attempts_total": result.attempts_total,
+        "peak_live_bytes": result.peak_live_bytes,
+        "source_hash": result.source_hash,
+        "logical_rows_hash": result.logical_rows_hash,
+        "cancellation": {
+            "token_id": result.cancellation.token_id,
+            "checkpoint": result.cancellation.checkpoint
+        },
+        "validation_state": result.validation_state,
+    }))
+}
+
+fn run_coinbase_market_data_ingress_service(payload: Value) -> Result<Value, String> {
+    validate_native_provider_request(
+        &payload,
+        "coinbase",
+        "coinbase_rust_v1",
+        "coinbase_market_data_ingress_request.v1",
+    )?;
+    let cancellation = payload
+        .get("cancellation")
+        .ok_or_else(|| "cancellation is required".to_string())?;
+    let product_ids = payload
+        .get("product_ids")
+        .or_else(|| payload.get("symbols"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| vec![required_text(&payload, "product_id").unwrap_or_default()]);
+    if product_ids.iter().any(|product_id| product_id.is_empty()) {
+        return Err("product_id is required".to_string());
+    }
+    let source_identity = required_text(&payload, "source_identity")?;
+    let start = parse_utc(&payload, "start")?;
+    let end = parse_utc(&payload, "end")?;
+    let granularity_seconds = payload
+        .get("granularity_seconds")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "granularity_seconds is required".to_string())?;
+    let batch_rows = payload
+        .get("batch_rows")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "batch_rows is required".to_string())? as usize;
+    let max_live_bytes = payload
+        .get("max_live_bytes")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "max_live_bytes is required".to_string())? as usize;
+    let max_attempts = payload
+        .get("max_attempts")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "max_attempts is required".to_string())? as usize;
+    let cancellation = CoinbaseCancellation {
+        token_id: required_text(cancellation, "token_id")?,
+        checkpoint: required_text(cancellation, "checkpoint")?,
+    };
+    let output_path = ingress_output_path(&payload)?;
+    let mut transport = CoinbaseReqwestTransport::new().map_err(|error| error.to_string())?;
+    if product_ids.len() > 1 {
+        let input = CoinbaseMultiMarketDataIngressInput {
+            product_ids,
+            source_identity,
+            start,
+            end,
+            granularity_seconds,
+            batch_rows,
+            max_live_bytes,
+            max_attempts,
+            cancellation,
+        };
+        let result =
+            run_coinbase_market_data_ingress_multi(input, &mut transport, |_| false, output_path)
+                .map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({
+            "schema_version": "coinbase_market_data_ingress_result.v1",
+            "contract_id": "lo2cin4bt.coinbase_market_data_ingress_result.v1",
+            "trust_state": "rust_validated",
+            "status": "sealed",
+            "provider_id": result.provider_id,
+            "connector_id": result.connector_id,
+            "output_contract": result.output_contract,
+            "ingress_path": result.ingress_path,
+            "atomic_publish": result.atomic_publish,
+            "source_identity": result.source_identity,
+            "product_ids": result.product_ids,
+            "pages_completed": result.pages_completed,
+            "rows_completed": result.rows_completed,
+            "batch_count": result.batch_count,
+            "attempts_total": result.attempts_total,
+            "peak_live_bytes": result.peak_live_bytes,
+            "source_hash": result.source_hash,
+            "logical_rows_hash": result.logical_rows_hash,
+            "cancellation": {"token_id": result.cancellation.token_id, "checkpoint": result.cancellation.checkpoint},
+            "validation_state": result.validation_state,
+        }));
+    }
+    let input = CoinbaseMarketDataIngressInput {
+        product_id: product_ids[0].clone(),
+        source_identity,
+        start,
+        end,
+        granularity_seconds,
+        batch_rows,
+        max_live_bytes,
+        max_attempts,
+        cancellation,
+    };
+    let result = run_coinbase_market_data_ingress(input, &mut transport, |_| false, output_path)
+        .map_err(|error| error.to_string())?;
+    let ingress_path = result
+        .ingress_path
+        .clone()
+        .ok_or_else(|| "native Coinbase ingress did not publish an artifact".to_string())?;
+    Ok(serde_json::json!({
+        "schema_version": "coinbase_market_data_ingress_result.v1",
+        "contract_id": "lo2cin4bt.coinbase_market_data_ingress_result.v1",
+        "trust_state": "rust_validated",
+        "status": "sealed",
+        "provider_id": result.provider_id,
+        "connector_id": result.connector_id,
+        "output_contract": result.output_contract,
+        "ingress_path": ingress_path,
+        "atomic_publish": result.atomic_publish,
+        "source_identity": result.source_identity,
+        "pages_completed": result.pages_completed,
+        "rows_completed": result.rows_completed,
+        "batch_count": result.batch_count,
+        "attempts_total": result.attempts_total,
+        "peak_live_bytes": result.peak_live_bytes,
+        "source_hash": result.source_hash,
+        "logical_rows_hash": result.logical_rows_hash,
+        "cancellation": {
+            "token_id": result.cancellation.token_id,
+            "checkpoint": result.cancellation.checkpoint
+        },
+        "validation_state": result.validation_state,
+    }))
+}
+
+fn execute_operation_with_cancellation(
+    operation: EngineOperation,
+    payload: Value,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    if operation == EngineOperation::ParquetMarketDataIngress {
+        debug_assert_eq!(
+            serde_json::to_value(operation)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string)),
+            Some("parquet_market_data_ingress".to_string())
+        );
+    }
     match operation {
         EngineOperation::Accounting => parse_and_run::<AccountingInput, _, _>(payload, |input| {
             run_accounting(input).map_err(|exc| exc.to_string())
@@ -429,6 +964,54 @@ fn execute_operation(operation: EngineOperation, payload: Value) -> Result<Value
                 project_backtest_detail_bundle(input).map_err(|exc| exc.to_string())
             })
         }
+        EngineOperation::CsvMarketDataIngress => {
+            parse_and_run::<CsvMarketDataIngressInput, _, _>(payload, |input| {
+                run_csv_market_data_ingress(input).map_err(|exc| exc.to_string())
+            })
+        }
+        EngineOperation::ParquetMarketDataIngress => {
+            parse_and_run::<ParquetMarketDataIngressInput, _, _>(payload, |input| {
+                run_parquet_market_data_ingress(input).map_err(|exc| exc.to_string())
+            })
+        }
+        EngineOperation::PythonConnectorIngress => {
+            run_python_connector_ingress(payload).map_err(|error| error.to_string())
+        }
+        EngineOperation::BinanceMarketDataIngress => {
+            run_binance_market_data_ingress_service(payload)
+        }
+        EngineOperation::CoinbaseMarketDataIngress => {
+            run_coinbase_market_data_ingress_service(payload)
+        }
+        EngineOperation::MarketDataIngressTimeline => {
+            parse_and_run::<MarketDataIngressTimelineInput, _, _>(payload, |input| {
+                materialize_execution_timeline_from_ingress(input)
+            })
+        }
+        EngineOperation::ReferenceIngressValidate => {
+            parse_and_run::<ReferenceIngressValidationInput, _, _>(payload, |input| {
+                validate_reference_ingress_artifact(input)
+            })
+        }
+        EngineOperation::MarketDataBundleV3Replay => {
+            parse_and_run::<MarketDataBundleV3ReplayInput, _, _>(payload, |input| {
+                replay_market_data_bundle_v3(input)
+            })
+        }
+        EngineOperation::MarketDataBundleV3Seal => {
+            parse_and_run::<MarketDataBundleV3SealInput, _, _>(payload, |input| {
+                crate::market_data_kernel::seal_market_data_bundle_v3_with_cancellation(
+                    input, canceled,
+                )
+            })
+        }
+        EngineOperation::MarketDataBundleV3AtomicIngressSeal => {
+            parse_and_run::<MarketDataBundleV3AtomicIngressSealInput, _, _>(payload, |input| {
+                crate::market_data_kernel::seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
+                    input, canceled,
+                )
+            })
+        }
     }
 }
 
@@ -467,6 +1050,56 @@ mod tests {
     }
 
     #[test]
+    fn metrics_ingress_and_sharpe_bits_reject_float_roundtrip_feature_drift() {
+        let raw_request = r#"{
+            "protocol_version":"engine_service.v1",
+            "request_id":"wfa-f64-ingress-golden",
+            "command":"execute",
+            "operation":"metrics_batch",
+            "payload":{
+                "time_unit":252,
+                "risk_free_rate":0.04,
+                "backtest_ids":["golden_wfa_probe:walk_forward_analysis:lookback_2"],
+                "equity":[100.70671378091875,101.06007067137811,101.41342756183747,101.76678445229683,102.12014134275618,102.47349823321555,102.82685512367493,103.1802120141343,103.53356890459368,103.88692579505303],
+                "bah_equity":[100.70671378091875,101.06007067137811,101.41342756183747,101.76678445229683,102.12014134275618,102.47349823321555,102.82685512367493,103.1802120141343,103.53356890459368,103.88692579505303],
+                "session_labels":["2023-02-20","2023-02-21","2023-02-22","2023-02-23","2023-02-24","2023-02-27","2023-02-28","2023-03-01","2023-03-02","2023-03-03"],
+                "group_start":[0],
+                "group_end":[10]
+            },
+            "resource_budget":{"max_operation_ms":60000}
+        }"#;
+        let parsed: EngineServiceRequest = serde_json::from_str(raw_request).unwrap();
+        let equity = parsed.payload["equity"].as_array().unwrap();
+        let ingress_bits = equity
+            .iter()
+            .map(|value| value.as_f64().unwrap().to_bits())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ingress_bits,
+            vec![
+                0x40592d3acc702b6e,
+                0x405943d832a84123,
+                0x40595a7598e056d9,
+                0x40597112ff186c8f,
+                0x405987b065508243,
+                0x40599e4dcb8897fa,
+                0x4059b4eb31c0adaf,
+                0x4059cb8897f8c366,
+                0x4059e225fe30d91d,
+                0x4059f8c36468eed3,
+            ]
+        );
+
+        let response = handle_engine_service_request(parsed);
+        assert_eq!(response.status, EngineServiceStatus::Ok);
+        let result = response.result.unwrap();
+        assert_eq!(
+            result["metrics"][0]["Sharpe"].as_f64().unwrap().to_bits(),
+            0x4098f8dc77a7350d
+        );
+    }
+
+    #[test]
     fn capabilities_advertise_engine_request_v2_only() {
         let response = handle_engine_service_request(request(
             EngineServiceCommand::Capabilities,
@@ -480,6 +1113,12 @@ mod tests {
             result["engine_request_contract_id"],
             "lo2cin4bt.engine_request.v2"
         );
+        assert!(result["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(
+                "market_data_bundle_v3_atomic_ingress_seal"
+            )));
     }
 
     #[test]
@@ -512,6 +1151,26 @@ mod tests {
     }
 
     #[test]
+    fn native_binance_incomplete_payload_fails_before_connector_construction() {
+        let response = handle_engine_service_request(request(
+            EngineServiceCommand::Execute,
+            Some(EngineOperation::BinanceMarketDataIngress),
+            serde_json::json!({
+                "schema_version": "binance_market_data_ingress_request.v1",
+                "provider_id": "binance",
+                "connector_id": "binance_rust_v1",
+                "cancellation": {"token_id": "token", "checkpoint": "between_batches"}
+            }),
+        ));
+        assert_eq!(response.status, EngineServiceStatus::Error);
+        assert!(response
+            .error
+            .unwrap()
+            .message
+            .contains("symbol is required"));
+    }
+
+    #[test]
     fn expired_deadline_fails_before_kernel_execution() {
         let mut input = request(
             EngineServiceCommand::Execute,
@@ -522,6 +1181,107 @@ mod tests {
         let response = handle_engine_service_request(input);
         assert_eq!(response.status, EngineServiceStatus::Error);
         assert_eq!(response.error.unwrap().code, "deadline_exceeded");
+    }
+
+    #[test]
+    fn mdb_v3_payload_accepts_exact_server_budget_before_typed_parse() {
+        for payload_bytes in [
+            MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES - 1,
+            MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES,
+        ] {
+            let empty_overhead = serde_json::to_vec(&serde_json::json!({"blob": ""}))
+                .unwrap()
+                .len();
+            let payload = serde_json::json!({
+                "blob": "x".repeat(payload_bytes - empty_overhead)
+            });
+            assert_eq!(serde_json::to_vec(&payload).unwrap().len(), payload_bytes);
+            let mut input = request(
+                EngineServiceCommand::Execute,
+                Some(EngineOperation::MarketDataBundleV3Replay),
+                payload,
+            );
+            input.resource_budget.max_payload_bytes = Some(MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES);
+            let response = handle_engine_service_request(input);
+            assert_eq!(response.status, EngineServiceStatus::Error);
+            assert_eq!(response.error.unwrap().code, "operation_failed");
+        }
+    }
+
+    #[test]
+    fn generic_payload_accepts_exact_64_mib_ceiling_before_typed_parse() {
+        let empty_overhead = serde_json::to_vec(&serde_json::json!({"blob": ""}))
+            .unwrap()
+            .len();
+        let payload = serde_json::json!({
+            "blob": "x".repeat(ENGINE_SERVICE_MAX_PAYLOAD_BYTES - empty_overhead)
+        });
+        assert_eq!(
+            serde_json::to_vec(&payload).unwrap().len(),
+            ENGINE_SERVICE_MAX_PAYLOAD_BYTES
+        );
+        let response = handle_engine_service_request(request(
+            EngineServiceCommand::Execute,
+            Some(EngineOperation::RankSelection),
+            payload,
+        ));
+        assert_eq!(response.status, EngineServiceStatus::Error);
+        assert_eq!(response.error.unwrap().code, "operation_failed");
+    }
+
+    #[test]
+    fn generic_payload_rejects_one_byte_over_64_mib_ceiling() {
+        let empty_overhead = serde_json::to_vec(&serde_json::json!({"blob": ""}))
+            .unwrap()
+            .len();
+        let payload = serde_json::json!({
+            "blob": "x".repeat(ENGINE_SERVICE_MAX_PAYLOAD_BYTES + 1 - empty_overhead)
+        });
+        assert_eq!(
+            serde_json::to_vec(&payload).unwrap().len(),
+            ENGINE_SERVICE_MAX_PAYLOAD_BYTES + 1
+        );
+        let response = handle_engine_service_request(request(
+            EngineServiceCommand::Execute,
+            Some(EngineOperation::RankSelection),
+            payload,
+        ));
+        assert_eq!(response.status, EngineServiceStatus::Error);
+        assert_eq!(response.error.unwrap().code, "resource_budget_exceeded");
+    }
+
+    #[test]
+    fn mdb_v3_payload_rejects_one_byte_over_server_budget() {
+        let payload_bytes = MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES + 1;
+        let empty_overhead = serde_json::to_vec(&serde_json::json!({"blob": ""}))
+            .unwrap()
+            .len();
+        let payload = serde_json::json!({
+            "blob": "x".repeat(payload_bytes - empty_overhead)
+        });
+        assert_eq!(serde_json::to_vec(&payload).unwrap().len(), payload_bytes);
+        let mut input = request(
+            EngineServiceCommand::Execute,
+            Some(EngineOperation::MarketDataBundleV3Replay),
+            payload,
+        );
+        input.resource_budget.max_payload_bytes = Some(MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES);
+        let response = handle_engine_service_request(input);
+        assert_eq!(response.status, EngineServiceStatus::Error);
+        assert_eq!(response.error.unwrap().code, "resource_budget_exceeded");
+    }
+
+    #[test]
+    fn mdb_v3_caller_cannot_raise_server_payload_ceiling() {
+        let mut input = request(
+            EngineServiceCommand::Execute,
+            Some(EngineOperation::MarketDataBundleV3Replay),
+            serde_json::json!({}),
+        );
+        input.resource_budget.max_payload_bytes = Some(MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES + 1);
+        let response = handle_engine_service_request(input);
+        assert_eq!(response.status, EngineServiceStatus::Error);
+        assert_eq!(response.error.unwrap().code, "invalid_request");
     }
 
     #[test]

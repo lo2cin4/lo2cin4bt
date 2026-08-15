@@ -20,11 +20,15 @@ from backtester.ops.registry import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "backtester" / "contracts" / "ops" / "op-spec-v1.schema.json"
 EXPORT_PATH = REPO_ROOT / "app" / "contracts" / "generated" / "op-registry-v1.json"
-STRATEGY_SCHEMA_PATH = REPO_ROOT / "backtester" / "contracts" / "strategy" / "strategy-run.schema.json"
+STRATEGY_SCHEMA_PATH = (
+    REPO_ROOT / "backtester" / "contracts" / "strategy" / "strategy-run.schema.json"
+)
 ENGINE_REQUEST_SCHEMA_PATH = (
     REPO_ROOT / "backtester" / "contracts" / "runtime" / "engine-request-v2.schema.json"
 )
-RUST_ENGINE_REQUEST_PATH = REPO_ROOT / "rust" / "lo2cin4bt_core" / "src" / "engine_request.rs"
+RUST_ENGINE_REQUEST_PATH = (
+    REPO_ROOT / "rust" / "lo2cin4bt_core" / "src" / "engine_request.rs"
+)
 
 
 EXPECTED_CORE_OPS = {
@@ -86,6 +90,8 @@ EXPECTED_CORE_OPS = {
     "target.change",
     "session.same_session_close",
     "template.fixed_allocation_rebalance",
+    "template.cross_market_reference_signed_target",
+    "template.intraday_drop_hold",
     "template.momentum_rotation",
     "template.monthly_nth_weekday_same_session",
     "template.single_asset_ma_cross",
@@ -180,6 +186,8 @@ EXPECTED_BLOCK_KINDS = {
     "target.change": "rebalance_trigger",
     "session.same_session_close": "execution",
     "template.fixed_allocation_rebalance": "strategy_template",
+    "template.cross_market_reference_signed_target": "strategy_template",
+    "template.intraday_drop_hold": "strategy_template",
     "template.momentum_rotation": "strategy_template",
     "template.monthly_nth_weekday_same_session": "strategy_template",
     "template.single_asset_ma_cross": "strategy_template",
@@ -218,7 +226,9 @@ def test_core_registry_has_required_fields_and_only_building_block_category() ->
         assert op["implementation"]["path"]
         assert len(op["implementation"]["source_hash"]) == 64
         assert op["implementation"]["source_hashes"]
-        assert all(len(item) == 64 for item in op["implementation"]["source_hashes"].values())
+        assert all(
+            len(item) == 64 for item in op["implementation"]["source_hashes"].values()
+        )
         assert op["leakage_flags"]["uses_future"] is False
         assert op["leakage_flags"]["allows_tradable_bfill"] is False
         assert op["wfa_safety"]["train_only_selection_required"] is True
@@ -232,9 +242,13 @@ def test_registry_classifies_building_blocks_by_authoring_kind() -> None:
     payload = build_registry().export_payload()
     by_id = {op["canonical_id"]: op for op in payload["ops"]}
 
-    assert {op_id: by_id[op_id]["block_kind"] for op_id in EXPECTED_CORE_OPS} == EXPECTED_BLOCK_KINDS
+    assert {
+        op_id: by_id[op_id]["block_kind"] for op_id in EXPECTED_CORE_OPS
+    } == EXPECTED_BLOCK_KINDS
 
-    indicator_ids = {op["canonical_id"] for op in payload["ops"] if op["block_kind"] == "indicator"}
+    indicator_ids = {
+        op["canonical_id"] for op in payload["ops"] if op["block_kind"] == "indicator"
+    }
     assert indicator_ids == {
         "indicator.ema",
         "indicator.atr",
@@ -252,7 +266,8 @@ def test_registry_classifies_building_blocks_by_authoring_kind() -> None:
     condition_ids = {
         op["canonical_id"]
         for op in payload["ops"]
-        if op["block_kind"] in {"condition_logic", "condition_comparator", "cross_condition"}
+        if op["block_kind"]
+        in {"condition_logic", "condition_comparator", "cross_condition"}
     }
     assert {"and", "or", "not", "gt", "cross_up"}.issubset(condition_ids)
     assert "indicator.rsi" not in condition_ids
@@ -261,8 +276,9 @@ def test_registry_classifies_building_blocks_by_authoring_kind() -> None:
 def test_operation_ids_are_identical_across_registry_request_schema_and_rust() -> None:
     request_schema = _load_json(ENGINE_REQUEST_SCHEMA_PATH)
     schema_ops = set(
-        request_schema["$defs"]["decisionPlan"]["properties"]["required_operations"]
-        ["items"]["enum"]
+        request_schema["$defs"]["decisionPlan"]["properties"]["required_operations"][
+            "items"
+        ]["enum"]
     )
     rust_source = RUST_ENGINE_REQUEST_PATH.read_text(encoding="utf-8")
     operation_enum = rust_source.split("pub enum OperationId", 1)[1].split("\n}", 1)[0]
@@ -286,7 +302,9 @@ def test_usage_site_support_records_nodeir_and_multi_asset_differences() -> None
     assert not registry.is_supported("ema", EVENT_DRIVEN_FEATURE_DAG)
 
     assert registry.is_supported("indicator.rsi", MULTI_ASSET_INDICATORS)
-    assert not registry.is_supported("indicator.rsi", MULTI_ASSET_INLINE_CONDITION_FEATURE)
+    assert not registry.is_supported(
+        "indicator.rsi", MULTI_ASSET_INLINE_CONDITION_FEATURE
+    )
     assert not registry.is_supported("indicator.rsi", EVENT_DRIVEN_FEATURE_DAG)
     assert registry.is_supported("indicator.zscore", MULTI_ASSET_INDICATORS)
     assert registry.is_supported("indicator.percentile", MULTI_ASSET_INDICATORS)
@@ -392,7 +410,10 @@ def test_workspace_extra_specs_reject_escape_evidence_and_source_hashes() -> Non
 
     assert registry.resolve("workspace.unsafe_evidence") is None
     assert registry.conflicts
-    assert "repo-relative" in registry.conflicts[0]["reason"] or "workspace/ops" in registry.conflicts[0]["reason"]
+    assert (
+        "repo-relative" in registry.conflicts[0]["reason"]
+        or "workspace/ops" in registry.conflicts[0]["reason"]
+    )
 
 
 def test_workspace_extra_specs_reject_malformed_hashes() -> None:
@@ -452,7 +473,9 @@ def test_op_schema_rejects_absolute_or_parent_escape_paths() -> None:
     assert errors
 
     bad_source_hash_key = deepcopy(payload)
-    source_hash = next(iter(bad_source_hash_key["ops"][0]["implementation"]["source_hashes"].values()))
+    source_hash = next(
+        iter(bad_source_hash_key["ops"][0]["implementation"]["source_hashes"].values())
+    )
     bad_source_hash_key["ops"][0]["implementation"]["source_hashes"] = {
         "D:/outside.py": source_hash,
         "../escape.py": source_hash,
@@ -470,7 +493,9 @@ def test_export_registry_path_is_contained() -> None:
         assert "app" in str(exc)
         assert "generated" in str(exc)
     else:
-        raise AssertionError("export_registry accepted an output path outside app/contracts/generated")
+        raise AssertionError(
+            "export_registry accepted an output path outside app/contracts/generated"
+        )
 
 
 def test_calendar_param_refs_and_year_boundaries_match_canonical_registry() -> None:
@@ -493,14 +518,25 @@ def test_source_hashes_cover_secondary_implementation_files() -> None:
     assert sma is not None
     assert same_session is not None
 
-    assert "rust/lo2cin4bt_core/src/computed_fields/indicators.rs" in sma["implementation"]["source_hashes"]
-    assert "rust/lo2cin4bt_core/src/engine_runtime.rs" in same_session["implementation"]["source_hashes"]
+    assert (
+        "rust/lo2cin4bt_core/src/computed_fields/indicators.rs"
+        in sma["implementation"]["source_hashes"]
+    )
+    assert (
+        "rust/lo2cin4bt_core/src/engine_runtime.rs"
+        in same_session["implementation"]["source_hashes"]
+    )
     assert not any("NodeIR" in path for path in sma["implementation"]["source_hashes"])
-    assert not any("NodeIR" in path for path in same_session["implementation"]["source_hashes"])
+    assert not any(
+        "NodeIR" in path for path in same_session["implementation"]["source_hashes"]
+    )
 
 
 def test_source_hashes_ignore_platform_line_ending_changes() -> None:
-    assert _canonical_source_bytes(b"first\r\nsecond\rthird\n") == b"first\nsecond\nthird\n"
+    assert (
+        _canonical_source_bytes(b"first\r\nsecond\rthird\n")
+        == b"first\nsecond\nthird\n"
+    )
 
 
 def test_strategy_templates_are_authoring_blocks_not_runtime_claims() -> None:
@@ -510,6 +546,8 @@ def test_strategy_templates_are_authoring_blocks_not_runtime_claims() -> None:
         "template.single_asset_ma_cross",
         "template.monthly_nth_weekday_same_session",
         "template.fixed_allocation_rebalance",
+        "template.cross_market_reference_signed_target",
+        "template.intraday_drop_hold",
         "template.momentum_rotation",
     ]:
         spec = registry.resolve(op_name)
@@ -533,7 +571,9 @@ def test_strategy_templates_are_authoring_blocks_not_runtime_claims() -> None:
         assert "calendar" not in spec["params_schema"]["properties"]
         assert "timezone" not in spec["params_schema"]["properties"]
 
-    assert not registry.is_supported("template.vcp_ascending_triangle", "ai.strategy_authoring")
+    assert not registry.is_supported(
+        "template.vcp_ascending_triangle", "ai.strategy_authoring"
+    )
 
 
 def test_target_change_is_the_only_registered_change_rebalance_trigger() -> None:
@@ -566,7 +606,9 @@ def test_deterministic_export_order_and_generated_snapshot_match_code() -> None:
 
 def test_unknown_ops_report_unsupported() -> None:
     registry = build_registry()
-    report = registry.support_report("indicator.future_magic", usage_site=MULTI_ASSET_INDICATORS)
+    report = registry.support_report(
+        "indicator.future_magic", usage_site=MULTI_ASSET_INDICATORS
+    )
 
     assert report["supported"] is False
     assert report["canonical_id"] is None

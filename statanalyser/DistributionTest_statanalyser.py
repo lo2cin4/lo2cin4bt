@@ -58,6 +58,7 @@ class DistributionTest(BaseStatAnalyser):
 
     def analyze(self) -> Dict:
         from utils import get_console, show_info, show_step_panel
+
         console = get_console()
         # NOTE: translated to English.
         panel_content = (
@@ -87,16 +88,12 @@ class DistributionTest(BaseStatAnalyser):
                 skewness = skew(series)
             except Exception as exc:
                 skewness = "N/A"
-                diagnostic_errors.append(
-                    f"skewness:{type(exc).__name__}: {exc}"
-                )
+                diagnostic_errors.append(f"skewness:{type(exc).__name__}: {exc}")
             try:
                 kurt = kurtosis(series)
             except Exception as exc:
                 kurt = "N/A"
-                diagnostic_errors.append(
-                    f"kurtosis:{type(exc).__name__}: {exc}"
-                )
+                diagnostic_errors.append(f"kurtosis:{type(exc).__name__}: {exc}")
         else:
             skewness = "N/A"
             kurt = "N/A"
@@ -108,21 +105,19 @@ class DistributionTest(BaseStatAnalyser):
                 ks_stat, ks_p = kstest(series, "norm")
             except Exception as exc:
                 ks_stat, ks_p = "N/A", "N/A"
-                diagnostic_errors.append(
-                    f"kstest:{type(exc).__name__}: {exc}"
-                )
+                diagnostic_errors.append(f"kstest:{type(exc).__name__}: {exc}")
             try:
                 try:
                     ad_result = anderson(series, "norm", method="interpolated")
                 except TypeError:
                     ad_result = anderson(series, "norm")
                 ad_stat = ad_result.statistic
-                ad_critical = ad_result.critical_values[2]  # NOTE: translated to English.
+                ad_critical = ad_result.critical_values[
+                    2
+                ]  # NOTE: translated to English.
             except Exception as exc:
                 ad_stat, ad_critical = "N/A", "N/A"
-                diagnostic_errors.append(
-                    f"anderson:{type(exc).__name__}: {exc}"
-                )
+                diagnostic_errors.append(f"anderson:{type(exc).__name__}: {exc}")
         else:
             ks_stat, ks_p, ad_stat, ad_critical = "N/A", "N/A", "N/A", "N/A"
         self.results["ks_stat"] = ks_stat

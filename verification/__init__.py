@@ -1,1 +1,1 @@
-"""Truth validation workspace for lo2cin4bt 2.2.1."""
+"""Truth validation workspace for lo2cin4bt 2.3.0."""

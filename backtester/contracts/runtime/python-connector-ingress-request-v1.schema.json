@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/python-connector-ingress-request-v1.schema.json",
+  "title": "RustPythonConnectorIngressRequestV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "transport_manifest", "expected_provider_id",
+    "expected_connector_id", "expected_stream_role", "expected_request_id",
+    "expected_canonical_source_id",
+    "expected_transport_content_hash", "expected_manifest_content_hash",
+    "scratch_root", "ownership_token",
+    "output_root", "destination_name", "resource_limits", "cancellation"
+  ],
+  "properties": {
+    "schema_version": {"const": "python_connector_ingress_request.v1"},
+    "transport_manifest": {"type": "string", "minLength": 1},
+    "expected_provider_id": {"enum": ["yfinance", "futu", "ibkr", "xlsx"]},
+    "expected_connector_id": {
+      "enum": [
+        "yfinance_python_v1", "futu_python_v1", "ibkr_python_v1",
+        "xlsx_python_v1"
+      ]
+    },
+    "expected_stream_role": {"enum": ["execution", "reference"]},
+    "expected_request_id": {"type": "string", "minLength": 1},
+    "expected_canonical_source_id": {"type": "string", "minLength": 1},
+    "expected_transport_content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "expected_manifest_content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "scratch_root": {"type": "string", "minLength": 1},
+    "ownership_token": {"type": "string", "minLength": 32},
+    "output_root": {"type": "string", "minLength": 1},
+    "destination_name": {
+      "type": "string", "minLength": 1,
+      "not": {"pattern": "(^[A-Za-z]:)|(^[/\\\\])|(\\.\\.)"}
+    },
+    "resource_limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["batch_rows", "rust_live_bytes"],
+      "properties": {
+        "batch_rows": {"const": 8192},
+        "rust_live_bytes": {"const": 67108864}
+      }
+    },
+    "cancellation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token_id", "checkpoint"],
+      "properties": {
+        "token_id": {"type": "string", "minLength": 1},
+        "checkpoint": {"const": "between_batches_and_source_units"}
+      }
+    }
+  }
+}

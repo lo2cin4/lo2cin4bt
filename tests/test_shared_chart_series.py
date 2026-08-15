@@ -8,7 +8,9 @@ from app.api.shared_chart_series import SharedChartSeriesStore
 from app.runtime.registry import AppRegistry
 
 
-def test_shared_series_is_content_addressed_and_rejects_tampering(tmp_path: Path) -> None:
+def test_shared_series_is_content_addressed_and_rejects_tampering(
+    tmp_path: Path,
+) -> None:
     store = SharedChartSeriesStore(AppRegistry(tmp_path))
     run_id = "run-shared"
     value = {"x": ["2026-01-01", "2026-01-02"], "y": [100.0, 101.0]}
@@ -31,7 +33,9 @@ def test_shared_series_is_content_addressed_and_rejects_tampering(tmp_path: Path
         store.load(run_id, first, expected_kind="chart_xy")
 
 
-def test_plot_and_overview_indexes_share_identical_curve_storage(tmp_path: Path) -> None:
+def test_plot_and_overview_indexes_share_identical_curve_storage(
+    tmp_path: Path,
+) -> None:
     store = SharedChartSeriesStore(AppRegistry(tmp_path))
     run_id = "run-curves"
     curve = {"x": ["2026-01-01", "2026-01-02"], "y": [100.0, 102.0]}
@@ -52,23 +56,29 @@ def test_plot_and_overview_indexes_share_identical_curve_storage(tmp_path: Path)
         "schema_version": "2.0",
         "contract_id": "lo2cin4bt-app-metrics-overview-payload-v1",
         "run_id": run_id,
-        "series": [
-            {"backtest_id": "candidate-a", "label": "Candidate A", **curve}
-        ],
+        "series": [{"backtest_id": "candidate-a", "label": "Candidate A", **curve}],
         "benchmark_series": None,
     }
 
     plot_index = store.compact_plot_bundle(run_id, plot)
     overview_index = store.compact_metrics_overview(run_id, overview)
 
-    assert plot_index["series"][0]["data_ref"] == overview_index["series"][0][
-        "data_ref"
-    ]
-    assert len(
-        list(store.registry.build_run_paths(run_id)["shared_series_dir"].glob("*.json"))
-    ) == 1
+    assert (
+        plot_index["series"][0]["data_ref"] == overview_index["series"][0]["data_ref"]
+    )
+    assert (
+        len(
+            list(
+                store.registry.build_run_paths(run_id)["shared_series_dir"].glob(
+                    "*.json"
+                )
+            )
+        )
+        == 1
+    )
     schema = json.loads(
-        Path(__file__).parents[1]
+        Path(__file__)
+        .parents[1]
         .joinpath("app", "contracts", "chart-series-storage-v1.schema.json")
         .read_text(encoding="utf-8")
     )
@@ -78,7 +88,9 @@ def test_plot_and_overview_indexes_share_identical_curve_storage(tmp_path: Path)
     validator.validate(
         json.loads(
             next(
-                store.registry.build_run_paths(run_id)["shared_series_dir"].glob("*.json")
+                store.registry.build_run_paths(run_id)["shared_series_dir"].glob(
+                    "*.json"
+                )
             ).read_text(encoding="utf-8")
         )
     )

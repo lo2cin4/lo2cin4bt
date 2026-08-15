@@ -1,8 +1,9 @@
 use crate::artifact_tables::write_result_rows_parquet;
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::{
-    annualized_return, session_return_series, simple_return, ReturnSeriesError, SessionReturnSeries,
+    session_return_series, simple_return, ReturnSeriesError, SessionReturnSeries,
 };
+use crate::metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsError};
 use crate::result_validator::ResultValidationReport;
 use crate::timeline::{
     run_timeline_accounting, TimelineAccountingConfig, TimelineAccountingError,
@@ -23,6 +24,8 @@ pub enum SignalTimelineError {
     MissingAsset,
     #[error("target weight must be finite and non-negative")]
     InvalidTargetWeight,
+    #[error("dynamic target weight must be finite or NaN at row {row}")]
+    InvalidDynamicTargetWeight { row: usize },
     #[error("non-finite price in {field} at row {row}")]
     NonFinitePrice { field: &'static str, row: usize },
     #[error(transparent)]
@@ -35,6 +38,8 @@ pub enum SignalTimelineError {
     InvalidCandidateId(String),
     #[error("duplicate canonical candidate_id: {0}")]
     DuplicateCandidateId(String),
+    #[error(transparent)]
+    Metrics(#[from] MetricsError),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +83,31 @@ pub struct SingleAssetSignalBatchInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SingleAssetPositionDecisionCandidateInput {
+    pub candidate_id: String,
+    #[serde(default)]
+    pub resolved_params: BTreeMap<String, String>,
+    pub entry_signal: Vec<bool>,
+    pub position_weight_series: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SingleAssetPositionDecisionBatchInput {
+    pub config: TimelineAccountingConfig,
+    pub asset: String,
+    pub dates: Vec<String>,
+    pub open: Vec<f64>,
+    pub close: Vec<f64>,
+    #[serde(default)]
+    pub include_full_results: bool,
+    #[serde(default)]
+    pub artifact_output_dir: Option<String>,
+    #[serde(default)]
+    pub artifact_run_id: Option<String>,
+    pub candidates: Vec<SingleAssetPositionDecisionCandidateInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SingleAssetSignalCompactResult {
     pub candidate_id: String,
     pub resolved_params: BTreeMap<String, String>,
@@ -91,6 +121,8 @@ pub struct SingleAssetSignalCompactResult {
     pub active_rebalances: usize,
     pub average_turnover: f64,
     pub average_gross_exposure: f64,
+    pub exposure_ratio: f64,
+    pub nonzero_return_days: usize,
     pub result_validation: ResultValidationReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeline: Option<TimelineAccountingSummary>,
@@ -295,19 +327,22 @@ pub fn run_single_asset_next_open_signal_batch(
             full_summaries.push((candidate_id.clone(), summary.clone()));
         }
         trusted_timelines.push(summary.clone());
+        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
         results.push(SingleAssetSignalCompactResult {
             candidate_id,
             resolved_params: candidate.resolved_params,
             final_equity: summary.final_equity,
-            total_return: summary.total_return,
-            cagr: summary_cagr(&summary),
-            sharpe: summary_sharpe(&summary),
-            max_drawdown: summary_max_drawdown(&summary),
+            total_return: metrics.total_return,
+            cagr: finite_or_zero(metrics.annualized_return),
+            sharpe: finite_or_zero(metrics.sharpe),
+            max_drawdown: metrics.max_drawdown,
             intraday_max_drawdown: summary.intraday_max_drawdown,
             days: summary.days,
             active_rebalances: summary.active_rebalances,
             average_turnover: summary.average_turnover,
             average_gross_exposure: summary.average_gross_exposure,
+            exposure_ratio: summary_exposure_ratio(&summary),
+            nonzero_return_days: summary_nonzero_return_days(&summary),
             result_validation: summary.result_validation.clone(),
             timeline: if input.include_full_results && !export_artifacts {
                 Some(summary)
@@ -326,6 +361,117 @@ pub fn run_single_asset_next_open_signal_batch(
         None
     };
 
+    Ok(SingleAssetSignalBatchSummary {
+        candidate_count: results.len(),
+        results,
+        artifact_bundle,
+        trusted_timelines,
+    })
+}
+
+pub fn run_single_asset_position_decision_batch(
+    input: SingleAssetPositionDecisionBatchInput,
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    let row_count = input.dates.len();
+    validate_common_series(&input.asset, &input.dates, &input.open, &input.close)?;
+    let asset = input.asset.trim().to_string();
+    let returns = session_return_series(&input.open, &input.close)?;
+    let mut seen_ids = HashSet::new();
+    let mut results = Vec::with_capacity(input.candidates.len());
+    let mut full_summaries = Vec::new();
+    let mut trusted_timelines = Vec::with_capacity(input.candidates.len());
+    let export_artifacts = input
+        .artifact_output_dir
+        .as_ref()
+        .is_some_and(|value| !value.trim().is_empty());
+
+    for candidate in input.candidates {
+        if candidate.entry_signal.len() != row_count
+            || candidate.position_weight_series.len() != row_count
+        {
+            return Err(SignalTimelineError::InvalidLength);
+        }
+        for (row, target) in candidate.position_weight_series.iter().enumerate() {
+            if target.is_infinite() {
+                return Err(SignalTimelineError::InvalidDynamicTargetWeight { row });
+            }
+        }
+        let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
+        let mut checkpoints = Vec::with_capacity(row_count * 2);
+        for row in 0..row_count {
+            let target = candidate.position_weight_series[row];
+            let apply = candidate.entry_signal[row] && target.is_finite();
+            checkpoints.push(TimelineCheckpointInput {
+                date: input.dates[row].clone(),
+                phase: "open".to_string(),
+                returns: asset_return(&asset, returns.overnight[row]),
+                actions: apply
+                    .then(|| TimelineActionInput {
+                        action: "apply_position_decision".to_string(),
+                        target_weights: weights(&asset, target),
+                        reason: Some("sealed pre-session dynamic target".to_string()),
+                    })
+                    .into_iter()
+                    .collect(),
+            });
+            checkpoints.push(TimelineCheckpointInput {
+                date: input.dates[row].clone(),
+                phase: "close".to_string(),
+                returns: asset_return(&asset, returns.intraday[row]),
+                actions: apply
+                    .then(|| TimelineActionInput {
+                        action: "flatten".to_string(),
+                        target_weights: BTreeMap::new(),
+                        reason: Some("same-session close".to_string()),
+                    })
+                    .into_iter()
+                    .collect(),
+            });
+        }
+        let summary = run_timeline_accounting(crate::timeline::TimelineAccountingInput {
+            config: input.config.clone(),
+            checkpoints,
+        })?;
+        if export_artifacts {
+            full_summaries.push((candidate_id.clone(), summary.clone()));
+        }
+        trusted_timelines.push(summary.clone());
+        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
+        results.push(SingleAssetSignalCompactResult {
+            candidate_id,
+            resolved_params: candidate.resolved_params,
+            final_equity: summary.final_equity,
+            total_return: metrics.total_return,
+            cagr: finite_or_zero(metrics.annualized_return),
+            sharpe: finite_or_zero(metrics.sharpe),
+            max_drawdown: metrics.max_drawdown,
+            intraday_max_drawdown: summary.intraday_max_drawdown,
+            days: summary.days,
+            active_rebalances: summary.active_rebalances,
+            average_turnover: summary.average_turnover,
+            average_gross_exposure: summary.average_gross_exposure,
+            exposure_ratio: summary_exposure_ratio(&summary),
+            nonzero_return_days: summary_nonzero_return_days(&summary),
+            result_validation: summary.result_validation.clone(),
+            timeline: if input.include_full_results && !export_artifacts {
+                Some(summary)
+            } else {
+                None
+            },
+        });
+    }
+    let artifact_bundle = if export_artifacts {
+        Some(export_single_asset_signal_bundle(
+            input.artifact_output_dir.as_deref().unwrap_or_default(),
+            input
+                .artifact_run_id
+                .as_deref()
+                .unwrap_or("position_decision_batch"),
+            &full_summaries,
+        )?)
+    } else {
+        None
+    };
     Ok(SingleAssetSignalBatchSummary {
         candidate_count: results.len(),
         results,
@@ -458,19 +604,22 @@ pub fn run_single_asset_calendar_same_session_batch(
         if export_artifacts {
             full_summaries.push((candidate_id.clone(), summary.clone()));
         }
+        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
         results.push(SingleAssetSignalCompactResult {
             candidate_id,
             resolved_params: candidate.resolved_params,
             final_equity: summary.final_equity,
-            total_return: summary.total_return,
-            cagr: summary_cagr(&summary),
-            sharpe: summary_sharpe(&summary),
-            max_drawdown: summary_max_drawdown(&summary),
+            total_return: metrics.total_return,
+            cagr: finite_or_zero(metrics.annualized_return),
+            sharpe: finite_or_zero(metrics.sharpe),
+            max_drawdown: metrics.max_drawdown,
             intraday_max_drawdown: summary.intraday_max_drawdown,
             days: summary.days,
             active_rebalances: summary.active_rebalances,
             average_turnover: summary.average_turnover,
             average_gross_exposure: summary.average_gross_exposure,
+            exposure_ratio: summary_exposure_ratio(&summary),
+            nonzero_return_days: summary_nonzero_return_days(&summary),
             result_validation: summary.result_validation.clone(),
             timeline: if input.include_full_results && !export_artifacts {
                 Some(summary)
@@ -539,19 +688,22 @@ pub fn run_calendar_overlay_batch(
         if export_artifacts {
             full_summaries.push((candidate_id.clone(), summary.clone()));
         }
+        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
         results.push(SingleAssetSignalCompactResult {
             candidate_id,
             resolved_params: candidate.resolved_params,
             final_equity: summary.final_equity,
-            total_return: summary.total_return,
-            cagr: summary_cagr(&summary),
-            sharpe: summary_sharpe(&summary),
-            max_drawdown: summary_max_drawdown(&summary),
+            total_return: metrics.total_return,
+            cagr: finite_or_zero(metrics.annualized_return),
+            sharpe: finite_or_zero(metrics.sharpe),
+            max_drawdown: metrics.max_drawdown,
             intraday_max_drawdown: summary.intraday_max_drawdown,
             days: summary.days,
             active_rebalances: summary.active_rebalances,
             average_turnover: summary.average_turnover,
             average_gross_exposure: summary.average_gross_exposure,
+            exposure_ratio: summary_exposure_ratio(&summary),
+            nonzero_return_days: summary_nonzero_return_days(&summary),
             result_validation: summary.result_validation.clone(),
             timeline: if input.include_full_results && !export_artifacts {
                 Some(summary)
@@ -621,19 +773,22 @@ pub fn run_reset_timer_batch(
         if export_artifacts {
             full_summaries.push((candidate_id.clone(), summary.clone()));
         }
+        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
         results.push(SingleAssetSignalCompactResult {
             candidate_id,
             resolved_params: candidate.resolved_params,
             final_equity: summary.final_equity,
-            total_return: summary.total_return,
-            cagr: summary_cagr(&summary),
-            sharpe: summary_sharpe(&summary),
-            max_drawdown: summary_max_drawdown(&summary),
+            total_return: metrics.total_return,
+            cagr: finite_or_zero(metrics.annualized_return),
+            sharpe: finite_or_zero(metrics.sharpe),
+            max_drawdown: metrics.max_drawdown,
             intraday_max_drawdown: summary.intraday_max_drawdown,
             days: summary.days,
             active_rebalances: summary.active_rebalances,
             average_turnover: summary.average_turnover,
             average_gross_exposure: summary.average_gross_exposure,
+            exposure_ratio: summary_exposure_ratio(&summary),
+            nonzero_return_days: summary_nonzero_return_days(&summary),
             result_validation: summary.result_validation.clone(),
             timeline: if input.include_full_results && !export_artifacts {
                 Some(summary)
@@ -926,7 +1081,8 @@ fn validate_signal_input(
     {
         return Err(SignalTimelineError::InvalidLength);
     }
-    if !input.target_weight.is_finite() || input.target_weight < 0.0 {
+    if !input.target_weight.is_finite() || (!input.config.allow_short && input.target_weight < 0.0)
+    {
         return Err(SignalTimelineError::InvalidTargetWeight);
     }
     Ok(())
@@ -1169,77 +1325,76 @@ fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
-fn summary_daily_returns(summary: &TimelineAccountingSummary) -> Vec<f64> {
-    let mut returns = Vec::with_capacity(summary.daily_events.len());
-    let mut previous_equity = summary.start_equity;
-    for event in &summary.daily_events {
-        let equity = event.equity_after_trade;
-        if previous_equity > 0.0 && equity.is_finite() {
-            returns.push(simple_return(equity, previous_equity));
-        } else {
-            returns.push(0.0);
-        }
-        previous_equity = equity;
-    }
-    returns
-}
-
-fn summary_sharpe(summary: &TimelineAccountingSummary) -> f64 {
-    let returns = summary_daily_returns(summary);
-    if returns.is_empty() {
-        return 0.0;
-    }
-    let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-    let variance = returns
+fn summary_metrics(
+    candidate_id: &str,
+    summary: &TimelineAccountingSummary,
+    config: &TimelineAccountingConfig,
+) -> Result<EquityMetricRow, SignalTimelineError> {
+    let equity = summary
+        .daily_events
         .iter()
-        .map(|value| {
-            let diff = value - mean;
-            diff * diff
+        .map(|event| event.equity_after_trade)
+        .collect::<Vec<_>>();
+    let session_labels = summary
+        .daily_events
+        .iter()
+        .map(|event| {
+            event
+                .date
+                .get(..10)
+                .unwrap_or(event.date.as_str())
+                .to_string()
         })
-        .sum::<f64>()
-        / returns.len() as f64;
-    let std = variance.sqrt();
-    if std > 0.0 {
-        mean / std * 252.0_f64.sqrt()
+        .collect::<Vec<_>>();
+    let summary = run_metrics_batch(MetricsBatchInput {
+        time_unit: config.metric_time_unit,
+        risk_free_rate: config.metric_risk_free_rate,
+        backtest_ids: vec![candidate_id.to_string()],
+        bah_equity: equity.clone(),
+        equity,
+        session_labels,
+        close: vec![],
+        trade_actions: vec![],
+        trade_returns: vec![],
+        position_size: vec![],
+        group_start: vec![0],
+        group_end: vec![summary.daily_events.len()],
+    })?;
+    summary
+        .metrics
+        .into_iter()
+        .next()
+        .ok_or(SignalTimelineError::InvalidLength)
+}
+
+fn finite_or_zero(value: f64) -> f64 {
+    if value.is_finite() {
+        value
     } else {
         0.0
     }
 }
 
-fn summary_cagr(summary: &TimelineAccountingSummary) -> f64 {
-    if summary.start_equity <= 0.0 || summary.final_equity <= 0.0 || summary.days == 0 {
+fn summary_exposure_ratio(summary: &TimelineAccountingSummary) -> f64 {
+    if summary.daily_events.is_empty() {
         return 0.0;
     }
-    let years = summary.days as f64 / 252.0;
-    if years > 0.0 {
-        annualized_return(
-            simple_return(summary.final_equity, summary.start_equity),
-            years,
-        )
-    } else {
-        0.0
-    }
+    summary
+        .daily_events
+        .iter()
+        .filter(|event| event.gross_exposure > 1e-12)
+        .count() as f64
+        / summary.daily_events.len() as f64
 }
 
-fn summary_max_drawdown(summary: &TimelineAccountingSummary) -> f64 {
-    let mut peak = summary.start_equity;
-    let mut max_drawdown = 0.0;
-    for event in &summary.daily_events {
-        let equity = event.equity_after_trade;
-        if !equity.is_finite() {
-            continue;
-        }
-        if equity > peak {
-            peak = equity;
-        }
-        if peak > 0.0 {
-            let drawdown = simple_return(equity, peak);
-            if drawdown < max_drawdown {
-                max_drawdown = drawdown;
-            }
-        }
-    }
-    max_drawdown
+fn summary_nonzero_return_days(summary: &TimelineAccountingSummary) -> usize {
+    summary
+        .daily_events
+        .windows(2)
+        .filter(|events| {
+            simple_return(events[1].equity_after_trade, events[0].equity_after_trade).abs() > 1e-12
+        })
+        .count()
 }
 
 #[cfg(test)]

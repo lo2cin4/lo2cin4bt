@@ -41,6 +41,8 @@ DEFAULT_STRATEGY_BADGE = "Default"
 
 def _is_strategy_run_schema(value: Any) -> bool:
     return str(value or "").strip().lower() == "strategy_run"
+
+
 LEGACY_TEST_RUN_TYPES = {"smoke", "latest", "sweep", "manual"}
 
 _KNOWN_FACTORS = {
@@ -82,11 +84,15 @@ def decorate_config_item(item: Dict[str, Any], module: str) -> Dict[str, Any]:
     payload = dict(item)
     module_key = canonical_module_id(module)
     label = str(item.get("label", ""))
-    config_meta = item.get("platform", {}) if isinstance(item.get("platform"), dict) else {}
+    config_meta = (
+        item.get("platform", {}) if isinstance(item.get("platform"), dict) else {}
+    )
     explicit_run_type = str(config_meta.get("run_type", "")).strip().lower()
     is_default = config_meta.get("is_default") is True
     filename = config_filename(label)
-    raw_config = item.get("raw_config") if isinstance(item.get("raw_config"), dict) else {}
+    raw_config = (
+        item.get("raw_config") if isinstance(item.get("raw_config"), dict) else {}
+    )
     config_hash = item.get("config_hash")
     config_mtime = item.get("config_mtime")
     identity = build_trading_identity(
@@ -94,7 +100,8 @@ def decorate_config_item(item: Dict[str, Any], module: str) -> Dict[str, Any]:
         config_filename=filename,
         raw_config=raw_config,
         config_hash=str(config_hash or ""),
-        config_created_at=config_meta.get("created_at") or item.get("config_created_at"),
+        config_created_at=config_meta.get("created_at")
+        or item.get("config_created_at"),
         config_mtime=config_mtime,
     )
     payload["filename"] = filename
@@ -114,7 +121,11 @@ def decorate_run_label(row: Dict[str, Any]) -> Dict[str, Any]:
     explicit_run_type = str(row.get("run_type", "")).strip().lower()
     backtester_config = _dict_or_empty(row.get("backtester_config"))
     strategy_run_config = _dict_or_empty(backtester_config.get("strategy_run_config"))
-    raw_config = strategy_run_config if _is_strategy_run_schema(strategy_run_config.get("schema_version")) else {}
+    raw_config = (
+        strategy_run_config
+        if _is_strategy_run_schema(strategy_run_config.get("schema_version"))
+        else {}
+    )
     identity = build_trading_identity(
         module=module_key,
         config_filename=str(row.get("config_filename", "")),
@@ -243,18 +254,26 @@ def build_trading_identity(
     if not short_id:
         short_id = _short_hash(json.dumps(raw_config, sort_keys=True, default=str))
 
-    asset = _extract_strategy_run_asset(raw_config) or _extract_asset(dataloader, backtester, source_text)
+    asset = _extract_strategy_run_asset(raw_config) or _extract_asset(
+        dataloader, backtester, source_text
+    )
     strategy_run_factor = _extract_strategy_run_factor(raw_config)
-    factor_slug, factor_display = strategy_run_factor or _extract_factor(backtester, dataloader, source_text)
+    factor_slug, factor_display = strategy_run_factor or _extract_factor(
+        backtester, dataloader, source_text
+    )
     strategy_contract = _extract_strategy_run_strategy(raw_config)
-    strategy_slug, strategy_display = strategy_contract or _extract_strategy(backtester, source_text)
+    strategy_slug, strategy_display = strategy_contract or _extract_strategy(
+        backtester, source_text
+    )
     concept_display = _extract_strategy_run_concept(raw_config, asset)
     mode_slug = _extract_strategy_run_mode(raw_config, workflow) or _extract_mode(
         workflow, config_filename, source_text, wfa
     )
     return {
         "workflow": workflow,
-        "workflow_display": MODULE_DISPLAY.get(module, MODULE_DISPLAY.get(workflow, workflow.title())),
+        "workflow_display": MODULE_DISPLAY.get(
+            module, MODULE_DISPLAY.get(workflow, workflow.title())
+        ),
         "date": compact_date,
         "date_display": _display_date(compact_date),
         "asset": asset,
@@ -312,7 +331,10 @@ def canonical_artifact_filename(
     if artifact_type in {"wfa_parquet", "wfa_csv"}:
         objective = _objective_from_source(source) or "results"
         return f"{prefix}_{objective}_{short_id}{ext}"
-    if artifact_type in {"wfa_candidate_diagnostics_parquet", "wfa_candidate_diagnostics_csv"}:
+    if artifact_type in {
+        "wfa_candidate_diagnostics_parquet",
+        "wfa_candidate_diagnostics_csv",
+    }:
         objective = _objective_from_source(source) or "results"
         return f"{prefix}_candidate-diagnostics-{objective}_{short_id}{ext}"
     if artifact_type in {"wfa_ranking_parquet", "wfa_ranking_csv"}:
@@ -326,7 +348,9 @@ def canonical_artifact_filename(
     if artifact_type == "statanalyser_report_file":
         return f"{prefix}_report_{short_id}{ext}"
     if artifact_type == "portfolio_equity_curve_parquet":
-        return _portfolio_artifact_name(prefix, source_name, "portfolio-equity", short_id, ext)
+        return _portfolio_artifact_name(
+            prefix, source_name, "portfolio-equity", short_id, ext
+        )
     if artifact_type == "portfolio_execution_equity_curve_parquet":
         return _portfolio_artifact_name(
             prefix,
@@ -336,15 +360,25 @@ def canonical_artifact_filename(
             ext,
         )
     if artifact_type == "portfolio_holdings_parquet":
-        return _portfolio_artifact_name(prefix, source_name, "portfolio-holdings", short_id, ext)
+        return _portfolio_artifact_name(
+            prefix, source_name, "portfolio-holdings", short_id, ext
+        )
     if artifact_type == "portfolio_rebalance_audit_parquet":
-        return _portfolio_artifact_name(prefix, source_name, "portfolio-rebalance-audit", short_id, ext)
+        return _portfolio_artifact_name(
+            prefix, source_name, "portfolio-rebalance-audit", short_id, ext
+        )
     if artifact_type == "portfolio_rebalance_trades_parquet":
-        return _portfolio_artifact_name(prefix, source_name, "portfolio-rebalance-trades", short_id, ext)
+        return _portfolio_artifact_name(
+            prefix, source_name, "portfolio-rebalance-trades", short_id, ext
+        )
     if artifact_type == "portfolio_metadata_json":
-        return _portfolio_artifact_name(prefix, source_name, "portfolio-metadata", short_id, ".json")
+        return _portfolio_artifact_name(
+            prefix, source_name, "portfolio-metadata", short_id, ".json"
+        )
     if artifact_type == "portfolio_run_validation_json":
-        return _portfolio_artifact_name(prefix, source_name, "portfolio-run-validation", short_id, ".json")
+        return _portfolio_artifact_name(
+            prefix, source_name, "portfolio-run-validation", short_id, ".json"
+        )
     if artifact_type == "audit_sidecar":
         return f"{prefix}_{_safe_part(suffix) or 'audit'}_{short_id}{ext}"
     return f"{prefix}_{_safe_part(suffix) or 'artifact'}_{short_id}{ext}"
@@ -498,27 +532,28 @@ def _extract_strategy_run_concept(raw_config: Dict[str, Any], asset: str) -> str
     meaningful = [
         part
         for part in parts
-        if part.lower() not in ignored
-        and not _is_run_type_label(part, run_type)
+        if part.lower() not in ignored and not _is_run_type_label(part, run_type)
     ]
     return " | ".join(meaningful)
 
 
 def _is_run_type_label(value: Any, run_type: str) -> bool:
     """Keep authoring intent out of the user-facing strategy concept."""
-    normalized_run_type = normalize_run_type(run_type) or str(run_type or "").strip().lower()
+    normalized_run_type = (
+        normalize_run_type(run_type) or str(run_type or "").strip().lower()
+    )
     if not normalized_run_type:
         return False
     words = re.findall(r"[0-9a-z]+", str(value or "").lower())
     run_type_words = re.findall(r"[0-9a-z]+", normalized_run_type.replace("_", " "))
-    return bool(words and run_type_words and words[-len(run_type_words) :] == run_type_words)
+    return bool(
+        words and run_type_words and words[-len(run_type_words) :] == run_type_words
+    )
 
 
-def _identity_token(value: Any) -> str:
-    return re.sub(r"[^0-9a-z]", "", str(value or "").lower())
-
-
-def _extract_strategy_run_factor(raw_config: Dict[str, Any]) -> Optional[tuple[str, str]]:
+def _extract_strategy_run_factor(
+    raw_config: Dict[str, Any],
+) -> Optional[tuple[str, str]]:
     if not _is_strategy_run_schema(raw_config.get("schema_version")):
         return None
     platform = _dict_or_empty(raw_config.get("platform"))
@@ -553,7 +588,10 @@ def _extract_strategy_run_factor(raw_config: Dict[str, Any]) -> Optional[tuple[s
         return "FACTOR", "Factor"
     if "calendar" in indicator_text:
         return "CALENDAR", "Calendar"
-    if any(token in indicator_text for token in ("momentum", "sma", "price", "close", "return")):
+    if any(
+        token in indicator_text
+        for token in ("momentum", "sma", "price", "close", "return")
+    ):
         return "PRICE", "Price"
     if allocation_method in {"fixed_weight", "fixed_weights", "target_weights"}:
         return "ALLOCATION", "Allocation"
@@ -562,7 +600,9 @@ def _extract_strategy_run_factor(raw_config: Dict[str, Any]) -> Optional[tuple[s
     return None
 
 
-def _extract_strategy_run_strategy(raw_config: Dict[str, Any]) -> Optional[tuple[str, str]]:
+def _extract_strategy_run_strategy(
+    raw_config: Dict[str, Any],
+) -> Optional[tuple[str, str]]:
     if not _is_strategy_run_schema(raw_config.get("schema_version")):
         return None
     platform = _dict_or_empty(raw_config.get("platform"))
@@ -661,7 +701,9 @@ def _display_date(compact: str) -> str:
     return str(compact or "")
 
 
-def _extract_asset(dataloader: Dict[str, Any], backtester: Dict[str, Any], source_text: str) -> str:
+def _extract_asset(
+    dataloader: Dict[str, Any], backtester: Dict[str, Any], source_text: str
+) -> str:
     if (
         str(dataloader.get("source", "")).lower() == "multi_asset"
         or str(backtester.get("strategy_mode", "")).lower() == "multi_asset_portfolio"
@@ -670,28 +712,51 @@ def _extract_asset(dataloader: Dict[str, Any], backtester: Dict[str, Any], sourc
         universe = _dict_or_empty(strategy_run_config.get("universe"))
         symbols = universe.get("symbols")
         if isinstance(symbols, list):
-            clean = [_safe_part(str(item).upper()) for item in symbols if str(item).strip()]
+            clean = [
+                _safe_part(str(item).upper()) for item in symbols if str(item).strip()
+            ]
             if clean:
-                return "-".join(clean[:5]) if len(clean) <= 5 else f"{len(clean)}-ASSETS"
+                return (
+                    "-".join(clean[:5]) if len(clean) <= 5 else f"{len(clean)}-ASSETS"
+                )
         market_data = _dict_or_empty(backtester.get("market_data"))
         symbols = market_data.get("symbols")
         if isinstance(symbols, list):
-            clean = [_safe_part(str(item).upper()) for item in symbols if str(item).strip()]
+            clean = [
+                _safe_part(str(item).upper()) for item in symbols if str(item).strip()
+            ]
             if clean:
-                return "-".join(clean[:5]) if len(clean) <= 5 else f"{len(clean)}-ASSETS"
+                return (
+                    "-".join(clean[:5]) if len(clean) <= 5 else f"{len(clean)}-ASSETS"
+                )
         return "MULTI"
     for key in ["yfinance_config", "binance_config", "coinbase_config"]:
-        symbol = dataloader.get(key, {}).get("symbol") if isinstance(dataloader.get(key), dict) else None
+        symbol = (
+            dataloader.get(key, {}).get("symbol")
+            if isinstance(dataloader.get(key), dict)
+            else None
+        )
         if isinstance(symbol, str) and symbol.strip():
             return _safe_part(symbol.upper()) or "ASSET"
     if str(dataloader.get("source", "")).lower() == "file":
         return "DATASET"
-    for container in [dataloader, _dict_or_empty(dataloader.get("file_config")), backtester]:
+    for container in [
+        dataloader,
+        _dict_or_empty(dataloader.get("file_config")),
+        backtester,
+    ]:
         for key in ["symbol", "ticker", "asset", "instrument", "trading_instrument"]:
             symbol = container.get(key) if isinstance(container, dict) else None
-            if isinstance(symbol, str) and symbol.strip() and symbol.upper() not in {"X", "LOCAL", "FILE"}:
+            if (
+                isinstance(symbol, str)
+                and symbol.strip()
+                and symbol.upper() not in {"X", "LOCAL", "FILE"}
+            ):
                 return _safe_part(symbol.upper()) or "ASSET"
-    match = re.search(r"(?<![a-z0-9])(spy|qqq|btc|eth|aapl|msft|nvda)(?![a-z0-9])", source_text.lower())
+    match = re.search(
+        r"(?<![a-z0-9])(spy|qqq|btc|eth|aapl|msft|nvda)(?![a-z0-9])",
+        source_text.lower(),
+    )
     if match:
         return match.group(1).upper()
     return "ASSET"
@@ -715,8 +780,12 @@ def _extract_factor(
         tokens.append("price")
     if not tokens:
         tokens.append("factor")
-    slug_parts = [_KNOWN_FACTORS.get(token, (token.upper(), token.title()))[0] for token in tokens]
-    display_parts = [_KNOWN_FACTORS.get(token, (token.upper(), token.title()))[1] for token in tokens]
+    slug_parts = [
+        _KNOWN_FACTORS.get(token, (token.upper(), token.title()))[0] for token in tokens
+    ]
+    display_parts = [
+        _KNOWN_FACTORS.get(token, (token.upper(), token.title()))[1] for token in tokens
+    ]
     return "-".join(slug_parts), " + ".join(display_parts)
 
 
@@ -724,7 +793,9 @@ def _extract_strategy(backtester: Dict[str, Any], source_text: str) -> tuple[str
     if str(backtester.get("strategy_mode", "")).lower() == "multi_asset_portfolio":
         strategy_run_config = _dict_or_empty(backtester.get("strategy_run_config"))
         metadata = _dict_or_empty(strategy_run_config.get("metadata"))
-        strategy_id = str(metadata.get("strategy_id") or backtester.get("Backtest_id") or "").lower()
+        strategy_id = str(
+            metadata.get("strategy_id") or backtester.get("Backtest_id") or ""
+        ).lower()
         searchable = " ".join([strategy_id, source_text]).lower()
         if "fixed" in searchable and "rebalance" in searchable:
             return "fixed-allocation", "Fixed Allocation"
@@ -781,7 +852,11 @@ def _top_n_from_source(source_name: str) -> str:
 
 
 def _title_from_slug(value: str) -> str:
-    return " ".join(part.upper() if len(part) <= 4 else part.title() for part in re.split(r"[-_]+", str(value or "")) if part)
+    return " ".join(
+        part.upper() if len(part) <= 4 else part.title()
+        for part in re.split(r"[-_]+", str(value or ""))
+        if part
+    )
 
 
 def _safe_part(value: Any) -> str:

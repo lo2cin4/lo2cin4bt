@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from backtester.EngineRequest_backtester import validate_engine_request
-from dataloader.market_data_bundle import MarketDataBundle
+from dataloader.market_data_bundle import MarketDataBundleV3
 from utils import show_error
 from utils.path_resolver import resolve_input_path
 
@@ -22,7 +22,7 @@ class BacktestRunnerAutorunner:
 
     def run_backtest(
         self,
-        market_data_bundle: MarketDataBundle,
+        market_data_bundle: MarketDataBundleV3,
         engine_request: Dict[str, Any],
         *,
         config_file_path: Optional[str] = None,
@@ -30,8 +30,8 @@ class BacktestRunnerAutorunner:
     ) -> Dict[str, Any]:
         try:
             validate_engine_request(engine_request)
-            if not isinstance(market_data_bundle, MarketDataBundle):
-                raise TypeError("BacktestRunner requires a MarketDataBundle")
+            if not isinstance(market_data_bundle, MarketDataBundleV3):
+                raise TypeError("BacktestRunner requires a MarketDataBundleV3")
             market_data_bundle.validate_against_engine_request(engine_request)
             from backtester.UnifiedBacktestRunner_backtester import (
                 UnifiedBacktestRunnerBacktester,

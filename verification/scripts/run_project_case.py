@@ -17,8 +17,12 @@ VERIFICATION_ROOT = PROJECT_ROOT / "verification"
 
 
 def build_case_workspace(batch_id: str, case_id: str) -> Dict[str, str]:
-    baseline_case = ensure_directory(VERIFICATION_ROOT / "baseline_old" / batch_id / case_id / "records")
-    candidate_case = ensure_directory(VERIFICATION_ROOT / "candidate_new" / batch_id / case_id / "records")
+    baseline_case = ensure_directory(
+        VERIFICATION_ROOT / "baseline_old" / batch_id / case_id / "records"
+    )
+    candidate_case = ensure_directory(
+        VERIFICATION_ROOT / "candidate_new" / batch_id / case_id / "records"
+    )
     result_case = ensure_directory(VERIFICATION_ROOT / "results" / batch_id / case_id)
     payload = {
         "batch_id": batch_id,
@@ -33,11 +37,19 @@ def build_case_workspace(batch_id: str, case_id: str) -> Dict[str, str]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Initialise a truth-validation case workspace.")
+    parser = argparse.ArgumentParser(
+        description="Initialise a truth-validation case workspace."
+    )
     parser.add_argument("--batch-id", required=True)
     parser.add_argument("--case-id", required=True)
     args = parser.parse_args()
-    print(json.dumps(build_case_workspace(args.batch_id, args.case_id), ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            build_case_workspace(args.batch_id, args.case_id),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

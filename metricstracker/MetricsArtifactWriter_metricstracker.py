@@ -10,7 +10,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from backtester.RustCoreBridge_backtester import run_metrics_parquet_via_cli
+from runtime_transport.rust_core_bridge import run_metrics_parquet_via_cli
 from utils.filename_utils import bounded_filename_stem
 
 
@@ -71,7 +71,13 @@ def export_metrics_artifacts(
     for name in ["BAH_Equity", "BAH_Return", "Drawdown", "BAH_Drawdown"]:
         if name in enriched:
             output[name] = pd.to_numeric(enriched[name], errors="coerce").to_numpy()
-    metadata = {key: value for key, value in (pq.read_schema(source).metadata or {}).items() if key != b"batch_metadata"}
-    table = pa.Table.from_pandas(output, preserve_index=False).replace_schema_metadata(metadata)
+    metadata = {
+        key: value
+        for key, value in (pq.read_schema(source).metadata or {}).items()
+        if key != b"batch_metadata"
+    }
+    table = pa.Table.from_pandas(output, preserve_index=False).replace_schema_metadata(
+        metadata
+    )
     pq.write_table(table, parquet_path)
     return {"parquet_path": str(parquet_path), "metadata_path": str(metadata_path)}

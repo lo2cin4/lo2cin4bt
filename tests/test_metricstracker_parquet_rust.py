@@ -30,7 +30,9 @@ def _sample_metric_frame() -> pd.DataFrame:
         for idx, close in enumerate(closes):
             if idx > 0:
                 exposure = 1.0 if positions[idx - 1] != 0.0 else 0.0
-                equity.append(equity[-1] * (1.0 + ((close / closes[idx - 1]) - 1.0) * exposure))
+                equity.append(
+                    equity[-1] * (1.0 + ((close / closes[idx - 1]) - 1.0) * exposure)
+                )
             rows.append(
                 {
                     "Time": pd.Timestamp("2024-01-01") + pd.Timedelta(days=idx),
@@ -48,8 +50,10 @@ def _sample_metric_frame() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_rust_metrics_parquet_service_matches_existing_rust_batch_path(tmp_path: Path) -> None:
-    bridge = pytest.importorskip("backtester.RustCoreBridge_backtester")
+def test_rust_metrics_parquet_service_matches_existing_rust_batch_path(
+    tmp_path: Path,
+) -> None:
+    bridge = pytest.importorskip("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -76,7 +80,7 @@ def test_rust_metrics_parquet_service_matches_existing_rust_batch_path(tmp_path:
 
 
 def test_metrics_exporter_can_export_directly_from_parquet(tmp_path: Path) -> None:
-    bridge = pytest.importorskip("backtester.RustCoreBridge_backtester")
+    bridge = pytest.importorskip("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -102,17 +106,23 @@ def test_metrics_exporter_can_export_directly_from_parquet(tmp_path: Path) -> No
     assert {row["Metrics_kernel"] for row in metadata} == {"rust_metrics_parquet_v1"}
 
     metrics_frame = pd.read_parquet(metrics_path)
-    assert {"Time", "Session_label", "Equity_value", "BAH_Equity", "BAH_Return", "Drawdown", "Backtest_id"}.issubset(
-        metrics_frame.columns
-    )
     assert {
-        row["Annualization"]["basis"] for row in metadata
-    } == {"session_close_projection"}
+        "Time",
+        "Session_label",
+        "Equity_value",
+        "BAH_Equity",
+        "BAH_Return",
+        "Drawdown",
+        "Backtest_id",
+    }.issubset(metrics_frame.columns)
+    assert {row["Annualization"]["basis"] for row in metadata} == {
+        "session_close_projection"
+    }
     assert len(metrics_frame) == len(source)
 
 
 def test_metrics_exporter_bounds_long_output_filenames(tmp_path: Path) -> None:
-    bridge = pytest.importorskip("backtester.RustCoreBridge_backtester")
+    bridge = pytest.importorskip("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -144,7 +154,7 @@ def test_metrics_exporter_bounds_long_output_filenames(tmp_path: Path) -> None:
 def test_rust_metrics_parquet_rejects_incomplete_close_instead_of_using_equity(
     tmp_path: Path,
 ) -> None:
-    bridge = pytest.importorskip("backtester.RustCoreBridge_backtester")
+    bridge = pytest.importorskip("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 

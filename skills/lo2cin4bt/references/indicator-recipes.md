@@ -4,7 +4,7 @@ Use these as beginner-safe patterns. Always inspect the actual config before run
 
 ## Strategy Building Blocks
 
-lo2cin4bt 2.2.1 uses Strategy Building Blocks instead of one hard-coded template per indicator. A strategy should be assembled from:
+lo2cin4bt 2.3.0 uses Strategy Building Blocks instead of one hard-coded template per indicator. A strategy should be assembled from:
 
 - `computed_fields[]`: named values computed from market data, such as SMA, EMA, momentum, volatility, ATR, RSI, MACD, z-score, percentile, or Bollinger values.
 - `signals.entry` / `signals.exit`: entry and exit conditions using fields, right-side fields, comparators, crosses, `all`, `any`, and `not`.
@@ -154,3 +154,54 @@ Review order:
 6. Warnings and unavailable fields.
 
 Absent fields mean `not generated` or `not available`, not zero.
+
+
+## BTCUSDT Intraday Drop/Hold Matrix And WFA
+
+Goal: test a completed one-minute drop threshold from 2.0% to 5.0% in 0.1%
+steps against holding windows from 1 to 20 bars.
+
+Expected config shape:
+
+- Use `template.intraday_drop_hold` as the authoring scaffold.
+- Compute one-bar momentum on the completed one-minute close, convert it to a
+  positive drop percentage, and compare it with `entry_drop_pct`.
+- Enter at the next eligible one-minute open; restore cash after
+  `hold_bars`; explicitly use `reset_timer` when a new signal should extend
+  the active holding window.
+- The exact 31 × 20 domain contains 620 candidates. Matrix first-pass
+  evaluation stays summary-only and replays only the global top ten.
+- WFA evaluates the same candidate identities inside each train window and
+  executes only the selected candidate OOS.
+
+Do not describe the best Matrix row as OOS evidence. The public templates are
+`strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json`
+and `wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json`.
+
+## Cross-Market Reference Position Decision
+
+Goal: compute a reference-market signal on its own official timeline, then
+let ordinary backtester building blocks choose long, short, flat, or no action
+for an eligible destination-market session.
+
+Expected config shape:
+
+- Use the cross-market reference template as the authoring scaffold. The old
+  public direct-target form is migration-only and must not be used by a new
+  strategy.
+- Declare the raw source under `data.external_features[]`, including provider,
+  symbol, source calendar/timezone, availability evidence, `max_age`, and the
+  destination execution stream.
+- Every source-derived computed field declares
+  `evaluation_domain.kind = reference_stream` and the same `feature_id`.
+- Rust computes the source chain before eligibility projection. Cutoff,
+  freshness, official-session matching, and no-carry are mandatory.
+- `signals.position_decision` reads the Rust-computed reference field and maps
+  positive/negative/zero/missing to long/short/flat/no-action. `allocation`
+  owns the corresponding exposure values. `apply_position_decision` schedules
+  the chosen state at the eligible destination open; a paired close `flatten`
+  returns the position to zero. Target weights remain an internal accounting
+  primitive, not a public external-data interface.
+
+The public KOSPI→SNDK template and its sealed Golden are local research
+examples, not evidence of profitability or live-trading readiness.

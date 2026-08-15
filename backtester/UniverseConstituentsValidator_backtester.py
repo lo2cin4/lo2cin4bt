@@ -51,7 +51,9 @@ def declared_constituents_hash(universe: Dict[str, Any]) -> Optional[str]:
 
 
 def constituents_path_declared(universe: Dict[str, Any]) -> bool:
-    return any(universe.get(key) not in (None, "", []) for key in CONSTITUENTS_PATH_KEYS)
+    return any(
+        universe.get(key) not in (None, "", []) for key in CONSTITUENTS_PATH_KEYS
+    )
 
 
 def validate_historical_universe_constituents(
@@ -63,11 +65,17 @@ def validate_historical_universe_constituents(
     config_file_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     raw_path = next(
-        (str(universe.get(key)) for key in CONSTITUENTS_PATH_KEYS if universe.get(key) not in (None, "", [])),
+        (
+            str(universe.get(key))
+            for key in CONSTITUENTS_PATH_KEYS
+            if universe.get(key) not in (None, "", [])
+        ),
         "",
     )
     expected_hash = declared_constituents_hash(universe)
-    expected_symbols = sorted({str(symbol) for symbol in configured_symbols if str(symbol)})
+    expected_symbols = sorted(
+        {str(symbol) for symbol in configured_symbols if str(symbol)}
+    )
     out: Dict[str, Any] = {
         "schema_version": "historical_universe_constituents_validation.v1",
         "status": "not_applicable",
@@ -106,7 +114,11 @@ def validate_historical_universe_constituents(
     content_hash = _hash_file(resolved)
     out["content_hash"] = content_hash
     if expected_hash:
-        normalized_expected = expected_hash if expected_hash.startswith("sha256:") else f"sha256:{expected_hash}"
+        normalized_expected = (
+            expected_hash
+            if expected_hash.startswith("sha256:")
+            else f"sha256:{expected_hash}"
+        )
         out["hash_matches"] = normalized_expected == content_hash
         if not out["hash_matches"]:
             out["errors"].append("historical_constituents_hash_mismatch")
@@ -125,7 +137,9 @@ def validate_historical_universe_constituents(
         return out
 
     columns = {str(column).strip().lower(): column for column in frame.columns}
-    symbol_column = _first_existing(columns, ("symbol", "ticker", "asset", "asset_symbol"))
+    symbol_column = _first_existing(
+        columns, ("symbol", "ticker", "asset", "asset_symbol")
+    )
     if symbol_column is None:
         out["status"] = "invalid"
         out["errors"].append("historical_constituents_symbol_column_missing")
@@ -145,12 +159,22 @@ def validate_historical_universe_constituents(
     if missing:
         out["errors"].append("historical_constituents_missing_configured_symbols")
 
-    asof_column = _first_existing(columns, ("as_of_date", "as_of", "date", "snapshot_date", "constituents_date"))
-    start_column = _first_existing(columns, ("effective_start", "start_date", "start", "valid_from", "from_date"))
-    end_column = _first_existing(columns, ("effective_end", "end_date", "end", "valid_to", "to_date"))
+    asof_column = _first_existing(
+        columns, ("as_of_date", "as_of", "date", "snapshot_date", "constituents_date")
+    )
+    start_column = _first_existing(
+        columns, ("effective_start", "start_date", "start", "valid_from", "from_date")
+    )
+    end_column = _first_existing(
+        columns, ("effective_end", "end_date", "end", "valid_to", "to_date")
+    )
     has_effective_interval = start_column is not None or end_column is not None
     exact_asof_required = asof_column is not None and not has_effective_interval
-    date_columns = [str(column) for column in (asof_column, start_column, end_column) if column is not None]
+    date_columns = [
+        str(column)
+        for column in (asof_column, start_column, end_column)
+        if column is not None
+    ]
     out["date_columns"] = date_columns
     if has_effective_interval:
         out["date_semantics"] = "effective_interval"
@@ -159,8 +183,14 @@ def validate_historical_universe_constituents(
     if not date_columns:
         out["errors"].append("historical_constituents_date_evidence_missing")
 
-    duplicate_subset = [symbol_column] + [column for column in (asof_column, start_column, end_column) if column is not None]
-    out["duplicate_row_count"] = int(frame.duplicated(subset=duplicate_subset).sum()) if duplicate_subset else 0
+    duplicate_subset = [symbol_column] + [
+        column
+        for column in (asof_column, start_column, end_column)
+        if column is not None
+    ]
+    out["duplicate_row_count"] = (
+        int(frame.duplicated(subset=duplicate_subset).sum()) if duplicate_subset else 0
+    )
     if out["duplicate_row_count"]:
         out["warnings"].append("historical_constituents_duplicate_rows")
 
@@ -181,7 +211,9 @@ def validate_historical_universe_constituents(
             out["errors"].append("historical_constituents_as_of_coverage_missing")
             out["missing_configured_symbols_at_as_of"] = missing_at_as_of
             if exact_asof_required:
-                out["errors"].append("historical_constituents_exact_as_of_snapshot_missing")
+                out["errors"].append(
+                    "historical_constituents_exact_as_of_snapshot_missing"
+                )
     elif date_columns:
         out["warnings"].append("historical_constituents_as_of_not_declared")
 

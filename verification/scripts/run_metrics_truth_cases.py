@@ -12,9 +12,22 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from verification.scripts.compare_utils import compare_dataframes, ensure_directory, normalize_records, write_json
-from verification.scripts.paths import FIXTURE_ROOT, NEW_ROOT, OLD_ROOT, VERIFICATION_ROOT, WORKER_SCRIPT
-from verification.scripts.run_backtester_truth_cases import _validate_candidate_truth as _validate_backtester_truth
+from verification.scripts.compare_utils import (
+    compare_dataframes,
+    ensure_directory,
+    normalize_records,
+    write_json,
+)
+from verification.scripts.paths import (
+    FIXTURE_ROOT,
+    NEW_ROOT,
+    OLD_ROOT,
+    VERIFICATION_ROOT,
+    WORKER_SCRIPT,
+)
+from verification.scripts.run_backtester_truth_cases import (
+    _validate_candidate_truth as _validate_backtester_truth,
+)
 from verification.scripts.run_truth_validation_batch import load_manifest
 
 
@@ -31,16 +44,24 @@ def _dedupe_metadata_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _iter_metrics_cases(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return [case for case in manifest.get("cases", []) if case.get("module") == "metrics" and case.get("enabled", True)]
+    return [
+        case
+        for case in manifest.get("cases", [])
+        if case.get("module") == "metrics" and case.get("enabled", True)
+    ]
 
 
 def _write_case_file(case: Dict[str, Any], result_dir: Path) -> Path:
     case_file = result_dir / "resolved_case_input.json"
-    case_file.write_text(json.dumps(case, ensure_ascii=False, indent=2), encoding="utf-8")
+    case_file.write_text(
+        json.dumps(case, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return case_file
 
 
-def _run_worker(project_root: Path, case: Dict[str, Any], output_root: Path, result_dir: Path) -> Dict[str, Any]:
+def _run_worker(
+    project_root: Path, case: Dict[str, Any], output_root: Path, result_dir: Path
+) -> Dict[str, Any]:
     ensure_directory(output_root)
     case_file = _write_case_file(case, result_dir)
     subprocess.run(
@@ -71,11 +92,17 @@ def run_batch(batch_id: str = "first_round") -> Dict[str, Any]:
     for case in cases:
         case_id = case.get("case_id") or case.get("id")
         compare_mode = case.get("compare_mode", "old_vs_new")
-        result_dir = ensure_directory(VERIFICATION_ROOT / "results" / batch_id / case_id)
-        new_output_root = ensure_directory(VERIFICATION_ROOT / "candidate_new" / batch_id / case_id)
+        result_dir = ensure_directory(
+            VERIFICATION_ROOT / "results" / batch_id / case_id
+        )
+        new_output_root = ensure_directory(
+            VERIFICATION_ROOT / "candidate_new" / batch_id / case_id
+        )
 
         if compare_mode == "old_vs_new":
-            old_output_root = ensure_directory(VERIFICATION_ROOT / "baseline_old" / batch_id / case_id)
+            old_output_root = ensure_directory(
+                VERIFICATION_ROOT / "baseline_old" / batch_id / case_id
+            )
             old_payload = _run_worker(OLD_ROOT, case, old_output_root, result_dir)
             new_payload = _run_worker(NEW_ROOT, case, new_output_root, result_dir)
 
@@ -91,17 +118,31 @@ def run_batch(batch_id: str = "first_round") -> Dict[str, Any]:
                 float_tolerance=1e-7,
             )
 
-            old_metadata = json.loads(Path(old_payload["metadata_json_path"]).read_text(encoding="utf-8"))
-            new_metadata = json.loads(Path(new_payload["metadata_json_path"]).read_text(encoding="utf-8"))
-            old_meta_norm = normalize_records(old_metadata if isinstance(old_metadata, list) else [old_metadata])
-            new_meta_norm = normalize_records(new_metadata if isinstance(new_metadata, list) else [new_metadata])
+            old_metadata = json.loads(
+                Path(old_payload["metadata_json_path"]).read_text(encoding="utf-8")
+            )
+            new_metadata = json.loads(
+                Path(new_payload["metadata_json_path"]).read_text(encoding="utf-8")
+            )
+            old_meta_norm = normalize_records(
+                old_metadata if isinstance(old_metadata, list) else [old_metadata]
+            )
+            new_meta_norm = normalize_records(
+                new_metadata if isinstance(new_metadata, list) else [new_metadata]
+            )
             old_meta_norm = _dedupe_metadata_rows(old_meta_norm)
             new_meta_norm = _dedupe_metadata_rows(new_meta_norm)
             metadata_equal = old_meta_norm == new_meta_norm
 
             scalar_differences = []
             if not metadata_equal:
-                scalar_differences.append({"field": "metadata_payload", "left": old_meta_norm, "right": new_meta_norm})
+                scalar_differences.append(
+                    {
+                        "field": "metadata_payload",
+                        "left": old_meta_norm,
+                        "right": new_meta_norm,
+                    }
+                )
 
             status = "PASS" if compare["pass"] and not scalar_differences else "FAIL"
             case_result = {
@@ -117,7 +158,9 @@ def run_batch(batch_id: str = "first_round") -> Dict[str, Any]:
         elif compare_mode == "candidate_only_truth":
             new_payload = _run_worker(NEW_ROOT, case, new_output_root, result_dir)
             metrics_df = pd.read_parquet(Path(new_payload["metrics_parquet_path"]))
-            backtester_df = pd.read_parquet(new_output_root / "backtester_output.parquet")
+            backtester_df = pd.read_parquet(
+                new_output_root / "backtester_output.parquet"
+            )
             truth_compare = _validate_candidate_metrics_truth(
                 case=case,
                 payload=new_payload,
@@ -148,7 +191,9 @@ def run_batch(batch_id: str = "first_round") -> Dict[str, Any]:
     summary = {
         "batch_id": batch_id,
         "module": "metrics",
-        "status": "PASS" if all(case["status"] == "PASS" for case in batch_results) else "FAIL",
+        "status": "PASS"
+        if all(case["status"] == "PASS" for case in batch_results)
+        else "FAIL",
         "cases": batch_results,
     }
     summary_dir = ensure_directory(VERIFICATION_ROOT / "results" / batch_id / "metrics")
@@ -184,22 +229,41 @@ def _validate_candidate_metrics_truth(
     differences: List[Dict[str, Any]] = []
 
     if metrics_df.empty:
-        differences.append({"field": "metrics_rows", "expected": "non_empty", "actual": 0})
+        differences.append(
+            {"field": "metrics_rows", "expected": "non_empty", "actual": 0}
+        )
 
     expected_rows = expected.get("metrics_rows")
     if expected_rows is not None and len(metrics_df) != expected_rows:
-        differences.append({"field": "metrics_rows", "expected": expected_rows, "actual": int(len(metrics_df))})
+        differences.append(
+            {
+                "field": "metrics_rows",
+                "expected": expected_rows,
+                "actual": int(len(metrics_df)),
+            }
+        )
 
     required_columns = expected.get("required_columns", [])
     if isinstance(required_columns, list) and required_columns:
-        missing_columns = [str(column) for column in required_columns if str(column) not in metrics_df.columns]
+        missing_columns = [
+            str(column)
+            for column in required_columns
+            if str(column) not in metrics_df.columns
+        ]
         if missing_columns:
             differences.append(
-                {"field": "required_columns", "expected": required_columns, "actual_missing": missing_columns}
+                {
+                    "field": "required_columns",
+                    "expected": required_columns,
+                    "actual_missing": missing_columns,
+                }
             )
 
     expected_metadata_rows = expected.get("metadata_rows")
-    if expected_metadata_rows is not None and payload.get("metadata_rows") != expected_metadata_rows:
+    if (
+        expected_metadata_rows is not None
+        and payload.get("metadata_rows") != expected_metadata_rows
+    ):
         differences.append(
             {
                 "field": "metadata_rows",
@@ -223,7 +287,9 @@ def _validate_candidate_metrics_truth(
     return {"pass": not differences, "differences": differences}
 
 
-def _update_master_batch_summary(batch_id: str, metric_results: List[Dict[str, Any]]) -> None:
+def _update_master_batch_summary(
+    batch_id: str, metric_results: List[Dict[str, Any]]
+) -> None:
     summary_json = VERIFICATION_ROOT / "results" / batch_id / "summary.json"
     summary_md = VERIFICATION_ROOT / "results" / batch_id / "summary.md"
     if not summary_json.exists():
@@ -236,7 +302,9 @@ def _update_master_batch_summary(batch_id: str, metric_results: List[Dict[str, A
         if case_id in result_map:
             case["status"] = result_map[case_id]["status"]
             case["difference_count"] = result_map[case_id]["difference_count"]
-    payload["metrics_status"] = "PASS" if all(item["status"] == "PASS" for item in metric_results) else "FAIL"
+    payload["metrics_status"] = (
+        "PASS" if all(item["status"] == "PASS" for item in metric_results) else "FAIL"
+    )
     write_json(summary_json, payload)
 
     lines = [
@@ -245,7 +313,12 @@ def _update_master_batch_summary(batch_id: str, metric_results: List[Dict[str, A
         f"- status: {payload.get('status', 'INITIALIZED')}",
         f"- case_count: {payload.get('case_count', len(payload.get('cases', [])))}",
     ]
-    for field in ["dataloader_status", "statanalyser_status", "backtester_status", "metrics_status"]:
+    for field in [
+        "dataloader_status",
+        "statanalyser_status",
+        "backtester_status",
+        "metrics_status",
+    ]:
         if field in payload:
             lines.append(f"- {field}: {payload[field]}")
     lines.extend(["", "## Cases"])

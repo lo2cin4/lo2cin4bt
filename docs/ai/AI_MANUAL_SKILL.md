@@ -81,7 +81,7 @@ The current mental model is simple:
 Teach the boundary explicitly:
 
 - Supported production integration is subprocess/CLI based through
-  `backtester/RustCoreBridge_backtester.py`.
+  `runtime_transport/rust_core_bridge.py`.
 - Do not describe the current runtime as a PyO3 or maturin extension wheel.
 
 ## Shared Rust Compute Boundary

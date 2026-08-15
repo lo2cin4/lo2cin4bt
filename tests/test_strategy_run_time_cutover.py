@@ -43,9 +43,9 @@ def test_strategy_run_requires_typed_time_contract_and_preserves_it_in_plan() ->
         "execution_stream_id": "execution_daily",
         "decision_stream_id": "execution_daily",
     }
-    Draft202012Validator(
-        json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-    ).validate(config)
+    Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))).validate(
+        config
+    )
 
     normalized = normalize_strategy_run_config(config)
     snapshot = plan_strategy_execution(normalized)["resolved_strategy_snapshot"]

@@ -33,12 +33,9 @@ def test_config_loader_keeps_canonical_runs_isolated(tmp_path) -> None:
 
     second = loader.load_config(str(config_path))
     assert second is not None
-    assert (
-        second.engine_request["strategy"]["strategy_id"]
-        == (
-            f"{source_config['metadata']['strategy_id']}:"
-            f"{source_config['platform']['workflow_id']}:fixed"
-        )
+    assert second.engine_request["strategy"]["strategy_id"] == (
+        f"{source_config['metadata']['strategy_id']}:"
+        f"{source_config['platform']['workflow_id']}:fixed"
     )
     assert second.metricstracker_config["enable_metrics_analysis"] is True
 
@@ -73,7 +70,9 @@ def test_canonical_config_readers_accept_utf8_bom(tmp_path) -> None:
         / "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
     )
     config_path = tmp_path / "strategy_run_with_bom.json"
-    config_path.write_text(source_path.read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+    config_path.write_text(
+        source_path.read_text(encoding="utf-8-sig"), encoding="utf-8-sig"
+    )
 
     from autorunner.ConfigLoader_autorunner import ConfigLoader
     from autorunner.ConfigValidator_autorunner import ConfigValidator

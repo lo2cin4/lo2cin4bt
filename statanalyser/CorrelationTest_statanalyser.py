@@ -125,20 +125,24 @@ class CorrelationTest(BaseStatAnalyser):
     def analyze(self) -> Dict:
         # NOTE: translated to English.
         from utils import get_console
+
         console = get_console()
-        content = ("🟢 選擇用於統計分析的預測因子\n"
-                "🟢 收益率相關性檢驗[自動]\n"
-                "🔴 ADF/KPSS 平穩性檢驗[自動]\n"
-                "🔴 ACF/PACF 自相關性檢驗[自動]\n"
-                "🔴 生成 ACF 或 PACF 互動圖片\n"
-                "🔴 統計分佈檢驗[自動]\n"
-                "🔴 季節性檢驗[自動]\n\n"
-                "[bold #dbac30]說明[/bold #dbac30]\n"
-                "1.因子收益率相關性檢驗\n檢驗功能：通過計算因子與未來收益率的相關性，評估因子對資產收益的預測能力，避免後續分析無效因子。\n成功/失敗標準：\n   - |Spearman| < 0.2：因子預測能力微弱，建議更換因子。\n   - |Spearman| ≥ 0.2 且 < 0.4：因子具有輕微預測能力，適合輔助策略。\n   - |Spearman| ≥ 0.4 且 < 0.7：因子具有良好預測能力，可作為主要策略因子。\n   - |Spearman| ≥ 0.7：因子具有優秀預測能力，適合核心交易策略。\n   - 注意：Spearman 相關係數衡量因子與收益率的單調關係，適合非正態數據（如 BTC 收益率的尖峰厚尾特性）。\n           係數絕對值越大，預測能力越強；p 值 < 0.05 表示相關性統計顯著。\n   - Chatterjee 相關系數（ξ）檢測非線性相關性，值域 0-1，不受單調性限制。\n       - |ξ| < 0.2：非線性相關性極弱\n       - |ξ| ≥ 0.2 且 < 0.4：非線性相關性較弱\n       - |ξ| ≥ 0.4 且 < 0.7：非線性相關性中等\n       - |ξ| ≥ 0.7：非線性相關性強")
+        content = (
+            "🟢 選擇用於統計分析的預測因子\n"
+            "🟢 收益率相關性檢驗[自動]\n"
+            "🔴 ADF/KPSS 平穩性檢驗[自動]\n"
+            "🔴 ACF/PACF 自相關性檢驗[自動]\n"
+            "🔴 生成 ACF 或 PACF 互動圖片\n"
+            "🔴 統計分佈檢驗[自動]\n"
+            "🔴 季節性檢驗[自動]\n\n"
+            "[bold #dbac30]說明[/bold #dbac30]\n"
+            "1.因子收益率相關性檢驗\n檢驗功能：通過計算因子與未來收益率的相關性，評估因子對資產收益的預測能力，避免後續分析無效因子。\n成功/失敗標準：\n   - |Spearman| < 0.2：因子預測能力微弱，建議更換因子。\n   - |Spearman| ≥ 0.2 且 < 0.4：因子具有輕微預測能力，適合輔助策略。\n   - |Spearman| ≥ 0.4 且 < 0.7：因子具有良好預測能力，可作為主要策略因子。\n   - |Spearman| ≥ 0.7：因子具有優秀預測能力，適合核心交易策略。\n   - 注意：Spearman 相關係數衡量因子與收益率的單調關係，適合非正態數據（如 BTC 收益率的尖峰厚尾特性）。\n           係數絕對值越大，預測能力越強；p 值 < 0.05 表示相關性統計顯著。\n   - Chatterjee 相關系數（ξ）檢測非線性相關性，值域 0-1，不受單調性限制。\n       - |ξ| < 0.2：非線性相關性極弱\n       - |ξ| ≥ 0.2 且 < 0.4：非線性相關性較弱\n       - |ξ| ≥ 0.4 且 < 0.7：非線性相關性中等\n       - |ξ| ≥ 0.7：非線性相關性強"
+        )
         show_step_panel("STATANALYSER", 1, ["收益率相關性檢驗[自動]"], content)
         # NOTE: translated to English.
-        show_info("STATANALYSER",
-            f"數據完整性檢查\n原始數據行數：{len(self.data)}\n因子列（{self.predictor_col}）NaN 數：{self.data[self.predictor_col].isna().sum()}\n收益率列（{self.return_col}）NaN 數：{self.data[self.return_col].isna().sum()}"
+        show_info(
+            "STATANALYSER",
+            f"數據完整性檢查\n原始數據行數：{len(self.data)}\n因子列（{self.predictor_col}）NaN 數：{self.data[self.predictor_col].isna().sum()}\n收益率列（{self.return_col}）NaN 數：{self.data[self.return_col].isna().sum()}",
         )
         correlation_results = {}
         skipped_lags = []
@@ -176,8 +180,9 @@ class CorrelationTest(BaseStatAnalyser):
         for lag in skipped_lags:
             if lag in correlation_results:
                 continue
-            show_warning("STATANALYSER",
-                f"滯後期 {lag} 日的數據不足（{len(self.data) if lag == 0 else len(self.data) - lag} 筆，需至少 30 筆），跳過此滯後期。"
+            show_warning(
+                "STATANALYSER",
+                f"滯後期 {lag} 日的數據不足（{len(self.data) if lag == 0 else len(self.data) - lag} 筆，需至少 30 筆），跳過此滯後期。",
             )
         # NOTE: translated to English.
         corr_df = pd.DataFrame(correlation_results).T.round(4)
@@ -225,7 +230,9 @@ class CorrelationTest(BaseStatAnalyser):
                 strength = (
                     "輕微"
                     if abs(best_spearman) < 0.4
-                    else "良好" if abs(best_spearman) < 0.7 else "優秀"
+                    else "良好"
+                    if abs(best_spearman) < 0.7
+                    else "優秀"
                 )
                 significance = "顯著" if spearman_p < 0.05 else "不顯著"
                 summary += f"因子具有{strength}預測能力（最佳 Spearman = {best_spearman:.4f} @ lag={best_lag}, p 值={spearman_p:.4f}，統計{significance}）\n"

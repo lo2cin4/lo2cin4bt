@@ -39,11 +39,17 @@ class OptunaSearchEngine:
         *,
         study_name: str,
         search_space: Iterable[SearchSpaceField | Dict[str, Any]],
-        objective_fn: Callable[[Dict[str, Any], optuna.trial.Trial], float | List[float]],
+        objective_fn: Callable[
+            [Dict[str, Any], optuna.trial.Trial], float | List[float]
+        ],
     ) -> Dict[str, Any]:
-        mode = str(self.optimizer_config.get("mode", "single_objective")).strip().lower()
+        mode = (
+            str(self.optimizer_config.get("mode", "single_objective")).strip().lower()
+        )
         sampler_name = str(self.optimizer_config.get("sampler", "tpe")).strip().lower()
-        pruner_name = str(self.optimizer_config.get("pruner", "hyperband")).strip().lower()
+        pruner_name = (
+            str(self.optimizer_config.get("pruner", "hyperband")).strip().lower()
+        )
         n_trials = int(self.optimizer_config.get("n_trials", 50))
         timeout_seconds = self.optimizer_config.get("timeout_seconds")
         directions = self._resolve_directions(mode)
@@ -60,7 +66,9 @@ class OptunaSearchEngine:
         normalized_space = [self._normalize_field(field) for field in search_space]
 
         def wrapped_objective(trial: optuna.trial.Trial):
-            params = {field.name: self._suggest(trial, field) for field in normalized_space}
+            params = {
+                field.name: self._suggest(trial, field) for field in normalized_space
+            }
             result = objective_fn(params, trial)
             return result
 
@@ -69,7 +77,9 @@ class OptunaSearchEngine:
             n_trials=n_trials,
             timeout=int(timeout_seconds) if timeout_seconds else None,
         )
-        completed_trials = [trial for trial in study.trials if trial.state == TrialState.COMPLETE]
+        completed_trials = [
+            trial for trial in study.trials if trial.state == TrialState.COMPLETE
+        ]
         payload: Dict[str, Any] = {
             "study_name": study_name,
             "mode": mode,
@@ -77,15 +87,22 @@ class OptunaSearchEngine:
             "pruner": pruner_name,
             "n_trials": len(study.trials),
             "completed_trials": len(completed_trials),
-            "failed_trials": len([trial for trial in study.trials if trial.state == TrialState.FAIL]),
-            "pruned_trials": len([trial for trial in study.trials if trial.state == TrialState.PRUNED]),
+            "failed_trials": len(
+                [trial for trial in study.trials if trial.state == TrialState.FAIL]
+            ),
+            "pruned_trials": len(
+                [trial for trial in study.trials if trial.state == TrialState.PRUNED]
+            ),
             "trials": [self._serialize_trial(trial) for trial in study.trials],
         }
         if len(directions) == 1 and study.best_trial is not None:
             payload["best_params"] = study.best_trial.params
             payload["best_value"] = study.best_trial.value
         else:
-            payload["pareto_front"] = [self._serialize_trial(trial) for trial in getattr(study, "best_trials", [])]
+            payload["pareto_front"] = [
+                self._serialize_trial(trial)
+                for trial in getattr(study, "best_trials", [])
+            ]
         return payload
 
     def _build_sampler(self, sampler_name: str):
@@ -141,9 +158,21 @@ class OptunaSearchEngine:
     @staticmethod
     def _suggest(trial: optuna.trial.Trial, field: SearchSpaceField):
         if field.field_type == "int":
-            return trial.suggest_int(field.name, int(field.low), int(field.high), step=int(field.step or 1), log=field.log)
+            return trial.suggest_int(
+                field.name,
+                int(field.low),
+                int(field.high),
+                step=int(field.step or 1),
+                log=field.log,
+            )
         if field.field_type == "float":
-            return trial.suggest_float(field.name, float(field.low), float(field.high), step=field.step, log=field.log)
+            return trial.suggest_float(
+                field.name,
+                float(field.low),
+                float(field.high),
+                step=field.step,
+                log=field.log,
+            )
         if field.field_type == "categorical":
             return trial.suggest_categorical(field.name, list(field.choices or []))
         raise ValueError(f"Unsupported search space field_type={field.field_type}")
@@ -154,7 +183,7 @@ class OptunaSearchEngine:
             "number": trial.number,
             "state": trial.state.name,
             "params": dict(trial.params),
-            "values": list(trial.values) if trial.values is not None else (
-                [trial.value] if trial.value is not None else []
-            ),
+            "values": list(trial.values)
+            if trial.values is not None
+            else ([trial.value] if trial.value is not None else []),
         }

@@ -16,7 +16,9 @@ def _run(cmd: list[str]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run quality gate for the current lo2cin4bt Rust-backed pipeline.")
+    parser = argparse.ArgumentParser(
+        description="Run quality gate for the current lo2cin4bt Rust-backed pipeline."
+    )
     parser.add_argument(
         "--speed-profile",
         choices=["rust"],
@@ -43,14 +45,21 @@ def main() -> None:
     _run(
         [
             sys.executable,
-            str(PROJECT_ROOT / "verification" / "scripts" / "run_rust_pipeline_speed_gate.py"),
+            str(
+                PROJECT_ROOT
+                / "verification"
+                / "scripts"
+                / "run_rust_pipeline_speed_gate.py"
+            ),
             "--profile",
             args.speed_profile,
             "--gate-runs",
             str(max(1, int(args.gate_runs))),
         ]
     )
-    print(f"[quality-gate] PASS (speed_profile={args.speed_profile}, gate_runs={max(1, int(args.gate_runs))})")
+    print(
+        f"[quality-gate] PASS (speed_profile={args.speed_profile}, gate_runs={max(1, int(args.gate_runs))})"
+    )
 
 
 if __name__ == "__main__":

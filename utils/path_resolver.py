@@ -167,7 +167,9 @@ def resolve_input_path(
         )
 
     if config_file_path:
-        config_candidate = (Path(config_file_path).resolve().parent / candidate).resolve()
+        config_candidate = (
+            Path(config_file_path).resolve().parent / candidate
+        ).resolve()
         if config_candidate.exists():
             return ResolvedPath(
                 path=config_candidate, mode="config_relative", used_fallback=False

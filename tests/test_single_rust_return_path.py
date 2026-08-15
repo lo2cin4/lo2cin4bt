@@ -22,7 +22,7 @@ def test_return_calculation_has_no_python_or_numba_fallback() -> None:
     assert "numba" not in dependency_specs
     assert "llvmlite" not in dependency_specs
     bridge_source = (
-        PROJECT_ROOT / "backtester" / "RustCoreBridge_backtester.py"
+        PROJECT_ROOT / "runtime_transport" / "rust_core_bridge.py"
     ).read_text(encoding="utf-8")
     assert ".pct_change(" not in bridge_source
     assert "portfolio_result_to_accounting_payload" not in bridge_source
@@ -74,9 +74,9 @@ def test_canonical_runner_has_no_legacy_alias_or_numeric_default_path() -> None:
     runner_source = (
         PROJECT_ROOT / "backtester" / "UnifiedBacktestRunner_backtester.py"
     ).read_text(encoding="utf-8")
-    runtime_source = (
-        PROJECT_ROOT / "app" / "runtime" / "runtime.py"
-    ).read_text(encoding="utf-8")
+    runtime_source = (PROJECT_ROOT / "app" / "runtime" / "runtime.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "direct_legacy_execution" not in runner_source
     assert "legacy_features" not in runner_source

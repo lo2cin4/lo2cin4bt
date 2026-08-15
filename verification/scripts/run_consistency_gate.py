@@ -15,13 +15,15 @@ STRICT_ZONE = [
     Path("backtester/EngineRequest_backtester.py"),
     Path("autorunner/DataLoader_autorunner.py"),
     Path("backtester/MultiAssetPortfolioBundleExporter_backtester.py"),
-    Path("backtester/RustCoreBridge_backtester.py"),
+    Path("runtime_transport/rust_core_bridge.py"),
     Path("backtester/RuntimeContracts_backtester.py"),
     Path("metricstracker/MetricsArtifactWriter_metricstracker.py"),
 ]
 REQUIRED_AUDIT_CONTRACT_FILES = [
     Path("backtester/contracts/audit-output/audit-output-contract-v1.schema.json"),
-    Path("backtester/contracts/audit-output/examples/audit-output-contract-v1.example.json"),
+    Path(
+        "backtester/contracts/audit-output/examples/audit-output-contract-v1.example.json"
+    ),
     Path("backtester/contracts/audit-output/README.md"),
 ]
 REQUIRED_PLATFORM_CONTRACT_FILES = [
@@ -56,8 +58,14 @@ def _check_no_prints(paths: list[Path]) -> list[str]:
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
-                violations.append(f"{path}: print() is not allowed in semantic-native strict zone")
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "print"
+            ):
+                violations.append(
+                    f"{path}: print() is not allowed in semantic-native strict zone"
+                )
     return violations
 
 
@@ -127,18 +135,24 @@ def _check_audit_contract_structure() -> list[str]:
     }
     required_example_top = required_schema_props
     if not required_schema_props.issubset(set(schema.get("properties", {}).keys())):
-        violations.append("audit-output schema is missing required top-level properties")
+        violations.append(
+            "audit-output schema is missing required top-level properties"
+        )
     if not required_example_top.issubset(set(example.keys())):
         violations.append("audit-output example is missing required top-level keys")
 
     placement = example.get("placement_policy", {})
     ui_policy = example.get("ui_policy", {})
     if placement.get("machine_readable_detailed_audit") is not True:
-        violations.append("audit-output example must keep detailed audit machine-readable")
+        violations.append(
+            "audit-output example must keep detailed audit machine-readable"
+        )
     if not str(placement.get("audit_parquet_compression", "")).strip():
         violations.append("audit-output example must declare audit parquet compression")
     if not isinstance(placement.get("audit_json_inline_row_limit"), int):
-        violations.append("audit-output example must declare audit json inline row limit")
+        violations.append(
+            "audit-output example must declare audit json inline row limit"
+        )
     if not str(placement.get("audit_json_chunk_suffix", "")).strip():
         violations.append("audit-output example must declare audit json chunk suffix")
     if ui_policy.get("hide_detailed_audit_by_default") is not True:
@@ -150,9 +164,15 @@ def _check_app_contract_structure() -> list[str]:
     import json
 
     violations: list[str] = []
-    registry_example_path = REPO_ROOT / "app/contracts/examples/run-registry-v1.example.json"
-    page_matrix_example_path = REPO_ROOT / "app/contracts/examples/page-artifact-matrix-v1.example.json"
-    chart_payload_example_path = REPO_ROOT / "app/contracts/examples/chart-payload-v1.example.json"
+    registry_example_path = (
+        REPO_ROOT / "app/contracts/examples/run-registry-v1.example.json"
+    )
+    page_matrix_example_path = (
+        REPO_ROOT / "app/contracts/examples/page-artifact-matrix-v1.example.json"
+    )
+    chart_payload_example_path = (
+        REPO_ROOT / "app/contracts/examples/chart-payload-v1.example.json"
+    )
     readme_path = REPO_ROOT / "app/contracts/README.md"
     docs_path = REPO_ROOT / "docs/app-core-contracts.md"
 
@@ -191,17 +211,32 @@ def _check_app_contract_structure() -> list[str]:
         violations.append("app page artifact matrix example is missing required pages")
 
     metrics_page = next(
-        (page for page in page_matrix.get("pages", []) if page.get("page_id") == "metrics_explorer"),
+        (
+            page
+            for page in page_matrix.get("pages", [])
+            if page.get("page_id") == "metrics_explorer"
+        ),
         None,
     )
-    if metrics_page and metrics_page.get("fallback_policy", {}).get("allow_ui_rebuild") is not False:
-        violations.append("metrics_explorer must not rebuild missing evidence in the UI")
+    if (
+        metrics_page
+        and metrics_page.get("fallback_policy", {}).get("allow_ui_rebuild") is not False
+    ):
+        violations.append(
+            "metrics_explorer must not rebuild missing evidence in the UI"
+        )
 
     backtest_page = next(
-        (page for page in page_matrix.get("pages", []) if page.get("page_id") == "backtest_explorer"),
+        (
+            page
+            for page in page_matrix.get("pages", [])
+            if page.get("page_id") == "backtest_explorer"
+        ),
         None,
     )
-    if backtest_page and "backtester_parquet" not in backtest_page.get("required_artifacts", []):
+    if backtest_page and "backtester_parquet" not in backtest_page.get(
+        "required_artifacts", []
+    ):
         violations.append("backtest_explorer must require backtester_parquet")
 
     if not chart_payload.get("artifact_source_refs"):
@@ -210,7 +245,9 @@ def _check_app_contract_structure() -> list[str]:
     if "immediate cutover" not in readme_text.lower():
         violations.append("app contracts README must document immediate cutover")
     if "statanalyser" not in docs_text.lower():
-        violations.append("app core contracts doc must document statanalyser foundation policy")
+        violations.append(
+            "app core contracts doc must document statanalyser foundation policy"
+        )
     return violations
 
 

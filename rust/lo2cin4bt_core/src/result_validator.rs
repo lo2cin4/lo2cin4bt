@@ -658,8 +658,8 @@ fn trade_table_reconciles(
             && row.get("Asset").and_then(Value::as_str) == Some(asset)
             && row.get("Order_id").and_then(Value::as_str) == Some(fill_id)
             && match signal_action {
-                "enter" => action == Some("buy"),
-                "exit" => matches!(action, Some("exit" | "sell")),
+                "enter" => matches!(action, Some("buy" | "sell_short")),
+                "exit" => matches!(action, Some("exit" | "sell" | "buy_to_cover")),
                 _ => false,
             }
     })

@@ -6,9 +6,10 @@ import mimetypes
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -36,6 +37,7 @@ class ParameterReviewTemplateRequest(BaseModel):
     acceptance: Dict[str, Any] | None = None
     ranking: Dict[str, Any] | None = None
 
+
 class ParameterReviewTemplateDeleteRequest(BaseModel):
     name: str
 
@@ -51,29 +53,142 @@ class LateBoundStaticFiles(StaticFiles):
         self.config_checked = True
 
 
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_CONTENT_SECURITY_POLICY = "; ".join(
+    (
+        "default-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+        "img-src 'self' data: blob:",
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self' data:",
+        "connect-src 'self' ws: wss:",
+    )
+)
+
+
+def _request_hostname(host_header: str) -> str | None:
+    return urlsplit(f"//{host_header}").hostname
+
+
+def _is_trusted_local_host(host_header: str, client_host: str | None) -> bool:
+    hostname = _request_hostname(host_header)
+    if hostname in _LOCAL_HOSTS:
+        return True
+    return hostname == "testserver" and client_host == "testclient"
+
+
+def _is_same_origin(origin: str, host_header: str) -> bool:
+    parsed = urlsplit(origin)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return False
+    return parsed.netloc.casefold() == host_header.casefold()
+
+
+def _apply_browser_security_headers(response: Any) -> Any:
+    response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    return response
+
+
+def _http_error_code(status_code: int) -> str:
+    return {
+        400: "invalid_request",
+        401: "unauthorized",
+        403: "forbidden",
+        404: "not_found",
+        409: "conflict",
+        422: "request_validation_failed",
+    }.get(status_code, "internal_error" if status_code >= 500 else "request_failed")
+
+
+def _typed_error_response(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": {"code": code, "message": message},
+            # Kept during the v2.3 UI migration; new consumers use ``error``.
+            "detail": message,
+        },
+    )
+
+
 def create_app(repo_root: Path) -> FastAPI:
     repo_root = Path(repo_root).resolve()
     mimetypes.add_type("font/ttf", ".ttf")
     mimetypes.add_type("font/woff2", ".woff2")
     service = AppAPIService(repo_root)
-    app = FastAPI(title="lo2cin4bt App API", version="2.2.1")
+    app = FastAPI(title="lo2cin4bt App API", version="2.3.0")
     app.state.app_service = service
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
+    @app.exception_handler(HTTPException)
+    async def typed_http_exception(
+        _request: Request, exc: HTTPException
+    ) -> JSONResponse:
+        message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        return _typed_error_response(
+            exc.status_code, _http_error_code(exc.status_code), message
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def typed_request_validation(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return _typed_error_response(
+            422,
+            "request_validation_failed",
+            "Request payload does not match the API contract.",
+        )
+
     @app.middleware("http")
-    async def no_store_app_responses(request, call_next):
+    async def local_app_security_boundary(request: Request, call_next):
+        host = request.headers.get("host", "")
+        client_host = request.client.host if request.client is not None else None
+        if not _is_trusted_local_host(host, client_host):
+            return _apply_browser_security_headers(
+                JSONResponse(
+                    status_code=421,
+                    content={
+                        "error": {
+                            "code": "untrusted_host",
+                            "message": "The local app accepts loopback hosts only.",
+                        }
+                    },
+                )
+            )
+        origin = request.headers.get("origin")
+        if (
+            request.method in _MUTATING_METHODS
+            and origin is not None
+            and not _is_same_origin(origin, host)
+        ):
+            return _apply_browser_security_headers(
+                JSONResponse(
+                    status_code=403,
+                    content={
+                        "error": {
+                            "code": "cross_origin_request_forbidden",
+                            "message": "State-changing requests must be same-origin.",
+                        }
+                    },
+                )
+            )
         response = await call_next(request)
-        if request.url.path.startswith("/api/") or request.url.path.startswith("/assets/") or "text/html" in request.headers.get("accept", ""):
+        if (
+            request.url.path.startswith("/api/")
+            or request.url.path.startswith("/assets/")
+            or "text/html" in request.headers.get("accept", "")
+        ):
             response.headers["Cache-Control"] = "no-store, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
-        return response
+        return _apply_browser_security_headers(response)
 
     @app.get("/api/app/health")
     def health() -> Dict[str, Any]:
@@ -98,7 +213,9 @@ def create_app(repo_root: Path) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"Unable to open workspace: {exc}") from exc
+            raise HTTPException(
+                status_code=500, detail=f"Unable to open workspace: {exc}"
+            ) from exc
 
     @app.post("/api/app/folders/open")
     def open_folder(payload: WorkspaceOpenRequest) -> Dict[str, Any]:
@@ -107,7 +224,9 @@ def create_app(repo_root: Path) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"Unable to open local folder: {exc}") from exc
+            raise HTTPException(
+                status_code=500, detail=f"Unable to open local folder: {exc}"
+            ) from exc
 
     @app.post("/api/app/batches")
     def create_batch(payload: BatchRequest) -> Dict[str, Any]:
@@ -123,17 +242,29 @@ def create_app(repo_root: Path) -> FastAPI:
         try:
             return service.scheduler.get_batch(batch_id)
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=f"Unknown batch: {batch_id}") from exc
+            raise HTTPException(
+                status_code=404, detail=f"Unknown batch: {batch_id}"
+            ) from exc
 
     @app.post("/api/app/batches/{batch_id}/cancel")
     def cancel_batch(batch_id: str) -> Dict[str, Any]:
         try:
             return service.scheduler.cancel_batch(batch_id)
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=f"Unknown batch: {batch_id}") from exc
+            raise HTTPException(
+                status_code=404, detail=f"Unknown batch: {batch_id}"
+            ) from exc
 
     @app.websocket("/api/app/batches/{batch_id}/stream")
     async def batch_stream(websocket: WebSocket, batch_id: str) -> None:
+        host = websocket.headers.get("host", "")
+        client_host = websocket.client.host if websocket.client is not None else None
+        origin = websocket.headers.get("origin", "")
+        if not _is_trusted_local_host(host, client_host) or not _is_same_origin(
+            origin, host
+        ):
+            await websocket.close(code=1008, reason="same-origin WebSocket required")
+            return
         await websocket.accept()
         cursor = 0
         try:
@@ -152,7 +283,9 @@ def create_app(repo_root: Path) -> FastAPI:
         return service.metrics_runs()
 
     @app.post("/api/app/screenshots")
-    def capture_screenshot_bundle(payload: ScreenshotBundleRequest, request: Request) -> Dict[str, Any]:
+    def capture_screenshot_bundle(
+        payload: ScreenshotBundleRequest, request: Request
+    ) -> Dict[str, Any]:
         try:
             return service.capture_screenshot_bundle(
                 run_id=payload.run_id,
@@ -190,7 +323,9 @@ def create_app(repo_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/api/app/metrics/{run_id}/parameter-matrix/review-preview")
-    def parameter_matrix_review_preview(run_id: str, payload: ParameterMatrixReviewPreviewRequest) -> Dict[str, Any]:
+    def parameter_matrix_review_preview(
+        run_id: str, payload: ParameterMatrixReviewPreviewRequest
+    ) -> Dict[str, Any]:
         try:
             return service.parameter_matrix_review_preview(run_id, payload.model_dump())
         except FileNotFoundError as exc:
@@ -203,21 +338,27 @@ def create_app(repo_root: Path) -> FastAPI:
         return service.list_parameter_review_templates()
 
     @app.post("/api/app/parameter-review/templates")
-    def save_parameter_review_template(payload: ParameterReviewTemplateRequest) -> Dict[str, Any]:
+    def save_parameter_review_template(
+        payload: ParameterReviewTemplateRequest,
+    ) -> Dict[str, Any]:
         try:
             return service.save_parameter_review_template(payload.model_dump())
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.delete("/api/app/parameter-review/templates")
-    def delete_parameter_review_template(payload: ParameterReviewTemplateDeleteRequest) -> Dict[str, Any]:
+    def delete_parameter_review_template(
+        payload: ParameterReviewTemplateDeleteRequest,
+    ) -> Dict[str, Any]:
         try:
             return service.delete_parameter_review_template(payload.name)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.put("/api/app/parameter-review/templates/default")
-    def set_default_parameter_review_template(payload: ParameterReviewTemplateDeleteRequest) -> Dict[str, Any]:
+    def set_default_parameter_review_template(
+        payload: ParameterReviewTemplateDeleteRequest,
+    ) -> Dict[str, Any]:
         try:
             return service.set_default_parameter_review_template(payload.name)
         except ValueError as exc:
@@ -249,7 +390,9 @@ def create_app(repo_root: Path) -> FastAPI:
         frame.to_csv(buffer, index=False)
         buffer.seek(0)
         headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-        return StreamingResponse(buffer, media_type="text/csv; charset=utf-8", headers=headers)
+        return StreamingResponse(
+            buffer, media_type="text/csv; charset=utf-8", headers=headers
+        )
 
     @app.get("/api/app/statanalyser/{run_id}")
     def statanalyser_summary(run_id: str) -> Dict[str, Any]:

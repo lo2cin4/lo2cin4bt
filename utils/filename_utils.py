@@ -16,7 +16,9 @@ def safe_filename_part(value: Any, *, fallback: str = "artifact") -> str:
     return part or fallback
 
 
-def bounded_filename_part(value: Any, *, max_length: int = 96, fallback: str = "artifact") -> str:
+def bounded_filename_part(
+    value: Any, *, max_length: int = 96, fallback: str = "artifact"
+) -> str:
     """Bound one filename component and append a hash only when truncation is needed."""
     part = safe_filename_part(value, fallback=fallback)
     if max_length <= 0 or len(part) <= max_length:
@@ -28,6 +30,8 @@ def bounded_filename_part(value: Any, *, max_length: int = 96, fallback: str = "
     return f"{prefix}_{digest}" if prefix else digest[:max_length]
 
 
-def bounded_filename_stem(value: Any, *, max_length: int = 96, fallback: str = "artifact") -> str:
+def bounded_filename_stem(
+    value: Any, *, max_length: int = 96, fallback: str = "artifact"
+) -> str:
     """Alias for output stems; kept semantic at call sites."""
     return bounded_filename_part(value, max_length=max_length, fallback=fallback)

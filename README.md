@@ -45,7 +45,7 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 - 成功啟動 lo2cin4bt。
 - 打開瀏覽器回測平台。
 - 找到並執行內建策略示範。
-- 試跑目前 9 個公開內建回測範例。
+- 試跑目前 12 個公開內建回測範例。
 - 查看結果、圖表、績效指標、持倉與交易紀錄。
 - 打開網頁（HTML）教學或相關教學文件（tutorial）。
 - 由 `lo2cin4btWorkAgent` 使用 `lo2cin4bt-teaching` 技能（skill）學習平台操作方式。
@@ -142,7 +142,7 @@ git pull
 - **Python（平台控制層）**：接收 AI 建立的策略設定，檢查格式與平台能力，從資料供應者（provider）或本機檔案載入市場資料，安排執行中心工作，並維持與 Rust 引擎的持續服務通訊（persistent service transport）。Python 亦負責產出物（artifact）、清單（manifest）、登記冊（registry）及前端資料索引（payload index）的讀寫和流程編排（orchestration），但不負責正式路徑的成交與資金曲線真值。
 - **Rust（回測計算核心）**：計算已支援的指標與計算欄位（computed fields），產生訊號、日曆觸發、排名和目標權重，再按時間順序處理成交、持倉、現金、交易成本、風控動作與資金記帳。Rust 亦負責標準結果驗證（canonical result validation）、績效指標（metrics）及圖表資料包（`PlotBundle`）投影（projection）。
 - **參數矩陣與前向分析**：Python 負責展開參數候選、切分前向分析（WFA）時段及安排工作；每一個候選回測仍會進入同一個 Rust 核心。Rust 未支援的策略形狀會報錯，不會暗中改用 Python 回測。
-- **兩者的連接方式**：`backtester/RustCoreBridge_backtester.py` 管理專案固定的持續 Rust 引擎服務（persistent Rust engine service）`engine_service_cli`，並透過 JSON 與 Parquet 格式的資料合約（data contract）交換資料。
+- **兩者的連接方式**：`runtime_transport/rust_core_bridge.py` 管理專案固定的持續 Rust 引擎服務（persistent Rust engine service）`engine_service_cli`，並透過 JSON 與 Parquet 格式的資料合約（data contract）交換資料。
 
 對用戶而言，完整流程是：向 AI 說出策略 → Python 檢查設定、載入資料及安排工作 → Rust 執行回測、驗證結果及計算績效 → Python 保存結果並交給瀏覽器顯示。
 
@@ -194,12 +194,15 @@ cp backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-y
 
 ## 🧩 目前支援的策略與研究流程
 
-公開版本提供 9 個可初始化的回測示範。它們不是 9 條獨立引擎路線，而是用不同策略積木組合設定，再交由同一個 Rust 核心執行。
+公開版本提供 12 個可初始化的回測示範。它們不是 12 條獨立引擎路線，而是用不同策略積木組合設定，再交由同一個 Rust 核心執行。
 
 | 公開示範 | 展示的策略能力 |
 | --- | --- |
 | QQQ 日線均線交叉 | 單資產訊號與擇時 |
 | BTCUSDT 1 分鐘 SMA(10,20) | 完整月份分鐘線、下一根開市成交與日內資金曲線 |
+| BTCUSD 1 分鐘 SMA 參數矩陣 | 分鐘線 SMA 參數研究與 WFA 工作流程 |
+| BTCUSDT 1 分鐘跌幅／持有矩陣 | 620 個有界候選、top-10 重播與 WFA 選擇 |
+| KOSPI→SNDK 跨市場方向 | 來源市場時序、官方交易日、無沿用與同日帶正負號目標 |
 | BTC 月內第 N 個星期事件 | 日曆與交易時段事件 |
 | QQQ、TLT、GLD 月度避險覆蓋 | 多腿事件與避險配置 |
 | SPY、QQQ 月度配對價差 | 配對與相對價值交易 |

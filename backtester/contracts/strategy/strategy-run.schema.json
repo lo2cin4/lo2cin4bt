@@ -95,6 +95,35 @@
               {"required": ["timezone"]}
             ]
           }
+        },
+        {
+          "if": {
+            "required": ["provider"],
+            "properties": {
+              "provider": {
+                "enum": [
+                  "yfinance",
+                  "yf",
+                  "binance",
+                  "binance_spot",
+                  "coinbase",
+                  "coinbase_exchange",
+                  "futu",
+                  "futu_openapi",
+                  "ibkr",
+                  "interactive_brokers",
+                  "interactivebrokers"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": ["start_date", "end_date"],
+            "properties": {
+              "start_date": {"type": "string", "minLength": 1},
+              "end_date": {"type": "string", "minLength": 1}
+            }
+          }
         }
       ],
       "properties": {
@@ -135,6 +164,7 @@
           "additionalProperties": false
         },
         "start_date": {"type": ["string", "null"]},
+        "end_date": {"type": ["string", "null"]},
         "start_policy": {"type": ["string", "null"]},
         "external_features": {
           "type": "array",
@@ -214,7 +244,17 @@
           "true_source": {"type": "string"},
           "true_value": {"type": "number"},
           "false_source": {"type": "string"},
-          "false_value": {"type": "number"}
+          "false_value": {"type": "number"},
+          "evaluation_domain": {
+            "type": "object",
+            "description": "Optional explicit domain for a computed-field chain. reference_stream fields are evaluated by Rust over the raw sealed reference rows before eligibility mapping; feature_id binds the chain to one declared external feature.",
+            "additionalProperties": false,
+            "required": ["kind", "feature_id"],
+            "properties": {
+              "kind": {"const": "reference_stream"},
+              "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
+            }
+          }
         },
         "required": ["name", "op"],
         "additionalProperties": true
@@ -241,12 +281,7 @@
             "equal_weight",
             "equal_weight_long_short",
             "fixed_weights",
-            "fixed_weight_profiles",
             "position_state",
-            "position_target_weight",
-            "target_weight_frame",
-            "target_weights_frame",
-            "explicit_target_weights",
             "calendar_event_overlay"
           ]
         },

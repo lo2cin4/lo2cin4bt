@@ -73,9 +73,7 @@ REQUIRED_COMMANDS_BY_FILE = {
         "uv sync --locked --group dev",
         "uv sync --locked --group brokers",
     ),
-    "scripts/start_lo2cin4bt.ps1": (
-        "uv run --locked --exact",
-    ),
+    "scripts/start_lo2cin4bt.ps1": ("uv run --locked --exact",),
     ".github/workflows/ci.yml": (
         "astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b",
         "uv sync --locked --group dev",
@@ -105,9 +103,7 @@ def test_all_python_dependency_consumers_use_the_uv_project_route() -> None:
                 if pattern.search(line)
             ]
             if labels:
-                hits.append(
-                    f"{relative_path}:{line_number}: {', '.join(labels)}"
-                )
+                hits.append(f"{relative_path}:{line_number}: {', '.join(labels)}")
 
     assert not hits, (
         "Legacy Python dependency consumers remain; PHASE 7 must migrate "
@@ -124,6 +120,6 @@ def test_runtime_dev_and_brokers_profiles_use_locked_uv_commands() -> None:
             if command not in text:
                 missing.append(f"{relative_path}: {command}")
 
-    assert not missing, (
-        "Required uv command contracts are not active:\n" + "\n".join(missing)
+    assert not missing, "Required uv command contracts are not active:\n" + "\n".join(
+        missing
     )

@@ -1,0 +1,56 @@
+{
+  "schema_version": "wfa_run",
+  "strategy_run_path": "workspace/runs/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
+  "engine": "unified_portfolio_wfa",
+  "platform": {
+    "workflow_id": "walk_forward_analysis",
+    "created_at": "2026-08-11",
+    "run_type": "example",
+    "is_default": false,
+    "display_label": "BTCUSDT | 1m Drop 2-5% Hold 1-20 Bars WFA | Binance"
+  },
+  "windowing": {
+    "mode": "rolling",
+    "size_mode": "ratio",
+    "target_window_count": 4,
+    "train_ratio": 0.6,
+    "test_ratio": 0.2,
+    "step_size": 7
+  },
+  "optimizer": {
+    "type": "grid",
+    "objectives": ["sharpe", "calmar"],
+    "primary_objective": "sharpe",
+    "candidate_limit": 620,
+    "random_seed": 42,
+    "selection_constraints": {
+      "enabled": true,
+      "min_is_active_rebalances": 1,
+      "min_is_exposure_ratio": 0.01,
+      "min_is_nonzero_return_days": 2,
+      "max_lookback_fraction_of_train": 0.95
+    }
+  },
+  "acceptance": {
+    "require_positive_oos": false,
+    "min_oos_sharpe": 0.0,
+    "min_oos_calmar": 0.0,
+    "min_oos_is_ratio": 0.0
+  },
+  "outputs": {
+    "selected_optimum": true,
+    "candidate_diagnostics": true,
+    "window_backtests": true
+  },
+  "metadata": {
+    "example": true,
+    "public_example": true,
+    "local_research_only": true,
+    "strategy_id": "btcusdt_binance_1m_drop_hold_wfa_example",
+    "notes": [
+      "Walk-forward workflow companion for the public BTCUSDT one-minute drop/hold strategy_run Parameter Matrix template.",
+      "Each train window evaluates the same 620 candidates through compact Rust summaries and retains only the selected candidate before OOS execution.",
+      "This example is for local research and contract testing only, not investment advice or a live-trading instruction."
+    ]
+  }
+}

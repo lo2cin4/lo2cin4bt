@@ -25,8 +25,12 @@ def build_normalized_strategy_plan(execution_plan: Mapping[str, Any]) -> Dict[st
         "workflow_id": str(payload.get("workflow_id") or ""),
         "result_type": str(payload.get("result_type") or ""),
         "plan_hash": str(payload.get("plan_hash") or ""),
-        "resolved_strategy_snapshot": deepcopy(payload.get("resolved_strategy_snapshot") or {}),
-        "engine_capability_requirements": deepcopy(payload.get("engine_capability_requirements") or {}),
+        "resolved_strategy_snapshot": deepcopy(
+            payload.get("resolved_strategy_snapshot") or {}
+        ),
+        "engine_capability_requirements": deepcopy(
+            payload.get("engine_capability_requirements") or {}
+        ),
         "canonical_runtime_plan": deepcopy(payload.get("canonical_runtime_plan") or {}),
         "param_axes": deepcopy(list(payload.get("param_axes") or [])),
         "combo_guard": deepcopy(payload.get("combo_guard") or {}),
@@ -51,7 +55,9 @@ def build_canonical_result_bundle(
     candidate_rows = deepcopy(list(candidates or []))
     result_hashes: List[str] = []
     for candidate in candidate_rows:
-        run_validation = candidate.get("run_validation") if isinstance(candidate, dict) else None
+        run_validation = (
+            candidate.get("run_validation") if isinstance(candidate, dict) else None
+        )
         result_validation = (
             run_validation.get("result_validation")
             if isinstance(run_validation, dict)
@@ -68,7 +74,9 @@ def build_canonical_result_bundle(
             or result_validation.get("status") != "valid"
             or len(result_hash) != 64
         ):
-            raise ValueError("canonical result bundle requires a valid result report per candidate")
+            raise ValueError(
+                "canonical result bundle requires a valid result report per candidate"
+            )
         result_hashes.append(result_hash)
     core = {
         "artifact_type": str(artifact_type or "multi_asset_portfolio_matrix_bundle"),
@@ -79,15 +87,17 @@ def build_canonical_result_bundle(
             for key, value in dict(table_paths or {}).items()
             if str(value).strip()
         },
-        "artifact_paths": [str(path) for path in list(artifact_paths or []) if str(path).strip()],
+        "artifact_paths": [
+            str(path) for path in list(artifact_paths or []) if str(path).strip()
+        ],
         "candidates": candidate_rows,
         "result_hashes": result_hashes,
         "result_table_kernel": str(result_table_kernel or ""),
     }
     bundle_hash = hashlib.sha256(
-        json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode(
-            "utf-8"
-        )
+        json.dumps(
+            core, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+        ).encode("utf-8")
     ).hexdigest()
     payload: Dict[str, Any] = {
         "schema_version": CANONICAL_RESULT_BUNDLE_SCHEMA_VERSION,

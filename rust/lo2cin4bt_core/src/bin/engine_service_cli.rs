@@ -1,12 +1,161 @@
 use lo2cin4bt_core::{
-    handle_engine_service_request, EngineServiceCommand, EngineServiceError, EngineServiceRequest,
-    EngineServiceResponse, EngineServiceStatus, ENGINE_SERVICE_PROTOCOL_VERSION,
+    handle_measured_engine_service_request,
+    handle_measured_engine_service_request_with_cancellation, EngineOperation,
+    EngineServiceCommand, EngineServiceError, EngineServiceRequest, EngineServiceResponse,
+    EngineServiceStatus, MeasuredEngineServiceRequest, ENGINE_SERVICE_MAX_PAYLOAD_BYTES,
+    ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES, ENGINE_SERVICE_PROTOCOL_VERSION,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::{self, BufRead, Stdout, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+const ENGINE_SERVICE_MAX_ACTIVE_OPERATIONS: usize = 64;
+const ENGINE_SERVICE_MAX_IN_FLIGHT_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Default)]
+struct ServerResources {
+    active: HashMap<String, ActiveRequest>,
+    in_flight_payload_bytes: usize,
+    active_mdb_v3: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveRequest {
+    payload_bytes: usize,
+    is_mdb_v3: bool,
+    cancel_requested: bool,
+}
+
+impl ServerResources {
+    fn reserve(
+        &mut self,
+        request_id: &str,
+        payload_bytes: usize,
+        is_mdb_v3: bool,
+    ) -> Result<(), &'static str> {
+        if self.active.contains_key(request_id) {
+            return Err("Rust server request_id is already active");
+        }
+        if self.active.len() >= ENGINE_SERVICE_MAX_ACTIVE_OPERATIONS {
+            return Err("Rust server active-operation ceiling reached");
+        }
+        if is_mdb_v3 && self.active_mdb_v3 >= 2 {
+            return Err("MarketDataBundle v3 concurrency/scratch ceiling reached");
+        }
+        let next_payload_bytes = self
+            .in_flight_payload_bytes
+            .checked_add(payload_bytes)
+            .ok_or("Rust server aggregate in-flight payload accounting overflow")?;
+        if next_payload_bytes > ENGINE_SERVICE_MAX_IN_FLIGHT_PAYLOAD_BYTES {
+            return Err("Rust server aggregate in-flight payload ceiling reached");
+        }
+        self.active.insert(
+            request_id.to_string(),
+            ActiveRequest {
+                payload_bytes,
+                is_mdb_v3,
+                cancel_requested: false,
+            },
+        );
+        self.in_flight_payload_bytes = next_payload_bytes;
+        if is_mdb_v3 {
+            self.active_mdb_v3 += 1;
+        }
+        Ok(())
+    }
+
+    fn request_cancel(&mut self, request_id: &str) -> bool {
+        let Some(record) = self.active.get_mut(request_id) else {
+            return false;
+        };
+        record.cancel_requested = true;
+        true
+    }
+
+    fn finish(&mut self, request_id: &str, payload_bytes: usize, is_mdb_v3: bool) -> bool {
+        let record = self
+            .active
+            .remove(request_id)
+            .expect("inactive resource reservation finish");
+        assert_eq!(
+            record.payload_bytes, payload_bytes,
+            "active payload reservation identity mismatch"
+        );
+        assert_eq!(
+            record.is_mdb_v3, is_mdb_v3,
+            "active MDB v3 reservation identity mismatch"
+        );
+        self.in_flight_payload_bytes = self
+            .in_flight_payload_bytes
+            .checked_sub(record.payload_bytes)
+            .expect("active payload accounting underflow");
+        if record.is_mdb_v3 {
+            self.active_mdb_v3 = self
+                .active_mdb_v3
+                .checked_sub(1)
+                .expect("active MDB v3 accounting underflow");
+        }
+        record.cancel_requested
+    }
+}
+
+struct ResourceReservation {
+    resources: Arc<Mutex<ServerResources>>,
+    request_id: String,
+    payload_bytes: usize,
+    is_mdb_v3: bool,
+    finished: bool,
+}
+
+impl ResourceReservation {
+    fn acquire(
+        resources: Arc<Mutex<ServerResources>>,
+        request_id: &str,
+        payload_bytes: usize,
+        is_mdb_v3: bool,
+    ) -> Result<Self, &'static str> {
+        {
+            let mut state = resources.lock().unwrap_or_else(|error| error.into_inner());
+            state.reserve(request_id, payload_bytes, is_mdb_v3)?;
+        }
+        Ok(Self {
+            resources,
+            request_id: request_id.to_string(),
+            payload_bytes,
+            is_mdb_v3,
+            finished: false,
+        })
+    }
+
+    fn terminal_finish(&mut self) -> bool {
+        assert!(
+            !self.finished,
+            "resource reservation finished more than once"
+        );
+        self.finished = true;
+        let mut state = self
+            .resources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.finish(&self.request_id, self.payload_bytes, self.is_mdb_v3)
+    }
+}
+
+impl Drop for ResourceReservation {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let mut state = self
+            .resources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.finish(&self.request_id, self.payload_bytes, self.is_mdb_v3);
+    }
+}
 
 fn main() {
     if let Err(exc) = run_server() {
@@ -15,121 +164,262 @@ fn main() {
     }
 }
 
+fn consumes_worker_resources(command: EngineServiceCommand) -> bool {
+    matches!(
+        command,
+        EngineServiceCommand::Execute
+            | EngineServiceCommand::ExecuteEngineRequest
+            | EngineServiceCommand::ExecuteEngineRequestBatch
+            | EngineServiceCommand::ValidateEngineRequest
+    )
+}
+
 fn run_server() -> Result<(), String> {
     let stdin = io::stdin();
+    let mut input = stdin.lock();
     let stdout = Arc::new(Mutex::new(io::stdout()));
-    let active = Arc::new(Mutex::new(HashSet::<String>::new()));
-    let canceled = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let resources = Arc::new(Mutex::new(ServerResources::default()));
 
-    for line in stdin.lock().lines() {
-        let input_text = line.map_err(|exc| format!("unable to read stdin line: {exc}"))?;
+    loop {
+        let input_text = match read_bounded_line(&mut input, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES)?
+        {
+            None => break,
+            Some(Ok(value)) => value,
+            Some(Err(message)) => {
+                write_response(&stdout, &invalid_envelope(&message))?;
+                continue;
+            }
+        };
         if input_text.trim().is_empty() {
             continue;
         }
         let request = match serde_json::from_str::<EngineServiceRequest>(&input_text) {
             Ok(request) => request,
             Err(exc) => {
+                write_response(&stdout, &invalid_envelope(&exc.to_string()))?;
+                continue;
+            }
+        };
+        drop(input_text);
+        let measured = match MeasuredEngineServiceRequest::new(request) {
+            Ok(measured) => measured,
+            Err(error) => {
                 write_response(
                     &stdout,
-                    &EngineServiceResponse {
-                        protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
-                        request_id: String::new(),
-                        status: EngineServiceStatus::Error,
-                        operation: None,
-                        result: None,
-                        error: Some(EngineServiceError {
-                            code: "invalid_envelope".to_string(),
-                            message: exc.to_string(),
-                            retryable: false,
-                        }),
-                    },
+                    &EngineServiceResponse::failure(
+                        &error.0,
+                        "invalid_request",
+                        format!("unable to size request payload: {}", error.1),
+                    ),
                 )?;
                 continue;
             }
         };
 
-        match request.command {
-            EngineServiceCommand::Execute
-            | EngineServiceCommand::ExecuteEngineRequest
-            | EngineServiceCommand::ExecuteEngineRequestBatch => {
+        match measured.request().command {
+            command if consumes_worker_resources(command) => {
+                let payload_bytes = measured.payload_bytes();
+                if payload_bytes > ENGINE_SERVICE_MAX_PAYLOAD_BYTES {
+                    write_response(
+                        &stdout,
+                        &EngineServiceResponse::failure(
+                            measured.request(),
+                            "resource_budget_exceeded",
+                            format!(
+                                "payload uses {payload_bytes} bytes; server ceiling is {ENGINE_SERVICE_MAX_PAYLOAD_BYTES}"
+                            ),
+                        ),
+                    )?;
+                    continue;
+                }
+                let is_mdb_v3 = matches!(
+                    measured.request().operation,
+                    Some(
+                        EngineOperation::MarketDataBundleV3Replay
+                            | EngineOperation::MarketDataBundleV3Seal
+                            | EngineOperation::MarketDataBundleV3AtomicIngressSeal
+                    )
+                );
+                let reservation = match ResourceReservation::acquire(
+                    Arc::clone(&resources),
+                    &measured.request().request_id,
+                    payload_bytes,
+                    is_mdb_v3,
+                ) {
+                    Ok(reservation) => reservation,
+                    Err(message) => {
+                        write_response(
+                            &stdout,
+                            &EngineServiceResponse::failure(
+                                measured.request(),
+                                "resource_budget_exceeded",
+                                message.to_string(),
+                            ),
+                        )?;
+                        continue;
+                    }
+                };
                 write_response(
                     &stdout,
                     &EngineServiceResponse::progress(
-                        &request,
+                        measured.request(),
                         serde_json::json!({"stage": "accepted"}),
                     ),
                 )?;
                 let worker_stdout = Arc::clone(&stdout);
-                let worker_active = Arc::clone(&active);
-                let worker_canceled = Arc::clone(&canceled);
-                active
-                    .lock()
-                    .map_err(|_| "active request registry lock poisoned".to_string())?
-                    .insert(request.request_id.clone());
-                thread::spawn(move || {
-                    let request_id = request.request_id.clone();
-                    let response = match catch_unwind(AssertUnwindSafe(|| {
-                        handle_engine_service_request(request.clone())
-                    })) {
-                        Ok(response) => response,
-                        Err(_) => EngineServiceResponse::failure(
-                            &request,
-                            "worker_panic",
-                            "Rust engine worker panicked".to_string(),
-                        ),
-                    };
-                    let was_canceled = worker_canceled
-                        .lock()
-                        .map(|mut rows| rows.remove(&request_id))
-                        .unwrap_or(false);
-                    if let Ok(mut rows) = worker_active.lock() {
-                        rows.remove(&request_id);
-                    }
-                    let final_response = if was_canceled {
-                        EngineServiceResponse::failure(
-                            &request,
-                            "canceled",
-                            "request canceled by control command".to_string(),
-                        )
-                    } else {
-                        response
-                    };
-                    let _ = write_response(&worker_stdout, &final_response);
-                });
+                let request_id = measured.request().request_id.clone();
+                let operation = measured.request().operation;
+                let cancellation_resources = Arc::clone(&resources);
+                let cancellation_request_id = request_id.clone();
+                thread::Builder::new()
+                    .name(format!("engine-{request_id}"))
+                    .spawn(move || {
+                        let mut reservation = reservation;
+                        let response = match catch_unwind(AssertUnwindSafe(|| {
+                            handle_measured_engine_service_request_with_cancellation(
+                                measured,
+                                || {
+                                    cancellation_resources
+                                        .lock()
+                                        .unwrap_or_else(|error| error.into_inner())
+                                        .active
+                                        .get(&cancellation_request_id)
+                                        .is_some_and(|record| record.cancel_requested)
+                                },
+                            )
+                        })) {
+                            Ok(response) => response,
+                            Err(_) => failure_for_identity(
+                                &request_id,
+                                operation,
+                                "worker_panic",
+                                "Rust engine worker panicked".to_string(),
+                            ),
+                        };
+                        let was_canceled = reservation.terminal_finish();
+                        let final_response = if was_canceled {
+                            failure_for_identity(
+                                &request_id,
+                                operation,
+                                "canceled",
+                                "request canceled by control command".to_string(),
+                            )
+                        } else {
+                            response
+                        };
+                        let _ = write_response(&worker_stdout, &final_response);
+                    })
+                    .map_err(|error| format!("unable to spawn engine worker: {error}"))?;
             }
             EngineServiceCommand::Cancel => {
-                if let Some(target) = request
+                let target = measured
+                    .request()
                     .payload
                     .get("target_request_id")
                     .and_then(serde_json::Value::as_str)
                     .filter(|value| !value.trim().is_empty())
-                {
-                    let is_active = active
+                    .map(str::to_string);
+                if let Some(target) = target {
+                    resources
                         .lock()
-                        .map_err(|_| "active request registry lock poisoned".to_string())?
-                        .contains(target);
-                    if is_active {
-                        canceled
-                            .lock()
-                            .map_err(|_| "cancel registry lock poisoned".to_string())?
-                            .insert(target.to_string());
-                    }
+                        .unwrap_or_else(|error| error.into_inner())
+                        .request_cancel(&target);
                 }
-                let response = handle_engine_service_request(request);
+                let response = handle_measured_engine_service_request(measured);
                 write_response(&stdout, &response)?;
             }
             EngineServiceCommand::Shutdown => {
-                let response = handle_engine_service_request(request);
+                let response = handle_measured_engine_service_request(measured);
                 write_response(&stdout, &response)?;
                 break;
             }
             _ => {
-                let response = handle_engine_service_request(request);
+                let response = handle_measured_engine_service_request(measured);
                 write_response(&stdout, &response)?;
             }
         }
     }
     Ok(())
+}
+
+fn failure_for_identity(
+    request_id: &str,
+    operation: Option<EngineOperation>,
+    code: &str,
+    message: String,
+) -> EngineServiceResponse {
+    EngineServiceResponse {
+        protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
+        request_id: request_id.to_string(),
+        status: EngineServiceStatus::Error,
+        operation,
+        result: None,
+        error: Some(EngineServiceError {
+            code: code.to_string(),
+            message,
+            retryable: false,
+        }),
+    }
+}
+
+fn invalid_envelope(message: &str) -> EngineServiceResponse {
+    EngineServiceResponse {
+        protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
+        request_id: String::new(),
+        status: EngineServiceStatus::Error,
+        operation: None,
+        result: None,
+        error: Some(EngineServiceError {
+            code: "invalid_envelope".to_string(),
+            message: message.to_string(),
+            retryable: false,
+        }),
+    }
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<Result<String, String>>, String> {
+    let mut bytes = Vec::with_capacity(4096.min(max_bytes));
+    let mut oversized = false;
+    loop {
+        let buffer = reader
+            .fill_buf()
+            .map_err(|error| format!("unable to read stdin frame: {error}"))?;
+        if buffer.is_empty() {
+            if bytes.is_empty() && !oversized {
+                return Ok(None);
+            }
+            break;
+        }
+        let end = buffer.iter().position(|byte| *byte == b'\n');
+        let consumed = end.map_or(buffer.len(), |index| index + 1);
+        let content_end = end.unwrap_or(buffer.len());
+        if !oversized {
+            if bytes.len().saturating_add(content_end) > max_bytes {
+                oversized = true;
+                bytes.clear();
+            } else {
+                bytes.extend_from_slice(&buffer[..content_end]);
+            }
+        }
+        reader.consume(consumed);
+        if end.is_some() {
+            break;
+        }
+    }
+    if oversized {
+        return Ok(Some(Err(format!(
+            "request line exceeds the {max_bytes}-byte server ceiling"
+        ))));
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes)
+        .map(|value| Some(Ok(value)))
+        .map_err(|error| format!("stdin frame is not UTF-8: {error}"))
 }
 
 fn write_response(
@@ -145,4 +435,297 @@ fn write_response(
     writer
         .flush()
         .map_err(|exc| format!("unable to flush stdout: {exc}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn bounded_reader_rejects_and_discards_one_oversized_frame() {
+        let mut bytes = vec![b'x'; 17];
+        bytes.extend_from_slice(b"\n{}\n");
+        let mut input = Cursor::new(bytes);
+        let first = read_bounded_line(&mut input, 16).unwrap().unwrap();
+        assert!(first.unwrap_err().contains("16-byte"));
+        let second = read_bounded_line(&mut input, 16).unwrap().unwrap().unwrap();
+        assert_eq!(second, "{}");
+    }
+
+    #[test]
+    fn bounded_reader_accepts_exact_ceiling_and_eof() {
+        let mut input = Cursor::new(b"1234567890123456\n".to_vec());
+        assert_eq!(
+            read_bounded_line(&mut input, 16).unwrap().unwrap().unwrap(),
+            "1234567890123456"
+        );
+        assert!(read_bounded_line(&mut input, 16).unwrap().is_none());
+    }
+
+    #[test]
+    fn bounded_reader_enforces_exact_64_mib_line_boundary() {
+        let mut exact = vec![b'x'; ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES];
+        exact.push(b'\n');
+        let mut exact_input = Cursor::new(exact);
+        assert_eq!(
+            read_bounded_line(&mut exact_input, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES)
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .len(),
+            ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES
+        );
+        drop(exact_input);
+
+        let mut oversized = vec![b'x'; ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES + 1];
+        oversized.push(b'\n');
+        let mut oversized_input = Cursor::new(oversized);
+        assert!(
+            read_bounded_line(&mut oversized_input, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES)
+                .unwrap()
+                .unwrap()
+                .unwrap_err()
+                .contains("67108864-byte")
+        );
+    }
+
+    #[test]
+    fn aggregate_payload_reservation_uses_checked_atomic_ceiling_and_releases() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        let one_request = ENGINE_SERVICE_MAX_PAYLOAD_BYTES;
+        let first =
+            ResourceReservation::acquire(Arc::clone(&resources), "aggregate-1", one_request, false)
+                .unwrap();
+        let second =
+            ResourceReservation::acquire(Arc::clone(&resources), "aggregate-2", one_request, false)
+                .unwrap();
+        let third =
+            ResourceReservation::acquire(Arc::clone(&resources), "aggregate-3", one_request, false)
+                .unwrap();
+        let fourth =
+            ResourceReservation::acquire(Arc::clone(&resources), "aggregate-4", one_request, false)
+                .unwrap();
+        assert_eq!(
+            resources.lock().unwrap().in_flight_payload_bytes,
+            ENGINE_SERVICE_MAX_IN_FLIGHT_PAYLOAD_BYTES
+        );
+        assert!(
+            ResourceReservation::acquire(Arc::clone(&resources), "aggregate-over", 1, false,)
+                .err()
+                .unwrap()
+                .contains("aggregate")
+        );
+        drop(second);
+        let replacement =
+            ResourceReservation::acquire(Arc::clone(&resources), "aggregate-5", 1, false).unwrap();
+        assert_eq!(
+            resources.lock().unwrap().in_flight_payload_bytes,
+            3 * one_request + 1
+        );
+        drop((first, third, fourth, replacement));
+        let final_state = resources.lock().unwrap();
+        assert!(final_state.active.is_empty());
+        assert_eq!(final_state.in_flight_payload_bytes, 0);
+    }
+
+    #[test]
+    fn duplicate_and_mdb_rejections_do_not_leak_resource_accounting() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        let first =
+            ResourceReservation::acquire(Arc::clone(&resources), "mdb-1", 10, true).unwrap();
+        let second =
+            ResourceReservation::acquire(Arc::clone(&resources), "mdb-2", 20, true).unwrap();
+        assert!(
+            ResourceReservation::acquire(Arc::clone(&resources), "mdb-1", 999, false,)
+                .err()
+                .unwrap()
+                .contains("already active")
+        );
+        assert!(
+            ResourceReservation::acquire(Arc::clone(&resources), "mdb-3", 30, true,)
+                .err()
+                .unwrap()
+                .contains("concurrency")
+        );
+        {
+            let state = resources.lock().unwrap();
+            assert_eq!(state.active.len(), 2);
+            assert_eq!(state.in_flight_payload_bytes, 30);
+            assert_eq!(state.active_mdb_v3, 2);
+        }
+        drop((first, second));
+        let state = resources.lock().unwrap();
+        assert!(state.active.is_empty());
+        assert_eq!(state.in_flight_payload_bytes, 0);
+        assert_eq!(state.active_mdb_v3, 0);
+    }
+
+    #[test]
+    fn reservation_releases_on_worker_panic_and_terminal_error_scope() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        let panic_resources = Arc::clone(&resources);
+        assert!(catch_unwind(AssertUnwindSafe(move || {
+            let _reservation =
+                ResourceReservation::acquire(panic_resources, "panic", 123, false).unwrap();
+            panic!("worker panic probe");
+        }))
+        .is_err());
+        {
+            let mut reservation =
+                ResourceReservation::acquire(Arc::clone(&resources), "typed-error", 456, false)
+                    .unwrap();
+            let _terminal_error: Result<(), &str> = Err("typed operation error");
+            assert!(!reservation.terminal_finish());
+        }
+        {
+            let mut reservation =
+                ResourceReservation::acquire(Arc::clone(&resources), "success", 789, false)
+                    .unwrap();
+            assert!(!reservation.terminal_finish());
+        }
+        let state = resources.lock().unwrap();
+        assert!(state.active.is_empty());
+        assert_eq!(state.in_flight_payload_bytes, 0);
+    }
+
+    #[test]
+    fn aggregate_checked_add_overflow_rejects_without_mutation() {
+        let mut state = ServerResources {
+            active: HashMap::new(),
+            in_flight_payload_bytes: usize::MAX,
+            active_mdb_v3: 0,
+        };
+        assert!(state
+            .reserve("overflow", 1, false)
+            .unwrap_err()
+            .contains("overflow"));
+        assert!(state.active.is_empty());
+        assert_eq!(state.in_flight_payload_bytes, usize::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "active payload accounting underflow")]
+    fn finish_accounting_underflow_fails_loud() {
+        let mut state = ServerResources {
+            active: HashMap::from([(
+                "underflow".to_string(),
+                ActiveRequest {
+                    payload_bytes: 1,
+                    is_mdb_v3: false,
+                    cancel_requested: false,
+                },
+            )]),
+            in_flight_payload_bytes: 0,
+            active_mdb_v3: 0,
+        };
+        state.finish("underflow", 1, false);
+    }
+
+    #[test]
+    #[should_panic(expected = "inactive resource reservation finish")]
+    fn duplicate_finish_fails_loud() {
+        let mut state = ServerResources::default();
+        state.finish("missing", 0, false);
+    }
+
+    #[test]
+    fn cancel_finish_race_has_no_stale_flag_and_allows_same_id_reuse() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        let mut first =
+            ResourceReservation::acquire(Arc::clone(&resources), "reuse", 10, false).unwrap();
+        assert!(resources.lock().unwrap().request_cancel("reuse"));
+        assert!(first.terminal_finish());
+        assert!(!resources.lock().unwrap().request_cancel("reuse"));
+
+        let mut reused =
+            ResourceReservation::acquire(Arc::clone(&resources), "reuse", 20, false).unwrap();
+        assert!(!reused.terminal_finish());
+        let state = resources.lock().unwrap();
+        assert!(state.active.is_empty());
+        assert_eq!(state.in_flight_payload_bytes, 0);
+    }
+
+    #[test]
+    fn large_validate_is_cancel_reachable_and_releases_exact_accounting() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        let request = EngineServiceRequest {
+            protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
+            request_id: "large-validate".to_string(),
+            command: EngineServiceCommand::ValidateEngineRequest,
+            operation: None,
+            payload: serde_json::json!({"blob": "x".repeat(1024 * 1024)}),
+            deadline_unix_ms: None,
+            resource_budget: Default::default(),
+        };
+        let measured = MeasuredEngineServiceRequest::new(request).unwrap();
+        assert!(consumes_worker_resources(measured.request().command));
+        let payload_bytes = measured.payload_bytes();
+        let mut reservation = ResourceReservation::acquire(
+            Arc::clone(&resources),
+            &measured.request().request_id,
+            payload_bytes,
+            false,
+        )
+        .unwrap();
+        assert!(resources.lock().unwrap().request_cancel("large-validate"));
+        let response = handle_measured_engine_service_request(measured);
+        assert_eq!(response.status, EngineServiceStatus::Error);
+        assert!(reservation.terminal_finish());
+        let state = resources.lock().unwrap();
+        assert!(state.active.is_empty());
+        assert_eq!(state.in_flight_payload_bytes, 0);
+    }
+
+    #[test]
+    fn control_commands_do_not_consume_or_observe_worker_quota() {
+        assert!(consumes_worker_resources(EngineServiceCommand::Execute));
+        assert!(consumes_worker_resources(
+            EngineServiceCommand::ValidateEngineRequest
+        ));
+        for command in [
+            EngineServiceCommand::Health,
+            EngineServiceCommand::Capabilities,
+            EngineServiceCommand::Cancel,
+            EngineServiceCommand::Shutdown,
+        ] {
+            assert!(!consumes_worker_resources(command));
+        }
+    }
+
+    #[test]
+    fn line_payload_mdb_and_aggregate_limits_are_distinct_contracts() {
+        assert_eq!(ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES, 64 * 1024 * 1024);
+        assert_eq!(ENGINE_SERVICE_MAX_PAYLOAD_BYTES, 64 * 1024 * 1024);
+        assert_eq!(
+            ENGINE_SERVICE_MAX_IN_FLIGHT_PAYLOAD_BYTES,
+            256 * 1024 * 1024
+        );
+        assert_eq!(
+            lo2cin4bt_core::MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES,
+            8 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn worker_handler_source_does_not_deep_clone_request_payload() {
+        let source = include_str!("engine_service_cli.rs");
+        let forbidden = ["request", ".clone()"].concat();
+        assert!(!source.contains(&forbidden));
+        let worker_index = source.find(".spawn(move ||").unwrap();
+        let handler_index = worker_index
+            + source[worker_index..]
+                .find("handle_measured_engine_service_request_with_cancellation(")
+                .unwrap();
+        let finish_index = worker_index
+            + source[worker_index..]
+                .find("reservation.terminal_finish()")
+                .unwrap();
+        assert!(handler_index < finish_index);
+        assert!(source.find("drop(input_text)").unwrap() < handler_index);
+
+        let core_source = include_str!("../engine_service.rs");
+        let payload_clone = ["request.payload", ".clone()"].concat();
+        assert!(!core_source.contains(&payload_clone));
+    }
 }

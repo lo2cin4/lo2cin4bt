@@ -36,21 +36,22 @@ class RobustSelector:
         representative_mode: str = "cluster_median",
         n_clusters: Optional[int] = None,
     ) -> Dict[str, Any]:
-        rows = [dict(candidate) for candidate in candidates if isinstance(candidate, dict)]
+        rows = [
+            dict(candidate) for candidate in candidates if isinstance(candidate, dict)
+        ]
         if not rows:
             return {"clusters": [], "representatives": []}
 
         param_keys = sorted(
-            {
-                key
-                for row in rows
-                for key in (row.get("params", {}) or {}).keys()
-            }
+            {key for row in rows for key in (row.get("params", {}) or {}).keys()}
         )
         if not param_keys:
             return {"clusters": [], "representatives": []}
 
-        encoded = np.array([self._encode_params(row.get("params", {}), param_keys) for row in rows], dtype=float)
+        encoded = np.array(
+            [self._encode_params(row.get("params", {}), param_keys) for row in rows],
+            dtype=float,
+        )
         cluster_count = n_clusters or self._default_cluster_count(len(rows))
         cluster_count = max(1, min(cluster_count, len(rows)))
 
@@ -58,7 +59,9 @@ class RobustSelector:
         if cluster_count == 1:
             labels = np.zeros(len(rows), dtype=int)
         else:
-            model = KMeans(n_clusters=cluster_count, random_state=self.random_seed, n_init="auto")
+            model = KMeans(
+                n_clusters=cluster_count, random_state=self.random_seed, n_init="auto"
+            )
             labels = model.fit_predict(encoded)
 
         grouped: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
@@ -68,8 +71,12 @@ class RobustSelector:
         cluster_summaries: List[Dict[str, Any]] = []
         representatives: List[Dict[str, Any]] = []
         for cluster_id, cluster_rows in sorted(grouped.items()):
-            representative = self._select_representative(cluster_rows, representative_mode)
-            cluster_summary = self._build_cluster_summary(cluster_id, cluster_rows, representative)
+            representative = self._select_representative(
+                cluster_rows, representative_mode
+            )
+            cluster_summary = self._build_cluster_summary(
+                cluster_id, cluster_rows, representative
+            )
             cluster_summaries.append(cluster_summary)
             representatives.append(
                 {
@@ -136,7 +143,12 @@ class RobustSelector:
         representative_mode: str,
     ) -> Dict[str, Any]:
         if representative_mode == "cluster_center":
-            ranked = sorted(rows, key=lambda row: _float_or_none(row.get("robust_score")) or float("-inf"), reverse=True)
+            ranked = sorted(
+                rows,
+                key=lambda row: _float_or_none(row.get("robust_score"))
+                or float("-inf"),
+                reverse=True,
+            )
             return ranked[0]
 
         params_list = [row.get("params", {}) for row in rows]
@@ -155,6 +167,7 @@ class RobustSelector:
                 median_params[key] = float(np.median(np.array(numeric, dtype=float)))
             elif values:
                 median_params[key] = values[len(values) // 2]
+
         def distance(row: Dict[str, Any]) -> float:
             params = row.get("params", {})
             total = 0.0
@@ -166,7 +179,13 @@ class RobustSelector:
                     total += 0.0 if value == median_value else 1.0
             return total
 
-        ranked = sorted(rows, key=lambda row: (distance(row), -(_float_or_none(row.get("robust_score")) or float("-inf"))))
+        ranked = sorted(
+            rows,
+            key=lambda row: (
+                distance(row),
+                -(_float_or_none(row.get("robust_score")) or float("-inf")),
+            ),
+        )
         return ranked[0]
 
     @staticmethod
@@ -188,4 +207,4 @@ class RobustSelector:
             return 1
         if size <= 8:
             return 2
-        return min(5, max(2, int(round(size ** 0.5))))
+        return min(5, max(2, int(round(size**0.5))))

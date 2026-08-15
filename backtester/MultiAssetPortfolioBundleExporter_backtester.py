@@ -31,7 +31,11 @@ class MultiAssetPortfolioBundleExporterBacktester:
     ) -> None:
         self.results = list(results)
         self.run_id = self._slugify(run_id or "portfolio_matrix")
-        self.output_dir = Path(output_dir) if output_dir else Path(__file__).resolve().parent.parent / "outputs" / "portfolio"
+        self.output_dir = (
+            Path(output_dir)
+            if output_dir
+            else Path(__file__).resolve().parent.parent / "outputs" / "portfolio"
+        )
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def export(self) -> List[str]:
@@ -98,7 +102,9 @@ class MultiAssetPortfolioBundleExporterBacktester:
             return pd.DataFrame()
         return pd.concat(frames, ignore_index=True, sort=False)
 
-    def _metadata_payload(self, *, paths: List[str], table_paths: Dict[str, str]) -> Dict[str, Any]:
+    def _metadata_payload(
+        self, *, paths: List[str], table_paths: Dict[str, str]
+    ) -> Dict[str, Any]:
         candidates = [self._candidate_metadata(result) for result in self.results]
         return build_canonical_result_bundle(
             run_id=self.run_id,
@@ -108,7 +114,9 @@ class MultiAssetPortfolioBundleExporterBacktester:
             artifact_type="multi_asset_portfolio_matrix_bundle",
         )
 
-    def _validation_payload(self, *, paths: List[str], table_paths: Dict[str, str]) -> Dict[str, Any]:
+    def _validation_payload(
+        self, *, paths: List[str], table_paths: Dict[str, str]
+    ) -> Dict[str, Any]:
         return {
             "schema_version": "multi_asset_portfolio_bundle_validation.v1",
             "contract_id": "lo2cin4bt-multi-asset-portfolio-bundle-validation-v1",
@@ -122,11 +130,15 @@ class MultiAssetPortfolioBundleExporterBacktester:
                     "run_validation": result.validation_report,
                     "artifact_consistency": {
                         "equity_rows": int(len(result.equity_curve)),
-                        "execution_equity_rows": int(len(result.execution_equity_curve)),
+                        "execution_equity_rows": int(
+                            len(result.execution_equity_curve)
+                        ),
                         "holding_rows": int(len(result.holdings)),
                         "rebalance_rows": int(len(result.rebalance_audit)),
                         "rebalance_trade_rows": int(len(result.rebalance_trades)),
-                        "risk_gate_event_rows": int(len(getattr(result, "risk_gate_events", pd.DataFrame()))),
+                        "risk_gate_event_rows": int(
+                            len(getattr(result, "risk_gate_events", pd.DataFrame()))
+                        ),
                     },
                 }
                 for result in self.results
@@ -134,7 +146,11 @@ class MultiAssetPortfolioBundleExporterBacktester:
         }
 
     def _candidate_metadata(self, result: MultiAssetBacktestResult) -> Dict[str, Any]:
-        validation = result.validation_report if isinstance(result.validation_report, dict) else {}
+        validation = (
+            result.validation_report
+            if isinstance(result.validation_report, dict)
+            else {}
+        )
         rust_summary = validation.get("rust_timeline_accounting_summary")
         if not isinstance(rust_summary, dict):
             raise ValueError("Portfolio export requires Rust accounting summary")
@@ -153,7 +169,9 @@ class MultiAssetPortfolioBundleExporterBacktester:
                 "holdings": int(len(result.holdings)),
                 "rebalance_audit": int(len(result.rebalance_audit)),
                 "rebalance_trades": int(len(result.rebalance_trades)),
-                "risk_gate_events": int(len(getattr(result, "risk_gate_events", pd.DataFrame()))),
+                "risk_gate_events": int(
+                    len(getattr(result, "risk_gate_events", pd.DataFrame()))
+                ),
             },
             "summary": {
                 **equity_summary,

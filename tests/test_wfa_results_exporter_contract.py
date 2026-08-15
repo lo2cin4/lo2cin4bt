@@ -52,9 +52,7 @@ def test_wfa_ranking_does_not_replace_missing_oos_metric_with_is_metric(
 
 def test_wfa_ranking_requires_semantic_combo(tmp_path: Path) -> None:
     exporter = _exporter(tmp_path)
-    frame = pd.DataFrame(
-        [{"semantic_combo": None, "window_id": 1, "oos_sharpe": 1.0}]
-    )
+    frame = pd.DataFrame([{"semantic_combo": None, "window_id": 1, "oos_sharpe": 1.0}])
 
     with pytest.raises(ValueError, match="semantic_combo"):
         exporter._export_ranking_report(  # noqa: SLF001
@@ -66,9 +64,7 @@ def test_wfa_ranking_requires_semantic_combo(tmp_path: Path) -> None:
 
 def test_wfa_ranking_requires_requested_oos_metric(tmp_path: Path) -> None:
     exporter = _exporter(tmp_path)
-    frame = pd.DataFrame(
-        [{"semantic_combo": '{"lookback": 20}', "window_id": 1}]
-    )
+    frame = pd.DataFrame([{"semantic_combo": '{"lookback": 20}', "window_id": 1}])
 
     with pytest.raises(ValueError, match="oos_sharpe"):
         exporter._export_ranking_report(  # noqa: SLF001
@@ -82,9 +78,7 @@ def test_wfa_semantic_combo_extractor_rejects_invalid_contract() -> None:
     with pytest.raises(ValueError, match="semantic_combo"):
         ResultsExporter._extract_semantic_combo_json(None)  # noqa: SLF001
     with pytest.raises(ValueError, match="semantic_combo"):
-        ResultsExporter._extract_semantic_combo_json(
-            {"semantic_combo": "lookback=20"}
-        )
+        ResultsExporter._extract_semantic_combo_json({"semantic_combo": "lookback=20"})
 
 
 def test_wfa_export_propagates_objective_export_failure(

@@ -48,7 +48,10 @@ def test_strategy_run_loader_exposes_metric_assumptions(tmp_path: Path) -> None:
     from autorunner.ConfigLoader_autorunner import ConfigLoader
 
     repo_root = Path(__file__).resolve().parents[1]
-    config_path = repo_root / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json"
+    config_path = (
+        repo_root
+        / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json"
+    )
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
     config.pop("metricstracker", None)
 
@@ -84,11 +87,15 @@ def test_metrics_runner_only_reads_validated_canonical_bundle(tmp_path: Path) ->
     metadata.write_text(json.dumps(bundle), encoding="utf-8")
     runner = MetricsRunnerAutorunner()
 
-    loaded = runner._load_validated_canonical_bundle({"exported_files": [str(metadata)]})
+    loaded = runner._load_validated_canonical_bundle(
+        {"exported_files": [str(metadata)]}
+    )
     assert loaded["bundle_paths"]["equity_curve"] == str(metric)
 
 
-def test_metrics_runner_rejects_bare_parquet_without_canonical_bundle(tmp_path: Path) -> None:
+def test_metrics_runner_rejects_bare_parquet_without_canonical_bundle(
+    tmp_path: Path,
+) -> None:
     metric = tmp_path / "equity_curve.parquet"
     pd.DataFrame({"Equity_value": [100.0]}).to_parquet(metric)
 

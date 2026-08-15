@@ -29,7 +29,9 @@ class WalkForwardEngine:
         market_data_bundle_root: Optional[Path] = None,
     ):
         self.config_data = config_data
-        self.logger = logger or logging.getLogger("lo2cin4bt.validation_workflow.engine")
+        self.logger = logger or logging.getLogger(
+            "lo2cin4bt.validation_workflow.engine"
+        )
         self.market_data_bundle_root = market_data_bundle_root
         self.wfa_config = deepcopy(getattr(config_data, "wfa_config", {}) or {})
         self.results: List[Dict[str, Any]] = []
@@ -51,7 +53,9 @@ class WalkForwardEngine:
 
         strategy_run_config = backtester_config.get("strategy_run_config")
         if not isinstance(strategy_run_config, dict) or not strategy_run_config:
-            raise ValueError("Validation workflow requires backtester.strategy_run_config")
+            raise ValueError(
+                "Validation workflow requires backtester.strategy_run_config"
+            )
 
         workflow_config_file_path = str(
             backtester_config.get("__config_file_path")
@@ -70,7 +74,9 @@ class WalkForwardEngine:
         bundle_root = self.market_data_bundle_root or (
             self._output_dir(workflow_config_file_path) / "market_data_bundle"
         )
-        market_data_bundle = DataLoaderAutorunner(logger=self.logger).load_market_data_bundle(
+        market_data_bundle = DataLoaderAutorunner(
+            logger=self.logger
+        ).load_market_data_bundle(
             data_request,
             output_root=bundle_root,
             config_file_path=strategy_config_file_path or None,
@@ -88,8 +94,10 @@ class WalkForwardEngine:
             if isinstance(strategy_run_config.get("metadata"), dict)
             else {}
         )
-        default_run_id = Path(workflow_config_file_path).stem if workflow_config_file_path else str(
-            metadata.get("strategy_id") or "validation_workflow"
+        default_run_id = (
+            Path(workflow_config_file_path).stem
+            if workflow_config_file_path
+            else str(metadata.get("strategy_id") or "validation_workflow")
         )
         run_id = str(workflow_config.get("run_id") or default_run_id)
         outputs = workflow_config.get("outputs", {})

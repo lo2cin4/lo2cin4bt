@@ -13,7 +13,13 @@ def test_ensure_app_outputs_structure_creates_canonical_layout(tmp_path) -> None
     assert paths["stage_status"].is_dir()
     assert paths["latest_runs"].is_file()
     assert paths["latest_runs"].read_text(encoding="utf-8").strip() == "[]"
-    for legacy_name in ("backtester", "metricstracker", "plotter", "statanalyser", "wfanalyser"):
+    for legacy_name in (
+        "backtester",
+        "metricstracker",
+        "plotter",
+        "statanalyser",
+        "wfanalyser",
+    ):
         assert not (tmp_path / "outputs" / legacy_name).exists()
 
 
@@ -21,11 +27,7 @@ def test_build_app_run_paths_returns_stable_run_local_paths(tmp_path) -> None:
     paths = build_app_run_paths(tmp_path, "20260414_b7c3d8129f4a")
 
     assert paths["run_registry"] == (
-        tmp_path
-        / "outputs"
-        / "app"
-        / "run_registry"
-        / "20260414_b7c3d8129f4a.json"
+        tmp_path / "outputs" / "app" / "run_registry" / "20260414_b7c3d8129f4a.json"
     )
     assert paths["artifact_manifest"] == (
         tmp_path
@@ -35,11 +37,7 @@ def test_build_app_run_paths_returns_stable_run_local_paths(tmp_path) -> None:
         / "20260414_b7c3d8129f4a.json"
     )
     assert paths["stage_status"] == (
-        tmp_path
-        / "outputs"
-        / "app"
-        / "stage_status"
-        / "20260414_b7c3d8129f4a.json"
+        tmp_path / "outputs" / "app" / "stage_status" / "20260414_b7c3d8129f4a.json"
     )
     assert paths["snapshot_dir"].is_dir()
     assert paths["chart_payload_dir"].is_dir()
@@ -52,8 +50,13 @@ def test_build_app_run_paths_returns_stable_run_local_paths(tmp_path) -> None:
         / "20260414_b7c3d8129f4a"
         / "ai_review_pack.json"
     )
-    assert paths["dataloader_health"] == paths["snapshot_dir"] / "dataloader_health.json"
-    assert paths["data_lineage_manifest"] == paths["snapshot_dir"] / "data_lineage_manifest.json"
+    assert (
+        paths["dataloader_health"] == paths["snapshot_dir"] / "dataloader_health.json"
+    )
+    assert (
+        paths["data_lineage_manifest"]
+        == paths["snapshot_dir"] / "data_lineage_manifest.json"
+    )
     assert "records" not in str(paths["run_registry"]).lower()
 
 

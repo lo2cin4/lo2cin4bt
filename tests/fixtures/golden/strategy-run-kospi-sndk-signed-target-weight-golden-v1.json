@@ -1,0 +1,70 @@
+{
+  "schema_version": "kospi_sndk_signed_target_weight_golden.v1",
+  "fixture_id": "raw_kospi_xkrx_to_sndk_xnys_same_session_v1",
+  "strategy_id": "kospi_sndk_signed_target_weight_engine_test:single_backtest:fixed",
+  "raw_reference": {
+    "feature_id": "kospi_close",
+    "symbol": "^KS11",
+    "calendar_id": "XKRX",
+    "close_values": [100.0, 90.0, 100.0, 90.0, 99.0]
+  },
+  "execution_stream": {
+    "symbol": "SNDK",
+    "calendar_id": "XNYS",
+    "stream_id": "execution_1d"
+  },
+  "official_calendars": ["XKRX", "XNYS"],
+  "sealed_bundle": {
+    "content_hash": "f1e83854e6f7825ad8ff5fec4bb3874770184b3e8a0db640f35f49f3ef183c86",
+    "reference_rows_hash": "69872042ab24d5263bfc04d93c5c5249c4cb43f1438941ec83672648174a32fa",
+    "eligibility_row_count": 5,
+    "eligibility_rows_hash": "7faf08eb3c89d69ce39657ec066b5ed623f28c188d5eeb8a5938905217fbcbd0",
+    "eligible_source_sessions": [
+      "2024-03-08",
+      "2024-03-11",
+      "2024-07-03",
+      "2024-07-05"
+    ],
+    "no_carry_rows": [
+      {
+        "source_session_label": "2024-07-04",
+        "reason": "destination_session_missing"
+      }
+    ]
+  },
+  "expected_execution": {
+    "session_count": 4,
+    "no_action_sessions": ["2024-03-08"],
+    "open_targets_by_session": {
+      "2024-03-11": -1.0,
+      "2024-07-03": 1.0,
+      "2024-07-05": 1.0
+    },
+    "entry_action": "apply_position_decision",
+    "exit_action": "flatten",
+    "two_way_cost_rate": 0.0015,
+    "close_state": "flat"
+  },
+  "execution_identity": {
+    "bar_time_contract_hash": "9c663b3ab6dc935eb62f46c47d649d9e75794db443c32c6e462b0a8b6692e303",
+    "candidate_id": "kospi_sndk_signed_target_weight_engine_test:single_backtest:fixed",
+    "decision_stream_id": "execution_1d",
+    "engine_request_hash": "eff371fe96c1c365e5710524595f5062f9f00c11c2280f7572f263def9a9bded",
+    "execution_stream_id": "execution_1d",
+    "market_data_bundle_content_hash": "f1e83854e6f7825ad8ff5fec4bb3874770184b3e8a0db640f35f49f3ef183c86",
+    "stream_graph_hash": "9591c7af7d0620fc0bcdc746232b2dff476d11112108e431820d3b279bec6844"
+  },
+  "generic_fixture": {
+    "provider_id": "csv",
+    "connector_id": "csv_rust_v1",
+    "execution_symbol": "GENERIC_TARGET",
+    "execution_calendar_id": "XNAS",
+    "reference_symbol": "REGIONAL_INDEX",
+    "reference_feature_id": "regional_market_close",
+    "reference_calendar_id": "XTKS",
+    "expected_signed_targets": [-1.0, 1.0, 1.0],
+    "both_legs_charge_cost": true,
+    "same_session_close_is_flat": true,
+    "forbidden_example_identifiers": ["kospi", "sndk", "xkrx", "xnys", "yfinance"]
+  }
+}

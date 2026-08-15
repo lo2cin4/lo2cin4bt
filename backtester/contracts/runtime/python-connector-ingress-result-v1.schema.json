@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/python-connector-ingress-result-v1.schema.json",
+  "title": "RustValidatedPythonConnectorIngressResultV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "contract_id", "trust_state", "status", "provider_id",
+    "connector_id", "stream_role", "request_id", "output_contract",
+    "source_identity",
+    "artifact", "row_count", "batch_count", "logical_rows_hash",
+    "resource_usage", "progress"
+  ],
+  "properties": {
+    "schema_version": {"const": "python_connector_ingress_result.v1"},
+    "contract_id": {"const": "lo2cin4bt.python_connector_ingress_result.v1"},
+    "trust_state": {"const": "rust_validated"},
+    "status": {"const": "sealed"},
+    "provider_id": {"enum": ["yfinance", "futu", "ibkr", "xlsx"]},
+    "connector_id": {
+      "enum": [
+        "yfinance_python_v1", "futu_python_v1", "ibkr_python_v1",
+        "xlsx_python_v1"
+      ]
+    },
+    "stream_role": {"enum": ["execution", "reference"]},
+    "request_id": {"type": "string", "minLength": 1},
+    "output_contract": {"const": "market_data_ingress_batch.v1"},
+    "source_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider_id", "connector_id", "stream_role", "request_id",
+        "canonical_source_id", "source_calendar_id", "native_timezone", "request_identity_hash",
+        "transport_manifest_content_hash", "transport_content_hash"
+      ],
+      "properties": {
+        "provider_id": {"enum": ["yfinance", "futu", "ibkr", "xlsx"]},
+        "connector_id": {
+          "enum": [
+            "yfinance_python_v1", "futu_python_v1", "ibkr_python_v1",
+            "xlsx_python_v1"
+          ]
+        },
+        "stream_role": {"enum": ["execution", "reference"]},
+        "request_id": {"type": "string", "minLength": 1},
+        "canonical_source_id": {"type": "string", "minLength": 1},
+        "source_calendar_id": {"type": "string", "minLength": 1},
+        "native_timezone": {"type": "string", "minLength": 1},
+        "request_identity_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "transport_manifest_content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "transport_content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["published_path", "schema_hash", "content_hash", "atomic_publish"],
+      "properties": {
+        "published_path": {"type": "string", "minLength": 1},
+        "schema_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "atomic_publish": {"const": true}
+      }
+    },
+    "row_count": {"type": "integer", "minimum": 1},
+    "batch_count": {"type": "integer", "minimum": 1},
+    "logical_rows_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "resource_usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["peak_rust_live_bytes", "peak_pending_merge_rows", "limit_bytes"],
+      "properties": {
+        "peak_rust_live_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
+        "peak_pending_merge_rows": {"type": "integer", "minimum": 1, "maximum": 8192},
+        "limit_bytes": {"const": 67108864}
+      }
+    },
+    "progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "semantics", "sequence", "validated_batches", "validated_rows",
+        "through_source_unit_ordinal", "through_timestamp"
+      ],
+      "properties": {
+        "semantics": {"const": "rust_validated_and_sealed"},
+        "sequence": {"type": "integer", "minimum": 0},
+        "validated_batches": {"type": "integer", "minimum": 1},
+        "validated_rows": {"type": "integer", "minimum": 1},
+        "through_source_unit_ordinal": {"type": "integer", "minimum": 1},
+        "through_timestamp": {"type": "string", "format": "date-time"}
+      }
+    }
+  }
+}

@@ -20,7 +20,8 @@
         <h1>資料來源擴充</h1>
         <p>
           <code>dataloader/</code> 是資料來源抽象層。新增資料來源時，資料來源專用程式碼應留在轉接器（adapter）內，
-          回測器（backtester）、前向分析（WFA）與應用程式（app）讀取標準化資料，不依賴券商或交易所應用程式介面（API）。
+          轉接器交出原始資料描述；同一個 Rust 資料核心負責標準化、品質檢查、跨市場對齊及 MDBv3 原子封存。
+          回測器（backtester）、前向分析（WFA）與應用程式（app）只讀取已驗證的市場資料套件，不依賴券商或交易所應用程式介面（API）。
         </p>
 
         <section class="mermaid-panel">
@@ -28,16 +29,15 @@
           <pre class="mermaid">
 flowchart LR
   Config["策略執行設定<br/>資料供應者 / 資產 / 行情週期契約"] --> Adapter["資料供應者轉接器<br/>yfinance / Binance / Coinbase / FUTU / IBKR / 檔案"]
-  Adapter --> Raw["原始資料（raw data）<br/>來源原始欄位"]
-  Raw --> Normalize["標準化（normalize）<br/>OHLCV / 時間戳 / 交易時段 / 可用時間"]
-  Normalize --> Quality["資料健康（data health）<br/>缺失 / 重複 / 次序 / 有效起始日"]
-  Quality --> Cache["本機快取與產物<br/>local cache / artifacts"]
-  Cache --> Backtest["回測器（backtester）"]
-  Cache --> WFA["前向分析（WFA）"]
-  Quality --> UI["策略規則 / 資料健康"]
+  Adapter --> Raw["原始資料描述（ingress descriptor）<br/>來源、欄位、時間及證據"]
+  Raw --> Kernel["Rust 資料核心（MDBv3 kernel）<br/>標準化 / 日曆 / 可用時間 / 資格映射"]
+  Kernel --> Seal["原子封存（atomic seal）<br/>MarketDataBundle v3"]
+  Seal --> Backtest["回測器（backtester）"]
+  Seal --> WFA["前向分析（WFA）"]
+  Kernel --> UI["結構化資料健康證據 / 失敗資料"]
           </pre>
           <p class="diagram-caption">
-            轉接器（Adapter）的責任是把來源差異收斂成同一種資料形狀；回測引擎不應知道資料來自哪個應用程式介面（API）。
+            轉接器不負責產生第二套對齊結果；它交出可驗證的來源描述，由 Rust 資料核心產生唯一的 MDBv3 封存。
           </p>
         </section>
 

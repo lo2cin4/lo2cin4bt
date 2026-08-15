@@ -92,12 +92,25 @@ def test_statanalyser_autorunner_stage_runs_from_config(tmp_path) -> None:
         ),
         "universe": {"symbols": ["QQQ"]},
         "computed_fields": [
-            {"name": "short_ma", "op": "indicator.sma", "source": "close", "period": 10},
+            {
+                "name": "short_ma",
+                "op": "indicator.sma",
+                "source": "close",
+                "period": 10,
+            },
             {"name": "long_ma", "op": "indicator.sma", "source": "close", "period": 20},
         ],
         "signals": {
-            "entry": {"field": "short_ma", "op": "crosses_above", "right_field": "long_ma"},
-            "exit": {"field": "short_ma", "op": "crosses_below", "right_field": "long_ma"},
+            "entry": {
+                "field": "short_ma",
+                "op": "crosses_above",
+                "right_field": "long_ma",
+            },
+            "exit": {
+                "field": "short_ma",
+                "op": "crosses_below",
+                "right_field": "long_ma",
+            },
         },
         "selection": {},
         "allocation": {},
@@ -105,11 +118,20 @@ def test_statanalyser_autorunner_stage_runs_from_config(tmp_path) -> None:
         "fill_model": {
             "timing": "timeline",
             "actions": [
-                {"signal": "entry", "offset_bars": 1, "price": "open", "action": "enter"},
+                {
+                    "signal": "entry",
+                    "offset_bars": 1,
+                    "price": "open",
+                    "action": "enter",
+                },
                 {"signal": "exit", "offset_bars": 1, "price": "open", "action": "exit"},
             ],
         },
-        "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {},
         "metricstracker": {"enable_metrics_analysis": False},
         "outputs": {},
@@ -166,9 +188,9 @@ def test_statanalyser_autorunner_stage_runs_from_config(tmp_path) -> None:
     ).StatAnalyserRunnerAutorunner
 
     schema = json.loads(
-        (_REPO_ROOT / "backtester/contracts/strategy/strategy-run.schema.json").read_text(
-            encoding="utf-8"
-        )
+        (
+            _REPO_ROOT / "backtester/contracts/strategy/strategy-run.schema.json"
+        ).read_text(encoding="utf-8")
     )
     Draft202012Validator(schema).validate(config)
     assert ConfigValidator().validate_config(str(config_path)) is True

@@ -1,0 +1,32 @@
+{
+  "schema_version": "provider_connector_authority.v1",
+  "contract_id": "lo2cin4bt.provider_connector_authority.v1",
+  "registry_role": "active_runtime",
+  "bundle_contract": "market_data_bundle.v3",
+  "migration_policy": "atomic_cutover",
+  "fallback_policy": "forbidden",
+  "file_route_selectors": ["file"],
+  "connectors": {
+    "binance": {"source_kind": "provider", "connector_id": "binance_rust_v1", "language": "rust", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1},
+    "coinbase": {"source_kind": "provider", "connector_id": "coinbase_rust_v1", "language": "rust", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1},
+    "yfinance": {"source_kind": "provider", "connector_id": "yfinance_python_v1", "language": "python", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1},
+    "futu": {"source_kind": "provider", "connector_id": "futu_python_v1", "language": "python", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1},
+    "ibkr": {"source_kind": "provider", "connector_id": "ibkr_python_v1", "language": "python", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1},
+    "csv": {"source_kind": "file_source", "connector_id": "csv_rust_v1", "language": "rust", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1},
+    "parquet": {"source_kind": "file_source", "connector_id": "parquet_rust_v1", "language": "rust", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1},
+    "xlsx": {"source_kind": "file_source", "connector_id": "xlsx_python_v1", "language": "python", "output_contract": "market_data_ingress_batch.v1", "transport_shape": "arrow_record_batch", "supported_scopes": ["execution", "reference"], "activation_state": "active", "executable_authority_count": 1, "certified_source_selectors": [".xls", ".xlsx"]}
+  },
+  "aliases": {
+    "binance_spot": {"source_kind": "provider", "canonical_source_id": "binance", "executable": false, "connector_id": null},
+    "coinbase_exchange": {"source_kind": "provider", "canonical_source_id": "coinbase", "executable": false, "connector_id": null},
+    "yf": {"source_kind": "provider", "canonical_source_id": "yfinance", "executable": false, "connector_id": null},
+    "futu_openapi": {"source_kind": "provider", "canonical_source_id": "futu", "executable": false, "connector_id": null},
+    "interactive_brokers": {"source_kind": "provider", "canonical_source_id": "ibkr", "executable": false, "connector_id": null},
+    "interactivebrokers": {"source_kind": "provider", "canonical_source_id": "ibkr", "executable": false, "connector_id": null},
+    ".csv": {"source_kind": "file_source", "canonical_source_id": "csv", "executable": false, "connector_id": null},
+    ".pq": {"source_kind": "file_source", "canonical_source_id": "parquet", "executable": false, "connector_id": null},
+    ".parquet": {"source_kind": "file_source", "canonical_source_id": "parquet", "executable": false, "connector_id": null},
+    ".xlsx": {"source_kind": "file_source", "canonical_source_id": "xlsx", "executable": false, "connector_id": null},
+    ".xls": {"source_kind": "file_source", "canonical_source_id": "xlsx", "executable": false, "connector_id": null}
+  }
+}

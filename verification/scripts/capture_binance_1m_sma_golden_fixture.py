@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
-import requests
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from dataloader.market_data_loader import MultiAssetMarketDataLoader  # noqa: E402
+from runtime_transport.rust_core_bridge import (  # noqa: E402
+    run_binance_market_data_ingress_via_cli,
+)
 
 
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "golden"
@@ -27,18 +30,42 @@ EXPECTED_INDEX = pd.date_range(START, END, freq="min", inclusive="left", name="T
 
 
 def main() -> None:
-    frame = MultiAssetMarketDataLoader._download_binance_symbol(
-        requests_module=requests,
-        api_base="https://api.binance.com",
-        symbol="BTCUSDT",
-        interval="1m",
-        row_key_kind="event_timestamp",
-        timestamp_convention="bar_open",
-        bar_duration=pd.Timedelta(minutes=1),
-        start=START.isoformat(),
-        end=END.isoformat(),
-        timeout=30,
-    )
+    fd, temp_name = tempfile.mkstemp(prefix="binance-golden-", suffix=".parquet")
+    os.close(fd)
+    output_path = Path(temp_name)
+    output_path.unlink()
+    artifact_path = output_path
+    try:
+        result = run_binance_market_data_ingress_via_cli(
+            {
+                "schema_version": "binance_market_data_ingress_request.v1",
+                "provider_id": "binance",
+                "connector_id": "binance_rust_v1",
+                "symbols": ["BTCUSDT"],
+                "source_identity": "binance:BTCUSDT:1m:2026-06",
+                "start": START.isoformat(),
+                "end": END.isoformat(),
+                "interval": "1m",
+                "batch_rows": 1000,
+                "max_live_bytes": 64 * 1024 * 1024,
+                "max_attempts": 3,
+                "cancellation": {
+                    "token_id": "binance-golden-capture",
+                    "checkpoint": "between_batches",
+                },
+                "output_path": str(output_path),
+            },
+            timeout=180,
+        )
+        artifact_path = Path(str(result["ingress_path"] or output_path))
+        frame = pd.read_parquet(artifact_path)
+        frame["Time"] = pd.to_datetime(frame["event_timestamp"], utc=True)
+        frame = frame.loc[frame["symbol"].eq("BTCUSDT")].set_index("Time")
+        frame = frame[["open", "high", "low", "close", "volume"]].sort_index()
+    finally:
+        output_path.unlink(missing_ok=True)
+        if artifact_path != output_path:
+            artifact_path.unlink(missing_ok=True)
     if not frame.index.equals(EXPECTED_INDEX):
         missing = EXPECTED_INDEX.difference(frame.index)
         extra = frame.index.difference(EXPECTED_INDEX)

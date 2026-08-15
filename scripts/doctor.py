@@ -74,7 +74,9 @@ def _configure_preferred_rust_home() -> None:
         cargo_home = root / "cargo"
         rustup_home = root / "rustup"
         cargo_bin = cargo_home / "bin"
-        if (cargo_bin / ("cargo.exe" if sys.platform.startswith("win") else "cargo")).exists():
+        if (
+            cargo_bin / ("cargo.exe" if sys.platform.startswith("win") else "cargo")
+        ).exists():
             os.environ.setdefault("CARGO_HOME", str(cargo_home))
             os.environ.setdefault("RUSTUP_HOME", str(rustup_home))
             os.environ["PATH"] = f"{cargo_bin}{os.pathsep}{os.environ.get('PATH', '')}"
@@ -94,7 +96,9 @@ def _preferred_command(command: str) -> str | None:
                 if candidate.exists():
                     return str(candidate)
     if command in {"rustc", "cargo"}:
-        names = [f"{command}.exe", command] if sys.platform.startswith("win") else [command]
+        names = (
+            [f"{command}.exe", command] if sys.platform.startswith("win") else [command]
+        )
         for folder in _candidate_rust_bin_dirs():
             for name in names:
                 candidate = folder / name
@@ -189,7 +193,9 @@ def _node_version_failure_is_fatal(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check local lo2cin4bt setup.")
-    parser.add_argument("--skip-node", action="store_true", help="Skip Node/npm checks.")
+    parser.add_argument(
+        "--skip-node", action="store_true", help="Skip Node/npm checks."
+    )
     parser.add_argument(
         "--require-frontend-build",
         action="store_true",
@@ -249,7 +255,9 @@ def main() -> int:
                     _fail(message)
                     failures += 1
                 else:
-                    _warn(f"{message}; existing frontend dist can still be served through the locked uv app route")
+                    _warn(
+                        f"{message}; existing frontend dist can still be served through the locked uv app route"
+                    )
         else:
             message = "Node.js is required for rebuilding the React frontend"
             if _node_version_failure_is_fatal(
@@ -259,7 +267,9 @@ def main() -> int:
                 _fail(message)
                 failures += 1
             else:
-                _warn(f"{message}; existing frontend dist can still be served through the locked uv app route")
+                _warn(
+                    f"{message}; existing frontend dist can still be served through the locked uv app route"
+                )
         if npm_version:
             _ok(f"npm available: {npm_version}")
         else:
@@ -271,7 +281,9 @@ def main() -> int:
                 _fail(message)
                 failures += 1
             else:
-                _warn(f"{message}; existing frontend dist can still be served through the locked uv app route")
+                _warn(
+                    f"{message}; existing frontend dist can still be served through the locked uv app route"
+                )
 
     rust_version = _command_version("rustc")
     cargo_version = _command_version("cargo")
@@ -280,7 +292,9 @@ def main() -> int:
         if parsed is not None and parsed >= REQUIRED_RUST_VERSION:
             _ok(f"Rust available: {rust_version}")
         else:
-            _fail("Rust 1.96.0+ is required for the Polars-backed Rust metrics parquet path")
+            _fail(
+                "Rust 1.96.0+ is required for the Polars-backed Rust metrics parquet path"
+            )
             failures += 1
     else:
         _fail("Rust toolchain is required; install with rustup and rerun setup")
@@ -309,7 +323,9 @@ def main() -> int:
             _ok(f"Workspace config folder exists: {workspace_folder.relative_to(ROOT)}")
         else:
             workspace_folder.mkdir(parents=True, exist_ok=True)
-            _ok(f"Created workspace config folder: {workspace_folder.relative_to(ROOT)}")
+            _ok(
+                f"Created workspace config folder: {workspace_folder.relative_to(ROOT)}"
+            )
         config_count = len(
             [
                 path

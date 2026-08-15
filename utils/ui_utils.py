@@ -25,6 +25,7 @@ COLOR_PRIMARY = "#dbac30"
 COLOR_SECONDARY = "#8f1511"
 COLOR_BLUE = "#1e90ff"
 
+
 class SafeConsole:
     """Rich Console proxy that never lets UI writes break background work."""
 
@@ -47,7 +48,9 @@ _console_instance: Optional[SafeConsole] = None
 def _ascii_text(text: Any, fallback: str = "Message") -> str:
     value = str(text)
     cleaned = "".join(ch if ord(ch) < 128 or ch in "\n\t" else " " for ch in value)
-    cleaned_lines = [re.sub(r"[ \t]+", " ", line).strip() for line in cleaned.splitlines()]
+    cleaned_lines = [
+        re.sub(r"[ \t]+", " ", line).strip() for line in cleaned.splitlines()
+    ]
     cleaned = "\n".join(line for line in cleaned_lines if line)
     return cleaned if cleaned else fallback
 
@@ -60,11 +63,15 @@ def get_console() -> SafeConsole:
 
 
 def _get_module_name(module: str) -> str:
-    return _ascii_text(MODULE_NAME_MAP.get(module.upper(), module or "System"), "System")
+    return _ascii_text(
+        MODULE_NAME_MAP.get(module.upper(), module or "System"), "System"
+    )
 
 
 def _get_module_title(module: str) -> str:
-    return f"[bold {COLOR_SECONDARY}]{_get_module_name(module)}[/bold {COLOR_SECONDARY}]"
+    return (
+        f"[bold {COLOR_SECONDARY}]{_get_module_name(module)}[/bold {COLOR_SECONDARY}]"
+    )
 
 
 def _get_step_title(module: str, step_name: str) -> str:
@@ -124,7 +131,9 @@ def show_step_panel(
     console = get_console()
     lines = []
     for idx, step in enumerate(total_steps, start=1):
-        mark = "[x]" if idx < current_step else ("[>]" if idx == current_step else "[ ]")
+        mark = (
+            "[x]" if idx < current_step else ("[>]" if idx == current_step else "[ ]")
+        )
         lines.append(f"{mark} {_ascii_text(step, 'step')}")
     content = "\n".join(lines)
     if desc:

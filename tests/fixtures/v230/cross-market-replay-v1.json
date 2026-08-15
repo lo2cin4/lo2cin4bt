@@ -1,0 +1,86 @@
+{
+  "schema_version": "cross_market_replay_fixture.v1",
+  "fixture_id": "xkrx_xnys_2024_replay_v1",
+  "identity": {
+    "availability_lag": "PT1S",
+    "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+    "artifact_identity_component": "assumed_lag_pt1s",
+    "display_label": "KOSPI Direction | SNDK Same Session | Assumed Lag PT1S"
+  },
+  "execution_rows": [
+    {"source_row_id": "sndk-20240308", "execution_stream_id": "execution_1d", "symbol": "SNDK", "session_label": "2024-03-08", "event_timestamp": "2024-03-08T21:00:00Z", "available_timestamp": "2024-03-08T21:00:01Z", "open": 50.0, "high": 51.0, "low": 49.0, "close": 50.5, "volume": 1000000},
+    {"source_row_id": "sndk-20240311", "execution_stream_id": "execution_1d", "symbol": "SNDK", "session_label": "2024-03-11", "event_timestamp": "2024-03-11T20:00:00Z", "available_timestamp": "2024-03-11T20:00:01Z", "open": 51.0, "high": 52.0, "low": 50.0, "close": 51.5, "volume": 1100000},
+    {"source_row_id": "sndk-20240703", "execution_stream_id": "execution_1d", "symbol": "SNDK", "session_label": "2024-07-03", "event_timestamp": "2024-07-03T17:00:00Z", "available_timestamp": "2024-07-03T17:00:01Z", "open": 60.0, "high": 61.0, "low": 59.0, "close": 60.5, "volume": 900000},
+    {"source_row_id": "sndk-20240705", "execution_stream_id": "execution_1d", "symbol": "SNDK", "session_label": "2024-07-05", "event_timestamp": "2024-07-05T20:00:00Z", "available_timestamp": "2024-07-05T20:00:01Z", "open": 62.0, "high": 63.0, "low": 61.0, "close": 62.5, "volume": 1200000}
+  ],
+  "reference_rows": {
+    "reference_market_direction": [
+      {"feature_id": "reference_market_direction", "symbol": "^KS11", "value": -1.0, "event_timestamp": "2024-03-08T06:30:00Z", "available_timestamp": "2024-03-08T06:30:01Z", "source_session_label": "2024-03-08", "source_row_id": "ks11-20240308"},
+      {"feature_id": "reference_market_direction", "symbol": "^KS11", "value": 1.0, "event_timestamp": "2024-03-11T06:30:00Z", "available_timestamp": "2024-03-11T06:30:01Z", "source_session_label": "2024-03-11", "source_row_id": "ks11-20240311"},
+      {"feature_id": "reference_market_direction", "symbol": "^KS11", "value": 1.0, "event_timestamp": "2024-07-03T06:30:00Z", "available_timestamp": "2024-07-03T06:30:01Z", "source_session_label": "2024-07-03", "source_row_id": "ks11-20240703"},
+      {"feature_id": "reference_market_direction", "symbol": "^KS11", "value": -1.0, "event_timestamp": "2024-07-04T06:30:00Z", "available_timestamp": "2024-07-04T06:30:01Z", "source_session_label": "2024-07-04", "source_row_id": "ks11-20240704"},
+      {"feature_id": "reference_market_direction", "symbol": "^KS11", "value": 1.0, "event_timestamp": "2024-07-05T06:30:00Z", "available_timestamp": "2024-07-05T06:30:01Z", "source_session_label": "2024-07-05", "source_row_id": "ks11-20240705"}
+    ]
+  },
+  "reference_metadata": {
+    "reference_market_direction": {
+      "ingress_contract": "market_data_ingress_batch.v1",
+      "payload_kind": "scalar_reference_rows",
+      "source": {"kind": "provider_bars", "provider_id": "yfinance", "symbol": "^KS11"},
+      "connector_id": "yfinance_python_v1",
+      "availability": {
+        "model": "provider_session_close_plus_assumed_lag",
+        "lag": "PT1S",
+        "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+        "identity_component": "assumed_lag_pt1s",
+        "event_time_field": "event_timestamp",
+        "available_time_field": "available_timestamp",
+        "max_age": "P1D"
+      }
+    }
+  },
+  "session_windows": {
+    "XNYS": [
+      {"calendar_id": "XNYS", "session_label": "2024-03-08", "open_timestamp": "2024-03-08T14:30:00Z", "close_timestamp": "2024-03-08T21:00:00Z", "session_kind": "full"},
+      {"calendar_id": "XNYS", "session_label": "2024-03-11", "open_timestamp": "2024-03-11T13:30:00Z", "close_timestamp": "2024-03-11T20:00:00Z", "session_kind": "full"},
+      {"calendar_id": "XNYS", "session_label": "2024-07-03", "open_timestamp": "2024-07-03T13:30:00Z", "close_timestamp": "2024-07-03T17:00:00Z", "session_kind": "half_day"},
+      {"calendar_id": "XNYS", "session_label": "2024-07-05", "open_timestamp": "2024-07-05T13:30:00Z", "close_timestamp": "2024-07-05T20:00:00Z", "session_kind": "full"}
+    ],
+    "XKRX": [
+      {"calendar_id": "XKRX", "session_label": "2024-03-08", "open_timestamp": "2024-03-08T00:00:00Z", "close_timestamp": "2024-03-08T06:30:00Z", "session_kind": "full"},
+      {"calendar_id": "XKRX", "session_label": "2024-03-11", "open_timestamp": "2024-03-11T00:00:00Z", "close_timestamp": "2024-03-11T06:30:00Z", "session_kind": "full"},
+      {"calendar_id": "XKRX", "session_label": "2024-07-03", "open_timestamp": "2024-07-03T00:00:00Z", "close_timestamp": "2024-07-03T06:30:00Z", "session_kind": "full"},
+      {"calendar_id": "XKRX", "session_label": "2024-07-04", "open_timestamp": "2024-07-04T00:00:00Z", "close_timestamp": "2024-07-04T06:30:00Z", "session_kind": "full"},
+      {"calendar_id": "XKRX", "session_label": "2024-07-05", "open_timestamp": "2024-07-05T00:00:00Z", "close_timestamp": "2024-07-05T06:30:00Z", "session_kind": "full"}
+    ]
+  },
+  "eligibility_mapping": [
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240308", "source_session_label": "2024-03-08", "destination_session_label": "2024-03-08", "order_cutoff_timestamp": "2024-03-08T14:29:59Z", "destination_open_timestamp": "2024-03-08T14:30:00Z", "selected_event_timestamp": "2024-03-08T06:30:00Z", "selected_available_timestamp": "2024-03-08T06:30:01Z", "eligible": true, "reason": "eligible_available_by_cutoff"},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240311", "source_session_label": "2024-03-11", "destination_session_label": "2024-03-11", "order_cutoff_timestamp": "2024-03-11T13:29:59Z", "destination_open_timestamp": "2024-03-11T13:30:00Z", "selected_event_timestamp": "2024-03-11T06:30:00Z", "selected_available_timestamp": "2024-03-11T06:30:01Z", "eligible": true, "reason": "eligible_available_by_cutoff"},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240703", "source_session_label": "2024-07-03", "destination_session_label": "2024-07-03", "order_cutoff_timestamp": "2024-07-03T13:29:59Z", "destination_open_timestamp": "2024-07-03T13:30:00Z", "selected_event_timestamp": "2024-07-03T06:30:00Z", "selected_available_timestamp": "2024-07-03T06:30:01Z", "eligible": true, "reason": "eligible_available_by_cutoff"},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240704", "source_session_label": "2024-07-04", "destination_session_label": null, "order_cutoff_timestamp": null, "destination_open_timestamp": null, "selected_event_timestamp": "2024-07-04T06:30:00Z", "selected_available_timestamp": "2024-07-04T06:30:01Z", "eligible": false, "reason": "destination_session_missing"},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240705", "source_session_label": "2024-07-05", "destination_session_label": "2024-07-05", "order_cutoff_timestamp": "2024-07-05T13:29:59Z", "destination_open_timestamp": "2024-07-05T13:30:00Z", "selected_event_timestamp": "2024-07-05T06:30:00Z", "selected_available_timestamp": "2024-07-05T06:30:01Z", "eligible": true, "reason": "eligible_available_by_cutoff"}
+  ],
+  "candidate_execution_oracle": [
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240308", "source_session_label": "2024-03-08", "destination_session_label": "2024-03-08", "order_cutoff_timestamp": "2024-03-08T14:29:59Z", "destination_open_timestamp": "2024-03-08T14:30:00Z", "scheduled_close_timestamp": "2024-03-08T21:00:00Z", "execution_source_row_id": "sndk-20240308", "execution_stream_id": "execution_1d", "execution_symbol": "SNDK", "entry_price_field": "open", "entry_action": "apply_position_decision", "exit_price_field": "close", "exit_action": "flatten", "outcome": "eligible", "target_weight": -1.0},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240311", "source_session_label": "2024-03-11", "destination_session_label": "2024-03-11", "order_cutoff_timestamp": "2024-03-11T13:29:59Z", "destination_open_timestamp": "2024-03-11T13:30:00Z", "scheduled_close_timestamp": "2024-03-11T20:00:00Z", "execution_source_row_id": "sndk-20240311", "execution_stream_id": "execution_1d", "execution_symbol": "SNDK", "entry_price_field": "open", "entry_action": "apply_position_decision", "exit_price_field": "close", "exit_action": "flatten", "outcome": "eligible", "target_weight": 1.0},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240703", "source_session_label": "2024-07-03", "destination_session_label": "2024-07-03", "order_cutoff_timestamp": "2024-07-03T13:29:59Z", "destination_open_timestamp": "2024-07-03T13:30:00Z", "scheduled_close_timestamp": "2024-07-03T17:00:00Z", "execution_source_row_id": "sndk-20240703", "execution_stream_id": "execution_1d", "execution_symbol": "SNDK", "entry_price_field": "open", "entry_action": "apply_position_decision", "exit_price_field": "close", "exit_action": "flatten", "outcome": "eligible", "target_weight": 1.0},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240704", "source_session_label": "2024-07-04", "destination_session_label": null, "order_cutoff_timestamp": null, "destination_open_timestamp": null, "scheduled_close_timestamp": null, "execution_source_row_id": null, "execution_stream_id": null, "execution_symbol": null, "entry_price_field": null, "entry_action": null, "exit_price_field": null, "exit_action": null, "outcome": "skip_destination_holiday_no_carry", "target_weight": 0.0},
+    {"feature_id": "reference_market_direction", "source_row_id": "ks11-20240705", "source_session_label": "2024-07-05", "destination_session_label": "2024-07-05", "order_cutoff_timestamp": "2024-07-05T13:29:59Z", "destination_open_timestamp": "2024-07-05T13:30:00Z", "scheduled_close_timestamp": "2024-07-05T20:00:00Z", "execution_source_row_id": "sndk-20240705", "execution_stream_id": "execution_1d", "execution_symbol": "SNDK", "entry_price_field": "open", "entry_action": "apply_position_decision", "exit_price_field": "close", "exit_action": "flatten", "outcome": "eligible", "target_weight": 1.0}
+  ],
+  "cutoff_cases": [
+    {"case_id": "available_before", "available_timestamp": "2024-03-11T13:29:58Z", "order_cutoff_timestamp": "2024-03-11T13:29:59Z", "destination_open_timestamp": "2024-03-11T13:30:00Z", "expected": "eligible"},
+    {"case_id": "available_equal", "available_timestamp": "2024-03-11T13:29:59Z", "order_cutoff_timestamp": "2024-03-11T13:29:59Z", "destination_open_timestamp": "2024-03-11T13:30:00Z", "expected": "eligible"},
+    {"case_id": "available_after", "available_timestamp": "2024-03-11T13:30:00Z", "order_cutoff_timestamp": "2024-03-11T13:29:59Z", "destination_open_timestamp": "2024-03-11T13:30:00Z", "expected": "reject_after_cutoff"}
+  ],
+  "section_hashes": {
+    "execution_rows": "572c474f79a1e42a6d7ec6e86aef949de7d8141d3a82fba4337af552d1d68ce5",
+    "reference_rows.reference_market_direction": "0772968ddfd90af3448e8b9075a6bd410e37500138f8649072e61dada093721b",
+    "reference_metadata.reference_market_direction": "117e62ea7f5656b90c72d0d04a917191baacdf005e97e59a8a3f3e094eb024fc",
+    "session_windows.XNYS": "6fe6990177541c424e155c7b3ab237e14ff77fd29a5e4f9ac8da9332d92b235b",
+    "session_windows.XKRX": "f783fd61c78160565c08e36dbf1435813d3b3f120c547c30b44a6556bf97a03e",
+    "eligibility_mapping": "a6d139e0f1e06e114a9166bf044d4857e572e7527e6d8a7e45d36cfbd87afa8a",
+    "candidate_execution_oracle": "190ce4774bc4104a521e780b21f203cc0f7433e585aed03fb9da8bdded6dbe59"
+  },
+  "fixture_content_hash": "dedc0ff6bd37beadd8a0bf0fdeeaecb11b0fc7d3f71fca490dbc5972f3948f55"
+}

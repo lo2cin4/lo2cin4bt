@@ -168,8 +168,12 @@ def test_engine_request_rejects_injected_retired_factor_pipeline() -> None:
         contract_mod.validate_engine_request(request)
 
 
-def test_engine_request_materializes_explicit_account_venue_and_clock_defaults() -> None:
-    config_mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
+def test_engine_request_materializes_explicit_account_venue_and_clock_defaults() -> (
+    None
+):
+    config_mod = __import__(
+        "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
+    )
     contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
 
     normalized = config_mod.normalize_strategy_run_config(
@@ -202,7 +206,9 @@ def test_engine_request_materializes_explicit_account_venue_and_clock_defaults()
     assert request["simulation"]["clock"] == normalized["simulation"]["clock"]
 
 
-def test_engine_request_uses_user_account_and_venue_values_instead_of_hardcoded_values() -> None:
+def test_engine_request_uses_user_account_and_venue_values_instead_of_hardcoded_values() -> (
+    None
+):
     contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     config = _load(PROFILE_SOURCES["pair_spread_portfolio"])
     config["simulation"] = {
@@ -277,7 +283,11 @@ def test_candidate_binding_does_not_mutate_public_strategy_config() -> None:
         request_id="calendar-window-001",
         run_scope="validation_test_window",
         resolved_parameters={"month_week": 2, "weekday": "monday"},
-        window={"start": "2024-01-01", "end": "2024-03-31"},
+        window={
+            "history_start": "2023-12-01",
+            "start": "2024-01-01",
+            "end": "2024-03-31",
+        },
     )
 
     assert config == original
@@ -306,7 +316,9 @@ def test_candidate_binding_does_not_mutate_public_strategy_config() -> None:
 def test_unified_runtime_rejects_every_uncompiled_config_shape(
     uncompiled_payload: dict,
 ) -> None:
-    runner_mod = __import__("backtester.UnifiedBacktestRunner_backtester", fromlist=["dummy"])
+    runner_mod = __import__(
+        "backtester.UnifiedBacktestRunner_backtester", fromlist=["dummy"]
+    )
 
     with pytest.raises(ValueError, match="EngineRequest"):
         runner_mod.UnifiedBacktestRunnerBacktester().run(
@@ -322,7 +334,11 @@ def test_validation_window_adapter_is_one_resolved_internal_run() -> None:
         request_id="calendar-train-001",
         run_scope="validation_train_window",
         resolved_parameters={"month_week": 2, "weekday": "monday"},
-        window={"start": "2024-01-01", "end": "2024-03-31"},
+        window={
+            "history_start": "2023-12-01",
+            "start": "2024-01-01",
+            "end": "2024-03-31",
+        },
     )
 
     internal_run = contract_mod.strategy_run_from_engine_request(request)
@@ -330,3 +346,28 @@ def test_validation_window_adapter_is_one_resolved_internal_run() -> None:
     assert request["workflow"]["run_scope"] == "validation_train_window"
     assert internal_run["platform"]["workflow_id"] == "single_backtest"
     assert internal_run["parameter_domains"] == {}
+
+
+def test_validation_window_requires_explicit_ordered_history_start() -> None:
+    contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
+    config = _load(PROFILE_SOURCES["calendar_event_portfolio"])
+
+    with pytest.raises(ValueError, match="history_start"):
+        contract_mod.build_engine_request(
+            config,
+            request_id="calendar-window-missing-history",
+            run_scope="validation_test_window",
+            window={"start": "2024-01-01", "end": "2024-03-31"},
+        )
+
+    with pytest.raises(ValueError, match="history_start.*start.*end"):
+        contract_mod.build_engine_request(
+            config,
+            request_id="calendar-window-invalid-order",
+            run_scope="validation_test_window",
+            window={
+                "history_start": "2024-02-01",
+                "start": "2024-01-01",
+                "end": "2024-03-31",
+            },
+        )

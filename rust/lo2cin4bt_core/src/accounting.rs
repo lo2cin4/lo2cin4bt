@@ -70,6 +70,10 @@ pub struct AccountingConfig {
     pub short_borrow_rate_annual: f64,
     #[serde(default = "default_borrow_day_count")]
     pub borrow_day_count: u32,
+    #[serde(default = "default_metric_time_unit")]
+    pub metric_time_unit: usize,
+    #[serde(default)]
+    pub metric_risk_free_rate: f64,
     #[serde(default)]
     pub session_label_by_event_time: BTreeMap<String, String>,
     #[serde(default)]
@@ -89,6 +93,8 @@ impl Default for AccountingConfig {
             allow_short: false,
             short_borrow_rate_annual: 0.0,
             borrow_day_count: default_borrow_day_count(),
+            metric_time_unit: default_metric_time_unit(),
+            metric_risk_free_rate: 0.0,
             session_label_by_event_time: BTreeMap::new(),
             risk_gates: AccountingRiskGateConfig::default(),
             simulated_venue: SimulatedVenueConfig::default(),
@@ -98,6 +104,10 @@ impl Default for AccountingConfig {
 }
 
 fn default_borrow_day_count() -> u32 {
+    252
+}
+
+fn default_metric_time_unit() -> usize {
     252
 }
 
@@ -1523,6 +1533,8 @@ mod tests {
                 allow_short: false,
                 short_borrow_rate_annual: 0.0,
                 borrow_day_count: 252,
+                metric_time_unit: 252,
+                metric_risk_free_rate: 0.0,
                 session_label_by_event_time: BTreeMap::new(),
                 risk_gates: AccountingRiskGateConfig::default(),
                 simulated_venue: SimulatedVenueConfig::default(),

@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import exchange_calendars as xcals  # type: ignore[import-untyped]
 import pytest
 
 
@@ -17,12 +18,6 @@ if str(_REPO_ROOT) not in sys.path:
 from backtester.EngineRequest_backtester import build_engine_request  # noqa: E402
 from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config  # noqa: E402
 from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester  # noqa: E402
-from dataloader.market_data_bundle import (  # noqa: E402
-    ExternalMarketData,
-    ExecutionStreamSpec,
-    SessionWindow,
-    build_market_data_bundle,
-)
 from dataloader.market_data_loader import market_data_spec_from_requirements  # noqa: E402
 
 
@@ -66,7 +61,9 @@ def _domain_values(spec) -> list:
         return []
     if isinstance(spec.get("values"), list):
         return list(spec["values"])
-    if str(spec.get("type", "")).lower() == "range" or {"start", "end"}.issubset(spec.keys()):
+    if str(spec.get("type", "")).lower() == "range" or {"start", "end"}.issubset(
+        spec.keys()
+    ):
         start = int(spec.get("start"))
         end = int(spec.get("end"))
         step = int(spec.get("step") or 1)
@@ -79,8 +76,23 @@ def _domain_values(spec) -> list:
     return []
 
 
-def _frames_for_symbols(symbols: list[str], *, periods: int = 420) -> dict[str, pd.DataFrame]:
-    dates = pd.date_range("2020-01-02", periods=periods, freq="B")
+def _frames_for_symbols(
+    symbols: list[str],
+    *,
+    periods: int = 420,
+    official_sessions: bool = False,
+    calendar_id: str = "XNYS",
+) -> dict[str, pd.DataFrame]:
+    if official_sessions:
+        if calendar_id == "CRYPTO_24_7":
+            dates = pd.date_range("2020-01-02", periods=periods, freq="D")
+        else:
+            calendar = xcals.get_calendar(calendar_id)
+            dates = pd.DatetimeIndex(
+                calendar.sessions_in_range("2020-01-02", "2025-12-31")[:periods]
+            ).tz_localize(None)
+    else:
+        dates = pd.date_range("2020-01-02", periods=periods, freq="B")
     close_values = {}
     for index, symbol in enumerate(symbols):
         if len(symbols) == 1:
@@ -107,77 +119,33 @@ def _frames_for_symbols(symbols: list[str], *, periods: int = 420) -> dict[str, 
     }
 
 
-def _direct_daily_external_data(
-    frames: dict[str, pd.DataFrame],
-    engine_request: dict,
-) -> ExternalMarketData:
-    bar_time = engine_request["data_requirements"]["bar_time"]
-    session_model = bar_time["session_model"]
-    execution = next(
-        stream for stream in bar_time["streams"] if stream["role"] == "execution"
-    )
-    stream = ExecutionStreamSpec.from_mapping(
-        {
-            **execution,
-            "session_scope": session_model["session_scope"],
-            "row_key_kind": "session_label",
-            "timestamp_semantics": {
-                **execution["timestamp_semantics"],
-                "external_execution_sequence_column": (
-                    "external_execution_sequence"
-                ),
-            },
-            "timeline_table": "execution_timeline",
-            "ohlcv_tables": {
-                "open": "open",
-                "high": "high",
-                "low": "low",
-                "close": "close",
-                "volume": "volume",
-            },
-        }
-    )
-    index = pd.DatetimeIndex(frames["close"].index, name="Time")
-    labels = index.strftime("%Y-%m-%d")
-    opens = pd.to_datetime(labels + "T00:00:00Z", utc=True)
-    closes = pd.to_datetime(labels + "T23:59:59Z", utc=True)
-    timeline = pd.DataFrame(
-        {
-            "external_execution_sequence": range(len(index)),
-            "bar_open_timestamp": opens,
-            "bar_close_timestamp": closes,
-            "available_timestamp": closes,
-            "session_label": labels,
-        },
-        index=index,
-    )
-    return ExternalMarketData(
-        frames=frames,
-        execution_stream=stream,
-        execution_timeline=timeline,
-        session_windows=[
-            SessionWindow.from_mapping(
-                {
-                    "session_label": label,
-                    "open_timestamp": open_time,
-                    "close_timestamp": close_time,
-                }
-            )
-            for label, open_time, close_time in zip(labels, opens, closes)
-        ],
-    )
-
-
-def _run_example(config: dict, tmp_path: Path):
+def _run_example(
+    config: dict,
+    tmp_path: Path,
+):
     symbols = [str(item).upper() for item in config["universe"]["symbols"]]
-    request = build_engine_request(copy.deepcopy(config))
-    spec = market_data_spec_from_requirements(
-        request["data_requirements"],
-        request["strategy"]["stream_binding"],
+    request_config = copy.deepcopy(config)
+    # Benchmarks are separate v3 reference ingresses. This fixture is
+    # intentionally execution-only, so retain no benchmark requirement.
+    data = request_config.get("data")
+    benchmark = data.get("benchmark") if isinstance(data, dict) else None
+    if isinstance(benchmark, dict):
+        data.pop("benchmark", None)
+    request = build_engine_request(request_config)
+    bar_time = dict(request["data_requirements"].get("bar_time") or {})
+    calendar_id = str(
+        dict(bar_time.get("session_model") or {}).get("calendar_id", "XNYS")
     )
-    bundle = build_market_data_bundle(
-        _direct_daily_external_data(_frames_for_symbols(symbols), request),
-        spec=spec,
+    frames = _frames_for_symbols(
+        symbols,
+        official_sessions=True,
+        calendar_id=calendar_id,
+    )
+    from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
+
+    bundle = seal_execution_only_v3_bundle(
+        market_data=frames,
+        engine_request=request,
         output_root=tmp_path / "market_data_bundle",
     )
     runner = UnifiedBacktestRunnerBacktester()
@@ -186,11 +154,21 @@ def _run_example(config: dict, tmp_path: Path):
         engine_request=request,
     )
 
+
 def _assert_portfolio_results_equal(left, right) -> None:
     assert len(left["portfolio_results"]) == len(right["portfolio_results"])
-    for left_result, right_result in zip(left["portfolio_results"], right["portfolio_results"]):
-        assert left_result.config.get("resolved_params") == right_result.config.get("resolved_params")
-        for table_name in ("equity_curve", "holdings", "rebalance_audit", "rebalance_trades"):
+    for left_result, right_result in zip(
+        left["portfolio_results"], right["portfolio_results"]
+    ):
+        assert left_result.config.get("resolved_params") == right_result.config.get(
+            "resolved_params"
+        )
+        for table_name in (
+            "equity_curve",
+            "holdings",
+            "rebalance_audit",
+            "rebalance_trades",
+        ):
             pd.testing.assert_frame_equal(
                 getattr(left_result, table_name),
                 getattr(right_result, table_name),
@@ -234,18 +212,18 @@ def _assert_next_open_timeline_config(config: dict) -> None:
 
 
 def test_public_single_asset_examples_use_next_open_timeline_actions():
-    for name in (
-        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
-    ):
+    for name in ("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",):
         _assert_next_open_timeline_config(_load_example(name))
 
 
 def test_matrix_result_retention_limits_exported_bundle_candidates(tmp_path):
-    public_config = _load_example("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json")
+    public_config = _load_example(
+        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )
     config = _with_bounded_matrix(public_config)
     config.setdefault("fill_model", {})["matrix_result_retention"] = 2
     symbols = [str(item).upper() for item in config["universe"]["symbols"]]
-    frames = _frames_for_symbols(symbols)
+    frames = _frames_for_symbols(symbols, official_sessions=True)
     runner = UnifiedBacktestRunnerBacktester()
     portfolio_config = runner._portfolio_config_from_normalized(config)
     portfolio_config["strategy_id"] = config["metadata"]["strategy_id"]
@@ -253,47 +231,55 @@ def test_matrix_result_retention_limits_exported_bundle_candidates(tmp_path):
         portfolio_config=portfolio_config,
         raw_config=config,
     )
-    engine_request = build_engine_request(config)
-    market_data_bundle = build_market_data_bundle(
-        _direct_daily_external_data(frames, engine_request),
-        spec=market_data_spec_from_requirements(
-            engine_request["data_requirements"],
-            engine_request["strategy"]["stream_binding"],
-        ),
+    request_config = copy.deepcopy(config)
+    request_config["data"].pop("benchmark", None)
+    engine_request = build_engine_request(request_config)
+    from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
+
+    market_data_bundle = seal_execution_only_v3_bundle(
+        market_data=frames,
+        engine_request=engine_request,
         output_root=tmp_path / "market_data_bundle",
     )
 
-    retained_results, exported_files, matrix_summary = runner._run_portfolio_variant_batch(
-        variants=variants,
-        market_data=frames,
-        market_data_bundle=market_data_bundle,
-        engine_request=engine_request,
-        export_config={"output_dir": str(tmp_path)},
-        run_id_base="retained_bundle_test",
-        cache_dir=None,
-        portfolio_config=portfolio_config,
+    retained_results, exported_files, matrix_summary = (
+        runner._run_portfolio_variant_batch(
+            variants=variants,
+            market_data=frames,
+            market_data_bundle=market_data_bundle,
+            engine_request=engine_request,
+            export_config={"output_dir": str(tmp_path)},
+            run_id_base="retained_bundle_test",
+            cache_dir=None,
+            portfolio_config=portfolio_config,
+        )
     )
 
     assert len(retained_results) == 2
     assert matrix_summary["variant_count"] == len(variants) == 4
     assert matrix_summary["retained_result_count"] == 2
     assert matrix_summary["compact_result_count"] == 2
-    assert [row["result_materialization"] for row in matrix_summary["rows"]].count("full") == 2
+    assert [row["result_materialization"] for row in matrix_summary["rows"]].count(
+        "full"
+    ) == 2
     _assert_full_result_bundle({"exported_files": exported_files}, 2)
 
 
 def test_generic_timer_matrix_uses_rust_timeline_variant_matrix(tmp_path):
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["rust_core_available"])
+    bridge = __import__(
+        "runtime_transport.rust_core_bridge", fromlist=["rust_core_available"]
+    )
     if not bridge.rust_core_available():
         import pytest
 
         pytest.skip("Rust core is unavailable")
 
-    dates = pd.date_range("2024-01-01", periods=8, freq="B")
+    dates = pd.DatetimeIndex(
+        xcals.get_calendar("XNYS").sessions_in_range("2024-01-01", "2024-02-01")[:8]
+    ).tz_localize(None)
     close = pd.DataFrame(
         {
             "SPY": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0],
-            "IEF": [100.0, 100.5, 101.0, 101.5, 102.0, 102.5, 103.0, 103.5],
         },
         index=dates,
     )
@@ -303,16 +289,12 @@ def test_generic_timer_matrix_uses_rust_timeline_variant_matrix(tmp_path):
         "low": close * 0.98,
         "close": close,
         "volume": pd.DataFrame(1_000_000, index=dates, columns=close.columns),
-        "entry_signal": pd.DataFrame(
-            {"SPY": [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], "IEF": 0.0},
-            index=dates,
-        ),
     }
     config = {
         "schema_version": "strategy_run",
         "platform": {
             "strategy_mode_id": "multi_asset_portfolio",
-            "strategy_profile_id": "multi_leg_event_portfolio",
+            "strategy_profile_id": "calendar_event_portfolio",
             "workflow_id": "parameter_matrix",
         },
         "data": {
@@ -369,37 +351,39 @@ def test_generic_timer_matrix_uses_rust_timeline_variant_matrix(tmp_path):
                 "decision_stream_id": "execution_daily",
             },
         },
-        "universe": {"symbols": ["SPY", "IEF"]},
+        "universe": {"symbols": ["SPY"]},
         "signals": {
-            "entry": {"field": "entry_signal", "op": "eq", "value": 1.0},
+            "entry": {"field": "close", "op": "gt", "value": 101.0},
             "conflict_policy": "reset_timer_on_reentry_signal",
         },
-        "allocation": {"method": "fixed_weights", "weights": {"SPY": 1.0}},
+        "allocation": {"method": "fixed_weights", "weights": {"SPY": 0.0}},
         "rebalance": {"trigger": {"op": "calendar.first_session"}},
         "fill_model": {
             "timing": "timeline",
             "position_policy": {"on_entry_signal_while_holding": "reset_timer"},
+            "matrix_result_retention": 1,
+            "rust_batch_chunk_size": 2,
             "actions": [
                 {
                     "signal": "rebalance",
                     "offset_bars": 0,
                     "price": "open",
                     "action": "set_target_weights",
-                    "weights": {"SPY": 1.0},
+                    "weights": {"SPY": 0.0},
                 },
                 {
                     "signal": "entry",
                     "offset_bars": 1,
                     "price": "open",
                     "action": "set_target_weights",
-                    "weights": {"IEF": 1.0},
+                    "weights": {"SPY": 1.0},
                 },
                 {
                     "signal": "entry",
                     "offset_bars": {"param_ref": "delay_bars"},
                     "price": "close",
                     "action": "set_target_weights",
-                    "weights": {"SPY": 1.0},
+                    "weights": {"SPY": 0.0},
                 },
             ],
         },
@@ -416,31 +400,33 @@ def test_generic_timer_matrix_uses_rust_timeline_variant_matrix(tmp_path):
         raw_config=normalized,
     )
     engine_request = build_engine_request(normalized)
-    market_data_bundle = build_market_data_bundle(
-        _direct_daily_external_data(frames, engine_request),
-        spec=market_data_spec_from_requirements(
-            engine_request["data_requirements"],
-            engine_request["strategy"]["stream_binding"],
-        ),
+    from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
+
+    market_data_bundle = seal_execution_only_v3_bundle(
+        market_data=frames,
+        engine_request=engine_request,
         output_root=tmp_path / "market_data_bundle",
     )
-    portfolio_results, exported_files, matrix_summary = runner._run_portfolio_variant_batch(
-        variants=variants,
-        market_data=frames,
-        market_data_bundle=market_data_bundle,
-        engine_request=engine_request,
-        export_config={"output_dir": str(tmp_path)},
-        run_id_base="reset_timer_matrix_test",
-        cache_dir=None,
-        portfolio_config=portfolio_config,
+    portfolio_results, exported_files, matrix_summary = (
+        runner._run_portfolio_variant_batch(
+            variants=variants,
+            market_data=frames,
+            market_data_bundle=market_data_bundle,
+            engine_request=engine_request,
+            export_config={"output_dir": str(tmp_path)},
+            run_id_base="reset_timer_matrix_test",
+            cache_dir=None,
+            portfolio_config=portfolio_config,
+        )
     )
 
-    assert len(portfolio_results) == 2
+    assert len(portfolio_results) == 1
     assert len(matrix_summary["rows"]) == 2
+    assert matrix_summary["retained_result_count"] == 1
+    assert matrix_summary["compact_result_count"] == 1
     assert exported_files
     assert {
-        item.validation_report.get("signal_producer")
-        for item in portfolio_results
+        item.validation_report.get("signal_producer") for item in portfolio_results
     } == {"rust_engine_request_reset_timer_batch_v1"}
     assert all(
         item.validation_report.get("accounting_fast_path")
@@ -458,12 +444,14 @@ def test_strategy_run_multi_asset_market_spec_preserves_external_features():
         "schema_version": "strategy_run",
         "platform": {
             "strategy_mode_id": "multi_asset_portfolio",
-            "strategy_profile_id": "multi_leg_event_portfolio",
+            "strategy_profile_id": "calendar_event_portfolio",
             "workflow_id": "single_backtest",
         },
         "metadata": {"strategy_id": "multi_asset_market_spec"},
         "data": {
             "provider": "yfinance",
+            "start_date": "2024-01-01",
+            "end_date": "2024-02-01",
             "bar_time": {
                 "schema_version": "bar_time_contract.v1",
                 "contract_id": "lo2cin4bt.bar_time_contract.v1",
@@ -517,16 +505,72 @@ def test_strategy_run_multi_asset_market_spec_preserves_external_features():
             },
             "external_features": [
                 {
-                    "name": "market_breadth",
-                    "path": "workspace/datasets/MARKET_BREADTH_1D.csv",
-                    "time_column": "time",
-                    "value_column": "close",
-                    "scope": "market",
+                    "schema_version": "external_feature_time.v1",
+                    "contract_id": "lo2cin4bt.external_feature_time.v1",
+                    "feature_id": "market_breadth",
+                    "source": {
+                        "kind": "local_file",
+                        "path": "workspace/datasets/MARKET_BREADTH_1D.csv",
+                        "event_time_column": "time",
+                        "available_time_column": "time",
+                    },
+                    "field": "close",
+                    "bar_spec": {
+                        "aggregation": "time",
+                        "step": 1,
+                        "unit": "day",
+                        "price_type": "last",
+                        "partial_final_bar_policy": "omit",
+                    },
+                    "calendar_id": "XNYS",
+                    "timezone": "America/New_York",
+                    "availability": {
+                        "model": "explicit_column",
+                        "lag": "PT0S",
+                        "lag_semantics": "not_applicable_explicit_column",
+                        "identity_component": "explicit_available_time",
+                        "display_value": "Explicit available_timestamp column",
+                        "event_time_field": "event_timestamp",
+                        "available_time_field": "available_timestamp",
+                        "max_age": "P1D",
+                    },
+                    "alignment": {
+                        "destination_execution_stream_id": "execution_daily",
+                        "destination_calendar_id": "XNYS",
+                        "destination_timezone": "America/New_York",
+                        "session_relation": "same_official_session_label",
+                        "carry_policy": "forbidden",
+                        "order_cutoff": {
+                            "model": "explicit_utc_timestamp_evidence",
+                            "timestamp_field": "order_cutoff_timestamp",
+                            "destination_open_field": "destination_open_timestamp",
+                            "comparison": "available_time <= order_cutoff < destination_session_open",
+                        },
+                        "close_action": "pre_scheduled_destination_session_close",
+                        "missing_destination_close": "fail_run",
+                    },
+                    "validator_replay": {
+                        "source": "raw_market_data_bundle_v3_tables",
+                        "policy": "non_circular_recompute",
+                        "evidence_fields": [
+                            "source_row_id",
+                            "value",
+                            "event_timestamp",
+                            "available_timestamp",
+                            "source_session_label",
+                            "destination_session_label",
+                            "order_cutoff_timestamp",
+                            "destination_open_timestamp",
+                            "scheduled_close_timestamp",
+                        ],
+                    },
                 }
             ],
         },
         "universe": {"symbols": ["SPY", "IEF"]},
-        "signals": {"entry": {"field": "market_breadth", "op": "crosses_below", "value": 10}},
+        "signals": {
+            "entry": {"field": "market_breadth", "op": "crosses_below", "value": 10}
+        },
         "allocation": {"method": "fixed_weights", "weights": {"SPY": 1.0}},
         "rebalance": {"trigger": {"op": "calendar.first_session"}},
         "fill_model": {
@@ -549,11 +593,13 @@ def test_strategy_run_multi_asset_market_spec_preserves_external_features():
         request["strategy"]["stream_binding"],
     )
 
-    assert spec["external_features"][0]["name"] == "market_breadth"
+    assert spec["external_features"][0]["field"] == "close"
 
 
 def test_qqq_sma_cross_example_runs_all_variants_from_canonical_strategy_run(tmp_path):
-    public_config = _load_example("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json")
+    public_config = _load_example(
+        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )
     assert len(_domain_values(public_config["parameter_domains"]["short_ma"])) == 9
     assert len(_domain_values(public_config["parameter_domains"]["long_ma"])) == 19
     config = _with_bounded_matrix(public_config)
@@ -563,10 +609,18 @@ def test_qqq_sma_cross_example_runs_all_variants_from_canonical_strategy_run(tmp
 
     result = _run_example(config, tmp_path)
 
-    assert len(result["portfolio_results"]) == (171 if _run_full_example_matrix() else 4)
+    assert len(result["portfolio_results"]) == (
+        171 if _run_full_example_matrix() else 4
+    )
     assert result["portfolio_results"][0].feature_cache["computed"] in {0, 2}
-    assert result["portfolio_results"][0].validation_report["execution_model"] == "unified_timeline_v1"
-    assert result["portfolio_results"][0].validation_report["accounting_backend"] in {"timeline", "rust_timeline"}
+    assert (
+        result["portfolio_results"][0].validation_report["execution_model"]
+        == "unified_timeline_v1"
+    )
+    assert result["portfolio_results"][0].validation_report["accounting_backend"] in {
+        "timeline",
+        "rust_timeline",
+    }
     assert (
         result["portfolio_results"][0].validation_report["accounting_fast_path"]
         == "signal_rust_engine_request_batch"
@@ -575,8 +629,13 @@ def test_qqq_sma_cross_example_runs_all_variants_from_canonical_strategy_run(tmp
     _assert_full_result_bundle(result, 171 if _run_full_example_matrix() else 4)
 
 
-def test_single_asset_matrix_uses_rust_full_batch_for_all_candidates(monkeypatch, tmp_path):
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["run_signal_timeline_batch_via_cli"])
+def test_single_asset_matrix_uses_rust_full_batch_for_all_candidates(
+    monkeypatch, tmp_path
+):
+    bridge = __import__(
+        "runtime_transport.rust_core_bridge",
+        fromlist=["run_signal_timeline_batch_via_cli"],
+    )
     calls = []
 
     def fake_batch(payload, *, timeout=30):
@@ -676,7 +735,9 @@ def test_single_asset_matrix_uses_rust_full_batch_for_all_candidates(monkeypatch
         }
 
     monkeypatch.setattr(bridge, "run_signal_timeline_batch_via_cli", fake_batch)
-    config = _load_example("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json")
+    config = _load_example(
+        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )
     config["parameter_domains"] = {
         "short_ma": {"type": "set", "values": [20, 30]},
         "long_ma": {"type": "set", "values": [120, 130]},
@@ -692,25 +753,36 @@ def test_single_asset_matrix_uses_rust_full_batch_for_all_candidates(monkeypatch
     assert result["portfolio_matrix_summary"]["retained_result_count"] == 2
     assert result["portfolio_matrix_summary"]["compact_result_count"] == 2
     assert result["portfolio_matrix_summary"]["coverage"] == "all_candidates"
-    assert [row["result_materialization"] for row in result["portfolio_matrix_summary"]["rows"]].count("full") == 2
-    assert [row["result_materialization"] for row in result["portfolio_matrix_summary"]["rows"]].count(
-        "summary_only"
-    ) == 2
+    assert [
+        row["result_materialization"]
+        for row in result["portfolio_matrix_summary"]["rows"]
+    ].count("full") == 2
+    assert [
+        row["result_materialization"]
+        for row in result["portfolio_matrix_summary"]["rows"]
+    ].count("summary_only") == 2
     assert calls == []
     assert result["portfolio_results"][0].validation_report["accounting_fast_path"] == (
         "signal_rust_engine_request_batch"
     )
-    assert result["portfolio_results"][0].validation_report["accounting_kernel"] == "rust_timeline_v1"
     assert (
-        result["portfolio_results"][0]
-        .validation_report["rust_timeline_accounting_summary"]["result_table_kernel"]
+        result["portfolio_results"][0].validation_report["accounting_kernel"]
+        == "rust_timeline_v1"
+    )
+    assert (
+        result["portfolio_results"][0].validation_report[
+            "rust_timeline_accounting_summary"
+        ]["result_table_kernel"]
         == "rust_arrow_parquet_bundle.v1"
     )
     _assert_full_result_bundle(result, 2)
 
 
 def test_matrix_result_retention_zero_keeps_summary_rows_only(monkeypatch, tmp_path):
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["run_signal_timeline_batch_via_cli"])
+    bridge = __import__(
+        "runtime_transport.rust_core_bridge",
+        fromlist=["run_signal_timeline_batch_via_cli"],
+    )
 
     def fake_batch(payload, *, timeout):
         del timeout
@@ -789,7 +861,9 @@ def test_matrix_result_retention_zero_keeps_summary_rows_only(monkeypatch, tmp_p
 
     calls = []
     monkeypatch.setattr(bridge, "run_signal_timeline_batch_via_cli", fake_batch)
-    config = _load_example("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json")
+    config = _load_example(
+        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )
     config["parameter_domains"] = {
         "short_ma": {"type": "set", "values": [20, 30]},
         "long_ma": {"type": "set", "values": [120, 130]},
@@ -856,6 +930,8 @@ def test_large_matrix_retention_uses_bounded_rust_batches_before_winner_replay(
             }
             for strategy_id, item in zip(ids, chunk)
         ]
+        if kwargs.get("result_materialization") == "summary_only":
+            return [], rows, []
         return results, rows, []
 
     monkeypatch.setattr(runner, "_try_run_portfolio_rust_batch", fake_rust_batch)
@@ -886,9 +962,7 @@ def test_large_matrix_retention_uses_bounded_rust_batches_before_winner_replay(
     assert summary["row_count"] == 10
     assert summary["retained_result_count"] == 2
     assert summary["compact_result_count"] == 8
-    assert [
-        row["result_materialization"] for row in summary["rows"]
-    ].count("full") == 2
+    assert [row["result_materialization"] for row in summary["rows"]].count("full") == 2
 
 
 def test_resolved_engine_requests_share_one_canonical_candidate_identity() -> None:
@@ -913,8 +987,7 @@ def test_resolved_engine_requests_share_one_canonical_candidate_identity() -> No
     )[0]
 
     expected = (
-        "qqq_daily_sma_cross_yfinance_example:"
-        "parameter_matrix:long_ma_120_short_ma_20"
+        "qqq_daily_sma_cross_yfinance_example:parameter_matrix:long_ma_120_short_ma_20"
     )
     assert variants[0]["config"]["strategy_id"] == expected
     assert resolved["strategy"]["strategy_id"] == expected
@@ -923,7 +996,9 @@ def test_resolved_engine_requests_share_one_canonical_candidate_identity() -> No
 
 def test_btcusdt_monthly_nth_weekday_same_session_example_runs_full_matrix(tmp_path):
     config = _with_full_matrix_retention(
-        _load_example("strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json")
+        _load_example(
+            "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json"
+        )
     )
 
     result = _run_example(config, tmp_path)
@@ -931,13 +1006,22 @@ def test_btcusdt_monthly_nth_weekday_same_session_example_runs_full_matrix(tmp_p
     assert len(result["portfolio_results"]) == 28
     assert result["portfolio_results"][0].feature_cache["computed"] == 0
     assert result["portfolio_results"][0].validation_report["status"] == "valid"
-    assert result["portfolio_results"][0].validation_report["execution_model"] == "unified_timeline_v1"
-    assert result["portfolio_results"][0].validation_report["accounting_backend"] == "rust_timeline"
+    assert (
+        result["portfolio_results"][0].validation_report["execution_model"]
+        == "unified_timeline_v1"
+    )
+    assert (
+        result["portfolio_results"][0].validation_report["accounting_backend"]
+        == "rust_timeline"
+    )
     assert (
         result["portfolio_results"][0].validation_report["accounting_fast_path"]
-            == "calendar_rust_engine_request_batch"
+        == "calendar_rust_engine_request_batch"
     )
-    assert result["portfolio_results"][0].validation_report["accounting_kernel"] == "rust_timeline_v1"
+    assert (
+        result["portfolio_results"][0].validation_report["accounting_kernel"]
+        == "rust_timeline_v1"
+    )
     assert result["portfolio_matrix_summary"]["coverage"] == "all_candidates"
     assert result["portfolio_matrix_summary"]["compact_result_count"] == 0
     assert any(not item.rebalance_trades.empty for item in result["portfolio_results"])
@@ -946,7 +1030,9 @@ def test_btcusdt_monthly_nth_weekday_same_session_example_runs_full_matrix(tmp_p
 
 def test_vti_avuv_vxus_sgol_dbmf_yearly_rebalance_example_runs(tmp_path):
     config = _with_full_matrix_retention(
-        _load_example("strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json")
+        _load_example(
+            "strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
+        )
     )
 
     result = _run_example(config, tmp_path)
@@ -961,7 +1047,9 @@ def test_vti_avuv_vxus_sgol_dbmf_yearly_rebalance_example_runs(tmp_path):
 
 def test_voo_gld_momentum_rotation_example_runs(tmp_path):
     config = _with_full_matrix_retention(
-        _load_example("strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json")
+        _load_example(
+            "strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json"
+        )
     )
 
     result = _run_example(config, tmp_path)
@@ -970,16 +1058,25 @@ def test_voo_gld_momentum_rotation_example_runs(tmp_path):
     assert len(result["portfolio_results"]) == 1
     assert portfolio_result.feature_cache["computed"] == 2
     assert portfolio_result.validation_report["status"] == "valid"
-    assert portfolio_result.validation_report["execution_model"] == "unified_timeline_v1"
+    assert (
+        portfolio_result.validation_report["execution_model"] == "unified_timeline_v1"
+    )
     assert portfolio_result.validation_report["accounting_backend"] == "rust_daily_rank"
-    assert portfolio_result.validation_report["feature_producer"] == "rust_engine_request_daily_rank_v1"
-    assert portfolio_result.validation_report["accounting_kernel"] == "rust_daily_rank_v1"
+    assert (
+        portfolio_result.validation_report["feature_producer"]
+        == "rust_engine_request_daily_rank_v1"
+    )
+    assert (
+        portfolio_result.validation_report["accounting_kernel"] == "rust_daily_rank_v1"
+    )
     assert portfolio_result.rebalance_trades.empty is False
     assert float(portfolio_result.equity_curve["Equity_value"].iloc[-1]) > 0.0
 
 
 def test_selection_timing_profile_example_runs_with_authoring_defaults(tmp_path):
-    config = _load_example("strategy-run-us-etf-yfinance-daily-selection-timing-momentum-sma-example.json")
+    config = _load_example(
+        "strategy-run-us-etf-yfinance-daily-selection-timing-momentum-sma-example.json"
+    )
 
     normalized = normalize_strategy_run_config(copy.deepcopy(config))
     result = _run_example(config, tmp_path)
@@ -995,7 +1092,9 @@ def test_selection_timing_profile_example_runs_with_authoring_defaults(tmp_path)
 
 
 def test_pair_spread_profile_example_runs_as_shared_timeline_portfolio(tmp_path):
-    config = _load_example("strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json")
+    config = _load_example(
+        "strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json"
+    )
 
     normalized = normalize_strategy_run_config(copy.deepcopy(config))
     result = _run_example(config, tmp_path)
@@ -1004,15 +1103,23 @@ def test_pair_spread_profile_example_runs_as_shared_timeline_portfolio(tmp_path)
     assert normalized["platform"]["strategy_profile_id"] == "pair_spread_portfolio"
     assert normalized["risk"]["allow_short"] is True
     assert portfolio_result.validation_report["status"] == "valid"
-    assert portfolio_result.validation_report["accounting_fast_path"] == "timeline_rust_engine_request_bundle"
+    assert (
+        portfolio_result.validation_report["accounting_fast_path"]
+        == "timeline_rust_engine_request_bundle"
+    )
     assert portfolio_result.validation_report["profile_contract_kind"] == "pair_spread"
-    assert portfolio_result.validation_report["timeline_compile_kind"] == "explicit_actions"
+    assert (
+        portfolio_result.validation_report["timeline_compile_kind"]
+        == "explicit_actions"
+    )
     assert portfolio_result.rebalance_trades.empty is False
     assert float(portfolio_result.equity_curve["Equity_value"].iloc[-1]) > 0.0
 
 
 def test_multi_leg_event_profile_example_runs_as_shared_timeline_portfolio(tmp_path):
-    config = _load_example("strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json")
+    config = _load_example(
+        "strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json"
+    )
 
     normalized = normalize_strategy_run_config(copy.deepcopy(config))
     result = _run_example(config, tmp_path)
@@ -1020,16 +1127,28 @@ def test_multi_leg_event_profile_example_runs_as_shared_timeline_portfolio(tmp_p
 
     assert normalized["platform"]["strategy_profile_id"] == "multi_leg_event_portfolio"
     assert portfolio_result.validation_report["status"] == "valid"
-    assert portfolio_result.validation_report["accounting_fast_path"] == "timeline_rust_engine_request_bundle"
-    assert portfolio_result.validation_report["profile_contract_kind"] == "multi_leg_event"
-    assert portfolio_result.validation_report["timeline_compile_kind"] == "explicit_actions"
+    assert (
+        portfolio_result.validation_report["accounting_fast_path"]
+        == "timeline_rust_engine_request_bundle"
+    )
+    assert (
+        portfolio_result.validation_report["profile_contract_kind"] == "multi_leg_event"
+    )
+    assert (
+        portfolio_result.validation_report["timeline_compile_kind"]
+        == "explicit_actions"
+    )
     assert portfolio_result.rebalance_trades.empty is False
     assert float(portfolio_result.equity_curve["Equity_value"].iloc[-1]) > 0.0
 
 
-def test_multi_leg_calendar_overlay_parameter_matrix_uses_grouped_engine_request_batch(tmp_path):
+def test_multi_leg_calendar_overlay_parameter_matrix_uses_grouped_engine_request_batch(
+    tmp_path,
+):
     config = _with_full_matrix_retention(
-        _load_example("strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json")
+        _load_example(
+            "strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json"
+        )
     )
     config["platform"]["workflow_id"] = "parameter_matrix"
     config["signals"]["entry"] = {
@@ -1065,7 +1184,9 @@ def test_multi_leg_calendar_overlay_parameter_matrix_uses_grouped_engine_request
 
 def test_daily_rank_parameter_matrix_uses_grouped_engine_request_batch(tmp_path):
     config = _with_full_matrix_retention(
-        _load_example("strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json")
+        _load_example(
+            "strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json"
+        )
     )
     config["platform"]["workflow_id"] = "parameter_matrix"
     config["computed_fields"][0]["period"] = {"param_ref": "momentum_period"}
@@ -1074,7 +1195,7 @@ def test_daily_rank_parameter_matrix_uses_grouped_engine_request_batch(tmp_path)
         "momentum_period": {"type": "set", "values": [1, 2]},
     }
     symbols = [str(item).upper() for item in config["universe"]["symbols"]]
-    frames = _frames_for_symbols(symbols, periods=20)
+    frames = _frames_for_symbols(symbols, periods=20, official_sessions=True)
     runner = UnifiedBacktestRunnerBacktester()
     portfolio_config = runner._portfolio_config_from_normalized(config)
     portfolio_config["strategy_id"] = config["metadata"]["strategy_id"]
@@ -1082,13 +1203,14 @@ def test_daily_rank_parameter_matrix_uses_grouped_engine_request_batch(tmp_path)
         portfolio_config=portfolio_config,
         raw_config=config,
     )
-    engine_request = build_engine_request(config)
-    market_data_bundle = build_market_data_bundle(
-        _direct_daily_external_data(frames, engine_request),
-        spec=market_data_spec_from_requirements(
-            engine_request["data_requirements"],
-            engine_request["strategy"]["stream_binding"],
-        ),
+    request_config = copy.deepcopy(config)
+    request_config["data"].pop("benchmark", None)
+    engine_request = build_engine_request(request_config)
+    from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
+
+    market_data_bundle = seal_execution_only_v3_bundle(
+        market_data=frames,
+        engine_request=engine_request,
         output_root=tmp_path / "market_data_bundle",
     )
 

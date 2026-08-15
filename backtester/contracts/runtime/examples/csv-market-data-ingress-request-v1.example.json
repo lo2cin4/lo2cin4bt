@@ -1,0 +1,54 @@
+{
+  "schema_version": "csv_market_data_ingress_request.v1",
+  "connector_id": "csv_rust_v1",
+  "stream_role": "execution",
+  "mode": "wide_ohlcv",
+  "source_identity": {
+    "source_id": "execution_1d",
+    "provider_id": "csv",
+    "connector_id": "csv_rust_v1"
+  },
+  "symbols": ["AAA"],
+  "field_paths": {
+    "open": {"path": "data/open.csv", "format": "csv", "time_column": "Time"},
+    "high": {"path": "data/high.csv", "format": "csv", "time_column": "Time"},
+    "low": {"path": "data/low.csv", "format": "csv", "time_column": "Time"},
+    "close": {"path": "data/close.csv", "format": "csv", "time_column": "Time"},
+    "volume": {"path": "data/volume.csv", "format": "csv", "time_column": "Time"}
+  },
+  "execution_stream": {
+    "stream_id": "execution_1d",
+    "role": "execution",
+    "row_key_kind": "session_label",
+    "bar_spec": {
+      "aggregation": "time",
+      "step": 1,
+      "unit": "day",
+      "price_type": "last",
+      "partial_final_bar_policy": "omit"
+    },
+    "timestamp_semantics": {
+      "timestamp_convention": "bar_close",
+      "interval_boundary": "left_open_right_closed",
+      "availability_policy": "bar_close"
+    }
+  },
+  "session_model": {
+    "calendar_id": "XNYS",
+    "timezone": "America/New_York",
+    "session_scope": "regular"
+  },
+  "session_window_authority": {
+    "calendar_id": "XNYS",
+    "rules_version": "fixture-2024-v1",
+    "logical_rows_hash": "5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
+    "table_path": "tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet"
+  },
+  "ingress_path": "outputs/runtime/execution-ingress.parquet",
+  "batch_rows": 8192,
+  "max_decoded_batch_bytes": 67108864,
+  "cancellation": {
+    "token_id": "cancel-example",
+    "checkpoint": "between_batches"
+  }
+}

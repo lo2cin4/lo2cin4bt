@@ -65,7 +65,9 @@ export function CommandCenterPage() {
   }
 
   const activeBatches = Array.isArray(data.active_batches) ? data.active_batches : []
-  const recentRuns = Array.isArray(data.recent_runs) ? data.recent_runs : []
+  const successfulRuns = Array.isArray(data.successful_runs)
+    ? data.successful_runs
+    : []
   const completedByModule = data.resource_snapshot.completed_by_module || {}
   const failedByModule = data.resource_snapshot.failed_by_module || {}
   const moduleCount = (source: Record<string, number>, key: string) => Number(source[key] || 0)
@@ -89,7 +91,7 @@ export function CommandCenterPage() {
                 : t('commandCenter.noActiveBatch')}
             </div>
             <div className="hero-line muted">
-              {t('commandCenter.recentHint')}
+              {t('commandCenter.successfulRunsHint')}
             </div>
           </div>
           <div className="command-center-kpis command-center-kpis-corner">
@@ -99,11 +101,11 @@ export function CommandCenterPage() {
             </div>
             <div className="metric-card compact">
               <div className="metric-label">{t('commandCenter.completedJobs')}</div>
-              <div className="metric-value">{data.resource_snapshot.successful_runs ?? data.resource_snapshot.recent_successful_runs}</div>
+              <div className="metric-value">{data.resource_snapshot.successful_runs}</div>
             </div>
             <div className="metric-card compact">
               <div className="metric-label">{t('commandCenter.failed')}</div>
-              <div className="metric-value">{data.resource_snapshot.failed_runs ?? data.resource_snapshot.recent_failed_runs}</div>
+              <div className="metric-value">{data.resource_snapshot.failed_runs}</div>
             </div>
             <div className="metric-card compact">
               <div className="metric-label">{t('commandCenter.latestResult')}</div>
@@ -149,7 +151,7 @@ export function CommandCenterPage() {
         )}
       </SectionCard>
 
-      <SectionCard title={t('commandCenter.recentRuns')}>
+      <SectionCard title={t('commandCenter.successfulRuns')}>
         <div className="data-table-wrap">
           <table className="data-table">
             <thead>
@@ -162,7 +164,7 @@ export function CommandCenterPage() {
               </tr>
             </thead>
             <tbody>
-              {recentRuns.map((run: any) => (
+              {successfulRuns.map((run: any) => (
                 <tr key={run.run_id}>
                   <td>{formatModuleName(String(run.module || run.module_display || ''), t, language)}</td>
                   <td>

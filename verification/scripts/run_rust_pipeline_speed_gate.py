@@ -15,8 +15,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-RESULT_DIR = PROJECT_ROOT / "verification" / "results" / "benchmarks" / "rust_pipeline_speed_gate"
-THRESHOLD_PATH = PROJECT_ROOT / "verification" / "benchmarks" / "thresholds" / "rust_pipeline_speed_gate_thresholds.json"
+RESULT_DIR = (
+    PROJECT_ROOT
+    / "verification"
+    / "results"
+    / "benchmarks"
+    / "rust_pipeline_speed_gate"
+)
+THRESHOLD_PATH = (
+    PROJECT_ROOT
+    / "verification"
+    / "benchmarks"
+    / "thresholds"
+    / "rust_pipeline_speed_gate_thresholds.json"
+)
 
 
 def _load_thresholds() -> Dict[str, Any]:
@@ -25,7 +37,9 @@ def _load_thresholds() -> Dict[str, Any]:
 
 def _build_rust_release() -> None:
     crate_dir = PROJECT_ROOT / "rust" / "lo2cin4bt_core"
-    subprocess.run(["cargo", "build", "--release", "--bins"], cwd=str(crate_dir), check=True)
+    subprocess.run(
+        ["cargo", "build", "--release", "--bins"], cwd=str(crate_dir), check=True
+    )
 
 
 def _rank_selection_payload() -> Dict[str, Any]:
@@ -94,7 +108,9 @@ def _metrics_batch_payload() -> Dict[str, Any]:
     backtest_ids: List[str] = []
     cursor = 0
     for run_idx in range(backtest_count):
-        backtest_ids.append(f"bench_{run_idx:03d}")
+        backtest_ids.append(
+            f"rust_pipeline_benchmark:single_backtest:run_{run_idx:03d}"
+        )
         group_start.append(cursor)
         value = 100.0
         bah_value = 100.0
@@ -107,7 +123,9 @@ def _metrics_batch_payload() -> Dict[str, Any]:
             is_entry = point % 63 == 1
             is_exit = point % 63 == 31
             trade_actions.append(1.0 if is_entry else 4.0 if is_exit else 0.0)
-            trade_returns.append((value / equity[-30]) - 1.0 if is_exit and len(equity) >= 30 else None)
+            trade_returns.append(
+                (value / equity[-30]) - 1.0 if is_exit and len(equity) >= 30 else None
+            )
             position_size.append(1.0 if point % 63 < 31 else 0.0)
             session_labels.append(str(date(2020, 1, 1) + timedelta(days=point)))
             cursor += 1
@@ -139,22 +157,28 @@ def _time_call(name: str, fn: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _run_once() -> Dict[str, Any]:
-    from backtester import RustCoreBridge_backtester as bridge
+    from runtime_transport import rust_core_bridge as bridge
 
     if not bridge.rust_core_available():
         raise RuntimeError("Rust core is unavailable")
     operations = [
         _time_call(
             "daily_rank_accounting",
-            lambda: bridge.run_daily_rank_accounting_via_cli(_daily_rank_accounting_payload(), timeout=60),
+            lambda: bridge.run_daily_rank_accounting_via_cli(
+                _daily_rank_accounting_payload(), timeout=60
+            ),
         ),
         _time_call(
             "rank_selection",
-            lambda: bridge.run_rank_selection_via_cli(_rank_selection_payload(), timeout=60),
+            lambda: bridge.run_rank_selection_via_cli(
+                _rank_selection_payload(), timeout=60
+            ),
         ),
         _time_call(
             "metrics_batch",
-            lambda: bridge.run_metrics_batch_via_cli(_metrics_batch_payload(), timeout=60),
+            lambda: bridge.run_metrics_batch_via_cli(
+                _metrics_batch_payload(), timeout=60
+            ),
         ),
     ]
     return {
@@ -173,7 +197,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the Rust pipeline speed gate.")
     parser.add_argument("--profile", choices=["rust"], default="rust")
     parser.add_argument("--gate-runs", type=int, default=3)
-    parser.add_argument("--skip-build", action="store_true", help="Assume release Rust binaries are already built.")
+    parser.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="Assume release Rust binaries are already built.",
+    )
     args = parser.parse_args()
 
     if not args.skip_build:
@@ -186,7 +214,11 @@ def main() -> None:
     medians = {
         name: _median(
             [
-                float(next(item for item in run["operations"] if item["operation"] == name)["seconds"])
+                float(
+                    next(
+                        item for item in run["operations"] if item["operation"] == name
+                    )["seconds"]
+                )
                 for run in runs
             ]
         )
@@ -204,7 +236,9 @@ def main() -> None:
     }
 
     RESULT_DIR.mkdir(parents=True, exist_ok=True)
-    (RESULT_DIR / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (RESULT_DIR / "summary.json").write_text(
+        json.dumps(summary, indent=2), encoding="utf-8"
+    )
 
     max_total = float(thresholds["max_total_seconds"])
     if total_median > max_total:

@@ -2,6 +2,26 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use thiserror::Error;
 
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
+pub enum ReferenceMaxAgeDurationError {
+    #[error("reference_max_age_duration_malformed")]
+    Malformed,
+    #[error("reference_max_age_duration_zero")]
+    Zero,
+    #[error("reference_max_age_duration_overflow")]
+    Overflow,
+}
+
+impl ReferenceMaxAgeDurationError {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Malformed => "reference_max_age_duration_malformed",
+            Self::Zero => "reference_max_age_duration_zero",
+            Self::Overflow => "reference_max_age_duration_overflow",
+        }
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
     #[error("unknown strategy mode id: {0}")]
@@ -18,8 +38,25 @@ pub enum ConfigError {
     UnknownFactorCompositeMethod(String),
     #[error("invalid engine request: {0}")]
     InvalidEngineRequest(String),
+    #[error("invalid engine request: {0}")]
+    ReferenceMaxAgeDuration(ReferenceMaxAgeDurationError),
+    #[error("pre-session dependency proof invalid: {0}")]
+    PreSessionDependencyProofInvalid(String),
+    #[error("negative target is forbidden when shorting is disabled: {0}")]
+    NegativeTargetShortForbidden(String),
     #[error("engine request serialization failed: {0}")]
     EngineRequestSerialization(String),
+}
+
+impl ConfigError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::ReferenceMaxAgeDuration(error) => error.error_code(),
+            Self::PreSessionDependencyProofInvalid(_) => "pre_session_dependency_proof_invalid",
+            Self::NegativeTargetShortForbidden(_) => "negative_target_short_forbidden",
+            _ => "operation_failed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

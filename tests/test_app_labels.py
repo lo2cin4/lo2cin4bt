@@ -98,8 +98,14 @@ def test_decorate_config_item_uses_filename_and_config_run_type() -> None:
         "autorunner",
     )
     assert item["filename"].endswith("run-v2-spy-breadth-vix-example.user.json")
-    assert item["display_label"] == "2026-07-01 | SPY | Breadth + VIX | Single Backtest | #abcdef"
-    assert re.match(r"backtest_\d{8}_SPY_Breadth-VIX_strategy_single_abcdef\.json", item["canonical_filename"])
+    assert (
+        item["display_label"]
+        == "2026-07-01 | SPY | Breadth + VIX | Single Backtest | #abcdef"
+    )
+    assert re.match(
+        r"backtest_\d{8}_SPY_Breadth-VIX_strategy_single_abcdef\.json",
+        item["canonical_filename"],
+    )
     assert item["badges"] == ["Default"]
     assert item["is_default"] is True
     assert item["metadata_complete"] is True
@@ -123,7 +129,10 @@ def test_wfa_config_label_removes_redundant_workflow_prefix() -> None:
         },
         VALIDATION_WORKFLOW_CANONICAL,
     )
-    assert item["display_label"] == "2026-06-17 | QQQ | Daily SMA Cross | yfinance | #ee820e"
+    assert (
+        item["display_label"]
+        == "2026-06-17 | QQQ | Daily SMA Cross | yfinance | #ee820e"
+    )
     assert "Workflow | WFA" not in item["display_label"]
     assert item["badges"] == ["Default"]
     assert item["is_default"] is True
@@ -179,7 +188,9 @@ def test_decorate_run_label_prefers_config_filename_and_module_display() -> None
     assert payload["module_display"] == "Validation Workflow"
 
 
-def test_statanalyser_release_label_uses_factor_analysis_display_with_predictor_slug() -> None:
+def test_statanalyser_release_label_uses_factor_analysis_display_with_predictor_slug() -> (
+    None
+):
     payload = decorate_run_label(
         {
             "module": "statanalyser",
@@ -196,11 +207,17 @@ def test_statanalyser_release_label_uses_factor_analysis_display_with_predictor_
     assert payload["identity"]["workflow"] == "predictor"
 
 
-def test_file_source_asset_uses_dataset_label_even_with_feature_metadata(tmp_path: Path, monkeypatch) -> None:
-    feature_path = tmp_path / "workspace" / "features" / "feature-contract-vix-price-v1.user.json"
+def test_file_source_asset_uses_dataset_label_even_with_feature_metadata(
+    tmp_path: Path, monkeypatch
+) -> None:
+    feature_path = (
+        tmp_path / "workspace" / "features" / "feature-contract-vix-price-v1.user.json"
+    )
     feature_path.parent.mkdir(parents=True)
     feature_path.write_text(
-        json.dumps({"schema_version": "1.0", "dataset_id": "qqq_price_plus_vix_daily_v1"}),
+        json.dumps(
+            {"schema_version": "1.0", "dataset_id": "qqq_price_plus_vix_daily_v1"}
+        ),
         encoding="utf-8-sig",
     )
     monkeypatch.chdir(tmp_path)
@@ -326,7 +343,11 @@ def test_strategy_run_multi_asset_label_uses_universe_symbols() -> None:
                 },
                 "universe": {"symbols": ["VOO", "GLD"]},
                 "features": [
-                    {"name": "return_momentum", "op": "indicator.momentum", "source": "close"},
+                    {
+                        "name": "return_momentum",
+                        "op": "indicator.momentum",
+                        "source": "close",
+                    },
                     {"name": "sma_filter", "op": "indicator.sma", "source": "close"},
                 ],
                 "allocation": {"method": "equal_weight"},
@@ -361,7 +382,9 @@ def test_strategy_run_fixed_allocation_label_uses_all_assets() -> None:
                 "universe": {"symbols": ["VTI", "AVUV", "VXUS", "SGOL", "DBMF"]},
                 "features": [],
                 "allocation": {"method": "fixed_weights"},
-                "metadata": {"strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_annual_rebalance"},
+                "metadata": {
+                    "strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_annual_rebalance"
+                },
             },
             "config_hash": "195913",
         },
@@ -389,7 +412,12 @@ def test_strategy_run_selection_timing_profile_uses_profile_aware_label() -> Non
                 },
                 "universe": {"symbols": ["VOO", "QQQ", "IWM", "GLD"]},
                 "computed_fields": [
-                    {"name": "momentum_60", "op": "indicator.momentum", "source": "close", "period": 60}
+                    {
+                        "name": "momentum_60",
+                        "op": "indicator.momentum",
+                        "source": "close",
+                        "period": 60,
+                    }
                 ],
                 "selection": {"rank_by": "momentum_60", "top_n": 2},
                 "allocation": {},
@@ -561,7 +589,10 @@ def test_canonical_artifact_filename_keeps_run_id_at_end() -> None:
         source_name="20260425_SPY_momentum_vix_wfa_sharpe_abc.parquet",
         suffix="",
     )
-    assert filename == "wfa_20260425_SPY_MOMENTUM-VIX_hold-reset_windows_sharpe_5fd126.parquet"
+    assert (
+        filename
+        == "wfa_20260425_SPY_MOMENTUM-VIX_hold-reset_windows_sharpe_5fd126.parquet"
+    )
 
 
 def test_portfolio_canonical_artifact_filename_bounds_long_components() -> None:
@@ -574,7 +605,11 @@ def test_portfolio_canonical_artifact_filename_bounds_long_components() -> None:
         "mode": "matrix",
         "short_id": "abc123",
     }
-    source_name = "20260623_portfolio_" + "_".join(f"very_long_factor_name_{idx:02d}" for idx in range(20)) + ".parquet"
+    source_name = (
+        "20260623_portfolio_"
+        + "_".join(f"very_long_factor_name_{idx:02d}" for idx in range(20))
+        + ".parquet"
+    )
 
     filename = canonical_artifact_filename(
         identity=identity,
@@ -588,7 +623,9 @@ def test_portfolio_canonical_artifact_filename_bounds_long_components() -> None:
     assert len(filename) <= 170
 
 
-def test_execution_equity_canonical_artifact_filename_preserves_artifact_identity() -> None:
+def test_execution_equity_canonical_artifact_filename_preserves_artifact_identity() -> (
+    None
+):
     identity = {
         "workflow": "backtest",
         "date": "20260729",

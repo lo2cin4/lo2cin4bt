@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
-from dataloader.market_data_bundle import (
-    ExternalMarketData,
-    ExecutionStreamSpec,
-    SessionWindow,
+from tests.support.market_data_v3_fixtures import (
+    seal_execution_only_v3_bundle,
 )
 
 
@@ -76,6 +77,89 @@ SIGNAL_CONFIG = (
     / "examples"
     / "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
 )
+KOSPI_SNDK_CONFIG = (
+    REPO_ROOT
+    / "backtester"
+    / "contracts"
+    / "strategy"
+    / "examples"
+    / "strategy-run-kospi-sndk-yfinance-daily-same-session-example.json"
+)
+KOSPI_SNDK_GOLDEN = (
+    REPO_ROOT
+    / "tests"
+    / "fixtures"
+    / "golden"
+    / "strategy-run-kospi-sndk-signed-target-weight-golden-v1.json"
+)
+MDBV3_DRAFT = (
+    REPO_ROOT
+    / "backtester"
+    / "contracts"
+    / "runtime"
+    / "examples"
+    / "market-data-bundle-v3.example.json"
+)
+MDBV3_RAW_TABLES = (
+    REPO_ROOT / "tests" / "fixtures" / "v230" / "cross-market-replay-v1" / "tables"
+)
+
+
+def _seal_kospi_sndk_reference_bundle(tmp_path: Path) -> tuple[dict, Path]:
+    """Seal raw SNDK, KOSPI and both official calendars through Rust MDBv3."""
+
+    ingress_root = tmp_path / "raw-kospi-sndk-ingress"
+    tables_root = ingress_root / "tables"
+    shutil.copytree(MDBV3_RAW_TABLES, tables_root)
+
+    source = tables_root / "reference_market_direction.parquet"
+    target = tables_root / "kospi_close.parquet"
+    table = pq.read_table(source)
+    columns = list(table.columns)
+    feature_index = table.schema.get_field_index("feature_id")
+    value_index = table.schema.get_field_index("value")
+    columns[feature_index] = pa.chunked_array(
+        [pa.array(["kospi_close"] * table.num_rows, type=pa.string())]
+    )
+    columns[value_index] = pa.chunked_array(
+        [pa.array([100.0, 90.0, 100.0, 90.0, 99.0], type=pa.float64())]
+    )
+    pq.write_table(pa.Table.from_arrays(columns, schema=table.schema), target)
+    source.unlink()
+
+    draft = json.loads(MDBV3_DRAFT.read_text(encoding="utf-8"))
+    draft["tables"]["eligibility_mapping"]["row_count"] = 0
+    reference = draft["reference_streams"][0]
+    reference["feature_id"] = "kospi_close"
+    reference["feature_identity"]["feature_id"] = "kospi_close"
+    reference["table"] = "kospi_close"
+    reference_table = draft["tables"]["reference_rows"].pop(
+        "reference_market_direction"
+    )
+    reference_table["table_id"] = "reference_rows.kospi_close"
+    reference_table["path"] = "tables/kospi_close.parquet"
+    draft["tables"]["reference_rows"]["kospi_close"] = reference_table
+    reference_lineage = draft["lineage"]["references"].pop("reference_market_direction")
+    draft["lineage"]["references"]["kospi_close"] = reference_lineage
+    source_units = draft["lineage"]["source_units"].pop(
+        "reference_rows.reference_market_direction"
+    )
+    source_units[0]["unit_id"] = "dynamic-target-kospi-close"
+    draft["lineage"]["source_units"]["reference_rows.kospi_close"] = source_units
+
+    output_root = tmp_path / "sealed-kospi-sndk-bundles"
+    output_root.mkdir()
+    bundle_module = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
+    seal = bundle_module.seal_market_data_bundle_v3(
+        draft,
+        ingress_root,
+        output_root,
+        batch_rows=2,
+        timeout=120,
+    )
+    bundle_root = Path(seal["bundle_root"])
+    manifest = json.loads((bundle_root / "manifest.json").read_text(encoding="utf-8"))
+    return manifest, bundle_root
 
 
 def _bind_fixture_provider(
@@ -85,6 +169,9 @@ def _bind_fixture_provider(
     end_date: str,
 ) -> None:
     data = config["data"]
+    # These service tests certify execution, not benchmark metrics. Keeping a
+    # declared benchmark without sealed reference rows would violate v3.
+    data.pop("benchmark", None)
     data.update(
         {
             "provider": "fixture",
@@ -102,134 +189,18 @@ def _bind_fixture_provider(
         "kind": "external",
         "provider_id": "fixture",
     }
-    assert data["stream_binding"]["execution_stream_id"] == (
-        execution_streams[0]["stream_id"]
+    assert (
+        data["stream_binding"]["execution_stream_id"]
+        == (execution_streams[0]["stream_id"])
     )
 
 
-def _build_direct_daily_bundle(
-    bundle_mod,
-    *,
-    frames: dict[str, pd.DataFrame],
-    engine_request: dict,
-    output_root: Path,
-):
-    assert engine_request["schema_version"] == "engine_request.v2"
-    requirements = engine_request["data_requirements"]
-    assert requirements["bundle_schema_version"] == "market_data_bundle.v2"
-    bar_time = requirements["bar_time"]
-    binding = engine_request["strategy"]["stream_binding"]
-    execution = next(
-        stream
-        for stream in bar_time["streams"]
-        if stream["stream_id"] == binding["execution_stream_id"]
-    )
-    assert execution["role"] == "execution"
-    assert execution["source"]["kind"] == "external"
-    assert execution["bar_spec"]["unit"] == "day"
-
-    close = frames["close"]
-    index = pd.DatetimeIndex(pd.to_datetime(close.index), name="Time")
-    if index.tz is not None:
-        raise ValueError("direct daily test fixtures require session-label row keys")
-    normalized_frames = {
-        name: frame.set_axis(index, axis=0)
-        for name, frame in frames.items()
-    }
-    open_frame = normalized_frames.get("open", close.set_axis(index, axis=0))
-    normalized_close = close.set_axis(index, axis=0)
-    normalized_frames.update(
-        {
-            "open": open_frame,
-            "high": pd.DataFrame(
-                {
-                    symbol: pd.concat(
-                        [open_frame[symbol], normalized_close[symbol]], axis=1
-                    ).max(axis=1)
-                    for symbol in normalized_close.columns
-                },
-                index=index,
-            ),
-            "low": pd.DataFrame(
-                {
-                    symbol: pd.concat(
-                        [open_frame[symbol], normalized_close[symbol]], axis=1
-                    ).min(axis=1)
-                    for symbol in normalized_close.columns
-                },
-                index=index,
-            ),
-            "close": normalized_close,
-            "volume": pd.DataFrame(
-                1_000_000.0,
-                index=index,
-                columns=normalized_close.columns,
-            ),
-        }
-    )
-    labels = index.strftime("%Y-%m-%d")
-    opens = pd.to_datetime(labels + "T00:00:00Z", utc=True)
-    closes = pd.to_datetime(labels + "T23:59:59Z", utc=True)
-    timeline = pd.DataFrame(
-        {
-            "external_execution_sequence": range(len(index)),
-            "bar_open_timestamp": opens,
-            "bar_close_timestamp": closes,
-            "available_timestamp": closes,
-            "session_label": labels,
-        },
-        index=index,
-    )
-    session_model = bar_time["session_model"]
-    physical_execution = {
-        **execution,
-        "session_scope": session_model["session_scope"],
-        "row_key_kind": "session_label",
-        "timestamp_semantics": {
-            **execution["timestamp_semantics"],
-            "external_execution_sequence_column": "external_execution_sequence",
-        },
-        "timeline_table": "execution_timeline",
-        "ohlcv_tables": {
-            "open": "open",
-            "high": "high",
-            "low": "low",
-            "close": "close",
-            "volume": "volume",
-        },
-    }
-    return bundle_mod.build_market_data_bundle(
-        ExternalMarketData(
-            frames=normalized_frames,
-            execution_stream=ExecutionStreamSpec.from_mapping(physical_execution),
-            execution_timeline=timeline,
-            session_windows=[
-                SessionWindow.from_mapping(
-                    {
-                        "session_label": label,
-                        "open_timestamp": open_time,
-                        "close_timestamp": close_time,
-                    }
-                )
-                for label, open_time, close_time in zip(labels, opens, closes)
-            ],
-        ),
-        spec={
-            "provider": execution["source"]["provider_id"],
-            "symbols": list(requirements["symbols"]),
-            "calendar_id": session_model["calendar_id"],
-            "timezone": session_model["timezone"],
-            "point_in_time": True,
-            "adjustment_policy": bar_time["price_model"]["price_basis"],
-        },
-        output_root=output_root,
-    )
-
-
-def test_fixed_allocation_engine_request_executes_directly_in_rust(tmp_path: Path) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
+@pytest.mark.golden
+def test_fixed_allocation_engine_request_executes_directly_in_rust(
+    tmp_path: Path,
+) -> None:
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -249,9 +220,8 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(tmp_path: Pat
         {"AAA": [100.0, 110.0, 121.0, 133.1], "BBB": [100.0, 100.0, 100.0, 100.0]},
         index=dates,
     )
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"close": close},
         engine_request=request,
         output_root=tmp_path / "bundles",
     )
@@ -260,6 +230,7 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(tmp_path: Pat
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
         artifact_output_dir=str(artifact_root),
         artifact_run_id="direct-fixed-allocation",
@@ -276,7 +247,9 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(tmp_path: Pat
             {
                 "time": date.date().isoformat(),
                 "rebalance": is_rebalance,
-                "returns": {symbol: float(returns.at[date, symbol]) for symbol in close.columns},
+                "returns": {
+                    symbol: float(returns.at[date, symbol]) for symbol in close.columns
+                },
                 "target_weights": {"AAA": 0.6, "BBB": 0.4} if is_rebalance else {},
                 "selected_assets": ["AAA", "BBB"] if is_rebalance else [],
                 "ranked_assets": ["AAA", "BBB"] if is_rebalance else [],
@@ -300,6 +273,10 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(tmp_path: Pat
     )
 
     assert direct["final_equity"] == pytest.approx(oracle["final_equity"])
+    assert (
+        direct["execution_identity"]["candidate_id"]
+        == request["strategy"]["strategy_id"]
+    )
     assert direct["average_turnover"] == pytest.approx(oracle["average_turnover"])
     assert direct["active_rebalances"] == oracle["active_rebalances"] == 3
     assert len(direct["events"]) == len(oracle["events"])
@@ -318,13 +295,16 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(tmp_path: Pat
             assert direct_event[field] == pytest.approx(oracle_event[field], abs=1e-12)
         for field in ("target_weights", "drift_weights", "contribution"):
             assert direct_event[field] == pytest.approx(oracle_event[field], abs=1e-12)
-    assert direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    assert (
+        direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    )
 
     partial_config = json.loads(json.dumps(config))
     partial_config["fill_model"]["liquidity"] = {"max_fill_fraction": 0.5}
     partial = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request_mod.build_engine_request(partial_config),
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
     first_event = partial["events"][0]
@@ -333,32 +313,32 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(tmp_path: Pat
     assert {order["status"] for order in first_event["orders"]} == {"partially_filled"}
 
 
-def test_rotation_engine_request_executes_selection_directly_in_rust(tmp_path: Path) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
+def test_rotation_engine_request_executes_selection_directly_in_rust(
+    tmp_path: Path,
+) -> None:
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
     config = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
     _bind_fixture_provider(
         config,
-        start_date="2024-01-01",
-        end_date="2024-01-04",
+        start_date="2024-01-02",
+        end_date="2024-01-06",
     )
     config["universe"]["symbols"] = ["AAA", "BBB"]
     config["computed_fields"][0]["period"] = 1
     config["computed_fields"][1]["period"] = 2
     config["metadata"]["strategy_id"] = "rotation_rust_engine_request_test"
     request = request_mod.build_engine_request(config)
-    dates = pd.date_range("2024-01-01", periods=4, freq="D")
+    dates = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"])
     close = pd.DataFrame(
         {"AAA": [10.0, 11.0, 12.0, 13.0], "BBB": [10.0, 9.0, 8.0, 7.0]},
         index=dates,
     )
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"close": close},
         engine_request=request,
         output_root=tmp_path / "bundles",
     )
@@ -366,6 +346,7 @@ def test_rotation_engine_request_executes_selection_directly_in_rust(tmp_path: P
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
         artifact_output_dir=str(tmp_path / "rust-result"),
         artifact_run_id="direct-rotation",
@@ -381,27 +362,36 @@ def test_rotation_engine_request_executes_selection_directly_in_rust(tmp_path: P
     assert result["days"] == 4
     assert result["active_rebalances"] == 1
     assert result["final_equity"] > 100.0
-    assert direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    assert (
+        result["execution_identity"]["candidate_id"]
+        == request["strategy"]["strategy_id"]
+    )
+    assert (
+        direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    )
 
     partial_config = json.loads(json.dumps(config))
     partial_config["fill_model"]["liquidity"] = {"max_fill_fraction": 0.5}
     partial = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request_mod.build_engine_request(partial_config),
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
     partial_events = partial["results"][0]["summary"]["events"]
-    partial_orders = [order for event in partial_events for order in event.get("orders", [])]
+    partial_orders = [
+        order for event in partial_events for order in event.get("orders", [])
+    ]
     assert partial_orders
     assert {order["status"] for order in partial_orders} == {"partially_filled"}
 
 
+@pytest.mark.golden
 def test_long_short_rotation_executes_next_open_and_borrow_cost_in_rust(
     tmp_path: Path,
 ) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -420,7 +410,14 @@ def test_long_short_rotation_executes_next_open_and_borrow_cost_in_rust(
     config["risk"]["max_positions"] = 2
     config["metadata"]["strategy_id"] = "long_short_next_open_rust_test"
     dates = pd.to_datetime(
-        ["2024-01-31", "2024-02-29", "2024-03-28", "2024-04-30", "2024-05-31", "2024-06-28"]
+        [
+            "2024-01-31",
+            "2024-02-29",
+            "2024-03-28",
+            "2024-04-30",
+            "2024-05-31",
+            "2024-06-28",
+        ]
     )
     close = pd.DataFrame(
         {
@@ -434,9 +431,8 @@ def test_long_short_rotation_executes_next_open_and_borrow_cost_in_rust(
     )
     open_prices = close.shift(1).fillna(close.iloc[0])
     request = request_mod.build_engine_request(config)
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"open": open_prices, "close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"open": open_prices, "close": close},
         engine_request=request,
         output_root=tmp_path / "long-short-bundle",
     )
@@ -444,6 +440,7 @@ def test_long_short_rotation_executes_next_open_and_borrow_cost_in_rust(
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
 
@@ -451,7 +448,8 @@ def test_long_short_rotation_executes_next_open_and_borrow_cost_in_rust(
     executed = [
         event
         for event in events
-        if event["rebalance"] and any(abs(weight) > 1e-12 for weight in event["executed_weights"])
+        if event["rebalance"]
+        and any(abs(weight) > 1e-12 for weight in event["executed_weights"])
     ]
     assert executed
     assert executed[0]["decision_row"] < events.index(executed[0])
@@ -463,9 +461,8 @@ def test_long_short_rotation_executes_next_open_and_borrow_cost_in_rust(
 def test_generic_computed_field_chain_executes_adjusted_momentum_in_rust(
     tmp_path: Path,
 ) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -483,7 +480,14 @@ def test_generic_computed_field_chain_executes_adjusted_momentum_in_rust(
     config["risk"]["max_positions"] = 2
     config["metadata"]["strategy_id"] = "generic_adjusted_momentum_rust_test"
     dates = pd.to_datetime(
-        ["2024-01-31", "2024-02-29", "2024-03-28", "2024-04-30", "2024-05-31", "2024-06-28"]
+        [
+            "2024-01-31",
+            "2024-02-29",
+            "2024-03-28",
+            "2024-04-30",
+            "2024-05-31",
+            "2024-06-28",
+        ]
     )
     close = pd.DataFrame(
         {
@@ -497,9 +501,8 @@ def test_generic_computed_field_chain_executes_adjusted_momentum_in_rust(
     )
     open_prices = close.shift(1).fillna(close.iloc[0])
     request = request_mod.build_engine_request(config)
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"open": open_prices, "close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"open": open_prices, "close": close},
         engine_request=request,
         output_root=tmp_path / "adjusted-momentum-bundle",
     )
@@ -507,6 +510,7 @@ def test_generic_computed_field_chain_executes_adjusted_momentum_in_rust(
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
 
@@ -514,7 +518,8 @@ def test_generic_computed_field_chain_executes_adjusted_momentum_in_rust(
     executed = [
         event
         for event in events
-        if event["rebalance"] and any(abs(weight) > 1e-12 for weight in event["executed_weights"])
+        if event["rebalance"]
+        and any(abs(weight) > 1e-12 for weight in event["executed_weights"])
     ]
     assert executed
     first_weights = executed[0]["executed_weights"]
@@ -523,56 +528,11 @@ def test_generic_computed_field_chain_executes_adjusted_momentum_in_rust(
     assert executed[0]["decision_row"] < events.index(executed[0])
 
 
-def test_daily_rank_reads_factor_score_from_market_data_bundle(tmp_path: Path) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
+def test_daily_rank_engine_request_supports_month_start_rebalance(
+    tmp_path: Path,
+) -> None:
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
-    if not bridge.rust_core_available():
-        pytest.skip("Rust core is unavailable")
-
-    config = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
-    _bind_fixture_provider(
-        config,
-        start_date="2024-01-01",
-        end_date="2024-01-03",
-    )
-    config["universe"]["symbols"] = ["AAA", "BBB"]
-    config["computed_fields"] = []
-    config["selection"] = {
-        "eligible": {"field": "close", "op": "gt", "value": 0},
-        "rank_by": "composite_factor_score",
-        "rank_order": "desc",
-        "top_n": 1,
-    }
-    config["rebalance"]["trigger"]["op"] = "calendar.every_session"
-    request = request_mod.build_engine_request(config)
-    dates = pd.date_range("2024-01-01", periods=3, freq="D")
-    close = pd.DataFrame({"AAA": [10.0, 11.0, 12.0], "BBB": [10.0, 10.0, 10.0]}, index=dates)
-    factor_score = pd.DataFrame(
-        {"AAA": [2.0, 1.0, 3.0], "BBB": [1.0, 2.0, 1.0]},
-        index=dates,
-    )
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"close": close, "composite_factor_score": factor_score},
-        engine_request=request,
-        output_root=tmp_path / "factor-bundle",
-    )
-
-    direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
-        request,
-        bundle.read_manifest(),
-        timeout=60,
-    )
-
-    events = direct["results"][0]["summary"]["events"]
-    assert [event["selected_indices"] for event in events] == [[0], [1], [0]]
-
-
-def test_daily_rank_engine_request_supports_month_start_rebalance(tmp_path: Path) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
-    request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -589,9 +549,8 @@ def test_daily_rank_engine_request_supports_month_start_rebalance(tmp_path: Path
     request = request_mod.build_engine_request(config)
     dates = pd.date_range("2024-01-30", periods=4, freq="D")
     close = pd.DataFrame({"AAA": [10, 11, 12, 13], "BBB": [10, 9, 8, 7]}, index=dates)
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"close": close},
         engine_request=request,
         output_root=tmp_path / "bundles",
     )
@@ -599,26 +558,33 @@ def test_daily_rank_engine_request_supports_month_start_rebalance(tmp_path: Path
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
 
     summary = direct["results"][0]["summary"]
-    assert [event["rebalance"] for event in summary["events"]] == [True, False, True, False]
+    assert [event["rebalance"] for event in summary["events"]] == [
+        True,
+        False,
+        True,
+        False,
+    ]
     assert len(summary["result_tables"]["rebalance_audit"]) == 2
 
 
-def test_engine_request_batch_accepts_complete_mixed_decision_requests(tmp_path: Path) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
+def test_engine_request_batch_accepts_complete_mixed_decision_requests(
+    tmp_path: Path,
+) -> None:
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
     fixed = json.loads(FIXED_ALLOCATION_CONFIG.read_text(encoding="utf-8"))
     _bind_fixture_provider(
         fixed,
-        start_date="2024-01-01",
-        end_date="2024-01-04",
+        start_date="2024-01-02",
+        end_date="2024-01-06",
     )
     fixed["universe"]["symbols"] = ["AAA", "BBB"]
     fixed["allocation"]["weights"] = {"AAA": 0.5, "BBB": 0.5}
@@ -627,8 +593,8 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(tmp_path:
     rotation = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
     _bind_fixture_provider(
         rotation,
-        start_date="2024-01-01",
-        end_date="2024-01-04",
+        start_date="2024-01-02",
+        end_date="2024-01-06",
     )
     rotation["universe"]["symbols"] = ["AAA", "BBB"]
     rotation["computed_fields"][0]["period"] = 1
@@ -638,11 +604,10 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(tmp_path:
         request_mod.build_engine_request(fixed),
         request_mod.build_engine_request(rotation),
     ]
-    dates = pd.date_range("2024-01-01", periods=4, freq="D")
+    dates = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"])
     close = pd.DataFrame({"AAA": [10, 11, 12, 13], "BBB": [10, 9, 8, 7]}, index=dates)
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"close": close},
         engine_request=requests[0],
         output_root=tmp_path / "bundles",
     )
@@ -650,6 +615,7 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(tmp_path:
     batch = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
         requests,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
 
@@ -659,12 +625,22 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(tmp_path:
         "batch_rotation:single_backtest:fixed",
     ]
     assert all(item["result"] for item in batch["results"])
+    assert (
+        batch["results"][0]["result"]["execution_identity"]["candidate_id"]
+        == (requests[0]["strategy"]["strategy_id"])
+    )
+    assert (
+        batch["results"][1]["result"]["results"][0]["execution_identity"][
+            "candidate_id"
+        ]
+        == requests[1]["strategy"]["strategy_id"]
+    )
 
     rotation_b = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
     _bind_fixture_provider(
         rotation_b,
-        start_date="2024-01-01",
-        end_date="2024-01-04",
+        start_date="2024-01-02",
+        end_date="2024-01-06",
     )
     rotation_b["universe"]["symbols"] = ["AAA", "BBB"]
     rotation_b["computed_fields"][0]["period"] = 2
@@ -673,6 +649,7 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(tmp_path:
     grouped = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
         [requests[1], request_mod.build_engine_request(rotation_b)],
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
 
@@ -680,6 +657,13 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(tmp_path:
     assert grouped["shape"] == "daily_rank"
     assert grouped["request_count"] == 2
     assert grouped["result"]["candidate_count"] == 2
+    assert {
+        result["execution_identity"]["candidate_id"]
+        for result in grouped["result"]["results"]
+    } == {
+        requests[1]["strategy"]["strategy_id"],
+        "batch_rotation_b:single_backtest:fixed",
+    }
 
 
 @pytest.mark.parametrize(
@@ -696,9 +680,8 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
     symbols: list[str],
     strategy_id: str,
 ) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -707,8 +690,8 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
     config["parameter_domains"] = {}
     _bind_fixture_provider(
         config,
-        start_date="2024-01-01",
-        end_date="2024-01-12",
+        start_date="2024-02-01",
+        end_date="2024-02-15",
     )
     config["universe"]["symbols"] = symbols
     config["metadata"]["strategy_id"] = strategy_id
@@ -724,7 +707,24 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
         config["fill_model"]["actions"][1]["weights"] = {"BBB": 0.5, "CCC": 0.5}
         config["fill_model"]["actions"][2]["weights"] = {"AAA": 1.0}
     request = request_mod.build_engine_request(config)
-    dates = pd.date_range("2024-01-01", periods=10, freq="B")
+    dates = (
+        pd.date_range("2024-02-01", periods=10, freq="D")
+        if config_path == CALENDAR_CONFIG
+        else pd.to_datetime(
+            [
+                "2024-02-01",
+                "2024-02-02",
+                "2024-02-05",
+                "2024-02-06",
+                "2024-02-07",
+                "2024-02-08",
+                "2024-02-09",
+                "2024-02-12",
+                "2024-02-13",
+                "2024-02-14",
+            ]
+        )
+    )
     close = pd.DataFrame(
         {
             symbol: [100.0 + row * (index + 1) for row in range(len(dates))]
@@ -733,9 +733,8 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
         index=dates,
     )
     open_ = close * 0.995
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"open": open_, "close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"open": open_, "close": close},
         engine_request=request,
         output_root=tmp_path / strategy_id / "bundles",
     )
@@ -743,6 +742,7 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
         artifact_output_dir=str(tmp_path / strategy_id / "rust-result"),
         artifact_run_id=strategy_id,
@@ -750,17 +750,19 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
 
     assert direct["candidate_count"] == 1
     assert (
-        direct["results"][0]["candidate_id"]
-        == f"{strategy_id}:single_backtest:fixed"
+        direct["results"][0]["candidate_id"] == f"{strategy_id}:single_backtest:fixed"
     )
     assert direct["results"][0]["days"] == 10
-    assert direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    assert (
+        direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    )
 
     partial_config = json.loads(json.dumps(config))
     partial_config["fill_model"]["liquidity"] = {"max_fill_fraction": 0.5}
     partial = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request_mod.build_engine_request(partial_config),
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
     partial_orders = [
@@ -773,10 +775,11 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
     assert {order["status"] for order in partial_orders} == {"partially_filled"}
 
 
-def test_single_asset_cross_signal_executes_directly_from_engine_request(tmp_path: Path) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
+def test_single_asset_cross_signal_executes_directly_from_engine_request(
+    tmp_path: Path,
+) -> None:
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -787,18 +790,29 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(tmp_pat
     config["computed_fields"][1]["period"] = 3
     _bind_fixture_provider(
         config,
-        start_date="2024-01-01",
-        end_date="2024-01-12",
+        start_date="2024-01-02",
+        end_date="2024-01-13",
     )
     config["universe"]["symbols"] = ["AAA"]
     config["metadata"]["strategy_id"] = "single_asset_cross_engine_request_test"
     request = request_mod.build_engine_request(config)
-    dates = pd.date_range("2024-01-01", periods=9, freq="B")
+    dates = pd.to_datetime(
+        [
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-04",
+            "2024-01-05",
+            "2024-01-08",
+            "2024-01-09",
+            "2024-01-10",
+            "2024-01-11",
+            "2024-01-12",
+        ]
+    )
     close = pd.DataFrame({"AAA": [10, 9, 8, 9, 10, 9, 8, 9, 10]}, index=dates)
     open_ = close * 0.995
-    bundle = _build_direct_daily_bundle(
-        bundle_mod,
-        frames={"open": open_, "close": close},
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"open": open_, "close": close},
         engine_request=request,
         output_root=tmp_path / "bundles",
     )
@@ -806,6 +820,7 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(tmp_pat
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
         artifact_output_dir=str(tmp_path / "rust-result"),
         artifact_run_id="single-asset-cross",
@@ -819,7 +834,9 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(tmp_pat
     )
     assert result["days"] == 9
     assert result["active_rebalances"] >= 2
-    assert direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    assert (
+        direct["artifact_bundle"]["schema_version"] == "rust_portfolio_result_bundle.v1"
+    )
 
     partial_config = json.loads(json.dumps(config))
     partial_config["fill_model"]["liquidity"] = {"max_fill_fraction": 0.5}
@@ -827,6 +844,7 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(tmp_pat
     partial = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         partial_request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
     partial_orders = [
@@ -839,7 +857,9 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(tmp_pat
     assert all(order["status"] == "partially_filled" for order in partial_orders)
     assert all(abs(order["remaining_delta"]) > 0.0 for order in partial_orders)
 
-    runner_mod = __import__("backtester.UnifiedBacktestRunner_backtester", fromlist=["dummy"])
+    runner_mod = __import__(
+        "backtester.UnifiedBacktestRunner_backtester", fromlist=["dummy"]
+    )
     production = runner_mod.UnifiedBacktestRunnerBacktester().run(
         market_data_bundle=bundle,
         engine_request=request,
@@ -850,12 +870,131 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(tmp_pat
     assert validation["feature_producer"] == "rust_engine_request_decision_fields_v1"
 
 
+@pytest.mark.golden
+def test_kospi_sndk_position_decision_template_executes_in_rust(
+    tmp_path: Path,
+) -> None:
+    request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
+    if not bridge.rust_core_available():
+        pytest.skip("Rust core is unavailable")
+
+    config = json.loads(KOSPI_SNDK_CONFIG.read_text(encoding="utf-8"))
+    config["data"]["start_date"] = "2024-03-01"
+    config["data"]["end_date"] = "2024-07-08"
+    config["data"]["external_features"][0]["source"]["window"] = {
+        "start": "2024-03-01T00:00:00Z",
+        "end_exclusive": "2024-07-08T00:00:00Z",
+    }
+    config["data"]["bar_time"]["streams"][0]["stream_id"] = "execution_1d"
+    config["data"]["stream_binding"] = {
+        "execution_stream_id": "execution_1d",
+        "decision_stream_id": "execution_1d",
+    }
+    config["data"]["external_features"][0]["alignment"][
+        "destination_execution_stream_id"
+    ] = "execution_1d"
+    config["metadata"]["strategy_id"] = "kospi_sndk_signed_target_weight_engine_test"
+    request = request_mod.build_engine_request(config)
+    manifest, bundle_root = _seal_kospi_sndk_reference_bundle(tmp_path)
+
+    direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
+        request,
+        manifest,
+        market_data_bundle_root=str(bundle_root),
+        timeout=120,
+    )
+    batch = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
+        [request],
+        manifest,
+        market_data_bundle_root=str(bundle_root),
+        timeout=120,
+    )
+
+    result = direct["results"][0]
+    batch_result = batch["result"]["results"][0]
+    assert batch["execution_mode"] == "grouped"
+    assert batch["request_count"] == 1
+    assert batch_result == result
+    golden = json.loads(KOSPI_SNDK_GOLDEN.read_text(encoding="utf-8"))
+    reference = manifest["reference_streams"][0]
+    assert reference["feature_id"] == golden["raw_reference"]["feature_id"]
+    assert reference["calendar_id"] == golden["raw_reference"]["calendar_id"]
+    assert (
+        reference["feature_identity"]["source"]["symbol"]
+        == (golden["raw_reference"]["symbol"])
+    )
+    assert sorted(manifest["calendars"]) == golden["official_calendars"]
+    assert manifest["seal"]["content_hash"] == golden["sealed_bundle"]["content_hash"]
+    assert (
+        manifest["tables"]["reference_rows"]["kospi_close"]["logical_rows_hash"]
+        == golden["sealed_bundle"]["reference_rows_hash"]
+    )
+    eligibility = manifest["tables"]["eligibility_mapping"]
+    assert eligibility["row_count"] == golden["sealed_bundle"]["eligibility_row_count"]
+    assert (
+        eligibility["logical_rows_hash"]
+        == golden["sealed_bundle"]["eligibility_rows_hash"]
+    )
+
+    reference_table = pq.read_table(
+        bundle_root / manifest["tables"]["reference_rows"]["kospi_close"]["path"]
+    ).to_pydict()
+    assert reference_table["value"] == golden["raw_reference"]["close_values"]
+    assert set(reference_table["feature_id"]) == {golden["raw_reference"]["feature_id"]}
+
+    mapping = pq.read_table(bundle_root / eligibility["path"]).to_pandas()
+    eligible = mapping[mapping["eligible"]]
+    assert (
+        eligible["source_session_label"].tolist()
+        == golden["sealed_bundle"]["eligible_source_sessions"]
+    )
+    assert (
+        eligible["selected_available_timestamp"] <= eligible["order_cutoff_timestamp"]
+    ).all()
+    assert (
+        eligible["order_cutoff_timestamp"] < eligible["destination_open_timestamp"]
+    ).all()
+    skipped = mapping[~mapping["eligible"]]
+    assert (
+        skipped[["source_session_label", "reason"]].to_dict("records")
+        == (golden["sealed_bundle"]["no_carry_rows"])
+    )
+
+    assert result["candidate_id"] == golden["strategy_id"]
+    assert result["days"] == golden["expected_execution"]["session_count"]
+    assert result["execution_identity"] == golden["execution_identity"]
+    events = result["timeline"]["events"]
+    assert len(events) == result["days"] * 2
+    by_session = {
+        events[index]["date"]: events[index : index + 2]
+        for index in range(0, len(events), 2)
+    }
+    for session in golden["expected_execution"]["no_action_sessions"]:
+        assert all(not event["actions"] for event in by_session[session])
+    for session, target in golden["expected_execution"][
+        "open_targets_by_session"
+    ].items():
+        open_event, close_event = by_session[session]
+        assert open_event["actions"][0]["action"] == "apply_position_decision"
+        assert open_event["actions"][0]["target_weights"]["SNDK"] == target
+        assert close_event["actions"][0]["action"] == "flatten"
+        assert close_event["active_positions"] == 0
+        assert close_event["gross_exposure"] == 0.0
+        for event in (open_event, close_event):
+            expected_cost = (
+                event["equity_before_trade"]
+                * event["turnover"]
+                * golden["expected_execution"]["two_way_cost_rate"]
+            )
+            assert event["trade_cost"] == pytest.approx(expected_cost)
+
+
 def test_one_minute_execution_to_five_minute_decision_runs_in_rust(
     tmp_path: Path,
 ) -> None:
-    bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    bridge = __import__("backtester.RustCoreBridge_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 
@@ -901,12 +1040,13 @@ def test_one_minute_execution_to_five_minute_decision_runs_in_rust(
     config["metadata"]["strategy_id"] = "one_minute_to_five_minute_rust_test"
     request = request_mod.build_engine_request(config)
 
+    source_bar_count = 210
     row_keys = pd.DatetimeIndex(
-        pd.date_range("2024-07-03T13:31:00Z", periods=6, freq="min"),
+        pd.date_range("2024-07-03T13:31:00Z", periods=source_bar_count, freq="min"),
         name="Time",
     )
     opens = pd.Series(
-        [100.0, 101.0, 102.0, 103.0, 104.0, 105.0],
+        [100.0 + row for row in range(source_bar_count)],
         index=row_keys,
     )
     closes = opens + 0.5
@@ -916,83 +1056,31 @@ def test_one_minute_execution_to_five_minute_decision_runs_in_rust(
         "low": (opens - 1.0).to_frame("AAA"),
         "close": closes.to_frame("AAA"),
         "volume": pd.Series(
-            [10.0, 11.0, 12.0, 13.0, 14.0, 15.0],
+            [10.0 + row for row in range(source_bar_count)],
             index=row_keys,
         ).to_frame("AAA"),
     }
-    execution_timeline = pd.DataFrame(
-        {
-            "external_execution_sequence": [1, 2, 3, 4, 5, 6],
-            "bar_open_timestamp": row_keys - pd.Timedelta(minutes=1),
-            "bar_close_timestamp": row_keys,
-            "available_timestamp": row_keys,
-            "session_label": ["2024-07-03"] * 6,
-        },
-        index=row_keys,
-    )
-    physical_execution = {
-        **execution,
-        "session_scope": "regular",
-        "row_key_kind": "event_timestamp",
-        "timestamp_semantics": {
-            **execution["timestamp_semantics"],
-            "external_execution_sequence_column": "external_execution_sequence",
-        },
-        "timeline_table": "execution_timeline",
-        "ohlcv_tables": {
-            "open": "open",
-            "high": "high",
-            "low": "low",
-            "close": "close",
-            "volume": "volume",
-        },
-    }
-    bundle = bundle_mod.build_market_data_bundle(
-        ExternalMarketData(
-            frames=frames,
-            execution_stream=ExecutionStreamSpec.from_mapping(physical_execution),
-            execution_timeline=execution_timeline,
-            session_windows=[
-                SessionWindow.from_mapping(
-                    {
-                        "session_label": "2024-07-03",
-                        "open_timestamp": "2024-07-03T13:30:00Z",
-                        "close_timestamp": "2024-07-03T13:36:00Z",
-                    }
-                )
-            ],
-        ),
-        spec={
-            "provider": "fixture",
-            "symbols": ["AAA"],
-            "calendar_id": "XNYS",
-            "timezone": "America/New_York",
-            "point_in_time": True,
-            "adjustment_policy": "split_dividend_adjusted",
-        },
+    bundle = seal_execution_only_v3_bundle(
+        market_data=frames,
+        engine_request=request,
         output_root=tmp_path / "intraday-bundle",
     )
 
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
         request,
         bundle.read_manifest(),
+        market_data_bundle_root=str(bundle.manifest_path.parent),
         timeout=60,
     )
 
     audit = direct["bar_time_audit"]
     assert audit["aggregated"] is True
-    assert audit["mapping_count"] == 1
+    assert audit["mapping_count"] == (source_bar_count // 5) - 1
     assert audit["mappings"][0]["source_count"] == 5
-    assert (
-        audit["mappings"][0]["source_first_external_execution_sequence"]
-        == 1
-    )
-    assert audit["mappings"][0]["decision_source_sequence"] == 5
-    assert (
-        audit["mappings"][0]["execution_bar_open_time"]
-        == "2024-07-03T13:35:00Z"
-    )
-    assert audit["mappings"][0]["external_execution_sequence"] == 6
+    assert audit["mappings"][0]["source_first_external_execution_sequence"] == 0
+    assert audit["mappings"][0]["decision_source_sequence"] == 4
+    assert audit["mappings"][0]["execution_bar_open_time"] == "2024-07-03T13:35:00Z"
+    assert audit["mappings"][0]["external_execution_sequence"] == 5
     assert audit["mappings"][0]["execution_open_price"] == 105.0
     bar_time_checks = [
         check

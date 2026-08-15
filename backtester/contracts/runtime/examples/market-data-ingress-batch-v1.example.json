@@ -1,0 +1,40 @@
+{
+  "schema_version": "market_data_ingress_batch.v1",
+  "contract_id": "lo2cin4bt.market_data_ingress_batch.v1",
+  "batch_id": "yfinance-sndk-execution-000001",
+  "source_id": "execution_1d",
+  "stream_role": "execution",
+  "provider_id": "yfinance",
+  "connector_id": "yfinance_python_v1",
+  "transport": "arrow_record_batch",
+  "sequence": 0,
+  "row_count": 4,
+  "time_range": {
+    "basis": "event_timestamp",
+    "timestamp_resolution": "microsecond",
+    "end_exclusive_rule": "max_event_plus_one_resolution_unit",
+    "start": "2024-03-08T21:00:00Z",
+    "end_exclusive": "2024-07-05T20:00:00.000001Z"
+  },
+  "payload": {
+    "kind": "execution_ohlcv_bars",
+    "columns": [
+      "source_row_id", "execution_stream_id", "symbol", "session_label",
+      "event_timestamp", "available_timestamp", "open", "high", "low", "close", "volume"
+    ]
+  },
+  "source_hash": "ade29158971af18feeb6520d4051c7730b3eca69ff1f4a3920738312d7ea5ca0",
+  "progress": {
+    "rows_completed_semantics": "batch_completed",
+    "rows_completed": 4,
+    "pages_completed": 1,
+    "source_unit_kind": "source_page",
+    "source_unit_id": "yfinance-sndk-page-000001",
+    "source_unit_ordinal": 1,
+    "through_timestamp": "2024-07-05T20:00:01Z"
+  },
+  "cancellation": {
+    "token_id": "cancel-run-cross-market-001",
+    "checkpoint": "between_batches"
+  }
+}

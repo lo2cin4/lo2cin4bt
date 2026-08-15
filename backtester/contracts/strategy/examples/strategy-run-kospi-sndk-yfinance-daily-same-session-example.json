@@ -1,0 +1,162 @@
+{
+  "schema_version": "strategy_run",
+  "platform": {
+    "strategy_mode_id": "multi_asset_portfolio",
+    "strategy_profile_id": "selection_timing_portfolio",
+    "strategy_preset_id": "single_asset_signal",
+    "workflow_id": "single_backtest",
+    "created_at": "2026-08-09",
+    "run_type": "example",
+    "is_default": false,
+    "display_label": "KOSPI | SNDK Same-Session Direction | yfinance"
+  },
+  "data": {
+    "provider": "yfinance",
+    "bar_time": {
+      "schema_version": "bar_time_contract.v1",
+      "contract_id": "lo2cin4bt.bar_time_contract.v1",
+      "session_model": {
+        "calendar_id": "XNYS",
+        "timezone": "America/New_York",
+        "session_scope": "regular",
+        "session_label_policy": "exchange_local_date",
+        "non_session_bar_policy": "reject"
+      },
+      "timestamp_model": {
+        "time_standard": "UTC",
+        "precision": "nanosecond",
+        "clock": "historical_available_time",
+        "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+      },
+      "price_model": {
+        "price_basis": "split_dividend_adjusted",
+        "corporate_action_policy": "provider_applied"
+      },
+      "streams": [
+        {
+          "stream_id": "execution_daily",
+          "role": "execution",
+          "source": {"kind": "external", "provider_id": "yfinance"},
+          "bar_spec": {"aggregation": "time", "step": 1, "unit": "day", "price_type": "last", "alignment": "session_open"},
+          "timestamp_semantics": {
+            "timestamp_convention": "bar_close",
+            "interval_boundary": "left_open_right_closed",
+            "bar_open_time_column": "bar_open_timestamp",
+            "bar_close_time_column": "bar_close_timestamp",
+            "available_time_column": "available_timestamp",
+            "session_label_column": "session_label",
+            "availability_policy": "bar_close"
+          }
+        }
+      ]
+    },
+    "stream_binding": {"execution_stream_id": "execution_daily", "decision_stream_id": "execution_daily"},
+    "start_date": "2025-02-24",
+    "end_date": "2025-03-15",
+    "start_policy": "common_available",
+    "external_features": [
+      {
+        "feature_id": "kospi_close",
+        "schema_version": "external_feature_time.v1",
+        "contract_id": "lo2cin4bt.external_feature_time.v1",
+        "source": {
+          "kind": "provider_bars",
+          "provider_id": "yfinance",
+          "symbol": "^KS11",
+          "window": {"start": "2025-02-24T00:00:00Z", "end_exclusive": "2025-03-15T00:00:00Z"}
+        },
+        "field": "close",
+        "bar_spec": {"aggregation": "time", "step": 1, "unit": "day", "price_type": "last", "partial_final_bar_policy": "omit"},
+        "calendar_id": "XKRX",
+        "timezone": "Asia/Seoul",
+        "availability": {
+          "model": "provider_session_close_plus_assumed_lag",
+          "lag": "PT1S",
+          "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+          "identity_component": "assumed_lag_pt1s",
+          "display_value": "Assumed availability lag PT1S",
+          "event_time_field": "event_timestamp",
+          "available_time_field": "available_timestamp",
+          "max_age": "P1D"
+        },
+        "alignment": {
+          "destination_execution_stream_id": "execution_daily",
+          "destination_calendar_id": "XNYS",
+          "destination_timezone": "America/New_York",
+          "session_relation": "same_official_session_label",
+          "carry_policy": "forbidden",
+          "order_cutoff": {
+            "model": "explicit_utc_timestamp_evidence",
+            "timestamp_field": "order_cutoff_timestamp",
+            "destination_open_field": "destination_open_timestamp",
+            "comparison": "available_time <= order_cutoff < destination_session_open"
+          },
+          "close_action": "pre_scheduled_destination_session_close",
+          "missing_destination_close": "fail_run"
+        },
+        "validator_replay": {
+          "source": "raw_market_data_bundle_v3_tables",
+          "policy": "non_circular_recompute",
+          "evidence_fields": ["source_row_id", "value", "event_timestamp", "available_timestamp", "source_session_label", "destination_session_label", "order_cutoff_timestamp", "destination_open_timestamp", "scheduled_close_timestamp"]
+        }
+      }
+    ]
+  },
+  "universe": {"symbols": ["SNDK"], "universe_policy": "single_asset"},
+  "computed_fields": [
+    {
+      "name": "kospi_return",
+      "op": "indicator.momentum",
+      "source": "kospi_close",
+      "period": 1,
+      "evaluation_domain": {
+        "kind": "reference_stream",
+        "feature_id": "kospi_close"
+      }
+    }
+  ],
+  "signals": {
+    "position_decision": {
+      "kind": "long_short_flat",
+      "field": "kospi_return",
+      "positive": "long",
+      "negative": "short",
+      "zero": "flat",
+      "missing": "no_action"
+    }
+  },
+  "selection": {},
+  "allocation": {
+    "method": "position_state",
+    "long_weight": 1.0,
+    "short_weight": -1.0,
+    "flat_weight": 0.0,
+    "cash_policy": "keep_unallocated_cash"
+  },
+  "rebalance": {},
+  "fill_model": {
+    "timing": "timeline",
+    "position_policy": {"on_entry_signal_while_holding": "ignore_new_signal"},
+    "actions": [
+      {"signal": "position_decision", "offset_bars": 0, "price": "open", "action": "apply_position_decision"},
+      {"signal": "position_decision", "offset_bars": 0, "price": "close", "action": "flatten"}
+    ],
+    "cost": {"transaction_cost": 0.001, "slippage": 0.0005}
+  },
+  "risk": {"max_positions": 1, "max_gross_exposure": 1, "long_short": "long_short", "allow_short": true},
+  "parameter_domains": {},
+  "metricstracker": {"enable_metrics_analysis": true, "time_unit": 252, "risk_free_rate": 0.04},
+  "outputs": {"equity_curve": true, "trade_summary": true, "entry_exit_markers": true, "rebalance_audit": true, "holdings": true, "asset_contribution": true},
+  "metadata": {
+    "example": true,
+    "public_example": true,
+    "local_research_only": true,
+    "strategy_id": "kospi_sndk_yfinance_daily_same_session_example",
+    "notes": [
+      "KOSPI daily close is downloaded through a fixed yfinance reference window; Rust computes its one-session return before matching the signal to the same official SNDK session label.",
+      "The backtester position-decision block maps a positive KOSPI return to long SNDK, a negative return to short SNDK, zero to flat, and missing or ineligible data to no action.",
+      "Signals are evaluated only after the completed KOSPI source session and may fill only at the same official session label's SNDK open.",
+      "This is a public contract example for local research and testing only, not investment advice."
+    ]
+  }
+}

@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import exchange_calendars as xcals
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 
@@ -17,13 +19,10 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from backtester.EngineRequest_backtester import build_engine_request  # noqa: E402
-from dataloader.market_data_bundle import (  # noqa: E402
-    ExternalMarketData,
-    ExecutionStreamSpec,
-    SessionWindow,
-    build_market_data_bundle,
+from tests.support.market_data_v3_fixtures import (  # noqa: E402
+    seal_execution_only_v3_bundle,
 )
-from dataloader.market_data_loader import market_data_spec_from_requirements  # noqa: E402
+from tests.v230_contract_oracle import logical_rows_hash  # noqa: E402
 
 
 _BUNDLE_ROOT = Path(tempfile.mkdtemp(prefix="lo2cin4bt-wfa-bundles-"))
@@ -36,17 +35,11 @@ def _wfa_runner(runner_mod, *, market_data, strategy_config, wfa_config):
         request_id="test:wfa:market_data",
         run_scope="single",
     )
-    spec = market_data_spec_from_requirements(
-        request["data_requirements"],
-        request["strategy"]["stream_binding"],
-    )
-    spec["adjustment_policy"] = request["data_requirements"]["bar_time"][
-        "price_model"
-    ]["price_basis"]
-    bundle = build_market_data_bundle(
-        _external_market_data(market_data, request),
-        spec=spec,
+    bundle = seal_execution_only_v3_bundle(
+        market_data=market_data,
+        engine_request=request,
         output_root=_BUNDLE_ROOT,
+        connector_id="wfa_test_fixture_v1",
     )
     return runner_mod.UnifiedPortfolioWFARunner(
         market_data_bundle=bundle,
@@ -55,119 +48,16 @@ def _wfa_runner(runner_mod, *, market_data, strategy_config, wfa_config):
     )
 
 
-def _external_market_data(
-    market_data: dict[str, pd.DataFrame],
-    engine_request: dict,
-) -> ExternalMarketData:
-    close = market_data["close"]
-    open_ = market_data.get("open", close)
-    frames = {
-        "open": open_,
-        "high": market_data.get("high", open_.where(open_ > close, close)),
-        "low": market_data.get("low", open_.where(open_ < close, close)),
-        "close": close,
-        "volume": market_data.get(
-            "volume",
-            pd.DataFrame(1.0, index=close.index, columns=close.columns),
-        ),
-    }
-    bar_time = engine_request["data_requirements"]["bar_time"]
-    session_model = bar_time["session_model"]
-    execution = next(
-        stream for stream in bar_time["streams"] if stream["role"] == "execution"
-    )
-    bar_spec = execution["bar_spec"]
-    row_key_kind = (
-        "session_label"
-        if bar_spec["unit"] in {"day", "week", "month"}
-        else "event_timestamp"
-    )
-    stream = ExecutionStreamSpec.from_mapping(
-        {
-            **execution,
-            "session_scope": session_model["session_scope"],
-            "row_key_kind": row_key_kind,
-            "timestamp_semantics": {
-                **execution["timestamp_semantics"],
-                "external_execution_sequence_column": (
-                    "external_execution_sequence"
-                ),
-            },
-            "timeline_table": "execution_timeline",
-            "ohlcv_tables": {
-                "open": "open",
-                "high": "high",
-                "low": "low",
-                "close": "close",
-                "volume": "volume",
-            },
-        }
-    )
-    index = pd.DatetimeIndex(close.index, name="Time")
-    event_times = index.tz_localize("UTC") if index.tz is None else index.tz_convert("UTC")
-    labels = event_times.strftime("%Y-%m-%d")
-    if row_key_kind == "session_label":
-        opens = pd.to_datetime(labels + "T00:00:00Z", utc=True)
-        closes = pd.to_datetime(labels + "T23:59:59Z", utc=True)
-    else:
-        closes = event_times
-        opens = closes - pd.Timedelta(
-            minutes=int(bar_spec["step"])
-            * (60 if bar_spec["unit"] == "hour" else 1)
-        )
-        frames = {
-            name: frame.set_axis(event_times, axis="index")
-            for name, frame in frames.items()
-        }
-        index = event_times
-    timeline = pd.DataFrame(
-        {
-            "external_execution_sequence": range(len(index)),
-            "bar_open_timestamp": opens,
-            "bar_close_timestamp": closes,
-            "available_timestamp": closes,
-            "session_label": labels,
-        },
-        index=index,
-    )
-    unique_windows = {}
-    for label, open_time, close_time in zip(labels, opens, closes):
-        key = str(label)
-        if key not in unique_windows:
-            unique_windows[key] = (open_time, close_time)
-        else:
-            previous_open, previous_close = unique_windows[key]
-            unique_windows[key] = (
-                min(previous_open, open_time),
-                max(previous_close, close_time),
-            )
-    return ExternalMarketData(
-        frames=frames,
-        execution_stream=stream,
-        execution_timeline=timeline,
-        session_windows=[
-            SessionWindow.from_mapping(
-                {
-                    "session_label": label,
-                    "open_timestamp": window[0],
-                    "close_timestamp": window[1],
-                }
-            )
-            for label, window in unique_windows.items()
-        ],
-    )
-
-
 def test_wfa_equity_contract_rejects_missing_contribution_column():
     runner_mod = importlib.import_module(
         "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
     )
     equity = pd.DataFrame(
-            {
-                "Session_label": ["2024-01-02", "2024-01-03"],
-                "Equity_value": [100.0, 101.0],
-                "Portfolio_return": [0.0, 0.01],
-                "Turnover": [0.0, 1.0],
+        {
+            "Session_label": ["2024-01-02", "2024-01-03"],
+            "Equity_value": [100.0, 101.0],
+            "Portfolio_return": [0.0, 0.01],
+            "Turnover": [0.0, 1.0],
             "Trade_cost": [0.0, 0.1],
             "Gross_exposure": [1.0, 1.0],
             "Selected_count": [1, 1],
@@ -184,11 +74,11 @@ def test_wfa_equity_contract_rejects_nan_instead_of_treating_it_as_zero():
         "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
     )
     equity = pd.DataFrame(
-            {
-                "Session_label": ["2024-01-02", "2024-01-03"],
-                "Equity_value": [100.0, 101.0],
-                "Portfolio_return": [0.0, 0.01],
-                "Turnover": [0.0, float("nan")],
+        {
+            "Session_label": ["2024-01-02", "2024-01-03"],
+            "Equity_value": [100.0, 101.0],
+            "Portfolio_return": [0.0, 0.01],
+            "Turnover": [0.0, float("nan")],
             "Trade_cost": [0.0, 0.1],
             "Gross_exposure": [1.0, 1.0],
             "Selected_count": [1, 1],
@@ -202,15 +92,32 @@ def test_wfa_equity_contract_rejects_nan_instead_of_treating_it_as_zero():
 
 
 def _market_data():
-    dates = pd.date_range("2023-01-02", periods=90, freq="B")
+    calendar = xcals.get_calendar("XNYS")
+    dates = pd.DatetimeIndex(
+        calendar.sessions_in_range("2023-01-01", "2023-06-30")[:90]
+    ).tz_localize(None)
     close = pd.DataFrame(
         {
             "AAA": [100.0 + idx * 0.4 for idx in range(len(dates))],
-            "BBB": [130.0 - idx * 0.15 + max(0, idx - 45) * 0.8 for idx in range(len(dates))],
+            "BBB": [
+                130.0 - idx * 0.15 + max(0, idx - 45) * 0.8 for idx in range(len(dates))
+            ],
         },
         index=dates,
     )
     return {"close": close}
+
+
+def _xnys_sessions(start: str, periods: int) -> pd.DatetimeIndex:
+    calendar = xcals.get_calendar("XNYS")
+    start_timestamp = pd.Timestamp(start)
+    sessions = calendar.sessions_in_range(
+        start_timestamp,
+        start_timestamp + pd.DateOffset(years=2),
+    )
+    if len(sessions) < periods:
+        raise AssertionError("XNYS fixture range does not contain enough sessions")
+    return pd.DatetimeIndex(sessions[:periods]).tz_localize(None)
 
 
 def _intraday_market_data():
@@ -228,6 +135,8 @@ def _intraday_market_data():
 def _typed_daily_data(provider: str = "synthetic") -> dict:
     return {
         "provider": provider,
+        "start_date": "2020-01-01",
+        "end_date": "2024-01-01",
         "bar_time": {
             "schema_version": "bar_time_contract.v1",
             "contract_id": "lo2cin4bt.bar_time_contract.v1",
@@ -287,7 +196,9 @@ def _canonical_strategy_config(body: dict) -> dict:
     metadata = config.get("metadata")
     if not isinstance(metadata, dict) or not str(metadata.get("strategy_id") or ""):
         raise AssertionError("Canonical WFA test config requires metadata.strategy_id")
-    universe = config.get("universe") if isinstance(config.get("universe"), dict) else {}
+    universe = (
+        config.get("universe") if isinstance(config.get("universe"), dict) else {}
+    )
     symbols = [str(item) for item in universe.get("symbols", [])]
     domains = config.get("parameter_domains")
     has_domains = isinstance(domains, dict) and bool(domains)
@@ -332,7 +243,9 @@ def _canonical_strategy_config(body: dict) -> dict:
 
 
 def test_unified_portfolio_wfa_rejects_legacy_strategy_frequency():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "subdaily_wfa_probe"},
         "data": {"provider": "yfinance", "frequency": "1h"},
@@ -345,7 +258,8 @@ def test_unified_portfolio_wfa_rejects_legacy_strategy_frequency():
     }
 
     with pytest.raises(ValueError, match="legacy frequency fields"):
-        _wfa_runner(runner_mod,
+        _wfa_runner(
+            runner_mod,
             market_data=_market_data(),
             strategy_config=_canonical_strategy_config(strategy_config),
             wfa_config={},
@@ -353,7 +267,9 @@ def test_unified_portfolio_wfa_rejects_legacy_strategy_frequency():
 
 
 def test_unified_portfolio_wfa_rejects_subdaily_market_data_index_spacing():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "subdaily_wfa_index_probe"},
         "data": _typed_daily_data("yfinance"),
@@ -366,7 +282,8 @@ def test_unified_portfolio_wfa_rejects_subdaily_market_data_index_spacing():
     }
 
     with pytest.raises(ValueError, match="index spacing"):
-        _wfa_runner(runner_mod,
+        _wfa_runner(
+            runner_mod,
             market_data=_intraday_market_data(),
             strategy_config=_canonical_strategy_config(strategy_config),
             wfa_config={},
@@ -416,9 +333,7 @@ def test_unified_portfolio_wfa_accepts_typed_subdaily_without_normalizing_timest
             "selection": {},
             "allocation": {"method": "equal_weight", "position_limit": 1.0},
             "rebalance": {"trigger": {"op": "calendar.every_session"}},
-            "fill_model": {
-                "cost": {"transaction_cost": 0.0, "slippage": 0.0}
-            },
+            "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
         }
     )
 
@@ -462,11 +377,11 @@ def test_subdaily_wfa_windows_use_sessions_and_slice_preserves_warmup_events():
         "execution_stream_id": "execution_1m",
         "decision_stream_id": "decision_5m",
     }
+    session_labels = _xnys_sessions("2024-01-02", 6).strftime("%Y-%m-%d")
     timestamps = pd.DatetimeIndex(
         [
-            pd.Timestamp(f"2024-01-{day:02d}T14:30:00Z")
-            + pd.Timedelta(minutes=minute)
-            for day in range(2, 8)
+            pd.Timestamp(f"{session_label}T14:31:00Z") + pd.Timedelta(minutes=minute)
+            for session_label in session_labels
             for minute in range(6)
         ],
         name="Time",
@@ -540,8 +455,8 @@ def test_subdaily_wfa_windows_use_sessions_and_slice_preserves_warmup_events():
     assert warmup["complete"] is True
     assert len(test_slice["close"]) == 24
     assert test_slice["close"].index.is_unique
-    assert test_slice["close"].index[0] == pd.Timestamp("2024-01-03T14:30:00Z")
-    assert test_slice["close"].index[-1] == pd.Timestamp("2024-01-06T14:35:00Z")
+    assert test_slice["close"].index[0] == pd.Timestamp("2024-01-03T14:31:00Z")
+    assert test_slice["close"].index[-1] == pd.Timestamp("2024-01-08T14:36:00Z")
 
 
 @pytest.mark.parametrize(
@@ -586,7 +501,10 @@ def test_calendar_decision_wfa_warmup_spans_completed_periods_and_runs(
         "execution_stream_id": execution["stream_id"],
         "decision_stream_id": decision["stream_id"],
     }
-    dates = pd.date_range("2024-01-02", periods=periods, freq="B")
+    calendar = xcals.get_calendar("XNYS")
+    dates = pd.DatetimeIndex(
+        calendar.sessions_in_range("2024-01-02", "2025-12-31")[:periods]
+    ).tz_localize(None)
     close = pd.DataFrame(
         {"AAA": [100.0 + index * 0.2 for index in range(len(dates))]},
         index=dates,
@@ -687,11 +605,15 @@ def test_calendar_decision_wfa_warmup_spans_completed_periods_and_runs(
 
 
 def test_unified_portfolio_wfa_exports_selected_optimum_per_window():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "unified_wfa_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
-        "parameter_domains": {"lookback": {"type": "range", "start": 2, "end": 4, "step": 2}},
+        "parameter_domains": {
+            "lookback": {"type": "range", "start": 2, "end": 4, "step": 2}
+        },
         "computed_fields": [
             {
                 "name": "momentum",
@@ -715,7 +637,8 @@ def test_unified_portfolio_wfa_exports_selected_optimum_per_window():
         "optimizer": {"objectives": ["sharpe"]},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config=wfa_config,
@@ -727,11 +650,17 @@ def test_unified_portfolio_wfa_exports_selected_optimum_per_window():
     assert result.metadata["candidate_budget_policy"] == "full_grid"
     assert result.metadata["candidate_budget_method"] == "full_grid"
     assert result.metadata["candidate_budget_seed"] is None
-    assert result.selected_optimum["wfa_row_type"].unique().tolist() == ["selected_optimum"]
+    assert result.selected_optimum["wfa_row_type"].unique().tolist() == [
+        "selected_optimum"
+    ]
     assert result.selected_optimum.groupby(["window_id", "objective"]).size().max() == 1
     assert set(result.selected_optimum["candidate_count"].unique().tolist()) == {2}
-    assert set(result.selected_optimum["candidate_budget_policy"].unique().tolist()) == {"full_grid"}
-    assert set(result.selected_optimum["candidate_budget_method"].unique().tolist()) == {"full_grid"}
+    assert set(
+        result.selected_optimum["candidate_budget_policy"].unique().tolist()
+    ) == {"full_grid"}
+    assert set(
+        result.selected_optimum["candidate_budget_method"].unique().tolist()
+    ) == {"full_grid"}
     assert result.selected_optimum["candidate_budget_seed"].isna().all()
     assert {"accepted", "review_status", "acceptance_reasons", "oos_is_ratio"}.issubset(
         result.selected_optimum.columns
@@ -742,8 +671,12 @@ def test_unified_portfolio_wfa_exports_selected_optimum_per_window():
         "oos_risk_gate_event_count",
         "oos_risk_gate_summary_json",
     }.issubset(result.selected_optimum.columns)
-    assert set(result.selected_optimum["oos_risk_gate_event_count"].unique().tolist()) == {0}
-    portfolio_snapshot = json.loads(result.selected_optimum["oos_portfolio_json"].iloc[0])
+    assert set(
+        result.selected_optimum["oos_risk_gate_event_count"].unique().tolist()
+    ) == {0}
+    portfolio_snapshot = json.loads(
+        result.selected_optimum["oos_portfolio_json"].iloc[0]
+    )
     assert portfolio_snapshot["asset_count"] == 2
     assert portfolio_snapshot["allocation"]
     assert portfolio_snapshot["contribution"]
@@ -765,15 +698,23 @@ def test_unified_portfolio_wfa_exports_selected_optimum_per_window():
         first_window_backtest["oos_result"].config["metadata"]["backtest_id"]
         == first_window_backtest["backtest_id"]
     )
-    assert first_window_backtest["oos_result"].config["metadata"]["source_workflow"] == "walk_forward_analysis"
+    assert (
+        first_window_backtest["oos_result"].config["metadata"]["source_workflow"]
+        == "walk_forward_analysis"
+    )
     assert first_window_backtest["oos_result"].config["metadata"]["wfa_window_id"] == 1
-    assert first_window_backtest["oos_result"].config["engine_run_scope"] == "validation_test_window"
+    assert (
+        first_window_backtest["oos_result"].config["engine_run_scope"]
+        == "validation_test_window"
+    )
     assert first_window_backtest["oos_result"].config["engine_request_id"]
     assert len(first_window_backtest["oos_result"].config["engine_request_hash"]) == 64
 
 
 def test_unified_portfolio_wfa_candidate_budget_is_reported():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "budget_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -797,7 +738,8 @@ def test_unified_portfolio_wfa_candidate_budget_is_reported():
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
@@ -814,16 +756,31 @@ def test_unified_portfolio_wfa_candidate_budget_is_reported():
     assert result.metadata["candidate_budget_method"] == "seeded_random_sample"
     assert result.metadata["candidate_budget_seed"] == 7
     assert set(result.selected_optimum["candidate_count"].unique().tolist()) == {2}
-    assert set(result.selected_optimum["total_candidate_count"].unique().tolist()) == {5}
-    assert result.selected_optimum["candidate_budget_applied"].unique().tolist() == [True]
-    assert set(result.selected_optimum["candidate_budget_policy"].unique().tolist()) == {"seeded_random_sample"}
-    assert set(result.selected_optimum["candidate_budget_method"].unique().tolist()) == {"seeded_random_sample"}
-    assert set(result.selected_optimum["candidate_budget_seed"].unique().tolist()) == {7}
-    assert "sampled 2/5 candidates" in result.selected_optimum["selection_evidence"].iloc[0]
+    assert set(result.selected_optimum["total_candidate_count"].unique().tolist()) == {
+        5
+    }
+    assert result.selected_optimum["candidate_budget_applied"].unique().tolist() == [
+        True
+    ]
+    assert set(
+        result.selected_optimum["candidate_budget_policy"].unique().tolist()
+    ) == {"seeded_random_sample"}
+    assert set(
+        result.selected_optimum["candidate_budget_method"].unique().tolist()
+    ) == {"seeded_random_sample"}
+    assert set(result.selected_optimum["candidate_budget_seed"].unique().tolist()) == {
+        7
+    }
+    assert (
+        "sampled 2/5 candidates"
+        in result.selected_optimum["selection_evidence"].iloc[0]
+    )
 
 
 def test_unified_portfolio_wfa_sampled_single_candidate_remains_wfa_and_preserves_zero_seed():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "budget_one_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -847,12 +804,17 @@ def test_unified_portfolio_wfa_sampled_single_candidate_remains_wfa_and_preserve
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
             "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
-            "optimizer": {"objectives": ["sharpe"], "max_candidates": 1, "random_seed": 0},
+            "optimizer": {
+                "objectives": ["sharpe"],
+                "max_candidates": 1,
+                "random_seed": 0,
+            },
         },
     ).run()
 
@@ -861,12 +823,16 @@ def test_unified_portfolio_wfa_sampled_single_candidate_remains_wfa_and_preserve
     assert result.metadata["total_candidate_count"] == 3
     assert result.metadata["candidate_budget_policy"] == "seeded_random_sample"
     assert result.metadata["candidate_budget_seed"] == 0
-    assert result.selected_optimum["workflow"].unique().tolist() == ["walk_forward_analysis"]
+    assert result.selected_optimum["workflow"].unique().tolist() == [
+        "walk_forward_analysis"
+    ]
     assert result.selected_optimum["candidate_budget_seed"].unique().tolist() == [0]
 
 
 def test_unified_portfolio_wfa_full_grid_budget_policy_is_reported():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "full_grid_budget_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -890,7 +856,8 @@ def test_unified_portfolio_wfa_full_grid_budget_policy_is_reported():
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={"windowing": {"train_size": 35, "test_size": 10, "step_size": 20}},
@@ -899,12 +866,18 @@ def test_unified_portfolio_wfa_full_grid_budget_policy_is_reported():
     assert result.metadata["candidate_budget_policy"] == "full_grid"
     assert result.metadata["candidate_budget_method"] == "full_grid"
     assert result.metadata["candidate_budget_seed"] is None
-    assert result.selected_optimum["candidate_budget_policy"].unique().tolist() == ["full_grid"]
-    assert result.selected_optimum["candidate_budget_method"].unique().tolist() == ["full_grid"]
+    assert result.selected_optimum["candidate_budget_policy"].unique().tolist() == [
+        "full_grid"
+    ]
+    assert result.selected_optimum["candidate_budget_method"].unique().tolist() == [
+        "full_grid"
+    ]
 
 
 def test_unified_portfolio_wfa_manual_ratio_windowing_is_reported():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "ratio_window_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -928,7 +901,8 @@ def test_unified_portfolio_wfa_manual_ratio_windowing_is_reported():
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
@@ -950,8 +924,10 @@ def test_unified_portfolio_wfa_manual_ratio_windowing_is_reported():
 
 
 def test_unified_portfolio_wfa_auto_windowing_uses_parameter_domain_lookback():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
-    dates = pd.date_range("2022-01-03", periods=120, freq="B")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
+    dates = _xnys_sessions("2022-01-03", 120)
     close = pd.DataFrame(
         {
             "AAA": [100.0 + idx * 0.3 for idx in range(len(dates))],
@@ -962,7 +938,9 @@ def test_unified_portfolio_wfa_auto_windowing_uses_parameter_domain_lookback():
     strategy_config = {
         "metadata": {"strategy_id": "auto_window_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
-        "parameter_domains": {"lookback": {"type": "range", "start": 10, "end": 30, "step": 10}},
+        "parameter_domains": {
+            "lookback": {"type": "range", "start": 10, "end": 30, "step": 10}
+        },
         "computed_fields": [
             {
                 "name": "momentum",
@@ -982,7 +960,8 @@ def test_unified_portfolio_wfa_auto_windowing_uses_parameter_domain_lookback():
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data={"close": close},
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={"windowing": {"size_mode": "auto", "target_window_count": 3}},
@@ -995,7 +974,9 @@ def test_unified_portfolio_wfa_auto_windowing_uses_parameter_domain_lookback():
 
 
 def test_unified_portfolio_wfa_filters_low_viability_is_candidates_before_ranking():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "viability_filter_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -1019,7 +1000,8 @@ def test_unified_portfolio_wfa_filters_low_viability_is_candidates_before_rankin
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
@@ -1044,11 +1026,15 @@ def test_unified_portfolio_wfa_filters_low_viability_is_candidates_before_rankin
     ]
     assert not rejected.empty
     assert rejected["candidate_viability_pass"].eq(False).all()
-    assert rejected["candidate_viability_reasons"].str.contains("lookback_fraction").all()
+    assert (
+        rejected["candidate_viability_reasons"].str.contains("lookback_fraction").all()
+    )
 
 
 def test_unified_portfolio_wfa_fails_when_no_candidate_passes_constraints():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "fallback_honesty_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -1073,7 +1059,8 @@ def test_unified_portfolio_wfa_fails_when_no_candidate_passes_constraints():
     }
 
     with pytest.raises(ValueError, match="No WFA candidate passed"):
-        _wfa_runner(runner_mod,
+        _wfa_runner(
+            runner_mod,
             market_data=_market_data(),
             strategy_config=_canonical_strategy_config(strategy_config),
             wfa_config={
@@ -1104,7 +1091,9 @@ def test_unified_portfolio_wfa_rejects_missing_viability_evidence() -> None:
 
 
 def test_unified_portfolio_wfa_bool_strings_do_not_enable_constraints():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "bool_string_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -1128,7 +1117,8 @@ def test_unified_portfolio_wfa_bool_strings_do_not_enable_constraints():
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
@@ -1147,7 +1137,9 @@ def test_unified_portfolio_wfa_bool_strings_do_not_enable_constraints():
 
 
 def test_unified_portfolio_wfa_has_no_constraint_fallback_opt_in():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "fallback_opt_in_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -1172,7 +1164,8 @@ def test_unified_portfolio_wfa_has_no_constraint_fallback_opt_in():
     }
 
     with pytest.raises(ValueError, match="No WFA candidate passed"):
-        _wfa_runner(runner_mod,
+        _wfa_runner(
+            runner_mod,
             market_data=_market_data(),
             strategy_config=_canonical_strategy_config(strategy_config),
             wfa_config={
@@ -1194,7 +1187,9 @@ def test_unified_portfolio_wfa_has_no_constraint_fallback_opt_in():
 
 
 def test_unified_portfolio_wfa_carries_risk_gate_counts():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "risk_gate_wfa_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -1219,7 +1214,8 @@ def test_unified_portfolio_wfa_carries_risk_gate_counts():
         "risk": {"max_positions": 1, "gate_action": "block_new_orders"},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={"windowing": {"train_size": 35, "test_size": 10, "step_size": 20}},
@@ -1229,11 +1225,16 @@ def test_unified_portfolio_wfa_carries_risk_gate_counts():
     assert (result.selected_optimum["oos_risk_gate_event_count"] > 0).any()
     snapshot = json.loads(result.selected_optimum["oos_portfolio_json"].iloc[0])
     assert snapshot["risk_gate_event_count"] > 0
-    assert snapshot["risk_gate_summary"]["event_count"] == snapshot["risk_gate_event_count"]
+    assert (
+        snapshot["risk_gate_summary"]["event_count"]
+        == snapshot["risk_gate_event_count"]
+    )
 
 
 def test_unified_portfolio_wfa_treats_fixed_policy_as_rolling_validation():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "fixed_policy_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -1247,7 +1248,8 @@ def test_unified_portfolio_wfa_treats_fixed_policy_as_rolling_validation():
         "optimizer": {"objectives": ["sharpe"]},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config=wfa_config,
@@ -1255,7 +1257,9 @@ def test_unified_portfolio_wfa_treats_fixed_policy_as_rolling_validation():
 
     assert result.metadata["workflow"] == "rolling_validation"
     assert result.metadata["candidate_count"] == 1
-    assert result.selected_optimum["workflow"].unique().tolist() == ["rolling_validation"]
+    assert result.selected_optimum["workflow"].unique().tolist() == [
+        "rolling_validation"
+    ]
     assert result.selected_optimum["semantic_combo"].unique().tolist() == [
         '{"policy": "fixed"}'
     ]
@@ -1267,7 +1271,9 @@ def test_unified_portfolio_wfa_treats_fixed_policy_as_rolling_validation():
 
 
 def test_unified_portfolio_wfa_reuses_same_oos_backtest_across_objectives(monkeypatch):
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     call_sizes = []
 
     def fake_rust_candidates(
@@ -1291,19 +1297,23 @@ def test_unified_portfolio_wfa_reuses_same_oos_backtest_across_objectives(monkey
                     "Time": dates,
                     "Session_label": self.execution_timeline.reindex(dates)[
                         "session_label"
-                    ].astype(str).tolist(),
+                    ]
+                    .astype(str)
+                    .tolist(),
                     "Equity_value": [
                         100.0 + idx - (2.0 if idx > 0 and idx % 5 == 0 else 0.0)
                         for idx in range(len(dates))
                     ],
-                    "Portfolio_return": [0.0] + [0.01 for _ in range(max(len(dates) - 1, 0))],
+                    "Portfolio_return": [0.0]
+                    + [0.01 for _ in range(max(len(dates) - 1, 0))],
                     "Turnover": [0.0 for _ in dates],
                     "Trade_cost": [0.0 for _ in dates],
                     "Selected_count": [1 for _ in dates],
                     "Gross_exposure": [1.0 for _ in dates],
                     "Cash_weight": [0.0 for _ in dates],
                     "Weight_AAA": [1.0 for _ in dates],
-                    "Contribution_AAA": [0.0] + [0.01 for _ in range(max(len(dates) - 1, 0))],
+                    "Contribution_AAA": [0.0]
+                    + [0.01 for _ in range(max(len(dates) - 1, 0))],
                 }
             )
             candidate_config = dict(candidate.get("config") or {})
@@ -1334,7 +1344,8 @@ def test_unified_portfolio_wfa_reuses_same_oos_backtest_across_objectives(monkey
         "allocation": {"method": "fixed_weights", "weights": {"AAA": 1.0}},
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data={"close": _market_data()["close"][["AAA"]]},
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
@@ -1347,7 +1358,10 @@ def test_unified_portfolio_wfa_reuses_same_oos_backtest_across_objectives(monkey
     assert call_sizes.count(35) == result.metadata["window_count"]
     assert call_sizes.count(10) == result.metadata["window_count"]
     assert len(call_sizes) == result.metadata["window_count"] * 2
-    assert set(result.selected_optimum["objective"].unique().tolist()) == {"sharpe", "calmar"}
+    assert set(result.selected_optimum["objective"].unique().tolist()) == {
+        "sharpe",
+        "calmar",
+    }
     assert len(result.window_backtests) == result.metadata["window_count"] * 2
     first_window_ids = [
         item["backtest_id"]
@@ -1359,8 +1373,10 @@ def test_unified_portfolio_wfa_reuses_same_oos_backtest_across_objectives(monkey
 
 
 def test_unified_portfolio_wfa_can_optimize_single_asset_position_state_strategy():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
-    dates = pd.date_range("2023-01-02", periods=80, freq="B")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
+    dates = _xnys_sessions("2023-01-02", 80)
     close = pd.DataFrame(
         {"QQQ": [100.0 + idx * 0.2 + (idx % 11) * 0.4 for idx in range(len(dates))]},
         index=dates,
@@ -1381,18 +1397,31 @@ def test_unified_portfolio_wfa_can_optimize_single_asset_position_state_strategy
                 "op": "indicator.sma",
                 "source": "close",
                 "period": 8,
-            }
+            },
         ],
         "signals": {
-            "entry": {"field": "fast_ma", "op": "crosses_above", "right_field": "slow_ma"},
-            "exit": {"field": "fast_ma", "op": "crosses_below", "right_field": "slow_ma"},
+            "entry": {
+                "field": "fast_ma",
+                "op": "crosses_above",
+                "right_field": "slow_ma",
+            },
+            "exit": {
+                "field": "fast_ma",
+                "op": "crosses_below",
+                "right_field": "slow_ma",
+            },
             "target_weight": 1.0,
         },
         "allocation": {"method": "position_state"},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
         "fill_model": {
             "actions": [
-                {"signal": "entry", "offset_bars": 1, "price": "open", "action": "enter"},
+                {
+                    "signal": "entry",
+                    "offset_bars": 1,
+                    "price": "open",
+                    "action": "enter",
+                },
                 {"signal": "exit", "offset_bars": 1, "price": "open", "action": "exit"},
             ],
             "cost": {"transaction_cost": 0.0, "slippage": 0.0},
@@ -1403,7 +1432,8 @@ def test_unified_portfolio_wfa_can_optimize_single_asset_position_state_strategy
         "optimizer": {"objectives": ["sharpe"]},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data={"close": close, "open": close.copy()},
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config=wfa_config,
@@ -1414,7 +1444,9 @@ def test_unified_portfolio_wfa_can_optimize_single_asset_position_state_strategy
     assert set(result.selected_optimum["semantic_combo"].tolist()).issubset(
         {'{"ma_period": 2}', '{"ma_period": 4}'}
     )
-    assert result.selected_optimum["wfa_row_type"].unique().tolist() == ["selected_optimum"]
+    assert result.selected_optimum["wfa_row_type"].unique().tolist() == [
+        "selected_optimum"
+    ]
 
 
 def test_unified_portfolio_wfa_splits_large_rust_candidate_batches(monkeypatch):
@@ -1422,7 +1454,7 @@ def test_unified_portfolio_wfa_splits_large_rust_candidate_batches(monkeypatch):
         "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
     )
     bridge_mod = importlib.import_module("backtester.UnifiedBacktestRunner_backtester")
-    dates = pd.date_range("2023-01-02", periods=40, freq="B")
+    dates = _xnys_sessions("2023-01-02", 40)
     close = pd.DataFrame(
         {"QQQ": [100.0 + idx * 0.2 + (idx % 7) * 0.3 for idx in range(len(dates))]},
         index=dates,
@@ -1483,9 +1515,7 @@ def test_unified_portfolio_wfa_splits_large_rust_candidate_batches(monkeypatch):
         runner_mod,
         market_data={"close": close, "open": close},
         strategy_config=_canonical_strategy_config(strategy_config),
-        wfa_config={
-            "windowing": {"train_size": 20, "test_size": 5, "step_size": 5}
-        },
+        wfa_config={"windowing": {"train_size": 20, "test_size": 5, "step_size": 5}},
     )
     call_sizes = []
 
@@ -1493,10 +1523,14 @@ def test_unified_portfolio_wfa_splits_large_rust_candidate_batches(monkeypatch):
         del self
         variants = list(kwargs["variants"])
         call_sizes.append(len(variants))
-        return [
-            SimpleNamespace(strategy_id=item["config"]["strategy_id"])
-            for item in variants
-        ], [], []
+        return (
+            [
+                SimpleNamespace(strategy_id=item["config"]["strategy_id"])
+                for item in variants
+            ],
+            [],
+            [],
+        )
 
     monkeypatch.setattr(
         bridge_mod.UnifiedBacktestRunnerBacktester,
@@ -1509,8 +1543,8 @@ def test_unified_portfolio_wfa_splits_large_rust_candidate_batches(monkeypatch):
         market_data=runner.market_data,
         run_id_base="bounded_wfa",
         run_scope="validation_train_window",
-        evaluation_start=pd.Timestamp("2023-01-02"),
-        evaluation_end=pd.Timestamp("2023-02-24"),
+        evaluation_start=dates[0],
+        evaluation_end=dates[-1],
     )
 
     assert call_sizes == [2, 2, 1]
@@ -1524,9 +1558,114 @@ def test_unified_portfolio_wfa_splits_large_rust_candidate_batches(monkeypatch):
     )
 
 
+@pytest.mark.golden
+def test_phase4_wfa_scans_620_candidates_as_compact_bounded_batches(monkeypatch):
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
+    bridge_mod = importlib.import_module("backtester.UnifiedBacktestRunner_backtester")
+    dates = _xnys_sessions("2023-01-02", 40)
+    close = pd.DataFrame(
+        {"QQQ": [100.0 + index * 0.1 for index in range(len(dates))]},
+        index=dates,
+    )
+    strategy_config = {
+        "metadata": {"strategy_id": "phase4_wfa_620_probe"},
+        "universe": {"symbols": ["QQQ"]},
+        "parameter_domains": {
+            "entry_drop_pct": {
+                "type": "range",
+                "start": 2.0,
+                "end": 5.0,
+                "step": 0.1,
+            },
+            "hold_bars": {"type": "range", "start": 1, "end": 20, "step": 1},
+        },
+        "computed_fields": [
+            {"name": "fast_ma", "op": "indicator.sma", "source": "close", "period": 2},
+            {"name": "slow_ma", "op": "indicator.sma", "source": "close", "period": 10},
+        ],
+        "signals": {
+            "entry": {
+                "field": "fast_ma",
+                "op": "crosses_above",
+                "right_field": "slow_ma",
+            },
+            "exit": {
+                "field": "fast_ma",
+                "op": "crosses_below",
+                "right_field": "slow_ma",
+            },
+            "target_weight": 1.0,
+        },
+        "allocation": {"method": "position_state"},
+        "rebalance": {"trigger": {"op": "calendar.every_session"}},
+        "fill_model": {
+            "actions": [
+                {
+                    "signal": "entry",
+                    "offset_bars": 1,
+                    "price": "open",
+                    "action": "enter",
+                },
+                {"signal": "exit", "offset_bars": 1, "price": "open", "action": "exit"},
+            ],
+            "rust_batch_chunk_size": 10,
+            "cost": {"transaction_cost": 0.0, "slippage": 0.0},
+        },
+    }
+    runner = _wfa_runner(
+        runner_mod,
+        market_data={"close": close, "open": close},
+        strategy_config=_canonical_strategy_config(strategy_config),
+        wfa_config={"windowing": {"train_size": 20, "test_size": 5, "step_size": 5}},
+    )
+    calls = []
+
+    def fake_matrix_batch(self, **kwargs):
+        del self
+        variants = list(kwargs["variants"])
+        calls.append((kwargs["result_materialization"], len(variants)))
+        return (
+            [],
+            [
+                {
+                    "strategy_id": item["candidate_id"],
+                    "result_materialization": "summary_only",
+                }
+                for item in variants
+            ],
+            [],
+        )
+
+    monkeypatch.setattr(
+        bridge_mod.UnifiedBacktestRunnerBacktester,
+        "try_run_rust_matrix_batch",
+        fake_matrix_batch,
+    )
+    candidates = runner._candidate_configs()
+    rows = runner._run_candidate_summaries_with_rust(
+        candidates=candidates,
+        market_data=runner.market_data,
+        run_id_base="phase4_wfa_620",
+        run_scope="validation_train_window",
+        evaluation_start=dates[0],
+        evaluation_end=dates[-1],
+    )
+
+    assert len(candidates) == 620
+    assert rows is not None and len(rows) == 620
+    assert calls == [("summary_only", 10)] * 62
+    assert len({row["strategy_id"] for row in rows}) == 620
+
+
 def test_unified_portfolio_wfa_exporter_separates_selected_and_diagnostics(tmp_path):
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
-    exporter_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFAExporter_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
+    exporter_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFAExporter_validation_workflow"
+    )
     strategy_config = {
         "metadata": {"strategy_id": "export_probe"},
         "universe": {"symbols": ["AAA", "BBB"]},
@@ -1549,7 +1688,8 @@ def test_unified_portfolio_wfa_exporter_separates_selected_and_diagnostics(tmp_p
         "allocation": {"method": "equal_weight", "position_limit": 1.0},
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data=_market_data(),
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={"windowing": {"train_size": 35, "test_size": 10, "step_size": 20}},
@@ -1570,8 +1710,12 @@ def test_unified_portfolio_wfa_exporter_separates_selected_and_diagnostics(tmp_p
 
 
 def test_unified_portfolio_wfa_exporter_bounds_long_run_id(tmp_path):
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
-    exporter_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFAExporter_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
+    exporter_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFAExporter_validation_workflow"
+    )
     result = runner_mod.UnifiedPortfolioWFAResult(
         selected_optimum=pd.DataFrame({"window_id": [1], "objective": ["sharpe"]}),
         candidate_diagnostics=pd.DataFrame({"window_id": [1], "rank": [1]}),
@@ -1590,10 +1734,15 @@ def test_unified_portfolio_wfa_exporter_bounds_long_run_id(tmp_path):
 
 
 def test_unified_portfolio_wfa_requires_positive_oos_for_acceptance():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
-    dates = pd.date_range("2024-01-02", periods=45, freq="B")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
+    dates = _xnys_sessions("2024-01-02", 45)
     close = pd.DataFrame(
-        {"AAA": [100.0 + idx for idx in range(25)] + [125.0 - idx * 2 for idx in range(20)]},
+        {
+            "AAA": [100.0 + idx for idx in range(25)]
+            + [125.0 - idx * 2 for idx in range(20)]
+        },
         index=dates,
     )
     strategy_config = {
@@ -1604,7 +1753,8 @@ def test_unified_portfolio_wfa_requires_positive_oos_for_acceptance():
         "allocation": {"method": "fixed_weights", "weights": {"AAA": 1.0}},
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data={"close": close},
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
@@ -1618,16 +1768,24 @@ def test_unified_portfolio_wfa_requires_positive_oos_for_acceptance():
     assert result.selected_optimum["review_status"].iloc[0] == "Review"
 
 
-def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(tmp_path):
-    config_mod = importlib.import_module("validation_workflow.ConfigLoader_validation_workflow")
-    engine_mod = importlib.import_module("validation_workflow.WalkForwardEngine_validation_workflow")
+def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(
+    monkeypatch, tmp_path
+):
+    config_mod = importlib.import_module(
+        "validation_workflow.ConfigLoader_validation_workflow"
+    )
+    engine_mod = importlib.import_module(
+        "validation_workflow.WalkForwardEngine_validation_workflow"
+    )
     schedule = xcals.get_calendar("XNYS").schedule.loc["2023-01-01":].iloc[:70]
     dates = pd.DatetimeIndex(schedule.index)
     close = pd.DataFrame(
         {
             "Time": dates,
             "AAA": [100.0 + idx * 0.3 for idx in range(len(dates))],
-            "BBB": [120.0 - idx * 0.1 + max(0, idx - 35) * 0.7 for idx in range(len(dates))],
+            "BBB": [
+                120.0 - idx * 0.1 + max(0, idx - 35) * 0.7 for idx in range(len(dates))
+            ],
         }
     )
     close_path = tmp_path / "close.csv"
@@ -1660,6 +1818,90 @@ def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(tmp_pat
             "session_label": labels,
         }
     ).to_csv(timeline_path, index=False)
+    authority_rows = []
+    for label, opened, closed in zip(labels, schedule["open"], schedule["close"]):
+        opened_utc = opened.tz_convert("UTC")
+        closed_utc = closed.tz_convert("UTC")
+        authority_rows.append(
+            {
+                "calendar_id": "XNYS",
+                "session_label": label,
+                "open_timestamp": opened_utc.isoformat().replace("+00:00", "Z"),
+                "close_timestamp": closed_utc.isoformat().replace("+00:00", "Z"),
+                "session_kind": "half_day"
+                if closed_utc.tz_convert("America/New_York").hour < 16
+                else "full",
+            }
+        )
+    authority_fields = [
+        {
+            "name": "calendar_id",
+            "arrow_type": "utf8",
+            "nullable": False,
+            "semantic_role": "calendar_identity",
+        },
+        {
+            "name": "session_label",
+            "arrow_type": "utf8",
+            "nullable": False,
+            "semantic_role": "official_session_label",
+        },
+        {
+            "name": "open_timestamp",
+            "arrow_type": "timestamp_ns_utc",
+            "nullable": False,
+            "semantic_role": "session_open",
+        },
+        {
+            "name": "close_timestamp",
+            "arrow_type": "timestamp_ns_utc",
+            "nullable": False,
+            "semantic_role": "session_close",
+        },
+        {
+            "name": "session_kind",
+            "arrow_type": "utf8",
+            "nullable": False,
+            "semantic_role": "session_kind",
+        },
+    ]
+    authority_table = pa.Table.from_arrays(
+        [
+            pa.array([row["calendar_id"] for row in authority_rows], type=pa.string()),
+            pa.array(
+                [row["session_label"] for row in authority_rows], type=pa.string()
+            ),
+            pa.array(
+                pd.to_datetime(
+                    [row["open_timestamp"] for row in authority_rows], utc=True
+                ),
+                type=pa.timestamp("ns", tz="UTC"),
+            ),
+            pa.array(
+                pd.to_datetime(
+                    [row["close_timestamp"] for row in authority_rows], utc=True
+                ),
+                type=pa.timestamp("ns", tz="UTC"),
+            ),
+            pa.array([row["session_kind"] for row in authority_rows], type=pa.string()),
+        ],
+        schema=pa.schema(
+            [
+                pa.field("calendar_id", pa.string(), nullable=False),
+                pa.field("session_label", pa.string(), nullable=False),
+                pa.field(
+                    "open_timestamp", pa.timestamp("ns", tz="UTC"), nullable=False
+                ),
+                pa.field(
+                    "close_timestamp", pa.timestamp("ns", tz="UTC"), nullable=False
+                ),
+                pa.field("session_kind", pa.string(), nullable=False),
+            ]
+        ),
+    )
+    authority_path = tmp_path / "session_windows_xnys.parquet"
+    pq.write_table(authority_table, authority_path)
+    authority_hash = logical_rows_hash(authority_rows, authority_fields)
     file_time_domain = {
         **field_paths,
         "execution_timeline": {
@@ -1667,13 +1909,47 @@ def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(tmp_pat
             "time_column": "Time",
         },
         "session_windows": [
-                {
-                    "session_label": label,
-                    "open_timestamp": opened,
-                    "close_timestamp": closed,
-                }
-                for label, opened, closed in zip(labels, opens, closes)
-            ],
+            {
+                "session_label": label,
+                "open_timestamp": opened,
+                "close_timestamp": closed,
+            }
+            for label, opened, closed in zip(labels, opens, closes)
+        ],
+        # File-backed OHLCV now declares the same typed execution contract as
+        # every other source; the Rust ingress must not infer it from legacy
+        # timeline/session fields.
+        "execution_stream": {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {"kind": "external", "provider_id": "file"},
+            "session_scope": "regular",
+            "row_key_kind": "session_label",
+            "bar_spec": {
+                "aggregation": "time",
+                "step": 1,
+                "unit": "day",
+                "price_type": "last",
+                "alignment": "session_open",
+                "partial_final_bar_policy": "omit",
+            },
+            "timestamp_semantics": {
+                "timestamp_convention": "bar_close",
+                "interval_boundary": "left_open_right_closed",
+                "external_execution_sequence_column": "external_execution_sequence",
+                "bar_open_time_column": "bar_open_timestamp",
+                "bar_close_time_column": "bar_close_timestamp",
+                "available_time_column": "available_timestamp",
+                "session_label_column": "session_label",
+                "availability_policy": "bar_close",
+            },
+        },
+        "session_window_authority": {
+            "calendar_id": "XNYS",
+            "rules_version": "fixture-2024-v1",
+            "logical_rows_hash": authority_hash,
+            "table_path": str(authority_path),
+        },
     }
     output_dir = tmp_path / "wfa_outputs"
     config_payload = {
@@ -1696,10 +1972,10 @@ def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(tmp_pat
                     "strategy_profile_id": "selection_timing_portfolio",
                     "workflow_id": "walk_forward_analysis",
                 },
-                    "data": {
-                        **_typed_daily_data("file"),
-                        **file_time_domain,
-                    },
+                "data": {
+                    **_typed_daily_data("file"),
+                    **file_time_domain,
+                },
                 "universe": {"symbols": ["AAA", "BBB"]},
                 "parameter_domains": {"lookback": [2, 4]},
                 "computed_fields": [
@@ -1723,7 +1999,11 @@ def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(tmp_pat
                     "price": "close_to_close",
                     "cost": {"transaction_cost": 0.0, "slippage": 0.0},
                 },
-                "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "allow_short": False},
+                "risk": {
+                    "max_positions": 1,
+                    "max_gross_exposure": 1.0,
+                    "allow_short": False,
+                },
                 "outputs": {"equity_curve": True},
                 "metadata": {"strategy_id": "managed_unified_wfa_probe"},
             },
@@ -1734,17 +2014,43 @@ def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(tmp_pat
     config_path.write_text("{}", encoding="utf-8")
     config_data = config_mod.WFAConfigData(config_payload, str(config_path))
 
+    strategy_run_config = config_payload["backtester"]["strategy_run_config"]
+    request = build_engine_request(
+        strategy_run_config,
+        request_id="test:wfa:managed_engine",
+        run_scope="single",
+    )
+    execution_close = close.set_index("Time")
+    bundle = seal_execution_only_v3_bundle(
+        market_data={"close": execution_close},
+        engine_request=request,
+        output_root=tmp_path / "market_data_bundle",
+        connector_id="managed_wfa_test_fixture_v1",
+    )
+    loader_mod = importlib.import_module("autorunner.DataLoader_autorunner")
+    monkeypatch.setattr(
+        loader_mod.DataLoaderAutorunner,
+        "load_market_data_bundle",
+        lambda self, engine_request, **kwargs: bundle,
+    )
+
     result = engine_mod.WalkForwardEngine(config_data).run()
 
     assert result["contract_audit"]["runtime"] == "unified_portfolio_wfa"
     assert result["metadata"]["row_contract"] == "selected_optimum_per_window"
-    assert result["selected_optimum"]["wfa_row_type"].unique().tolist() == ["selected_optimum"]
-    assert any(path.endswith("_selected_optimum.parquet") for path in result["exported_files"])
+    assert result["selected_optimum"]["wfa_row_type"].unique().tolist() == [
+        "selected_optimum"
+    ]
+    assert any(
+        path.endswith("_selected_optimum.parquet") for path in result["exported_files"]
+    )
 
 
 def test_wfa_shell_preserves_unified_engine_flag():
     config_mod = importlib.import_module("backtester.StrategyRunConfig_backtester")
-    loader_mod = importlib.import_module("validation_workflow.ConfigLoader_validation_workflow")
+    loader_mod = importlib.import_module(
+        "validation_workflow.ConfigLoader_validation_workflow"
+    )
 
     normalized = config_mod.normalize_wfa_run_config(
         {
@@ -1766,10 +2072,14 @@ def test_wfa_shell_preserves_unified_engine_flag():
 
 
 def test_strategy_run_wfa_train_candidates_use_rust_batch_after_portfolio_normalization():
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
 
-    dates = pd.date_range("2023-01-02", periods=70, freq="B")
-    close = pd.DataFrame({"QQQ": [100.0 + idx for idx in range(len(dates))]}, index=dates)
+    dates = _xnys_sessions("2023-01-02", 70)
+    close = pd.DataFrame(
+        {"QQQ": [100.0 + idx for idx in range(len(dates))]}, index=dates
+    )
     open_ = close * 1.001
     strategy_config = {
         "schema_version": "strategy_run",
@@ -1782,8 +2092,18 @@ def test_strategy_run_wfa_train_candidates_use_rust_batch_after_portfolio_normal
         "data": _typed_daily_data(),
         "universe": {"symbols": ["QQQ"]},
         "computed_fields": [
-            {"name": "sma_fast", "op": "indicator.sma", "source": "close", "period": {"param_ref": "fast"}},
-            {"name": "sma_slow", "op": "indicator.sma", "source": "close", "period": 20},
+            {
+                "name": "sma_fast",
+                "op": "indicator.sma",
+                "source": "close",
+                "period": {"param_ref": "fast"},
+            },
+            {
+                "name": "sma_slow",
+                "op": "indicator.sma",
+                "source": "close",
+                "period": 20,
+            },
         ],
         "signals": {
             "entry": {"field": "sma_fast", "op": "gt", "right_field": "sma_slow"},
@@ -1793,7 +2113,12 @@ def test_strategy_run_wfa_train_candidates_use_rust_batch_after_portfolio_normal
         "fill_model": {
             "timing": "timeline",
             "actions": [
-                {"signal": "entry", "offset_bars": 1, "price": "open", "action": "enter"},
+                {
+                    "signal": "entry",
+                    "offset_bars": 1,
+                    "price": "open",
+                    "action": "enter",
+                },
                 {"signal": "exit", "offset_bars": 1, "price": "open", "action": "exit"},
             ],
             "cost": {"transaction_cost": 0.0, "slippage": 0.0},
@@ -1803,7 +2128,8 @@ def test_strategy_run_wfa_train_candidates_use_rust_batch_after_portfolio_normal
         "metadata": {"strategy_id": "strategy_run_wfa_rust_batch_probe"},
     }
 
-    result = _wfa_runner(runner_mod,
+    result = _wfa_runner(
+        runner_mod,
         market_data={"close": close, "open": open_},
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={
@@ -1821,7 +2147,9 @@ def test_strategy_run_wfa_train_candidates_use_rust_batch_after_portfolio_normal
 
 
 def test_multi_candidate_wfa_fails_when_rust_batch_producer_is_missing(monkeypatch):
-    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
     bridge_mod = importlib.import_module("backtester.UnifiedBacktestRunner_backtester")
 
     def empty_batch(*args, **kwargs):
@@ -1833,8 +2161,10 @@ def test_multi_candidate_wfa_fails_when_rust_batch_producer_is_missing(monkeypat
         empty_batch,
     )
 
-    dates = pd.date_range("2023-01-02", periods=70, freq="B")
-    close = pd.DataFrame({"AAA": [100.0 + idx for idx in range(len(dates))]}, index=dates)
+    dates = _xnys_sessions("2023-01-02", 70)
+    close = pd.DataFrame(
+        {"AAA": [100.0 + idx for idx in range(len(dates))]}, index=dates
+    )
     strategy_config = {
         "metadata": {"strategy_id": "missing_rust_wfa_probe"},
         "universe": {"symbols": ["AAA"]},
@@ -1858,7 +2188,8 @@ def test_multi_candidate_wfa_fails_when_rust_batch_producer_is_missing(monkeypat
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    runner = _wfa_runner(runner_mod,
+    runner = _wfa_runner(
+        runner_mod,
         market_data={"close": close},
         strategy_config=_canonical_strategy_config(strategy_config),
         wfa_config={

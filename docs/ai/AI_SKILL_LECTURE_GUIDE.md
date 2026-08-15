@@ -11,8 +11,8 @@ browser-first workflow:
 ```text
 strategy_run / wfa_run config
 -> data requirements: provider + symbols + external_features
--> Python control plane validates config and loads market data
--> EngineRequest + MarketDataBundle
+-> Python control plane validates config and hands connector descriptors to the Rust data kernel
+-> EngineRequest + atomically sealed MarketDataBundle v3
 -> persistent Rust strategy ops, fills, accounting and risk
 -> CanonicalResultBundle
 -> mandatory Rust result validator
@@ -62,7 +62,9 @@ Teach only the current config expression and current compute model.
   alignment, invariant checks, and the shared flatten-first risk contract.
   Supported post-trigger routes are `permanent_stop` and
   `shadow_until_recovery`; do not teach generic pause exceptions.
-- Module 10: provider extension must preserve the standard market-data bundle.
+- Module 10: provider extension must emit the shared ingress descriptor and
+  use the single Rust MDBv3 atomic-seal route. Python must not align external
+  features onto execution rows or create a provider-specific fallback bundle.
 - Module 11: factor/stats diagnostics are optional overlays. Any factor logic
   which changes positions still executes through the shared Rust engine.
 - Labs and app UI teaching should cite the actual page payload or artifact path

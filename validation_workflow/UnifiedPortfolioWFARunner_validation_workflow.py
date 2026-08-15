@@ -15,8 +15,6 @@ from dataclasses import dataclass
 import copy
 import json
 import math
-from pathlib import Path
-import tempfile
 from typing import Any, Dict, List, Optional, cast
 
 import numpy as np
@@ -35,14 +33,7 @@ from backtester.StrategyRunConfig_backtester import (
     normalize_strategy_run_config,
 )
 from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
-from dataloader.market_data_bundle import (
-    ExternalMarketData,
-    ExecutionStreamSpec,
-    MarketDataBundle,
-    SessionWindow,
-    build_market_data_bundle,
-)
-from dataloader.market_data_loader import market_data_spec_from_requirements
+from dataloader.market_data_bundle import MarketDataBundleV3
 from metricstracker.MetricConfig_metricstracker import resolve_metric_config
 
 
@@ -60,15 +51,17 @@ class UnifiedPortfolioWFARunner:
     def __init__(
         self,
         *,
-        market_data_bundle: MarketDataBundle,
+        market_data_bundle: MarketDataBundleV3,
         strategy_config: Dict[str, Any],
         wfa_config: Optional[Dict[str, Any]] = None,
     ) -> None:
+        if not isinstance(market_data_bundle, MarketDataBundleV3):
+            raise TypeError(
+                "UnifiedPortfolioWFARunner requires a sealed MarketDataBundleV3"
+            )
         self.strategy_config = normalize_strategy_run_config(
             copy.deepcopy(strategy_config or {})
         )
-        if not isinstance(market_data_bundle, MarketDataBundle):
-            raise TypeError("UnifiedPortfolioWFARunner requires a MarketDataBundle")
         data_request = build_engine_request(
             self.strategy_config,
             request_id="validation_workflow:market_data",
@@ -83,7 +76,9 @@ class UnifiedPortfolioWFARunner:
             raise ValueError("UnifiedPortfolioWFARunner requires non-empty close data")
         self.execution_timeline = self.execution_timeline.reindex(close.index)
         if self.execution_timeline.isna().any().any():
-            raise ValueError("WFA close data does not align with the typed execution timeline")
+            raise ValueError(
+                "WFA close data does not align with the typed execution timeline"
+            )
         self._ordered_session_labels = self._validated_ordered_session_labels(
             self.execution_timeline["session_label"]
         )
@@ -167,16 +162,9 @@ class UnifiedPortfolioWFARunner:
                 evaluation_start=window["train_start"],
                 evaluation_end=window["train_end"],
             )
-            train_backend_counts[train_backend] = train_backend_counts.get(train_backend, 0) + 1
-            for item in train_results:
-                validation = getattr(item.get("train_result"), "validation_report", {})
-                cache = (
-                    validation.get("derived_bar_cache")
-                    if isinstance(validation, dict)
-                    else None
-                )
-                if isinstance(cache, dict) and cache not in self._derived_bar_cache_evidence:
-                    self._derived_bar_cache_evidence.append(copy.deepcopy(cache))
+            train_backend_counts[train_backend] = (
+                train_backend_counts.get(train_backend, 0) + 1
+            )
             for item in train_results:
                 diagnostic_rows.append(
                     self._candidate_row(
@@ -191,6 +179,35 @@ class UnifiedPortfolioWFARunner:
 
             for objective in self.objectives:
                 selected = self._select_candidate(train_results, objective)
+                selected = self._materialize_selected_train_result(
+                    selected=selected,
+                    train_data=train_data,
+                    train_size=self._evaluation_session_count(
+                        window["train_start"], window["train_end"]
+                    ),
+                    window_id=window_id,
+                    evaluation_start=window["train_start"],
+                    evaluation_end=window["train_end"],
+                )
+                validation = getattr(selected["train_result"], "validation_report", {})
+                cache = (
+                    validation.get("derived_bar_cache")
+                    if isinstance(validation, dict)
+                    else None
+                )
+                if (
+                    isinstance(cache, dict)
+                    and cache not in self._derived_bar_cache_evidence
+                ):
+                    self._derived_bar_cache_evidence.append(copy.deepcopy(cache))
+                compact_cache = selected.get("derived_bar_cache")
+                if (
+                    isinstance(compact_cache, dict)
+                    and compact_cache not in self._derived_bar_cache_evidence
+                ):
+                    self._derived_bar_cache_evidence.append(
+                        copy.deepcopy(compact_cache)
+                    )
                 cached_oos = self._oos_result_for_candidate(
                     cache=oos_cache,
                     candidate=selected["candidate"],
@@ -256,9 +273,7 @@ class UnifiedPortfolioWFARunner:
                 **budget_metadata,
                 "windowing": self._last_windowing_metadata,
                 "annualization": copy.deepcopy(self._metrics_annualization),
-                "warmup_projection": copy.deepcopy(
-                    self._warmup_projection_evidence
-                ),
+                "warmup_projection": copy.deepcopy(self._warmup_projection_evidence),
                 "derived_bar_cache_evidence": copy.deepcopy(
                     self._derived_bar_cache_evidence
                 ),
@@ -267,7 +282,9 @@ class UnifiedPortfolioWFARunner:
                 "train_backend_counts": train_backend_counts,
                 "market_data_bundle_id": self.market_data_bundle.bundle_id,
                 "market_data_bundle_hash": self.market_data_bundle.content_hash,
-                "market_data_bundle_manifest": str(self.market_data_bundle.manifest_path),
+                "market_data_bundle_manifest": str(
+                    self.market_data_bundle.manifest_path
+                ),
                 "diagnostic_artifacts": ["candidate_diagnostics"],
                 "legacy_grid_detected": False,
             },
@@ -283,7 +300,27 @@ class UnifiedPortfolioWFARunner:
         evaluation_start: pd.Timestamp,
         evaluation_end: pd.Timestamp,
     ) -> tuple[List[Dict[str, Any]], str]:
-        batch_results = self._run_candidates_with_rust(
+        if len(candidates) == 1:
+            results = self._run_candidates_with_rust(
+                candidates=candidates,
+                market_data=train_data,
+                run_id_base=f"wfa_train_window_{window_id:03d}",
+                run_scope="validation_train_window",
+                evaluation_start=evaluation_start,
+                evaluation_end=evaluation_end,
+            )
+            if not results or len(results) != 1:
+                raise RuntimeError("WFA single train candidate replay was incomplete")
+            return [
+                self._train_item(
+                    candidate=candidates[0],
+                    train_result=results[0],
+                    train_size=train_size,
+                    evaluation_start=evaluation_start,
+                    evaluation_end=evaluation_end,
+                )
+            ], self._train_backend_label(results)
+        compact_rows = self._run_candidate_summaries_with_rust(
             candidates=candidates,
             market_data=train_data,
             run_id_base=f"wfa_train_window_{window_id:03d}",
@@ -291,22 +328,136 @@ class UnifiedPortfolioWFARunner:
             evaluation_start=evaluation_start,
             evaluation_end=evaluation_end,
         )
-        if batch_results is not None:
-            return [
-                self._train_item(
+        if compact_rows is not None:
+            items = [
+                self._compact_train_item(
                     candidate=candidate,
-                    train_result=train_result,
+                    row=row,
                     train_size=train_size,
-                    evaluation_start=evaluation_start,
-                    evaluation_end=evaluation_end,
                 )
-                for candidate, train_result in zip(candidates, batch_results)
-            ], self._train_backend_label(batch_results)
+                for candidate, row in zip(candidates, compact_rows)
+            ]
+            backends = {
+                str(row.get("accounting_fast_path") or "").strip()
+                for row in compact_rows
+            }
+            if len(backends) != 1 or not next(iter(backends)):
+                raise ValueError("WFA compact rows have inconsistent backend identity")
+            return items, next(iter(backends))
 
         raise RuntimeError(
             "unsupported_validation_engine_request_shape: Rust did not return "
             "train-window artifacts; WFA has no Python engine fallback"
         )
+
+    def _materialize_selected_train_result(
+        self,
+        *,
+        selected: Dict[str, Any],
+        train_data: Dict[str, pd.DataFrame],
+        train_size: int,
+        window_id: int,
+        evaluation_start: pd.Timestamp,
+        evaluation_end: pd.Timestamp,
+    ) -> Dict[str, Any]:
+        if selected.get("train_result") is not None:
+            return selected
+        candidate = selected["candidate"]
+        results = self._run_candidates_with_rust(
+            candidates=[candidate],
+            market_data=train_data,
+            run_id_base=f"wfa_train_selected_window_{window_id:03d}",
+            run_scope="validation_train_window",
+            evaluation_start=evaluation_start,
+            evaluation_end=evaluation_end,
+        )
+        if not results or len(results) != 1:
+            raise RuntimeError("WFA selected train candidate replay was incomplete")
+        materialized = dict(selected)
+        materialized.update(
+            self._train_item(
+                candidate=candidate,
+                train_result=results[0],
+                train_size=train_size,
+                evaluation_start=evaluation_start,
+                evaluation_end=evaluation_end,
+            )
+        )
+        return materialized
+
+    def _run_candidate_summaries_with_rust(
+        self,
+        *,
+        candidates: List[Dict[str, Any]],
+        market_data: Dict[str, pd.DataFrame],
+        run_id_base: str,
+        run_scope: str,
+        evaluation_start: pd.Timestamp,
+        evaluation_end: pd.Timestamp,
+    ) -> Optional[List[Dict[str, Any]]]:
+        if not candidates:
+            return None
+        variants = [
+            {
+                "config": self._candidate_engine_config(
+                    candidate,
+                    run_scope=run_scope,
+                    market_data=market_data,
+                    evaluation_start=evaluation_start,
+                    evaluation_end=evaluation_end,
+                ),
+                "suffix": self._semantic_combo_suffix(candidate.get("params", {})),
+                "candidate_id": validate_canonical_candidate_id(
+                    candidate.get("candidate_id")
+                ),
+            }
+            for candidate in candidates
+        ]
+        first_config = dict(cast(Dict[str, Any], variants[0]["config"]))
+        base_request = self._candidate_engine_request(
+            candidates[0],
+            run_scope=run_scope,
+            market_data=market_data,
+            evaluation_start=evaluation_start,
+            evaluation_end=evaluation_end,
+        )
+        bridge = UnifiedBacktestRunnerBacktester()
+        chunk_size = self._rust_batch_chunk_size(
+            candidate_count=len(variants),
+            portfolio_config=first_config,
+        )
+        rows: List[Dict[str, Any]] = []
+        for chunk_index, start in enumerate(range(0, len(variants), chunk_size)):
+            chunk = variants[start : start + chunk_size]
+            chunk_config = dict(cast(Dict[str, Any], chunk[0]["config"]))
+            batch = bridge.try_run_rust_matrix_batch(
+                variants=chunk,
+                market_data=market_data,
+                market_data_bundle=self.market_data_bundle,
+                engine_request=base_request,
+                portfolio_config=chunk_config,
+                cache_dir=None,
+                export_config={},
+                run_id_base=f"{run_id_base}_summary_{chunk_index + 1:03d}",
+                result_materialization="summary_only",
+            )
+            if batch is None:
+                return None
+            chunk_results, chunk_rows, chunk_exports = batch
+            if chunk_results or chunk_exports or len(chunk_rows) != len(chunk):
+                raise RuntimeError(
+                    "WFA compact train batch returned full results, artifacts, or incomplete coverage"
+                )
+            for variant, row in zip(chunk, chunk_rows):
+                expected = validate_canonical_candidate_id(variant["candidate_id"])
+                actual = validate_canonical_candidate_id(row.get("strategy_id"))
+                if (
+                    actual != expected
+                    or row.get("result_materialization") != "summary_only"
+                ):
+                    raise ValueError("WFA compact train candidate identity mismatch")
+                rows.append(dict(row))
+        return rows
 
     def _oos_result_for_candidate(
         self,
@@ -389,40 +540,25 @@ class UnifiedPortfolioWFARunner:
             portfolio_config=first_config,
         )
         results: List[Any] = []
-        with tempfile.TemporaryDirectory(prefix="lo2cin4bt-wfa-bundle-") as temporary_root:
-            root = Path(temporary_root)
-            slice_spec = market_data_spec_from_requirements(
-                base_request["data_requirements"],
-                base_request["strategy"]["stream_binding"],
+        for chunk_index, start in enumerate(range(0, len(variants), chunk_size)):
+            chunk = variants[start : start + chunk_size]
+            chunk_config = dict(cast(Dict[str, Any], chunk[0]["config"]))
+            batch = bridge.try_run_rust_matrix_batch(
+                variants=chunk,
+                market_data=market_data,
+                market_data_bundle=self.market_data_bundle,
+                engine_request=base_request,
+                portfolio_config=chunk_config,
+                cache_dir=None,
+                export_config={},
+                run_id_base=f"{run_id_base}_chunk_{chunk_index + 1:03d}",
             )
-            source_manifest = self.market_data_bundle.read_manifest()
-            slice_spec["adjustment_policy"] = source_manifest["lineage"][
-                "adjustment_policy"
-            ]
-            market_data_bundle = build_market_data_bundle(
-                self._external_market_data_slice(market_data),
-                spec=slice_spec,
-                output_root=root / "market_data_bundle",
-            )
-            for chunk_index, start in enumerate(range(0, len(variants), chunk_size)):
-                chunk = variants[start : start + chunk_size]
-                chunk_config = dict(cast(Dict[str, Any], chunk[0]["config"]))
-                batch = bridge.try_run_rust_matrix_batch(
-                    variants=chunk,
-                    market_data=market_data,
-                    market_data_bundle=market_data_bundle,
-                    engine_request=base_request,
-                    portfolio_config=chunk_config,
-                    cache_dir=root / "results",
-                    export_config={},
-                    run_id_base=f"{run_id_base}_chunk_{chunk_index + 1:03d}",
-                )
-                if batch is None:
-                    return None
-                chunk_results, _rows, _exported = batch
-                if len(chunk_results) != len(chunk):
-                    return None
-                results.extend(chunk_results)
+            if batch is None:
+                return None
+            chunk_results, _rows, _exported = batch
+            if len(chunk_results) != len(chunk):
+                return None
+            results.extend(chunk_results)
         if len(results) != len(candidates):
             return None
         return results
@@ -446,35 +582,6 @@ class UnifiedPortfolioWFARunner:
             return min(candidate_count, 16)
         return min(candidate_count, max(1, size))
 
-    def _external_market_data_slice(
-        self,
-        market_data: Dict[str, pd.DataFrame],
-    ) -> ExternalMarketData:
-        manifest = self.market_data_bundle.read_manifest()
-        execution_stream = ExecutionStreamSpec.from_mapping(
-            manifest["execution_stream"]
-        )
-        close = market_data.get("close")
-        if not isinstance(close, pd.DataFrame) or close.empty:
-            raise ValueError("WFA market-data slice requires close")
-        timeline = self.market_data_bundle.load_execution_timeline().reindex(close.index)
-        if timeline.isna().any().any():
-            raise ValueError(
-                "WFA market-data slice does not align with the execution timeline"
-            )
-        labels = set(str(item) for item in timeline["session_label"].tolist())
-        windows = [
-            SessionWindow.from_mapping(item)
-            for item in manifest["session_windows"]
-            if str(item.get("session_label") or "") in labels
-        ]
-        return ExternalMarketData(
-            frames=market_data,
-            execution_stream=execution_stream,
-            execution_timeline=timeline,
-            session_windows=windows,
-        )
-
     def _candidate_engine_config(
         self,
         candidate: Dict[str, Any],
@@ -492,8 +599,10 @@ class UnifiedPortfolioWFARunner:
             evaluation_end=evaluation_end,
         )
         strategy_config = strategy_run_from_engine_request(request)
-        portfolio_config = UnifiedBacktestRunnerBacktester._portfolio_config_from_normalized(
-            strategy_config
+        portfolio_config = (
+            UnifiedBacktestRunnerBacktester._portfolio_config_from_normalized(
+                strategy_config
+            )
         )
         candidate_id = validate_canonical_candidate_id(candidate.get("candidate_id"))
         portfolio_config["strategy_id"] = candidate_id
@@ -518,16 +627,26 @@ class UnifiedPortfolioWFARunner:
         platform = dict(config.get("platform") or {})
         platform["workflow_id"] = self.workflow_id
         config["platform"] = platform
-        params = candidate.get("params") if isinstance(candidate.get("params"), dict) else {}
+        config["metricstracker"] = copy.deepcopy(self.metric_config)
+        params = (
+            candidate.get("params") if isinstance(candidate.get("params"), dict) else {}
+        )
+        close = market_data.get("close")
+        if not isinstance(close, pd.DataFrame) or close.empty:
+            raise ValueError("Validation EngineRequest requires non-empty close data")
+        history_timeline = self.execution_timeline.reindex(close.index)
+        if history_timeline.isna().any().any():
+            raise ValueError(
+                "Validation EngineRequest history does not align with execution timeline"
+            )
+        history_start = str(history_timeline["session_label"].iloc[0])
         window = {
+            "history_start": history_start,
             "start": evaluation_start.strftime("%Y-%m-%d"),
             "end": evaluation_end.strftime("%Y-%m-%d"),
         }
         candidate_id = validate_canonical_candidate_id(candidate.get("candidate_id"))
-        request_id = (
-            f"{candidate_id}:{run_scope}:"
-            f"{window['start']}:{window['end']}"
-        )
+        request_id = f"{candidate_id}:{run_scope}:{window['start']}:{window['end']}"
         return build_engine_request(
             config,
             request_id=request_id,
@@ -564,9 +683,7 @@ class UnifiedPortfolioWFARunner:
             train_result.equity_curve,
             evaluation_start=evaluation_start,
             evaluation_end=evaluation_end,
-            candidate_id=validate_canonical_candidate_id(
-                candidate.get("candidate_id")
-            ),
+            candidate_id=validate_canonical_candidate_id(candidate.get("candidate_id")),
         )
         viability = self._candidate_viability(
             candidate=candidate,
@@ -578,6 +695,84 @@ class UnifiedPortfolioWFARunner:
             "train_result": train_result,
             "metrics": metrics,
             "viability": viability,
+        }
+
+    def _compact_train_item(
+        self,
+        *,
+        candidate: Dict[str, Any],
+        row: Dict[str, Any],
+        train_size: int,
+    ) -> Dict[str, Any]:
+        candidate_id = validate_canonical_candidate_id(candidate.get("candidate_id"))
+        if validate_canonical_candidate_id(row.get("strategy_id")) != candidate_id:
+            raise ValueError("WFA compact row does not match candidate identity")
+
+        def required(name: str) -> float:
+            value = self._finite_float(row.get(name))
+            if value is None:
+                raise ValueError(f"WFA compact row is missing finite {name}")
+            return float(value)
+
+        cagr = required("cagr")
+        drawdown = required("max_drawdown")
+        metrics: Dict[str, Optional[float]] = {
+            "total_return": required("total_return"),
+            "sharpe": required("sharpe"),
+            "calmar": cagr / abs(drawdown) if abs(drawdown) > 1e-12 else None,
+            "max_drawdown": drawdown,
+        }
+        max_lookback = self._strategy_max_lookback_days(
+            candidate.get("config", {}), candidate.get("params", {})
+        )
+        if train_size <= 0:
+            raise ValueError("WFA compact train_size must be positive")
+        active_rebalances = int(row.get("rebalance_count") or 0)
+        exposure_ratio = required("exposure_ratio")
+        nonzero_return_days = int(row.get("nonzero_return_days") or 0)
+        reasons: List[str] = []
+        min_active = int(
+            self.selection_constraints.get("min_is_active_rebalances") or 0
+        )
+        min_exposure = float(
+            self.selection_constraints.get("min_is_exposure_ratio") or 0.0
+        )
+        min_nonzero = int(
+            self.selection_constraints.get("min_is_nonzero_return_days") or 0
+        )
+        max_fraction = float(
+            self.selection_constraints.get("max_lookback_fraction_of_train") or 0.0
+        )
+        if bool(self.selection_constraints.get("enabled")):
+            if min_active > 0 and active_rebalances < min_active:
+                reasons.append(f"is_active_rebalances_below_{min_active}")
+            if min_exposure > 0.0 and exposure_ratio < min_exposure:
+                reasons.append(f"is_exposure_ratio_below_{min_exposure:g}")
+            if min_nonzero > 0 and nonzero_return_days < min_nonzero:
+                reasons.append(f"is_nonzero_return_days_below_{min_nonzero}")
+            if max_fraction > 0.0 and max_lookback / train_size > max_fraction:
+                reasons.append(f"lookback_fraction_above_{max_fraction:g}")
+        viability = {
+            "passed": not reasons,
+            "reasons": (
+                reasons
+                or (
+                    ["meets_selection_constraints"]
+                    if bool(self.selection_constraints.get("enabled"))
+                    else ["selection_constraints_disabled"]
+                )
+            ),
+            "active_rebalance_count": active_rebalances,
+            "exposure_ratio": exposure_ratio,
+            "nonzero_return_days": nonzero_return_days,
+            "max_lookback": max_lookback,
+        }
+        return {
+            "candidate": candidate,
+            "train_result": None,
+            "metrics": metrics,
+            "viability": viability,
+            "derived_bar_cache": copy.deepcopy(row.get("derived_bar_cache")),
         }
 
     @staticmethod
@@ -618,8 +813,14 @@ class UnifiedPortfolioWFARunner:
             )
         return candidates
 
-    def _apply_candidate_budget(self, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        optimizer = self.wfa_config.get("optimizer", {}) if isinstance(self.wfa_config.get("optimizer"), dict) else {}
+    def _apply_candidate_budget(
+        self, candidates: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        optimizer = (
+            self.wfa_config.get("optimizer", {})
+            if isinstance(self.wfa_config.get("optimizer"), dict)
+            else {}
+        )
         raw_budget = self._first_present(
             optimizer.get("max_candidates"),
             optimizer.get("candidate_limit"),
@@ -631,11 +832,15 @@ class UnifiedPortfolioWFARunner:
         if budget <= 0 or budget >= len(candidates):
             return candidates
         seed = self._nonnegative_int(
-            self._first_present(optimizer.get("random_seed"), self.wfa_config.get("random_seed")),
+            self._first_present(
+                optimizer.get("random_seed"), self.wfa_config.get("random_seed")
+            ),
             default=42,
         )
         rng = np.random.default_rng(seed)
-        selected_indices = sorted(rng.choice(len(candidates), size=budget, replace=False).tolist())
+        selected_indices = sorted(
+            rng.choice(len(candidates), size=budget, replace=False).tolist()
+        )
         return [candidates[index] for index in selected_indices]
 
     def _candidate_budget_metadata(
@@ -643,7 +848,11 @@ class UnifiedPortfolioWFARunner:
         all_candidates: List[Dict[str, Any]],
         candidates: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
-        optimizer = self.wfa_config.get("optimizer", {}) if isinstance(self.wfa_config.get("optimizer"), dict) else {}
+        optimizer = (
+            self.wfa_config.get("optimizer", {})
+            if isinstance(self.wfa_config.get("optimizer"), dict)
+            else {}
+        )
         raw_budget = self._first_present(
             optimizer.get("max_candidates"),
             optimizer.get("candidate_limit"),
@@ -654,7 +863,9 @@ class UnifiedPortfolioWFARunner:
         budget = self._positive_int(raw_budget, default=0)
         applied = bool(0 < budget < len(all_candidates))
         seed = self._nonnegative_int(
-            self._first_present(optimizer.get("random_seed"), self.wfa_config.get("random_seed")),
+            self._first_present(
+                optimizer.get("random_seed"), self.wfa_config.get("random_seed")
+            ),
             default=42,
         )
         method = "seeded_random_sample" if applied else "full_grid"
@@ -667,7 +878,11 @@ class UnifiedPortfolioWFARunner:
         }
 
     def _resolve_selection_constraints(self) -> Dict[str, Any]:
-        optimizer = self.wfa_config.get("optimizer", {}) if isinstance(self.wfa_config.get("optimizer"), dict) else {}
+        optimizer = (
+            self.wfa_config.get("optimizer", {})
+            if isinstance(self.wfa_config.get("optimizer"), dict)
+            else {}
+        )
         raw = optimizer.get("selection_constraints")
         if not isinstance(raw, dict):
             raw = self.wfa_config.get("selection_constraints")
@@ -680,11 +895,19 @@ class UnifiedPortfolioWFARunner:
         )
         return {
             "enabled": enabled,
-            "min_is_active_rebalances": self._positive_int(raw.get("min_is_active_rebalances"), default=0),
-            "min_is_exposure_ratio": self._nonnegative_float(raw.get("min_is_exposure_ratio"), default=0.0),
-            "min_is_nonzero_return_days": self._positive_int(raw.get("min_is_nonzero_return_days"), default=0),
+            "min_is_active_rebalances": self._positive_int(
+                raw.get("min_is_active_rebalances"), default=0
+            ),
+            "min_is_exposure_ratio": self._nonnegative_float(
+                raw.get("min_is_exposure_ratio"), default=0.0
+            ),
+            "min_is_nonzero_return_days": self._positive_int(
+                raw.get("min_is_nonzero_return_days"), default=0
+            ),
             "max_lookback_fraction_of_train": self._nonnegative_float(
-                raw.get("max_lookback_fraction_of_train", raw.get("max_lookback_fraction")),
+                raw.get(
+                    "max_lookback_fraction_of_train", raw.get("max_lookback_fraction")
+                ),
                 default=0.0,
             ),
         }
@@ -701,9 +924,7 @@ class UnifiedPortfolioWFARunner:
                 "total_count": len(train_results),
             }
         passing = [
-            item
-            for item in train_results
-            if self._required_viability(item)["passed"]
+            item for item in train_results if self._required_viability(item)["passed"]
         ]
         if passing:
             return passing, {
@@ -728,7 +949,9 @@ class UnifiedPortfolioWFARunner:
             "max_lookback",
         }
         if not isinstance(viability, dict) or not required_fields.issubset(viability):
-            raise ValueError("WFA candidate viability evidence is missing or incomplete")
+            raise ValueError(
+                "WFA candidate viability evidence is missing or incomplete"
+            )
         if not isinstance(viability["passed"], bool):
             raise ValueError("WFA candidate viability evidence requires boolean passed")
         if not isinstance(viability["reasons"], list):
@@ -747,7 +970,9 @@ class UnifiedPortfolioWFARunner:
         active_rebalances = int(snapshot["active_rebalance_count"])
         exposure_ratio = self._exposure_ratio(equity_curve)
         nonzero_return_days = self._nonzero_return_days(equity_curve)
-        max_lookback = self._strategy_max_lookback_days(candidate.get("config", {}), candidate.get("params", {}))
+        max_lookback = self._strategy_max_lookback_days(
+            candidate.get("config", {}), candidate.get("params", {})
+        )
         reasons: List[str] = []
         if not bool(self.selection_constraints.get("enabled")):
             return {
@@ -759,17 +984,29 @@ class UnifiedPortfolioWFARunner:
                 "max_lookback": max_lookback,
             }
 
-        min_active = int(self.selection_constraints.get("min_is_active_rebalances") or 0)
-        min_exposure = float(self.selection_constraints.get("min_is_exposure_ratio") or 0.0)
-        min_nonzero = int(self.selection_constraints.get("min_is_nonzero_return_days") or 0)
-        max_fraction = float(self.selection_constraints.get("max_lookback_fraction_of_train") or 0.0)
+        min_active = int(
+            self.selection_constraints.get("min_is_active_rebalances") or 0
+        )
+        min_exposure = float(
+            self.selection_constraints.get("min_is_exposure_ratio") or 0.0
+        )
+        min_nonzero = int(
+            self.selection_constraints.get("min_is_nonzero_return_days") or 0
+        )
+        max_fraction = float(
+            self.selection_constraints.get("max_lookback_fraction_of_train") or 0.0
+        )
         if min_active > 0 and active_rebalances < min_active:
             reasons.append(f"is_active_rebalances_below_{min_active}")
         if min_exposure > 0.0 and exposure_ratio < min_exposure:
             reasons.append(f"is_exposure_ratio_below_{min_exposure:g}")
         if min_nonzero > 0 and nonzero_return_days < min_nonzero:
             reasons.append(f"is_nonzero_return_days_below_{min_nonzero}")
-        if max_fraction > 0.0 and train_size > 0 and max_lookback / train_size > max_fraction:
+        if (
+            max_fraction > 0.0
+            and train_size > 0
+            and max_lookback / train_size > max_fraction
+        ):
             reasons.append(f"lookback_fraction_above_{max_fraction:g}")
         return {
             "passed": not reasons,
@@ -784,24 +1021,45 @@ class UnifiedPortfolioWFARunner:
         close_index = pd.DatetimeIndex(
             pd.to_datetime(self._ordered_session_labels, format="%Y-%m-%d")
         )
-        windowing = self.wfa_config.get("windowing", {}) if isinstance(self.wfa_config.get("windowing"), dict) else {}
+        windowing = (
+            self.wfa_config.get("windowing", {})
+            if isinstance(self.wfa_config.get("windowing"), dict)
+            else {}
+        )
         total = len(close_index)
-        target_count = self._positive_int(windowing.get("target_window_count"), default=10)
+        target_count = self._positive_int(
+            windowing.get("target_window_count"), default=10
+        )
         train_size_input = self._positive_int(windowing.get("train_size"), default=0)
         test_size_input = self._positive_int(windowing.get("test_size"), default=0)
         step_size_input = self._positive_int(windowing.get("step_size"), default=0)
         train_ratio = self._ratio_or_none(windowing.get("train_ratio"))
         test_ratio = self._ratio_or_none(windowing.get("test_ratio"))
-        requested_mode = str(
-            windowing.get("size_mode")
-            or windowing.get("window_size_mode")
-            or windowing.get("sizing")
-            or ""
-        ).strip().lower()
+        requested_mode = (
+            str(
+                windowing.get("size_mode")
+                or windowing.get("window_size_mode")
+                or windowing.get("sizing")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
         strategy_lookback = self._strategy_max_lookback_days(self.strategy_config)
 
-        if requested_mode in {"fixed", "manual", "manual_size", "input", "number", "numbers"}:
-            sizing_mode = "manual_size" if train_size_input > 0 and test_size_input > 0 else "manual_ratio"
+        if requested_mode in {
+            "fixed",
+            "manual",
+            "manual_size",
+            "input",
+            "number",
+            "numbers",
+        }:
+            sizing_mode = (
+                "manual_size"
+                if train_size_input > 0 and test_size_input > 0
+                else "manual_ratio"
+            )
         elif requested_mode in {"ratio", "manual_ratio", "ratios"}:
             sizing_mode = "manual_ratio"
         elif requested_mode in {"auto", "adaptive"}:
@@ -821,12 +1079,21 @@ class UnifiedPortfolioWFARunner:
             "strategy_max_lookback": strategy_lookback,
         }
 
-        if sizing_mode == "manual_size" and train_size_input > 0 and test_size_input > 0:
+        if (
+            sizing_mode == "manual_size"
+            and train_size_input > 0
+            and test_size_input > 0
+        ):
             train_size = train_size_input
             test_size = test_size_input
             step_size = step_size_input or test_size
             sizing_source = "input_numbers"
-        elif sizing_mode == "manual_ratio" and train_ratio is not None and test_ratio is not None and train_ratio + test_ratio <= 1.0:
+        elif (
+            sizing_mode == "manual_ratio"
+            and train_ratio is not None
+            and test_ratio is not None
+            and train_ratio + test_ratio <= 1.0
+        ):
             train_size = max(1, int(round(total * train_ratio)))
             test_size = max(1, int(round(total * test_ratio)))
             step_size = step_size_input or test_size
@@ -839,13 +1106,17 @@ class UnifiedPortfolioWFARunner:
             ratio_factor = max(ratio_train / max(ratio_test, 1e-9), 1.0)
             test_size = max(1, int(total // max(target_count + ratio_factor, 2.0)))
             train_size = max(test_size, int(round(test_size * ratio_factor)))
-            min_train_size = max(test_size, strategy_lookback * 2 if strategy_lookback > 0 else test_size)
+            min_train_size = max(
+                test_size, strategy_lookback * 2 if strategy_lookback > 0 else test_size
+            )
             if train_size < min_train_size and min_train_size + test_size <= total:
                 train_size = min_train_size
             step_size = step_size_input or test_size
             auto_indicators["ratio_factor"] = ratio_factor
             auto_indicators["min_train_size"] = min_train_size
-            auto_indicators["step_size_source"] = "input" if step_size_input else "test_size"
+            auto_indicators["step_size_source"] = (
+                "input" if step_size_input else "test_size"
+            )
 
         if train_size + test_size > total and total >= 2:
             test_size = max(1, min(test_size, total // 4 or 1))
@@ -858,7 +1129,9 @@ class UnifiedPortfolioWFARunner:
             train_start = pd.Timestamp(cast(Any, close_index[start]))
             train_end = pd.Timestamp(cast(Any, close_index[start + train_size - 1]))
             test_start = pd.Timestamp(cast(Any, close_index[start + train_size]))
-            test_end = pd.Timestamp(cast(Any, close_index[start + train_size + test_size - 1]))
+            test_end = pd.Timestamp(
+                cast(Any, close_index[start + train_size + test_size - 1])
+            )
             windows.append(
                 {
                     "train_start": train_start,
@@ -902,15 +1175,17 @@ class UnifiedPortfolioWFARunner:
             start_position = self._ordered_session_labels.index(start_label)
             end_position = self._ordered_session_labels.index(end_label)
         except ValueError as exc:
-            raise ValueError("WFA window is not present in the typed session timeline") from exc
+            raise ValueError(
+                "WFA window is not present in the typed session timeline"
+            ) from exc
         if start_position > end_position:
             raise ValueError("WFA window start must not be after window end")
         warmup_start = max(0, start_position - max(0, int(warmup_sessions)))
         included_labels = set(
             self._ordered_session_labels[warmup_start : end_position + 1]
         )
-        row_mask = self.execution_timeline["session_label"].astype(str).isin(
-            included_labels
+        row_mask = (
+            self.execution_timeline["session_label"].astype(str).isin(included_labels)
         )
         sliced: Dict[str, pd.DataFrame] = {}
         for key, frame in self.market_data.items():
@@ -942,20 +1217,24 @@ class UnifiedPortfolioWFARunner:
             previous = label
         return ordered
 
-    def _evaluation_session_count(
-        self, start: pd.Timestamp, end: pd.Timestamp
-    ) -> int:
+    def _evaluation_session_count(self, start: pd.Timestamp, end: pd.Timestamp) -> int:
         start_label = start.strftime("%Y-%m-%d")
         end_label = end.strftime("%Y-%m-%d")
-        return sum(start_label <= label <= end_label for label in self._ordered_session_labels)
+        return sum(
+            start_label <= label <= end_label for label in self._ordered_session_labels
+        )
 
-    def _required_warmup_sessions(self, evaluation_start: pd.Timestamp) -> Dict[str, Any]:
+    def _required_warmup_sessions(
+        self, evaluation_start: pd.Timestamp
+    ) -> Dict[str, Any]:
         lookback = self._strategy_max_lookback_days(self.strategy_config)
         start_label = evaluation_start.strftime("%Y-%m-%d")
         try:
             start_position = self._ordered_session_labels.index(start_label)
         except ValueError as exc:
-            raise ValueError("WFA evaluation start is not a typed session label") from exc
+            raise ValueError(
+                "WFA evaluation start is not a typed session label"
+            ) from exc
         decision_stream = self._bound_decision_stream()
         source_value = decision_stream.get("source")
         source: Dict[str, Any] = source_value if isinstance(source_value, dict) else {}
@@ -997,9 +1276,11 @@ class UnifiedPortfolioWFARunner:
             available_units = start_position
             method = "derived_session_bars"
         else:
-            counts = self.execution_timeline.iloc[:][
-                "session_label"
-            ].astype(str).value_counts(sort=False)
+            counts = (
+                self.execution_timeline.iloc[:]["session_label"]
+                .astype(str)
+                .value_counts(sort=False)
+            )
             required = 0
             available_units = 0
             for label in reversed(self._ordered_session_labels[:start_position]):
@@ -1057,8 +1338,8 @@ class UnifiedPortfolioWFARunner:
         decision_minutes = duration.get(str(decision_bar_spec.get("unit") or ""))
         if not execution_minutes or not decision_minutes:
             raise ValueError("WFA intraday warmup requires typed minute/hour BarSpec")
-        source_minutes = execution_rows * execution_minutes * int(
-            execution_spec.get("step") or 1
+        source_minutes = (
+            execution_rows * execution_minutes * int(execution_spec.get("step") or 1)
         )
         target_minutes = decision_minutes * int(decision_bar_spec.get("step") or 1)
         complete, remainder = divmod(source_minutes, target_minutes)
@@ -1067,9 +1348,7 @@ class UnifiedPortfolioWFARunner:
         return int(complete)
 
     @staticmethod
-    def _calendar_period_count(
-        labels: List[str], *, unit: str, step: int
-    ) -> int:
+    def _calendar_period_count(labels: List[str], *, unit: str, step: int) -> int:
         if not labels:
             return 0
         periods = {
@@ -1082,7 +1361,9 @@ class UnifiedPortfolioWFARunner:
         }
         return len(periods)
 
-    def _select_candidate(self, train_results: List[Dict[str, Any]], objective: str) -> Dict[str, Any]:
+    def _select_candidate(
+        self, train_results: List[Dict[str, Any]], objective: str
+    ) -> Dict[str, Any]:
         metric_key = self._objective_metric_key(objective)
         selection_pool, pool_metadata = self._candidate_selection_pool(train_results)
         selection_pool = [
@@ -1127,7 +1408,9 @@ class UnifiedPortfolioWFARunner:
         )
         semantic_combo = self._semantic_combo(params)
         objective_label = self._objective_label(objective)
-        candidate_budget_applied = bool(candidate_budget_metadata.get("candidate_budget_applied", False))
+        candidate_budget_applied = bool(
+            candidate_budget_metadata.get("candidate_budget_applied", False)
+        )
         acceptance = self._acceptance(
             objective=objective,
             train_metrics=train_metrics,
@@ -1167,19 +1450,29 @@ class UnifiedPortfolioWFARunner:
             "total_candidate_count": total_candidate_count,
             "candidate_budget_applied": candidate_budget_applied,
             "candidate_budget": candidate_budget_metadata.get("candidate_budget"),
-            "candidate_budget_policy": candidate_budget_metadata.get("candidate_budget_policy"),
-            "candidate_budget_method": candidate_budget_metadata.get("candidate_budget_method"),
-            "candidate_budget_seed": candidate_budget_metadata.get("candidate_budget_seed"),
+            "candidate_budget_policy": candidate_budget_metadata.get(
+                "candidate_budget_policy"
+            ),
+            "candidate_budget_method": candidate_budget_metadata.get(
+                "candidate_budget_method"
+            ),
+            "candidate_budget_seed": candidate_budget_metadata.get(
+                "candidate_budget_seed"
+            ),
             "selection_pool_count": pool_metadata.get("pool_count"),
             "selection_pool_total_count": pool_metadata.get("total_count"),
-            "selection_constraints_applied": pool_metadata.get("constraints_applied", False),
+            "selection_constraints_applied": pool_metadata.get(
+                "constraints_applied", False
+            ),
             "candidate_viability_pass": viability["passed"],
             "candidate_viability_reasons": "; ".join(viability["reasons"]),
             "is_active_rebalance_count": viability["active_rebalance_count"],
             "is_exposure_ratio": viability["exposure_ratio"],
             "is_nonzero_return_days": viability["nonzero_return_days"],
             "candidate_max_lookback": viability["max_lookback"],
-            "oos_portfolio_json": json.dumps(portfolio_snapshot, sort_keys=True, ensure_ascii=True),
+            "oos_portfolio_json": json.dumps(
+                portfolio_snapshot, sort_keys=True, ensure_ascii=True
+            ),
             "is_risk_gate_event_count": train_risk_gate_summary["event_count"],
             "oos_risk_gate_event_count": oos_risk_gate_summary["event_count"],
             "oos_risk_gate_summary_json": json.dumps(
@@ -1204,8 +1497,14 @@ class UnifiedPortfolioWFARunner:
         selection_pool_count: Any = None,
         selection_constraints_applied: Any = None,
     ) -> str:
-        pool_count = UnifiedPortfolioWFARunner._positive_int(selection_pool_count, default=0)
-        if bool(selection_constraints_applied) and pool_count > 0 and pool_count < candidate_count:
+        pool_count = UnifiedPortfolioWFARunner._positive_int(
+            selection_pool_count, default=0
+        )
+        if (
+            bool(selection_constraints_applied)
+            and pool_count > 0
+            and pool_count < candidate_count
+        ):
             base = f"rank=1 by IS {objective_label} among {pool_count}/{candidate_count} viable candidates"
             if candidate_budget_applied:
                 return f"{base} from sampled {candidate_count}/{total_candidate_count} candidates"
@@ -1223,8 +1522,14 @@ class UnifiedPortfolioWFARunner:
         risk_gate_summary = self._risk_gate_summary(result)
         equity_curve = self._validated_equity_contract(equity_curve)
 
-        weight_cols = [str(col) for col in equity_curve.columns if str(col).startswith("Weight_")]
-        contribution_cols = [str(col) for col in equity_curve.columns if str(col).startswith("Contribution_")]
+        weight_cols = [
+            str(col) for col in equity_curve.columns if str(col).startswith("Weight_")
+        ]
+        contribution_cols = [
+            str(col)
+            for col in equity_curve.columns
+            if str(col).startswith("Contribution_")
+        ]
         allocation: List[Dict[str, Any]] = []
         for col in weight_cols:
             asset = col.removeprefix("Weight_")
@@ -1247,8 +1552,13 @@ class UnifiedPortfolioWFARunner:
             asset = col.removeprefix("Contribution_")
             values = equity_curve[col]
             total = float(values.sum())
-            avg_weight = next((item["avg_weight"] for item in allocation if item["asset"] == asset), 0.0)
-            if abs(total) > 1e-12 or (avg_weight is not None and abs(float(avg_weight)) > 1e-12):
+            avg_weight = next(
+                (item["avg_weight"] for item in allocation if item["asset"] == asset),
+                0.0,
+            )
+            if abs(total) > 1e-12 or (
+                avg_weight is not None and abs(float(avg_weight)) > 1e-12
+            ):
                 contribution.append(
                     {
                         "asset": asset,
@@ -1275,13 +1585,21 @@ class UnifiedPortfolioWFARunner:
             "allocation": allocation,
             "contribution": contribution,
             "active_rebalance_count": int((turnover.abs() > 1e-12).sum()),
-            "checkpoint_count": int(len(rebalance_audit)) if isinstance(rebalance_audit, pd.DataFrame) else 0,
+            "checkpoint_count": int(len(rebalance_audit))
+            if isinstance(rebalance_audit, pd.DataFrame)
+            else 0,
             "avg_exposure": self._finite_float(float(gross_exposure.mean())),
             "avg_holdings": self._finite_float(float(selected_count.mean())),
-            "avg_turnover": self._finite_float(float(active_turnover.mean())) if not active_turnover.empty else 0.0,
-            "total_turnover": self._finite_float(float(turnover.abs().sum())) if not turnover.empty else 0.0,
+            "avg_turnover": self._finite_float(float(active_turnover.mean()))
+            if not active_turnover.empty
+            else 0.0,
+            "total_turnover": self._finite_float(float(turnover.abs().sum()))
+            if not turnover.empty
+            else 0.0,
             "total_trade_cost": self._finite_float(total_trade_cost),
-            "cost_drag": self._finite_float(total_trade_cost / start_equity) if start_equity else None,
+            "cost_drag": self._finite_float(total_trade_cost / start_equity)
+            if start_equity
+            else None,
             "risk_gate_event_count": risk_gate_summary["event_count"],
             "risk_gate_summary": risk_gate_summary,
         }
@@ -1323,11 +1641,16 @@ class UnifiedPortfolioWFARunner:
             details = []
             if missing_contributions:
                 details.append(
-                    "missing Contribution columns for " + ", ".join(missing_contributions)
+                    "missing Contribution columns for "
+                    + ", ".join(missing_contributions)
                 )
             if missing_weights:
-                details.append("missing Weight columns for " + ", ".join(missing_weights))
-            raise ValueError("WFA equity_curve asset columns disagree: " + "; ".join(details))
+                details.append(
+                    "missing Weight columns for " + ", ".join(missing_weights)
+                )
+            raise ValueError(
+                "WFA equity_curve asset columns disagree: " + "; ".join(details)
+            )
 
         validated = equity_curve.copy()
         numeric_columns = sorted(
@@ -1380,10 +1703,18 @@ class UnifiedPortfolioWFARunner:
                         + ", ".join(missing)
                     )
                 event_count = summary["event_count"]
-                if isinstance(event_count, bool) or not isinstance(event_count, int) or event_count < 0:
-                    raise ValueError("WFA risk_gate_summary event_count must be a non-negative integer")
+                if (
+                    isinstance(event_count, bool)
+                    or not isinstance(event_count, int)
+                    or event_count < 0
+                ):
+                    raise ValueError(
+                        "WFA risk_gate_summary event_count must be a non-negative integer"
+                    )
                 if not isinstance(summary["gates_triggered"], list):
-                    raise ValueError("WFA risk_gate_summary gates_triggered must be a list")
+                    raise ValueError(
+                        "WFA risk_gate_summary gates_triggered must be a list"
+                    )
                 return UnifiedPortfolioWFARunner._json_safe(summary)
         events = getattr(result, "risk_gate_events", pd.DataFrame())
         event_count = int(len(events)) if isinstance(events, pd.DataFrame) else 0
@@ -1396,7 +1727,10 @@ class UnifiedPortfolioWFARunner:
     @staticmethod
     def _json_safe(value: Any) -> Any:
         if isinstance(value, dict):
-            return {str(key): UnifiedPortfolioWFARunner._json_safe(item) for key, item in value.items()}
+            return {
+                str(key): UnifiedPortfolioWFARunner._json_safe(item)
+                for key, item in value.items()
+            }
         if isinstance(value, (list, tuple)):
             return [UnifiedPortfolioWFARunner._json_safe(item) for item in value]
         if isinstance(value, pd.Timestamp):
@@ -1469,7 +1803,9 @@ class UnifiedPortfolioWFARunner:
         if not isinstance(annualization, dict):
             raise ValueError("WFA Rust metrics did not return annualization evidence")
         if self._metrics_annualization and self._metrics_annualization != annualization:
-            raise ValueError("WFA Rust metrics annualization contract changed within one run")
+            raise ValueError(
+                "WFA Rust metrics annualization contract changed within one run"
+            )
         self._metrics_annualization = copy.deepcopy(annualization)
 
         def required_finite(metric_name: str) -> float:
@@ -1486,8 +1822,14 @@ class UnifiedPortfolioWFARunner:
         }
 
     def _objectives(self) -> List[str]:
-        optimizer = self.wfa_config.get("optimizer", {}) if isinstance(self.wfa_config.get("optimizer"), dict) else {}
-        objectives = optimizer.get("objectives", self.wfa_config.get("objectives", ["sharpe"]))
+        optimizer = (
+            self.wfa_config.get("optimizer", {})
+            if isinstance(self.wfa_config.get("optimizer"), dict)
+            else {}
+        )
+        objectives = optimizer.get(
+            "objectives", self.wfa_config.get("objectives", ["sharpe"])
+        )
         if isinstance(objectives, str):
             objectives = [objectives]
         out = [str(item).strip().lower() for item in objectives if str(item).strip()]
@@ -1573,9 +1915,7 @@ class UnifiedPortfolioWFARunner:
         try:
             value = float(metrics[metric_key])
         except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"{context} metric is not numeric: {metric_key}"
-            ) from exc
+            raise ValueError(f"{context} metric is not numeric: {metric_key}") from exc
         if not math.isfinite(value):
             raise ValueError(f"{context} metric is not finite: {metric_key}")
         return value
@@ -1621,7 +1961,8 @@ class UnifiedPortfolioWFARunner:
         params: Dict[str, Any],
     ) -> str:
         combo_slug = "_".join(
-            f"{cls._slug(key)}_{cls._slug(value)}" for key, value in (params or {}).items()
+            f"{cls._slug(key)}_{cls._slug(value)}"
+            for key, value in (params or {}).items()
         )
         if not combo_slug:
             combo_slug = "fixed_policy"
@@ -1684,10 +2025,16 @@ class UnifiedPortfolioWFARunner:
         return int((returns.iloc[1:].abs() > 1e-12).sum())
 
     @staticmethod
-    def _strategy_max_lookback_days(config: Dict[str, Any], params: Optional[Dict[str, Any]] = None) -> int:
+    def _strategy_max_lookback_days(
+        config: Dict[str, Any], params: Optional[Dict[str, Any]] = None
+    ) -> int:
         values: List[int] = []
         tokens = ("period", "window", "lookback", "sma", "ema", "ma")
-        domains = config.get("parameter_domains", {}) if isinstance(config.get("parameter_domains"), dict) else {}
+        domains = (
+            config.get("parameter_domains", {})
+            if isinstance(config.get("parameter_domains"), dict)
+            else {}
+        )
 
         def domain_max(param_name: str) -> Optional[int]:
             if isinstance(params, dict) and param_name in params:
@@ -1718,7 +2065,9 @@ class UnifiedPortfolioWFARunner:
         def visit(value: Any, key_hint: str = "") -> None:
             key_lower = str(key_hint or "").lower()
             if isinstance(value, dict):
-                if set(value.keys()) == {"param_ref"} and any(token in key_lower for token in tokens):
+                if set(value.keys()) == {"param_ref"} and any(
+                    token in key_lower for token in tokens
+                ):
                     resolved = domain_max(str(value.get("param_ref")))
                     if resolved is not None:
                         values.append(resolved)
@@ -1800,7 +2149,12 @@ class UnifiedPortfolioWFARunner:
     @staticmethod
     def _slug(value: Any) -> str:
         text = str(value).strip().replace(" ", "-").replace("/", "-").replace("\\", "-")
-        return "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in text).strip("-_") or "value"
+        return (
+            "".join(
+                ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in text
+            ).strip("-_")
+            or "value"
+        )
 
     @staticmethod
     def _positive_int(value: Any, *, default: int) -> int:

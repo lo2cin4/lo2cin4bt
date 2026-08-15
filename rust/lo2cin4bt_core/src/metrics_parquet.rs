@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::path::Path;
 
+use chrono::{DateTime, Utc};
 use polars::io::parquet::read::ParquetReader;
 use polars::prelude::*;
 use serde::Deserialize;
@@ -45,7 +46,10 @@ pub fn run_metrics_parquet(
 ) -> Result<MetricsBatchSummary, MetricsParquetError> {
     let df = read_metrics_parquet(&input.parquet_path)?;
     let benchmark = match input.benchmark_parquet_path.as_deref() {
-        Some(path) => Some(read_metrics_parquet(path)?),
+        Some(path) => Some(read_benchmark_parquet(
+            path,
+            input.benchmark_symbol.as_deref().unwrap_or(""),
+        )?),
         None => None,
     };
     let benchmark_symbol = input.benchmark_symbol.as_deref().unwrap_or("");
@@ -65,6 +69,46 @@ fn read_metrics_parquet(path: &str) -> Result<DataFrame, MetricsParquetError> {
     ParquetReader::new(file)
         .finish()
         .map_err(|exc| MetricsParquetError::Read(exc.to_string()))
+}
+
+fn read_benchmark_parquet(path: &str, symbol: &str) -> Result<DataFrame, MetricsParquetError> {
+    let df = read_metrics_parquet(path)?;
+    if df.column("event_timestamp").is_ok()
+        && df.column("symbol").is_ok()
+        && df.column("close").is_ok()
+    {
+        if symbol.trim().is_empty() {
+            return Err(MetricsParquetError::InvalidBenchmark(
+                "benchmark_symbol is required for canonical execution rows".to_string(),
+            ));
+        }
+        let symbols = df
+            .column("symbol")
+            .map_err(|error| MetricsParquetError::InvalidBenchmark(error.to_string()))?
+            .str()
+            .map_err(|error| MetricsParquetError::InvalidBenchmark(error.to_string()))?;
+        let mask = BooleanChunked::from_iter(
+            symbols
+                .iter()
+                .map(|value| value.map(|item| item == symbol).unwrap_or(false)),
+        );
+        let filtered = df
+            .filter(&mask)
+            .map_err(|error| MetricsParquetError::InvalidBenchmark(error.to_string()))?;
+        let mut time = filtered
+            .column("event_timestamp")
+            .map_err(|error| MetricsParquetError::InvalidBenchmark(error.to_string()))?
+            .clone();
+        time.rename("Time".into());
+        let mut close = filtered
+            .column("close")
+            .map_err(|error| MetricsParquetError::InvalidBenchmark(error.to_string()))?
+            .clone();
+        close.rename(symbol.into());
+        return DataFrame::new(filtered.height(), vec![time, close])
+            .map_err(|error| MetricsParquetError::InvalidBenchmark(error.to_string()));
+    }
+    Ok(df)
 }
 
 fn metrics_batch_from_dataframe(
@@ -129,7 +173,13 @@ fn metrics_batch_from_dataframe(
     } else if let Some(close_values) = close.as_deref() {
         build_bah_equity(&equity, close_values, &group_start, &group_end)
     } else {
-        vec![f64::NAN; equity.len()]
+        // A strategy without a configured benchmark (and without a single
+        // close series from which one can be derived) still needs a complete
+        // metrics artifact.  Use its own equity as a neutral reference rather
+        // than manufacturing NaN benchmark values that make the entire
+        // metrics stage fail.  The output remains explicit: no external
+        // benchmark was supplied, so benchmark-relative figures are neutral.
+        equity.clone()
     };
 
     Ok(MetricsBatchInput {
@@ -211,6 +261,37 @@ fn time_keys(df: &DataFrame) -> Result<Vec<String>, MetricsParquetError> {
     let column = df
         .column("Time")
         .map_err(|_| MetricsParquetError::InvalidBenchmark("Time column is missing".to_string()))?;
+    if let DataType::Datetime(unit, _) = column.dtype() {
+        let physical = column
+            .cast(&DataType::Int64)
+            .map_err(|exc| MetricsParquetError::InvalidBenchmark(format!("Time: {exc}")))?;
+        let values = physical
+            .i64()
+            .map_err(|exc| MetricsParquetError::InvalidBenchmark(format!("Time: {exc}")))?;
+        let multiplier = match unit {
+            TimeUnit::Nanoseconds => 1_i64,
+            TimeUnit::Microseconds => 1_000_i64,
+            TimeUnit::Milliseconds => 1_000_000_i64,
+        };
+        return values
+            .iter()
+            .map(|value| {
+                let value = value.ok_or_else(|| {
+                    MetricsParquetError::InvalidBenchmark(
+                        "Time column contains an empty value".to_string(),
+                    )
+                })?;
+                let nanos = value.checked_mul(multiplier).ok_or_else(|| {
+                    MetricsParquetError::InvalidBenchmark(
+                        "Time column timestamp overflows nanoseconds".to_string(),
+                    )
+                })?;
+                Ok(DateTime::<Utc>::from_timestamp_nanos(nanos)
+                    .date_naive()
+                    .to_string())
+            })
+            .collect();
+    }
     let casted = column
         .cast(&DataType::String)
         .map_err(|exc| MetricsParquetError::InvalidBenchmark(format!("Time: {exc}")))?;

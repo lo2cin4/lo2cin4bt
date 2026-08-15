@@ -21,15 +21,56 @@ PYTHON_INTERFACE_ROOTS = (
 
 def test_interface_classes_do_not_call_undefined_self_methods() -> None:
     missing: list[str] = []
+    parsed: dict[Path, ast.Module] = {}
+    class_catalog: dict[str, ast.ClassDef] = {}
     for relative_root in PYTHON_INTERFACE_ROOTS:
         for path in (REPO_ROOT / relative_root).rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-            for class_node in (node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)):
-                methods = {
-                    node.name
-                    for node in class_node.body
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                }
+            parsed[path] = tree
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef):
+                    class_catalog[node.name] = node
+
+    direct_catalog = {
+        name: {
+            node.name
+            for node in class_node.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for name, class_node in class_catalog.items()
+    }
+    mixin_composition_methods = set().union(
+        *(
+            methods
+            for name, methods in direct_catalog.items()
+            if name.startswith("_") and name.endswith("Mixin")
+        )
+    )
+
+    def inherited_methods(name: str, seen: set[str] | None = None) -> set[str]:
+        visited = set(seen or ())
+        if name in visited or name not in class_catalog:
+            return set()
+        visited.add(name)
+        class_node = class_catalog[name]
+        methods = set(direct_catalog[name])
+        if name.startswith("_") and name.endswith("Mixin"):
+            methods.update(mixin_composition_methods)
+        for base in class_node.bases:
+            if isinstance(base, ast.Name):
+                methods.update(inherited_methods(base.id, visited))
+        return methods
+
+    for relative_root in PYTHON_INTERFACE_ROOTS:
+        for path in (REPO_ROOT / relative_root).rglob("*.py"):
+            tree = parsed[path]
+            class_nodes = {
+                node.name: node
+                for node in ast.walk(tree)
+                if isinstance(node, ast.ClassDef)
+            }
+            for class_node in class_nodes.values():
+                methods = inherited_methods(class_node.name)
                 assigned: set[str] = set()
                 for node in ast.walk(class_node):
                     if isinstance(node, ast.Assign):
@@ -54,7 +95,9 @@ def test_interface_classes_do_not_call_undefined_self_methods() -> None:
                     and node.func.value.id == "self"
                 }
                 for name in sorted(calls - methods - assigned):
-                    missing.append(f"{path.relative_to(REPO_ROOT)}:{class_node.name}.{name}")
+                    missing.append(
+                        f"{path.relative_to(REPO_ROOT)}:{class_node.name}.{name}"
+                    )
 
     assert missing == []
 
@@ -77,9 +120,7 @@ def test_frontend_api_paths_have_backend_routes() -> None:
     backend = (REPO_ROOT / "app" / "api" / "app.py").read_text(encoding="utf-8")
     backend_routes = {
         re.sub(r"\{[^}]+\}", "{}", route)
-        for route in re.findall(
-            r'@app\.(?:get|post|put|delete)\("([^"]+)"', backend
-        )
+        for route in re.findall(r'@app\.(?:get|post|put|delete)\("([^"]+)"', backend)
     }
     frontend_paths = set(
         re.findall(r"(?:getJson|postJson|requestJson)<[^>]+>\(`([^`]+)`", frontend)
@@ -124,11 +165,7 @@ def test_frontend_requested_artifacts_are_never_silently_substituted() -> None:
 
 def test_payload_contract_docs_name_the_generated_parameter_payload() -> None:
     canonical_map = (
-        REPO_ROOT
-        / "skills"
-        / "lo2cin4bt"
-        / "references"
-        / "payload-contract-map.md"
+        REPO_ROOT / "skills" / "lo2cin4bt" / "references" / "payload-contract-map.md"
     )
     text = canonical_map.read_text(encoding="utf-8")
     assert "parameter_heatmap_payload.json" in text
@@ -136,7 +173,6 @@ def test_payload_contract_docs_name_the_generated_parameter_payload() -> None:
 
     for skill_name in ("lo2cin4bt-backtesting", "lo2cin4bt-performance-analysis"):
         skill = REPO_ROOT / "skills" / skill_name / "SKILL.md"
-        assert (
-            "skills/lo2cin4bt/references/payload-contract-map.md"
-            in skill.read_text(encoding="utf-8")
+        assert "skills/lo2cin4bt/references/payload-contract-map.md" in skill.read_text(
+            encoding="utf-8"
         )

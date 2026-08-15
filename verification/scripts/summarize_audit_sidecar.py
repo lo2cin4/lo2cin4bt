@@ -16,8 +16,12 @@ from backtester.AuditReader_backtester import AuditReaderBacktester
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Summarize audit sidecars for a primary artifact.")
-    parser.add_argument("artifact_path", help="Path to the primary parquet/csv/xlsx artifact")
+    parser = argparse.ArgumentParser(
+        description="Summarize audit sidecars for a primary artifact."
+    )
+    parser.add_argument(
+        "artifact_path", help="Path to the primary parquet/csv/xlsx artifact"
+    )
     parser.add_argument("--stale-ratio-warn", type=float, default=0.2)
     parser.add_argument("--fill-ratio-warn", type=float, default=0.2)
     parser.add_argument("--max-age-warn", type=int, default=5)
@@ -39,8 +43,12 @@ def main() -> int:
         "metadata": bundle.get("metadata", {}),
         "quality_summary": quality,
         "audit_manifest_overview": {
-            "audit_rows_inline": bundle.get("audit_manifest", {}).get("audit_rows_inline"),
-            "chunk_count": len(bundle.get("audit_manifest", {}).get("audit_row_chunks", []) or []),
+            "audit_rows_inline": bundle.get("audit_manifest", {}).get(
+                "audit_rows_inline"
+            ),
+            "chunk_count": len(
+                bundle.get("audit_manifest", {}).get("audit_row_chunks", []) or []
+            ),
         },
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))

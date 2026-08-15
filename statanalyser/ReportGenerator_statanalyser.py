@@ -82,7 +82,9 @@ class ReportGenerator:
     def save_report(self, results: Dict, filename: str = "stats_report.txt") -> None:
         """生成文字報告，包含所有模組結果和策略建議"""
         stem, ext = os.path.splitext(str(filename or "stats_report.txt"))
-        output_stem = bounded_filename_stem(stem, max_length=96, fallback="stats_report")
+        output_stem = bounded_filename_stem(
+            stem, max_length=96, fallback="stats_report"
+        )
         report_path = os.path.join(self.output_dir, f"{output_stem}{ext or '.txt'}")
         with open(report_path, "w", encoding="utf-8") as f:
             f.write("=== 量化分析檢驗報告 ===\n\n")
@@ -106,7 +108,9 @@ class ReportGenerator:
         self, data: pd.DataFrame, format: str = "csv", filename: str = "processed_data"
     ) -> None:
         """匯出資料為指定格式"""
-        output_stem = bounded_filename_stem(filename, max_length=96, fallback="processed_data")
+        output_stem = bounded_filename_stem(
+            filename, max_length=96, fallback="processed_data"
+        )
         file_path = os.path.join(self.output_dir, f"{output_stem}.{format}")
         if format == "csv":
             data.to_csv(file_path)
@@ -191,7 +195,9 @@ class ReportGenerator:
                 predictor.get("adf_stationary") if isinstance(predictor, dict) else None
             )
             kpss_stationary = (
-                predictor.get("kpss_stationary") if isinstance(predictor, dict) else None
+                predictor.get("kpss_stationary")
+                if isinstance(predictor, dict)
+                else None
             )
             adf_p = self._finite_number(
                 predictor.get("adf_p") if isinstance(predictor, dict) else None
@@ -220,7 +226,9 @@ class ReportGenerator:
             pacf_lags = autocorr_result.get("pacf_lags", [])
             if not isinstance(has_autocorr, bool):
                 rec.append("自相關分析資料不完整，未作模型判斷")
-            elif has_autocorr and (not isinstance(acf_lags, list) or not isinstance(pacf_lags, list)):
+            elif has_autocorr and (
+                not isinstance(acf_lags, list) or not isinstance(pacf_lags, list)
+            ):
                 rec.append("自相關分析資料不完整，未作模型判斷")
             elif has_autocorr:
                 p = max(pacf_lags[:5]) if pacf_lags else 0
@@ -269,9 +277,7 @@ class ReportGenerator:
             strength = self._finite_number(seasonal_result.get("strength"))
             if not isinstance(has_seasonal, bool):
                 rec.append("季節性分析資料不完整，未作週期判斷")
-            elif has_seasonal and (
-                period is None or period <= 0.0 or strength is None
-            ):
+            elif has_seasonal and (period is None or period <= 0.0 or strength is None):
                 rec.append("季節性分析資料不完整，未作週期判斷")
             elif has_seasonal and period is not None and strength is not None:
                 strength_level = "強烈" if strength > 0.3 else "中等"

@@ -5,14 +5,14 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
-      "request_hash": "e6309017ec9da032036b17660b648e5b7177679b0a48ed9878175b09892e7ed3",
+      "request_hash": "cd4782741d0cec4181de7432045a6cc7f6c02b5dff9b76500e5d90e78e130097",
       "strategy": {
         "base_strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example",
         "strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "selection_timing_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "1acaa9f6ad1469fcdf8d7014d3af8920dd282f84d9703da8401e57f833096508",
+        "plan_hash": "b5a2ab9471a9118b2aafba1ce1030adf653e74aadf57ea614ab07f2fae4bee92",
         "profile_contract": {
           "profile_id": "selection_timing_portfolio",
           "preset_id": "",
@@ -25,7 +25,9 @@
           "holdings_cap": 2,
           "entry_signal_defined": false,
           "exit_signal_defined": false,
-          "allocation_method": "equal_weight"
+          "allocation_method": "equal_weight",
+          "allow_short": false,
+          "long_short_mode": "long_only"
         },
         "decision_plan": {
           "factor_pipeline": {},
@@ -93,7 +95,7 @@
         "window": null
       },
       "data_requirements": {
-        "bundle_schema_version": "market_data_bundle.v2",
+        "bundle_schema_version": "market_data_bundle.v3",
         "provider": "yfinance",
         "symbols": [
           "VOO",
@@ -104,6 +106,7 @@
         "provider_config": {
           "provider": "yfinance",
           "start_date": "2015-01-01",
+          "end_date": "2026-08-01",
           "start_policy": "common_available",
           "benchmark": {
             "provider": "yfinance",
@@ -168,7 +171,7 @@
           ]
         },
         "start_date": "2015-01-01",
-        "end_date": null,
+        "end_date": "2026-08-01",
         "start_policy": "common_available",
         "external_features": [],
         "benchmark": {
@@ -247,15 +250,15 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "1478ddd8615160cd7584c039154fd65faad109820c26ac2877ef24e2447e69cf",
-        "plan_hash": "1acaa9f6ad1469fcdf8d7014d3af8920dd282f84d9703da8401e57f833096508"
+        "source_config_hash": "9d993311f2f586a49a77560688a28e2fd0e57df02ca07255d9e230297c8099ae",
+        "plan_hash": "b5a2ab9471a9118b2aafba1ce1030adf653e74aadf57ea614ab07f2fae4bee92"
       }
     },
     {
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
-      "request_hash": "e59851a62c51d0d3dc82a83556ad4a8993f9c7d8d78cc5d39965c0c3886dcc7f",
+      "request_hash": "97508d2eeff97196adba65ae951265fe571b71bef9b499729195d7be9cb07568",
       "strategy": {
         "base_strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example",
         "strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
@@ -324,7 +327,7 @@
         "window": null
       },
       "data_requirements": {
-        "bundle_schema_version": "market_data_bundle.v2",
+        "bundle_schema_version": "market_data_bundle.v3",
         "provider": "yfinance",
         "symbols": [
           "VTI",
@@ -336,6 +339,7 @@
         "provider_config": {
           "provider": "yfinance",
           "start_date": "2021-01-01",
+          "end_date": "2026-08-01",
           "start_policy": "common_available",
           "price_adjustment": "split_dividend_adjusted",
           "benchmark": {
@@ -406,7 +410,7 @@
           ]
         },
         "start_date": "2021-01-01",
-        "end_date": null,
+        "end_date": "2026-08-01",
         "start_policy": "common_available",
         "external_features": [],
         "benchmark": {
@@ -494,7 +498,7 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "08d57fbaef0ea7d5d5584b5830fd702e3292c74cb4961641287b45863caa313b",
+        "source_config_hash": "6475d0586715766d8e809d0248ff426316fab9602b9b39b78f13ef3ede5d6e6c",
         "plan_hash": "c2ca999701cbb111d1fdee42ca6bb8e171718bdd31a31499ad4a2f0697d32198"
       }
     },
@@ -502,7 +506,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
-      "request_hash": "7127be29970a052219817aad1d3fa11c8bdc1e058aa55b69f55072cad6e0164d",
+      "request_hash": "aa9eadbfff18e4d37bf2f3738d7dba97e90bc7ff691d0dc269b376386500a2b5",
       "strategy": {
         "base_strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example",
         "strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
@@ -587,7 +591,7 @@
         "window": null
       },
       "data_requirements": {
-        "bundle_schema_version": "market_data_bundle.v2",
+        "bundle_schema_version": "market_data_bundle.v3",
         "provider": "yfinance",
         "symbols": [
           "VOO",
@@ -596,6 +600,7 @@
         "provider_config": {
           "provider": "yfinance",
           "start_date": "2011-01-01",
+          "end_date": "2026-08-01",
           "start_policy": "common_available",
           "benchmark": {
             "provider": "yfinance",
@@ -658,7 +663,7 @@
           ]
         },
         "start_date": "2011-01-01",
-        "end_date": null,
+        "end_date": "2026-08-01",
         "start_policy": "common_available",
         "external_features": [],
         "benchmark": {
@@ -738,7 +743,7 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "874ecd9423adb74d0781bb548967e73481fbdfae1dee3640b934fc54ef1d3a6b",
+        "source_config_hash": "630d7ea4d820a9f29ec0cd324739f83c8d727ece7ed2e2aa5eb2ed282b07d6af",
         "plan_hash": "994c88d61fae56cae8da193de08d089de3ec2c56c3b9d5940dc54def978b312b"
       }
     },
@@ -746,7 +751,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:fixed",
-      "request_hash": "fec92b37b6a154da1f651cfded50c1d0d148a115803193c8bef0a342f02f139e",
+      "request_hash": "a72b18a303c467d7875cfaefd2f7fa6efef2c416ba861fe1ea5c0636ba936e21",
       "strategy": {
         "base_strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example",
         "strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:fixed",
@@ -856,7 +861,7 @@
         "window": null
       },
       "data_requirements": {
-        "bundle_schema_version": "market_data_bundle.v2",
+        "bundle_schema_version": "market_data_bundle.v3",
         "provider": "coinbase",
         "symbols": [
           "BTC-USD"
@@ -864,6 +869,7 @@
         "provider_config": {
           "provider": "coinbase",
           "start_date": "2017-08-17",
+          "end_date": "2026-08-02T00:00:00Z",
           "start_policy": "common_available",
           "benchmark": {
             "provider": "coinbase",
@@ -925,7 +931,7 @@
           ]
         },
         "start_date": "2017-08-17",
-        "end_date": null,
+        "end_date": "2026-08-02T00:00:00Z",
         "start_policy": "common_available",
         "external_features": [],
         "benchmark": {
@@ -1026,7 +1032,7 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "112d6a266da9ef105b9fd83b1e7d5dbaac1f6c5c283adcc034d4f06ec392a2c9",
+        "source_config_hash": "508e9adb5d7d9ef6dc88ba3e4f6dc6bbd469aaa7c5dee9c37e9abb819eab721c",
         "plan_hash": "7955175e9c070687a90d217b0d6dbf102b8569a541754e6c87c4624e0df2ae3e"
       }
     },
@@ -1034,7 +1040,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "spy_qqq_monthly_pair_spread_yfinance_example:single_backtest:fixed",
-      "request_hash": "04eeb3dd816eae0b8b726f65f90f5c6bd941b3ec626ede3543f1d0dd0be77bd1",
+      "request_hash": "baf1de1649b96fad6547a7f724b99bcd1e42edd6e702f9fbd5efc361ad79f92d",
       "strategy": {
         "base_strategy_id": "spy_qqq_monthly_pair_spread_yfinance_example",
         "strategy_id": "spy_qqq_monthly_pair_spread_yfinance_example:single_backtest:fixed",
@@ -1119,7 +1125,7 @@
         "window": null
       },
       "data_requirements": {
-        "bundle_schema_version": "market_data_bundle.v2",
+        "bundle_schema_version": "market_data_bundle.v3",
         "provider": "yfinance",
         "symbols": [
           "SPY",
@@ -1128,6 +1134,7 @@
         "provider_config": {
           "provider": "yfinance",
           "start_date": "2015-01-01",
+          "end_date": "2026-08-01",
           "start_policy": "common_available",
           "benchmark": {
             "provider": "yfinance",
@@ -1190,7 +1197,7 @@
           ]
         },
         "start_date": "2015-01-01",
-        "end_date": null,
+        "end_date": "2026-08-01",
         "start_policy": "common_available",
         "external_features": [],
         "benchmark": {
@@ -1288,7 +1295,7 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "b6e7c85b1bbdc29c875ac018aee000db5b736f01d24d6132b61e832b92054017",
+        "source_config_hash": "caa06b4db37d19252a15153b47127d3bf41878e8bf4491aba95406662cbe3b55",
         "plan_hash": "892689af9f27f900cdb284bc8ee50df430fa773fb372845854b75c1cb7dd9469"
       }
     },
@@ -1296,14 +1303,14 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example:single_backtest:fixed",
-      "request_hash": "b1d05360c2d38ecaab6ee039f9c4fe7efdabce13b7aa1be319cb80ed67308e96",
+      "request_hash": "25f10820947d6a3562fef1be3c4ac1e2e0a990f7b23ef5c9fd2545c5113a9bae",
       "strategy": {
         "base_strategy_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example",
         "strategy_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example:single_backtest:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "multi_leg_event_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "38e96a6d9b621c8ff6f1419ab9e8b9312786f1138461256b607299940f200b08",
+        "plan_hash": "37d0b1d4904d337837e2a5d0265777061460b567957e2057cc477bee36faa8cc",
         "profile_contract": {
           "profile_id": "multi_leg_event_portfolio",
           "preset_id": "",
@@ -1321,7 +1328,7 @@
             "close"
           ],
           "restore_actions_defined": true,
-          "allocation_method": "fixed_weights"
+          "allocation_method": "calendar_event_overlay"
         },
         "decision_plan": {
           "factor_pipeline": {},
@@ -1349,7 +1356,7 @@
           },
           "selection": {},
           "allocation": {
-            "method": "fixed_weights",
+            "method": "calendar_event_overlay",
             "cash_policy": "keep_unallocated_cash"
           },
           "rebalance": {
@@ -1384,7 +1391,7 @@
         "window": null
       },
       "data_requirements": {
-        "bundle_schema_version": "market_data_bundle.v2",
+        "bundle_schema_version": "market_data_bundle.v3",
         "provider": "yfinance",
         "symbols": [
           "QQQ",
@@ -1394,6 +1401,7 @@
         "provider_config": {
           "provider": "yfinance",
           "start_date": "2015-01-01",
+          "end_date": "2026-08-01",
           "start_policy": "common_available",
           "benchmark": {
             "provider": "yfinance",
@@ -1457,7 +1465,7 @@
           ]
         },
         "start_date": "2015-01-01",
-        "end_date": null,
+        "end_date": "2026-08-01",
         "start_policy": "common_available",
         "external_features": [],
         "benchmark": {
@@ -1569,8 +1577,8 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "2e3c369f6161cb29c25153f1e99ec7e5a4f5a7bc1c02eed59528e1f2414fb5ec",
-        "plan_hash": "38e96a6d9b621c8ff6f1419ab9e8b9312786f1138461256b607299940f200b08"
+        "source_config_hash": "72eccae8f5371601067c30abbff924401ff9ecefb9072f3f9e8c0823ed46ca16",
+        "plan_hash": "37d0b1d4904d337837e2a5d0265777061460b567957e2057cc477bee36faa8cc"
       }
     }
   ]

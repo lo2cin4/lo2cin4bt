@@ -12,6 +12,7 @@ from dataloader.provider_bar_time import (
     normalize_native_bar_open_keys,
     typed_intraday_duration,
 )
+from runtime_contracts.provider_authority import require_explicit_provider_window
 
 
 class IBKRMarketDataLoader:
@@ -25,7 +26,14 @@ class IBKRMarketDataLoader:
     def load_multi_asset(self, spec: Dict[str, Any]) -> Dict[str, pd.DataFrame]:
         symbols = self._symbols(spec)
         if not symbols:
-            raise ValueError("backtester.market_data.symbols is required for provider=ibkr")
+            raise ValueError(
+                "backtester.market_data.symbols is required for provider=ibkr"
+            )
+
+        _start, end = require_explicit_provider_window(
+            spec,
+            provider="ibkr",
+        )
 
         try:
             from ib_insync import IB, Stock, util  # type: ignore[import-not-found]
@@ -54,7 +62,7 @@ class IBKRMarketDataLoader:
                 "split_dividend_adjusted"
             )
         use_rth = bool(spec.get("use_rth", True))
-        end_datetime = str(spec.get("end_datetime") or spec.get("end") or spec.get("end_date") or "")
+        end_datetime = str(end)
 
         close: Dict[str, pd.Series] = {}
         open_: Dict[str, pd.Series] = {}
@@ -103,7 +111,10 @@ class IBKRMarketDataLoader:
                 start_ts = start_ts.tz_localize("UTC")
             elif sample_index.tz is None and start_ts.tz is not None:
                 start_ts = start_ts.tz_localize(None)
-            frames = {key: frame.loc[frame.index >= start_ts].copy() for key, frame in frames.items()}
+            frames = {
+                key: frame.loc[frame.index >= start_ts].copy()
+                for key, frame in frames.items()
+            }
         return frames
 
     @staticmethod
@@ -161,25 +172,26 @@ class IBKRMarketDataLoader:
 
     @staticmethod
     def _bar_size(spec: Dict[str, Any]) -> str:
-        legacy_fields = sorted(
-            {"frequency", "interval", "bar_size"} & set(spec)
-        )
+        legacy_fields = sorted({"frequency", "interval", "bar_size"} & set(spec))
         if legacy_fields:
             raise ValueError(
                 "IBKR interval must derive from the typed execution_stream; "
-                "legacy provider time fields are forbidden: "
-                + ", ".join(legacy_fields)
+                "legacy provider time fields are forbidden: " + ", ".join(legacy_fields)
             )
         execution_stream = spec.get("execution_stream")
         if not isinstance(execution_stream, dict):
             raise ValueError("IBKR requires the typed execution_stream")
         bar_spec = execution_stream.get("bar_spec")
         if not isinstance(bar_spec, dict) or bar_spec.get("aggregation") != "time":
-            raise ValueError("IBKR requires a typed time-aggregated execution_stream.bar_spec")
+            raise ValueError(
+                "IBKR requires a typed time-aggregated execution_stream.bar_spec"
+            )
         step = bar_spec.get("step")
         unit = bar_spec.get("unit")
         if not isinstance(step, int) or isinstance(step, bool) or step <= 0:
-            raise ValueError("IBKR execution_stream.bar_spec.step must be a positive integer")
+            raise ValueError(
+                "IBKR execution_stream.bar_spec.step must be a positive integer"
+            )
         if not isinstance(unit, str):
             raise ValueError("IBKR execution_stream.bar_spec.unit must be a string")
         mapping = {
@@ -199,17 +211,10 @@ class IBKRMarketDataLoader:
 
     @staticmethod
     def _duration_from_dates(spec: Dict[str, Any]) -> str | None:
-        start = spec.get("start") or spec.get("start_date")
-        end = spec.get("end") or spec.get("end_date")
-        if not start:
-            return None
+        start, end = require_explicit_provider_window(spec, provider="ibkr")
         try:
             start_dt = datetime.fromisoformat(str(start))
-            end_dt = (
-                datetime.fromisoformat(str(end))
-                if end
-                else datetime.now().astimezone().replace(tzinfo=None)
-            )
+            end_dt = datetime.fromisoformat(str(end))
         except ValueError:
             return None
         seconds = (end_dt - start_dt).total_seconds()

@@ -25,6 +25,8 @@
     "calendar.year_start": "calendar.year_start",
     "calendar_same_session": "template.monthly_nth_weekday_same_session",
     "cross_down": "cross_down",
+    "cross_market_reference_signed_target": "template.cross_market_reference_signed_target",
+    "cross_market_signed_target": "template.cross_market_reference_signed_target",
     "cross_section.percentile": "cross_section.percentile",
     "cross_section.rank": "cross_section.rank",
     "cross_section.winsorize": "cross_section.winsorize",
@@ -32,6 +34,7 @@
     "cross_up": "cross_up",
     "crosses_above": "cross_up",
     "crosses_below": "cross_down",
+    "drop_hold_matrix": "template.intraday_drop_hold",
     "dual_ma_cross": "template.single_asset_ma_cross",
     "eq": "eq",
     "every_session": "calendar.every_session",
@@ -49,6 +52,7 @@
     "indicator.sma": "indicator.sma",
     "indicator.volatility": "indicator.volatility",
     "indicator.zscore": "indicator.zscore",
+    "intraday_drop_hold": "template.intraday_drop_hold",
     "le": "le",
     "lt": "lt",
     "math.abs": "math.abs",
@@ -73,7 +77,9 @@
     "session.same_session_close": "session.same_session_close",
     "single_asset_ma_cross": "template.single_asset_ma_cross",
     "target.change": "target.change",
+    "template.cross_market_reference_signed_target": "template.cross_market_reference_signed_target",
     "template.fixed_allocation_rebalance": "template.fixed_allocation_rebalance",
+    "template.intraday_drop_hold": "template.intraday_drop_hold",
     "template.momentum_rotation": "template.momentum_rotation",
     "template.monthly_nth_weekday_same_session": "template.monthly_nth_weekday_same_session",
     "template.single_asset_ma_cross": "template.single_asset_ma_cross",
@@ -124,9 +130,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -250,9 +256,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -399,9 +405,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -525,9 +531,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -650,9 +656,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -830,9 +836,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -983,9 +989,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -1136,9 +1142,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -1289,9 +1295,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -1492,9 +1498,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -1645,9 +1651,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -1798,9 +1804,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -1948,9 +1954,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -2102,9 +2108,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -2255,9 +2261,9 @@
       ],
       "implementation": {
         "path": "utils/calendar_events.py",
-        "source_hash": "b567c729c66e246be056c1cc5874991e909f7e67453a2f8524452af1fac737f0",
+        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
         "source_hashes": {
-          "utils/calendar_events.py": "8f5b719d657c26a0ca809a15c1a5f8ba9b3af8970bb839f226e0f215905b81ab"
+          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
         },
         "symbols": [
           "CalendarEventResolver.materialize",
@@ -2410,9 +2416,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -3055,9 +3061,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -3175,9 +3181,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -3295,9 +3301,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -3415,9 +3421,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -5134,9 +5140,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -5254,9 +5260,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -6308,9 +6314,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -6426,9 +6432,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -6542,9 +6548,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "evaluate_condition"
@@ -7414,9 +7420,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime.rs",
-        "source_hash": "5ac3b65fab8ab5de608ac4c4e5693da79103b27d65582b4ccf0984d4385df10d",
+        "source_hash": "e2d08c7fa5a85770c9fc8c4210c49212d33e486a9b0b656ce3ff08882d972340",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_runtime.rs": "9f80438d183fecc594dc55fd43b3d9e4d850f84abed0e9cf767c887d0c309e55"
+          "rust/lo2cin4bt_core/src/engine_runtime.rs": "7ba28a9b190d7cb39abeed6108621d18f51dbc0bab2645631ddfb0aa3a6f822c"
         },
         "symbols": [
           "execute_calendar_same_session_request_batch",
@@ -7531,9 +7537,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "daff83df5f1b6803b5628bcdd1fd494b21992eb85c033356eca7c36f4658c73e",
+        "source_hash": "9c95296b8c84868dc456f750f510c15a8dcf64d2ccee89b8ebe2e61a526f0a7a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "ff0b93a80eb6074951752ba29b3ec046cdc68bc93d79aa1ae6587d84a70f445f"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "d8c64445440702f2cf9aecce7b22063a616333141b6d4f46ddb7893acbfe0536"
         },
         "symbols": [
           "materialize_rust_producer_fields",
@@ -7596,6 +7602,252 @@
     },
     {
       "aliases": [
+        "cross_market_reference_signed_target",
+        "cross_market_signed_target"
+      ],
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "block_kind": "strategy_template",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "canonical_id": "template.cross_market_reference_signed_target",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill for tradable signals",
+        "join_mode": "caller_runtime_defined",
+        "missing_data_policy": "runtime validation and data-health checks remain authoritative",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Cross-Market Reference Signed Target"
+      },
+      "evidence_paths": [
+        "tests/test_engine_request_rust_runtime.py",
+        "tests/test_v230_phase6_templates_frontend_acceptance.py"
+      ],
+      "implementation": {
+        "path": "backtester/contracts/strategy/examples/strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
+        "source_hash": "5440bb77ad34aa76a201dc88dcb8cfc165caed5bdc2960862647fe67e9c08f95",
+        "source_hashes": {
+          "backtester/contracts/strategy/examples/strategy-run-kospi-sndk-yfinance-daily-same-session-example.json": "d78d5464567b4defb7905de9ff16dde78bf2af6abd22cc8aa1a1a68b6213d1a4"
+        },
+        "symbols": [
+          "strategy run example config"
+        ]
+      },
+      "input_shape": "depends_on_usage_site",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "strategy_run_config_template",
+      "output_type": "strategy_run_config_template",
+      "params_schema": {
+        "additionalProperties": true,
+        "properties": {
+          "bar_time": {
+            "additionalProperties": false,
+            "properties": {
+              "contract_id": {
+                "const": "lo2cin4bt.bar_time_contract.v1"
+              },
+              "price_model": {
+                "type": "object"
+              },
+              "schema_version": {
+                "const": "bar_time_contract.v1"
+              },
+              "session_model": {
+                "type": "object"
+              },
+              "streams": {
+                "minItems": 1,
+                "type": "array"
+              },
+              "timestamp_model": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "schema_version",
+              "contract_id",
+              "session_model",
+              "timestamp_model",
+              "price_model",
+              "streams"
+            ],
+            "type": "object"
+          },
+          "benchmark": {
+            "oneOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost_model": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "destination_calendar_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "execution_symbol": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "execution_timing": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "max_age": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "provider": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reference_calendar_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reference_feature_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reference_provider": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reference_symbol": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "slippage_model": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "stream_binding": {
+            "additionalProperties": false,
+            "properties": {
+              "decision_stream_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "execution_stream_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "execution_stream_id",
+              "decision_stream_id"
+            ],
+            "type": "object"
+          },
+          "universe": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "universe_provenance": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "provider",
+          "bar_time",
+          "stream_binding",
+          "universe",
+          "universe_provenance",
+          "benchmark",
+          "execution_timing",
+          "cost_model",
+          "slippage_model",
+          "execution_symbol",
+          "reference_feature_id",
+          "reference_provider",
+          "reference_symbol",
+          "reference_calendar_id",
+          "destination_calendar_id",
+          "max_age"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [
+        "A strategy template is a starting point for local research, not a profitability claim.",
+        "Generated configs still require validation, costs/slippage review, and data-health checks."
+      ],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "sealed source available-time evidence after the source session",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "destination open only when cutoff, freshness, and official-session eligibility pass",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "Reference values must be computed on the source domain before destination projection.",
+          "Ineligible or stale source rows remain null and must never carry into another destination session."
+        ],
+        "lookback_bars": {
+          "description": "depends on the source-domain computed-field chain",
+          "kind": "indicators"
+        },
+        "observation_time": "completed source-market reference bar",
+        "stateful": true,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "template.cross_market_reference_signed_target is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "template.cross_market_reference_signed_target",
+            "cross_market_reference_signed_target",
+            "cross_market_signed_target"
+          ],
+          "notes": "",
+          "site": "ai.strategy_authoring",
+          "support": "supported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [
         "fixed_allocation_rebalance",
         "periodic_rebalance"
       ],
@@ -7635,9 +7887,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
-        "source_hash": "e18f583696f7ab388978696a769497a0fb36efe528c2a66f11bbbaed5aa6529d",
+        "source_hash": "21c330d8c4e1856d8d41b67a588616e7c2dd0f05919fbfc8cc6770d40b31a150",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json": "21a432e6069a3b88593b0d4359ffe0e226740920170297654b362735f11b8661"
+          "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json": "0c196d903fde7dcc84918992a48ad006f0b43dfe2c9db6db74c2622bd0ed5590"
         },
         "symbols": [
           "strategy run example config"
@@ -7814,6 +8066,270 @@
     },
     {
       "aliases": [
+        "intraday_drop_hold",
+        "drop_hold_matrix"
+      ],
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "block_kind": "strategy_template",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "canonical_id": "template.intraday_drop_hold",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill for tradable signals",
+        "join_mode": "caller_runtime_defined",
+        "missing_data_policy": "runtime validation and data-health checks remain authoritative",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Intraday Drop And Hold"
+      },
+      "evidence_paths": [
+        "tests/test_v230_phase4_large_minute_matrix_wfa.py",
+        "tests/test_v230_phase6_templates_frontend_acceptance.py"
+      ],
+      "implementation": {
+        "path": "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
+        "source_hash": "78293ba05d8f3a573a40299a45e064c3922aa1e107b2a10452369c5e2806eb65",
+        "source_hashes": {
+          "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json": "f35a0bc3863f23f4021193cf3384e43c14b4a8a93319a465aab4fc196d149e65"
+        },
+        "symbols": [
+          "strategy run example config"
+        ]
+      },
+      "input_shape": "depends_on_usage_site",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [
+        "entry_drop_pct",
+        "hold_bars"
+      ],
+      "output_shape": "strategy_run_config_template",
+      "output_type": "strategy_run_config_template",
+      "params_schema": {
+        "additionalProperties": true,
+        "properties": {
+          "bar_time": {
+            "additionalProperties": false,
+            "properties": {
+              "contract_id": {
+                "const": "lo2cin4bt.bar_time_contract.v1"
+              },
+              "price_model": {
+                "type": "object"
+              },
+              "schema_version": {
+                "const": "bar_time_contract.v1"
+              },
+              "session_model": {
+                "type": "object"
+              },
+              "streams": {
+                "minItems": 1,
+                "type": "array"
+              },
+              "timestamp_model": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "schema_version",
+              "contract_id",
+              "session_model",
+              "timestamp_model",
+              "price_model",
+              "streams"
+            ],
+            "type": "object"
+          },
+          "benchmark": {
+            "oneOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost_model": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "entry_drop_pct": {
+            "oneOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "param_ref": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "param_ref"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "execution_timing": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "hold_bars": {
+            "oneOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "param_ref": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "param_ref"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "provider": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "slippage_model": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "stream_binding": {
+            "additionalProperties": false,
+            "properties": {
+              "decision_stream_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "execution_stream_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "execution_stream_id",
+              "decision_stream_id"
+            ],
+            "type": "object"
+          },
+          "symbol": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "universe": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "universe_provenance": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "provider",
+          "bar_time",
+          "stream_binding",
+          "universe",
+          "universe_provenance",
+          "benchmark",
+          "execution_timing",
+          "cost_model",
+          "slippage_model",
+          "entry_drop_pct",
+          "hold_bars",
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [
+        "A strategy template is a starting point for local research, not a profitability claim.",
+        "Generated configs still require validation, costs/slippage review, and data-health checks."
+      ],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "after the drop bar close",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "next eligible intraday open",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "Parameter Matrix ranking is in-sample diagnostics until an explicit WFA OOS artifact exists.",
+          "Holding timers reset only when the position policy explicitly requests reset_timer."
+        ],
+        "lookback_bars": {
+          "bars": 1,
+          "description": "one completed return bar plus the configured holding window",
+          "kind": "fixed"
+        },
+        "observation_time": "completed intraday return bar",
+        "stateful": true,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "template.intraday_drop_hold is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "template.intraday_drop_hold",
+            "intraday_drop_hold",
+            "drop_hold_matrix"
+          ],
+          "notes": "",
+          "site": "ai.strategy_authoring",
+          "support": "supported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [
         "momentum_rotation",
         "rank_rotation"
       ],
@@ -7853,9 +8369,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
-        "source_hash": "17f4e0017fe60c8a4a496db7b569aea58166cdec640789e169f081cd52e987d5",
+        "source_hash": "4c0deb7c93ac86648db21cbb1ba97f380e88a3efb8bc155790510bfcad629758",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json": "4bb0bf45f5cb7cebf670b96989891ec79208f2ff9f715a0df4ca30e1ef24ced7"
+          "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json": "429578d12e793dbe363705fa950777a118464e593c60198b41dd0be6d147f57c"
         },
         "symbols": [
           "strategy run example config"
@@ -8095,9 +8611,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
-        "source_hash": "fedcbf79d3c4d999ff01b7b235f58535449033a01cd79973041644e01dddda33",
+        "source_hash": "3d017dc6dd04b4ac2764f5b5fab4019b2521ebb3e7e739d3096bf552da36a0cb",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json": "6ec9f02fd944c2959113caedd3700fce36140d224335b331be4d385cf4028edd"
+          "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json": "784c30ea89a3746d2bc46b6020c34c7b649b21870f7ceeda760a39aedb2b3ef2"
         },
         "symbols": [
           "strategy run example config"
@@ -8384,9 +8900,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
-        "source_hash": "ec077eb927999349377bef550b47e1be694a1a79636b26f4ff0233fd1aeaa774",
+        "source_hash": "c8a1f9d67ca102d72b6549378a231689ac599f1c741d8fd1199acfddbb9132d0",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json": "c57fdfd15b019e9dc4497da26259f8c9780c9e71a4d0544584d2e35ba70af5d3"
+          "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json": "f5a4954b24c51b5b040d199cdd1af2358297675abdbb87342b5e7ebb548ab07a"
         },
         "symbols": [
           "strategy run example config"

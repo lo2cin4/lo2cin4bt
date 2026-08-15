@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict
+from typing import Any, Dict, cast
 
 import pandas as pd
 
@@ -11,7 +11,7 @@ import pandas as pd
 def canonical_equity_summary(
     equity_curve: pd.DataFrame,
     *,
-    rust_total_return: object,
+    rust_total_return: Any,
 ) -> Dict[str, float]:
     """Return observed endpoints plus the authoritative Rust total return."""
     if not isinstance(equity_curve, pd.DataFrame) or equity_curve.empty:
@@ -28,7 +28,7 @@ def canonical_equity_summary(
     start_equity = float(values.iloc[0])
     end_equity = float(values.iloc[-1])
     try:
-        total_return = float(rust_total_return)
+        total_return = float(cast(Any, rust_total_return))
     except (TypeError, ValueError) as exc:
         raise ValueError("Canonical equity summary requires Rust total_return") from exc
     if not math.isfinite(total_return):

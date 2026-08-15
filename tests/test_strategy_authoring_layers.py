@@ -3,10 +3,22 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-LAYER_CONTRACT_PATH = REPO_ROOT / "backtester" / "contracts" / "strategy_authoring" / "strategy-authoring-layers-v1.json"
-TEMPLATE_DIR = REPO_ROOT / "backtester" / "contracts" / "strategy_authoring" / "templates"
-AUTHORING_REFERENCE_PATH = REPO_ROOT / "skills" / "lo2cin4bt" / "references" / "strategy-authoring-template.md"
-CONFIG_FIELDS_REFERENCE_PATH = REPO_ROOT / "skills" / "lo2cin4bt" / "references" / "strategy-config-fields.md"
+LAYER_CONTRACT_PATH = (
+    REPO_ROOT
+    / "backtester"
+    / "contracts"
+    / "strategy_authoring"
+    / "strategy-authoring-layers-v1.json"
+)
+TEMPLATE_DIR = (
+    REPO_ROOT / "backtester" / "contracts" / "strategy_authoring" / "templates"
+)
+AUTHORING_REFERENCE_PATH = (
+    REPO_ROOT / "skills" / "lo2cin4bt" / "references" / "strategy-authoring-template.md"
+)
+CONFIG_FIELDS_REFERENCE_PATH = (
+    REPO_ROOT / "skills" / "lo2cin4bt" / "references" / "strategy-config-fields.md"
+)
 
 
 def _load_json(path: Path) -> dict:
@@ -64,7 +76,9 @@ def test_strategy_authoring_layers_define_user_and_machine_boundaries() -> None:
 
     for section in dsl["sections"]:
         for block_kind in section["allowed_block_kinds"]:
-            matching = [item for item in payload["block_kinds"] if item["kind"] == block_kind]
+            matching = [
+                item for item in payload["block_kinds"] if item["kind"] == block_kind
+            ]
             assert matching
             assert section["section_id"] in matching[0]["dsl_sections"]
 
@@ -96,8 +110,12 @@ def test_machine_ir_template_carries_registry_metadata_columns() -> None:
         assert node["evidence_paths"]
 
 
-def test_strategy_config_dsl_template_keeps_logic_and_computed_fields_separate() -> None:
-    text = (TEMPLATE_DIR / "strategy-config-dsl-v1.template.yaml").read_text(encoding="utf-8")
+def test_strategy_config_dsl_template_keeps_logic_and_computed_fields_separate() -> (
+    None
+):
+    text = (TEMPLATE_DIR / "strategy-config-dsl-v1.template.yaml").read_text(
+        encoding="utf-8"
+    )
 
     assert "platform:" in text
     assert "strategy_profile_id: selection_timing_portfolio" in text
@@ -124,7 +142,10 @@ def test_ai_skill_docs_reference_two_layer_authoring_contract() -> None:
     authoring_text = AUTHORING_REFERENCE_PATH.read_text(encoding="utf-8")
     config_text = CONFIG_FIELDS_REFERENCE_PATH.read_text(encoding="utf-8")
 
-    assert "backtester/contracts/strategy_authoring/strategy-authoring-layers-v1.json" in authoring_text
+    assert (
+        "backtester/contracts/strategy_authoring/strategy-authoring-layers-v1.json"
+        in authoring_text
+    )
     assert "Strategy Config DSL" in authoring_text
     assert "Machine IR" in authoring_text
     assert "block_kind" in authoring_text

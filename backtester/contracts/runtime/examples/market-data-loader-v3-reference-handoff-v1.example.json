@@ -1,0 +1,531 @@
+{
+  "schema_version": "market_data_loader_v3_reference_handoff.v1",
+  "contract_id": "lo2cin4bt.market_data_loader_v3_reference_handoff.v1",
+  "prerequisites": {
+    "reference_identity_r1": "pass",
+    "reference_max_age_r2": "green"
+  },
+  "activation_gate": {
+    "reference_max_age_r2_independent_final_review": "required_before_activation",
+    "loader_contract_independent_final_review": "required_before_green",
+    "status": "blocked_pending_r2_and_loader_independent_final_reviews"
+  },
+  "active_route": {
+    "bundle_schema_version": "market_data_bundle.v3",
+    "entrypoints": [
+      "MultiAssetMarketDataLoader.load_bundle",
+      "MultiAssetMarketDataLoader.load"
+    ],
+    "v3_branch_position": "before_legacy_frame_loading",
+    "real_collector_boundary": "MultiAssetMarketDataLoader._collect_v3_atomic_ingress_handoff",
+    "legacy_frame_loader": "forbidden",
+    "python_reference_projection": "forbidden",
+    "python_raw_artifact_parquet_read": "forbidden",
+    "python_alignment_sort_select_fill_carry": "forbidden",
+    "connector_loader_second_tabular_copy_count": 0,
+    "fallback": "forbidden",
+    "rust_bundle_seal_calls": 1,
+    "python_seal_adapter": "seal_execution_ingress_as_v3",
+    "rust_atomic_endpoint": "run_market_data_bundle_v3_atomic_ingress_seal_via_cli",
+    "mapping_authority": "shared_rust_market_data_kernel"
+  },
+  "execution_binding": {
+    "artifact_type": "ExecutionIngressArtifact",
+    "artifact_fields": [
+      "artifact_root",
+      "artifact_relative_path",
+      "content_hash",
+      "capability",
+      "metadata_accounting",
+      "provider_id",
+      "connector_id",
+      "source_identity",
+      "session_windows",
+      "calendar_rules_version"
+    ],
+    "artifact_path_policy": "resolved_root_plus_relative_path_contained_within_declared_owned_root",
+    "content_hash_algorithm": "sha256_file_bytes",
+    "hash_verification_authority": "rust_atomic_seal_while_reading",
+    "source_identity": "exact_execution_connector_request_identity_v1",
+    "source_identity_snapshot": "deep_immutable",
+    "session_windows_snapshot": "deep_immutable"
+  },
+  "reference_binding": {
+    "supported_source_kinds": [
+      "provider_bars",
+      "local_file"
+    ],
+    "artifact_type": "ReferenceIngressArtifact",
+    "artifact_fields": [
+      "feature_spec",
+      "artifact_root",
+      "artifact_relative_path",
+      "content_hash",
+      "capability",
+      "metadata_accounting",
+      "connector_id",
+      "source_identity",
+      "session_windows",
+      "calendar_rules_version"
+    ],
+    "cardinality": "exactly_one_per_declared_external_feature",
+    "order": "exact_external_features_declaration_order_reject_not_sort",
+    "identity": "exact_full_external_feature_time_v1",
+    "feature_spec_snapshot": "deep_immutable",
+    "source_identity_snapshot": "deep_immutable",
+    "session_windows_snapshot": "deep_immutable",
+    "artifact_path_policy": "resolved_root_plus_relative_path_contained_within_declared_owned_root",
+    "content_hash_algorithm": "sha256_file_bytes",
+    "hash_verification_authority": "rust_atomic_seal_while_reading",
+    "second_execution_aligned_copy_count": 0
+  },
+  "atomic_seal": {
+    "python_adapter_role": "descriptor_only_no_raw_artifact_open",
+    "staging_authority": "rust_atomic_seal_only",
+    "staging_transfer": "single_rust_owned_atomic_seal_transaction",
+    "artifact_access_authority": "declared_owned_roots_plus_relative_paths_only",
+    "rust_permission_manifest": "one_capability_per_artifact_owned_root_relative_path_and_expected_hash",
+    "runtime_request_schema": "#/$defs/atomicSealPayload",
+    "runtime_request_validation": "draft_2020_12_before_rust_endpoint_spy",
+    "rust_consume_revalidation": [
+      "root_containment",
+      "sha256_while_reading",
+      "execution_source_identity",
+      "reference_cardinality_order_identity",
+      "aggregate_handoff_metadata_limits"
+    ],
+    "python_forbidden_operations": [
+      "open_raw_execution_parquet",
+      "open_raw_reference_parquet",
+      "copy_execution_tabular_artifact",
+      "copy_reference_tabular_artifact",
+      "build_session_arrow_table",
+      "derive_reference_mapping"
+    ],
+    "publication": "only_after_all_artifacts_and_sessions_validate_in_one_rust_transaction"
+  },
+  "resource_limits": {
+    "connector_batch_rows": 8192,
+    "connector_batch_decoded_bytes": 67108864,
+    "connector_batch_scope": "each_connector_batch_before_decode",
+    "max_python_handoff_metadata_rows": 32768,
+    "max_python_handoff_metadata_bytes": 67108864,
+    "python_handoff_metadata_scope": "execution_and_all_reference_artifact_descriptors_and_session_windows_combined",
+    "python_handoff_metadata_enforcement": "before_python_list_arrow_or_json_materialization",
+    "metadata_budget_observer": "IngressHandoffMetadataBudget.reserve_before_materialize",
+    "metadata_reservation_unit": "one_artifact_descriptor_or_one_session_window",
+    "canonical_metadata_encoding": "canonical_json_utf8_sort_keys_compact_separators",
+    "descriptor_byte_scope": "complete_descriptor_without_metadata_accounting_plus_each_session_window_canonical_bytes",
+    "metadata_accounting_authority": "producer_computed_caller_reported_values_forbidden",
+    "aggregate_builder_boundary": "build_v3_atomic_ingress_seal_request_after_all_reservations",
+    "aggregate_materializer_boundary": "materialize_v3_atomic_ingress_seal_request_after_budget_snapshot",
+    "overflow_side_effects": "zero_aggregate_builder_json_arrow_materializer_and_rust_seal_calls_close_open_resources",
+    "raw_artifact_materialization": "file_backed_descriptors_only"
+  },
+  "artifact_ownership": {
+    "owner_before_seal": "loader_handoff",
+    "capability_allocator": "loader_mints_one_root_and_unforgeable_token_before_each_connector_call",
+    "root_authority": "exact_allocator_issued_root_only",
+    "token_binding": "connector_returned_token_and_root_must_match_the_same_allocator_issue",
+    "symlink_reparse_policy": "reject_any_root_or_relative_component_with_symlink_or_reparse_identity",
+    "cleanup_scope": "validated_connector_owned_artifact_roots_only",
+    "local_input_files": "borrowed_never_deleted",
+    "cleanup_order": "close_handles_then_remove_validated_owned_roots",
+    "success": "remove_owned_connector_artifact_roots_after_seal_returns",
+    "error": "remove_owned_connector_artifact_roots_before_reraising",
+    "pre_seal_cancel": "close_and_remove_already_created_owned_connector_artifact_roots"
+  },
+  "failure_semantics": {
+    "execution_missing_artifact": "execution_ingress_artifact_missing",
+    "execution_outside_artifact_root": "execution_ingress_artifact_outside_owned_root",
+    "execution_tampered_artifact": "execution_ingress_artifact_hash_mismatch",
+    "reference_missing_artifact": "reference_ingress_artifact_missing",
+    "reference_outside_artifact_root": "reference_ingress_artifact_outside_owned_root",
+    "reference_tampered_artifact": "reference_ingress_artifact_hash_mismatch",
+    "reference_cardinality": "reference_ingress_cardinality_mismatch",
+    "reference_duplicate_feature": "reference_ingress_duplicate_feature",
+    "reference_reordered_feature": "reference_ingress_order_mismatch",
+    "reference_identity": "reference_ingress_identity_mismatch",
+    "unallocated_artifact_root": "ingress_artifact_ownership_capability_invalid",
+    "ownership_token_mismatch": "ingress_artifact_ownership_capability_invalid",
+    "symlink_or_reparse_artifact_root": "ingress_artifact_ownership_capability_invalid",
+    "handoff_metadata_limit": "ingress_handoff_metadata_limit_exceeded",
+    "canceled_before_seal": "canceled_before_bundle_seal",
+    "public_bundle_count": 0
+  },
+  "happy_path": {
+    "execution_artifact": {
+      "artifact_root": "/connector-owned/execution-001",
+      "artifact_relative_path": "execution.parquet",
+      "content_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "capability": {
+        "schema_version": "loader_artifact_capability.v1",
+        "ownership_token": "loader-cap-execution-001",
+        "allocator_root": "/connector-owned/execution-001",
+        "artifact_relative_path": "execution.parquet",
+        "expected_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "stream_role": "execution",
+        "canonical_source_id": "execution_1d",
+        "cleanup_authority": "exact_allocator_issued_root_only"
+      },
+      "metadata_accounting": {
+        "reserved_rows": 2,
+        "reserved_encoded_bytes": 1151,
+        "reservation_phase": "before_python_materialization"
+      },
+      "provider_id": "yfinance",
+      "connector_id": "yfinance_python_v1",
+      "source_identity": {
+        "schema_version": "connector_source_identity.v1",
+        "stream_role": "execution",
+        "source_kind": "provider_bars",
+        "canonical_source_id": "execution_1d",
+        "provider_id": "yfinance",
+        "connector_id": "yfinance_python_v1"
+      },
+      "session_windows": [
+        {
+          "session_label": "2024-03-11",
+          "open_timestamp": "2024-03-11T13:30:00Z",
+          "close_timestamp": "2024-03-11T20:00:00Z"
+        }
+      ],
+      "calendar_rules_version": "fixture-2024-v1"
+    },
+    "external_features": [
+      {
+        "schema_version": "external_feature_time.v1",
+        "contract_id": "lo2cin4bt.external_feature_time.v1",
+        "feature_id": "provider_direction",
+        "source": {
+          "kind": "provider_bars",
+          "provider_id": "yfinance",
+          "symbol": "^KS11",
+          "window": {
+            "start": "2024-03-01T00:00:00Z",
+            "end_exclusive": "2024-07-08T00:00:00Z"
+          }
+        },
+        "field": "close",
+        "bar_spec": {
+          "aggregation": "time",
+          "step": 1,
+          "unit": "day",
+          "price_type": "last",
+          "partial_final_bar_policy": "omit"
+        },
+        "calendar_id": "XKRX",
+        "timezone": "Asia/Seoul",
+        "availability": {
+          "model": "provider_session_close_plus_assumed_lag",
+          "lag": "PT1S",
+          "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+          "identity_component": "assumed_lag_pt1s",
+          "display_value": "Assumed availability lag PT1S (fixture only)",
+          "event_time_field": "event_timestamp",
+          "available_time_field": "available_timestamp",
+          "max_age": "P1D"
+        },
+        "alignment": {
+          "destination_execution_stream_id": "execution_1d",
+          "destination_calendar_id": "XNYS",
+          "destination_timezone": "America/New_York",
+          "session_relation": "same_official_session_label",
+          "carry_policy": "forbidden",
+          "order_cutoff": {
+            "model": "explicit_utc_timestamp_evidence",
+            "timestamp_field": "order_cutoff_timestamp",
+            "destination_open_field": "destination_open_timestamp",
+            "comparison": "available_time <= order_cutoff < destination_session_open"
+          },
+          "close_action": "pre_scheduled_destination_session_close",
+          "missing_destination_close": "fail_run"
+        },
+        "validator_replay": {
+          "source": "raw_market_data_bundle_v3_tables",
+          "policy": "non_circular_recompute",
+          "evidence_fields": [
+            "source_row_id",
+            "value",
+            "event_timestamp",
+            "available_timestamp",
+            "source_session_label",
+            "destination_session_label",
+            "order_cutoff_timestamp",
+            "destination_open_timestamp",
+            "scheduled_close_timestamp"
+          ]
+        }
+      },
+      {
+        "schema_version": "external_feature_time.v1",
+        "contract_id": "lo2cin4bt.external_feature_time.v1",
+        "feature_id": "local_direction",
+        "source": {
+          "kind": "local_file",
+          "path": "source-reference.csv",
+          "event_time_column": "event_timestamp",
+          "available_time_column": "available_timestamp"
+        },
+        "field": "value",
+        "bar_spec": {
+          "aggregation": "time",
+          "step": 1,
+          "unit": "day",
+          "price_type": "last",
+          "partial_final_bar_policy": "omit"
+        },
+        "calendar_id": "XKRX",
+        "timezone": "Asia/Seoul",
+        "availability": {
+          "model": "explicit_column",
+          "lag": "PT0S",
+          "lag_semantics": "not_applicable_explicit_column",
+          "identity_component": "explicit_available_time",
+          "display_value": "Explicit available_timestamp column",
+          "event_time_field": "event_timestamp",
+          "available_time_field": "available_timestamp",
+          "max_age": "P1D"
+        },
+        "alignment": {
+          "destination_execution_stream_id": "execution_1d",
+          "destination_calendar_id": "XNYS",
+          "destination_timezone": "America/New_York",
+          "session_relation": "same_official_session_label",
+          "carry_policy": "forbidden",
+          "order_cutoff": {
+            "model": "explicit_utc_timestamp_evidence",
+            "timestamp_field": "order_cutoff_timestamp",
+            "destination_open_field": "destination_open_timestamp",
+            "comparison": "available_time <= order_cutoff < destination_session_open"
+          },
+          "close_action": "pre_scheduled_destination_session_close",
+          "missing_destination_close": "fail_run"
+        },
+        "validator_replay": {
+          "source": "raw_market_data_bundle_v3_tables",
+          "policy": "non_circular_recompute",
+          "evidence_fields": [
+            "source_row_id",
+            "value",
+            "event_timestamp",
+            "available_timestamp",
+            "source_session_label",
+            "destination_session_label",
+            "order_cutoff_timestamp",
+            "destination_open_timestamp",
+            "scheduled_close_timestamp"
+          ]
+        }
+      }
+    ],
+    "reference_artifacts": [
+      {
+        "feature_spec": {
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "feature_id": "provider_direction",
+          "source": {
+            "kind": "provider_bars",
+            "provider_id": "yfinance",
+            "symbol": "^KS11",
+            "window": {
+              "start": "2024-03-01T00:00:00Z",
+              "end_exclusive": "2024-07-08T00:00:00Z"
+            }
+          },
+          "field": "close",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "XKRX",
+          "timezone": "Asia/Seoul",
+          "availability": {
+            "model": "provider_session_close_plus_assumed_lag",
+            "lag": "PT1S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "assumed_lag_pt1s",
+            "display_value": "Assumed availability lag PT1S (fixture only)",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P1D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_1d",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        },
+        "artifact_root": "/connector-owned/provider-reference-001",
+        "artifact_relative_path": "reference.parquet",
+        "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+        "capability": {
+          "schema_version": "loader_artifact_capability.v1",
+          "ownership_token": "loader-cap-provider-reference-001",
+          "allocator_root": "/connector-owned/provider-reference-001",
+          "artifact_relative_path": "reference.parquet",
+          "expected_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "stream_role": "reference",
+          "canonical_source_id": "provider_direction",
+          "cleanup_authority": "exact_allocator_issued_root_only"
+        },
+        "metadata_accounting": {
+          "reserved_rows": 2,
+          "reserved_encoded_bytes": 2841,
+          "reservation_phase": "before_python_materialization"
+        },
+        "connector_id": "yfinance_python_v1",
+        "source_identity": {
+          "schema_version": "connector_source_identity.v1",
+          "stream_role": "reference",
+          "source_kind": "provider_bars",
+          "canonical_source_id": "provider_direction",
+          "provider_id": "yfinance",
+          "connector_id": "yfinance_python_v1"
+        },
+        "session_windows": [
+          {
+            "session_label": "2024-03-11",
+            "open_timestamp": "2024-03-11T00:00:00Z",
+            "close_timestamp": "2024-03-11T06:30:00Z"
+          }
+        ],
+        "calendar_rules_version": "fixture-2024-v1"
+      },
+      {
+        "feature_spec": {
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "feature_id": "local_direction",
+          "source": {
+            "kind": "local_file",
+            "path": "source-reference.csv",
+            "event_time_column": "event_timestamp",
+            "available_time_column": "available_timestamp"
+          },
+          "field": "value",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "XKRX",
+          "timezone": "Asia/Seoul",
+          "availability": {
+            "model": "explicit_column",
+            "lag": "PT0S",
+            "lag_semantics": "not_applicable_explicit_column",
+            "identity_component": "explicit_available_time",
+            "display_value": "Explicit available_timestamp column",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P1D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_1d",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        },
+        "artifact_root": "/connector-owned/local-reference-001",
+        "artifact_relative_path": "reference.parquet",
+        "content_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "capability": {
+          "schema_version": "loader_artifact_capability.v1",
+          "ownership_token": "loader-cap-local-reference-001",
+          "allocator_root": "/connector-owned/local-reference-001",
+          "artifact_relative_path": "reference.parquet",
+          "expected_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+          "stream_role": "reference",
+          "canonical_source_id": "local_direction",
+          "cleanup_authority": "exact_allocator_issued_root_only"
+        },
+        "metadata_accounting": {
+          "reserved_rows": 2,
+          "reserved_encoded_bytes": 2746,
+          "reservation_phase": "before_python_materialization"
+        },
+        "connector_id": "csv_rust_v1",
+        "source_identity": {
+          "schema_version": "connector_source_identity.v1",
+          "stream_role": "reference",
+          "source_kind": "local_file",
+          "canonical_source_id": "local_direction",
+          "provider_id": "csv",
+          "connector_id": "csv_rust_v1"
+        },
+        "session_windows": [
+          {
+            "session_label": "2024-03-11",
+            "open_timestamp": "2024-03-11T00:00:00Z",
+            "close_timestamp": "2024-03-11T06:30:00Z"
+          }
+        ],
+        "calendar_rules_version": "fixture-2024-v1"
+      }
+    ],
+    "aggregate_metadata": {
+      "reserved_rows": 6,
+      "reserved_encoded_bytes": 6738,
+    "max_rows": 32768,
+      "max_encoded_bytes": 67108864,
+      "reservation_mode": "streaming_before_materialize"
+    }
+  }
+}

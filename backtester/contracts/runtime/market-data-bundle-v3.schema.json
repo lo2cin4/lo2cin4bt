@@ -1,0 +1,376 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/market-data-bundle-v3.schema.json",
+  "title": "MarketDataBundleV3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "contract_id", "bundle_id", "seal", "ingress_contract",
+    "aggregation_policy", "execution_stream", "reference_streams", "calendars",
+    "tables", "quality", "lineage", "mapping_derivation_policy",
+    "compatibility_policy"
+  ],
+  "properties": {
+    "schema_version": {"const": "market_data_bundle.v3"},
+    "contract_id": {"const": "lo2cin4bt.market_data_bundle.v3"},
+    "bundle_id": {"type": "string", "pattern": "^mdbv3-sha256-[0-9a-f]{64}$"},
+    "seal": {"$ref": "#/$defs/seal"},
+    "ingress_contract": {"const": "market_data_ingress_batch.v1"},
+    "aggregation_policy": {"$ref": "#/$defs/aggregationPolicy"},
+    "execution_stream": {"$ref": "#/$defs/executionStream"},
+    "reference_streams": {"type": "array", "items": {"$ref": "#/$defs/referenceStream"}},
+    "calendars": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/calendar"}},
+    "tables": {"$ref": "#/$defs/tables"},
+    "quality": {"$ref": "#/$defs/quality"},
+    "lineage": {"$ref": "#/$defs/lineage"},
+    "mapping_derivation_policy": {"$ref": "#/$defs/mappingPolicy"},
+    "compatibility_policy": {"const": "reject_v2_without_fallback"}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "seal": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "descriptor_version", "canonicalization", "unicode_policy", "hash_algorithm", "content_hash"],
+      "properties": {
+        "state": {"const": "sealed"},
+        "descriptor_version": {"const": "market_data_bundle_seal_descriptor.v1"},
+        "canonicalization": {"const": "rfc8785-jcs"},
+        "unicode_policy": {"const": "reject_non_nfc"},
+        "hash_algorithm": {"const": "sha256"},
+        "content_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "aggregationPolicy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["engine", "direct_source", "derived_source"],
+      "properties": {
+        "engine": {"const": "shared_rust_bar_aggregation"},
+        "direct_source": {"const": "preserve_declared_bar"},
+        "derived_source": {"const": "aggregate_only_when_declared"}
+      }
+    },
+    "barSpec": {
+      "type": "object", "additionalProperties": false,
+      "required": ["aggregation", "step", "unit", "price_type", "partial_final_bar_policy"],
+      "properties": {
+        "aggregation": {"const": "time"},
+        "step": {"type": "integer", "minimum": 1},
+        "unit": {"enum": ["minute", "hour", "session", "day", "week", "month"]},
+        "price_type": {"const": "last"},
+        "partial_final_bar_policy": {"enum": ["emit", "omit"]}
+      }
+    },
+    "executionTimestampSemantics": {
+      "type": "object", "additionalProperties": false,
+      "required": ["timestamp_convention", "interval_boundary", "availability_policy"],
+      "properties": {
+        "timestamp_convention": {"enum": ["bar_open", "bar_close"]},
+        "interval_boundary": {"enum": ["left_open_right_closed", "left_closed_right_open"]},
+        "availability_policy": {"enum": ["bar_close", "explicit_timestamp"]}
+      }
+    },
+    "executionStream": {
+      "type": "object", "additionalProperties": false,
+      "required": ["stream_id", "role", "symbols", "provider_id", "connector_id", "calendar_id", "timezone", "session_scope", "price_basis", "bar_spec", "timestamp_semantics", "table", "session_window_table"],
+      "properties": {
+        "stream_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "role": {"const": "execution"},
+        "symbols": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "provider_id": {"type": "string", "minLength": 1},
+        "connector_id": {"type": "string", "minLength": 1},
+        "calendar_id": {"type": "string", "minLength": 1},
+        "timezone": {"type": "string", "minLength": 1},
+        "session_scope": {"enum": ["regular", "24x7"]},
+        "price_basis": {"enum": ["raw", "split_adjusted", "split_dividend_adjusted"]},
+        "bar_spec": {"$ref": "#/$defs/barSpec"},
+        "timestamp_semantics": {"$ref": "#/$defs/executionTimestampSemantics"},
+        "table": {"const": "execution_rows"},
+        "session_window_table": {"type": "string", "minLength": 1}
+      }
+    },
+    "availabilityIdentity": {
+      "oneOf": [
+        {"$ref": "#/$defs/providerAvailabilityIdentity"},
+        {"$ref": "#/$defs/localAvailabilityIdentity"}
+      ]
+    },
+    "providerAvailabilityIdentity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["model", "lag", "lag_semantics", "identity_component", "event_time_field", "available_time_field", "max_age"],
+      "properties": {
+        "model": {"const": "provider_session_close_plus_assumed_lag"},
+        "lag": {"type": "string", "pattern": "^PT[0-9]+S$"},
+        "lag_semantics": {"const": "fixture_assumption_not_historical_provider_fact"},
+        "identity_component": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "event_time_field": {"const": "event_timestamp"},
+        "available_time_field": {"const": "available_timestamp"},
+        "max_age": {"type": "string", "pattern": "^P(?:T[1-9][0-9]*[SMH]|[1-9][0-9]*D)$"}
+      }
+    },
+    "localAvailabilityIdentity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["model", "lag", "lag_semantics", "identity_component", "event_time_field", "available_time_field", "max_age"],
+      "properties": {
+        "model": {"const": "explicit_column"},
+        "lag": {"const": "PT0S"},
+        "lag_semantics": {"const": "not_applicable_explicit_column"},
+        "identity_component": {"const": "explicit_available_time"},
+        "event_time_field": {"const": "event_timestamp"},
+        "available_time_field": {"const": "available_timestamp"},
+        "max_age": {"type": "string", "pattern": "^P(?:T[1-9][0-9]*[SMH]|[1-9][0-9]*D)$"}
+      }
+    },
+    "referenceProviderSource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "provider_id", "symbol"],
+      "properties": {
+        "kind": {"const": "provider_bars"},
+        "provider_id": {"type": "string", "minLength": 1},
+        "symbol": {"type": "string", "minLength": 1}
+      }
+    },
+    "referenceLocalFileSource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "path", "event_time_column", "available_time_column"],
+      "properties": {
+        "kind": {"const": "local_file"},
+        "path": {"type": "string", "minLength": 1},
+        "event_time_column": {"type": "string", "minLength": 1},
+        "available_time_column": {"type": "string", "minLength": 1}
+      }
+    },
+    "referenceSource": {
+      "oneOf": [
+        {"$ref": "#/$defs/referenceProviderSource"},
+        {"$ref": "#/$defs/referenceLocalFileSource"}
+      ]
+    },
+    "referenceProviderWindow": {
+      "type": "object", "additionalProperties": false,
+      "required": ["start", "end_exclusive"],
+      "properties": {
+        "start": {"type": "string", "minLength": 1},
+        "end_exclusive": {"type": "string", "minLength": 1}
+      }
+    },
+    "externalProviderSourceIdentity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "provider_id", "symbol", "window"],
+      "properties": {
+        "kind": {"const": "provider_bars"},
+        "provider_id": {"type": "string", "minLength": 1},
+        "symbol": {"type": "string", "minLength": 1},
+        "window": {"$ref": "#/$defs/referenceProviderWindow"}
+      }
+    },
+    "externalSourceIdentity": {
+      "oneOf": [
+        {"$ref": "#/$defs/externalProviderSourceIdentity"},
+        {"$ref": "#/$defs/referenceLocalFileSource"}
+      ]
+    },
+    "externalAlignmentIdentity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["destination_execution_stream_id", "destination_calendar_id", "destination_timezone", "session_relation", "carry_policy", "order_cutoff", "close_action", "missing_destination_close"],
+      "properties": {
+        "destination_execution_stream_id": {"type": "string", "minLength": 1},
+        "destination_calendar_id": {"type": "string", "minLength": 1},
+        "destination_timezone": {"type": "string", "minLength": 1},
+        "session_relation": {"const": "same_official_session_label"},
+        "carry_policy": {"const": "forbidden"},
+        "order_cutoff": {
+          "type": "object", "additionalProperties": false,
+          "required": ["model", "timestamp_field", "destination_open_field", "comparison"],
+          "properties": {
+            "model": {"const": "explicit_utc_timestamp_evidence"},
+            "timestamp_field": {"const": "order_cutoff_timestamp"},
+            "destination_open_field": {"const": "destination_open_timestamp"},
+            "comparison": {"const": "available_time <= order_cutoff < destination_session_open"}
+          }
+        },
+        "close_action": {"const": "pre_scheduled_destination_session_close"},
+        "missing_destination_close": {"const": "fail_run"}
+      }
+    },
+    "externalValidatorReplayIdentity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "policy", "evidence_fields"],
+      "properties": {
+        "source": {"const": "raw_market_data_bundle_v3_tables"},
+        "policy": {"const": "non_circular_recompute"},
+        "evidence_fields": {
+          "const": ["source_row_id", "value", "event_timestamp", "available_timestamp", "source_session_label", "destination_session_label", "order_cutoff_timestamp", "destination_open_timestamp", "scheduled_close_timestamp"]
+        }
+      }
+    },
+    "externalFeatureIdentity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "contract_id", "feature_id", "source", "field", "bar_spec", "calendar_id", "timezone", "availability", "alignment", "validator_replay"],
+      "properties": {
+        "schema_version": {"const": "external_feature_time.v1"},
+        "contract_id": {"const": "lo2cin4bt.external_feature_time.v1"},
+        "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "source": {"$ref": "#/$defs/externalSourceIdentity"},
+        "field": {"type": "string", "minLength": 1},
+        "bar_spec": {"$ref": "#/$defs/barSpec"},
+        "calendar_id": {"type": "string", "minLength": 1},
+        "timezone": {"type": "string", "minLength": 1},
+        "availability": {"$ref": "#/$defs/availabilityIdentity"},
+        "alignment": {"$ref": "#/$defs/externalAlignmentIdentity"},
+        "validator_replay": {"$ref": "#/$defs/externalValidatorReplayIdentity"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"source": {"properties": {"kind": {"const": "provider_bars"}}}}, "required": ["source"]},
+          "then": {"properties": {"availability": {"$ref": "#/$defs/providerAvailabilityIdentity"}}}
+        },
+        {
+          "if": {"properties": {"source": {"properties": {"kind": {"const": "local_file"}}}}, "required": ["source"]},
+          "then": {"properties": {"availability": {"$ref": "#/$defs/localAvailabilityIdentity"}}}
+        }
+      ]
+    },
+    "referenceStream": {
+      "type": "object", "additionalProperties": false,
+      "required": ["feature_id", "feature_identity", "source", "connector_id", "availability_identity", "calendar_id", "timezone", "bar_spec", "event_time_field", "available_time_field", "source_row_id_field", "table", "session_window_table"],
+      "properties": {
+        "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "feature_identity": {"$ref": "#/$defs/externalFeatureIdentity"},
+        "source": {"$ref": "#/$defs/referenceSource"},
+        "connector_id": {"type": "string", "minLength": 1},
+        "availability_identity": {"$ref": "#/$defs/availabilityIdentity"},
+        "calendar_id": {"type": "string", "minLength": 1},
+        "timezone": {"type": "string", "minLength": 1},
+        "bar_spec": {"$ref": "#/$defs/barSpec"},
+        "event_time_field": {"const": "event_timestamp"},
+        "available_time_field": {"const": "available_timestamp"},
+        "source_row_id_field": {"const": "source_row_id"},
+        "table": {"type": "string", "minLength": 1},
+        "session_window_table": {"type": "string", "minLength": 1}
+      }
+    },
+    "calendar": {
+      "type": "object", "additionalProperties": false,
+      "required": ["calendar_id", "timezone", "rules_version", "logical_rows_hash", "session_window_table"],
+      "properties": {
+        "calendar_id": {"type": "string", "minLength": 1},
+        "timezone": {"type": "string", "minLength": 1},
+        "rules_version": {"type": "string", "minLength": 1},
+        "logical_rows_hash": {"$ref": "#/$defs/hash"},
+        "session_window_table": {"type": "string", "minLength": 1}
+      }
+    },
+    "field": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "arrow_type", "nullable", "semantic_role"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "arrow_type": {"enum": ["utf8", "timestamp_ns_utc", "float64", "int64", "bool"]},
+        "nullable": {"type": "boolean"},
+        "semantic_role": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
+      }
+    },
+    "table": {
+      "type": "object", "additionalProperties": false,
+      "required": ["table_id", "role", "transport", "path", "row_count", "ordered_fields", "logical_rows_hash_algorithm", "logical_rows_hash"],
+      "properties": {
+        "table_id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"},
+        "role": {"enum": ["execution_rows", "reference_rows", "session_windows", "eligibility_mapping"]},
+        "transport": {"const": "parquet"},
+        "path": {"type": "string", "minLength": 1},
+        "row_count": {"type": "integer", "minimum": 0},
+        "ordered_fields": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/field"}},
+        "logical_rows_hash_algorithm": {"const": "arrow-logical-row-sha256.v1"},
+        "logical_rows_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "tables": {
+      "type": "object", "additionalProperties": false,
+      "required": ["execution_rows", "reference_rows", "session_windows", "eligibility_mapping"],
+      "properties": {
+        "execution_rows": {"$ref": "#/$defs/table"},
+        "reference_rows": {"type": "object", "additionalProperties": {"$ref": "#/$defs/table"}},
+        "session_windows": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/table"}},
+        "eligibility_mapping": {"oneOf": [{"$ref": "#/$defs/table"}, {"type": "null"}]}
+      }
+    },
+    "quality": {
+      "type": "object", "additionalProperties": false,
+      "required": ["missing", "duplicate", "out_of_order", "non_finite", "ohlcv", "carry"],
+      "properties": {
+        "missing": {"const": "fail"}, "duplicate": {"const": "fail"},
+        "out_of_order": {"const": "fail"}, "non_finite": {"const": "fail"},
+        "ohlcv": {"const": "fail_outside_tolerance"},
+        "carry": {"const": "forbidden_unless_explicitly_declared"}
+      }
+    },
+    "lineageItem": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_hash", "connector_id", "availability_model"],
+      "properties": {
+        "source_hash": {"$ref": "#/$defs/hash"},
+        "connector_id": {"type": "string", "minLength": 1},
+        "availability_model": {"type": "string", "minLength": 1}
+      }
+    },
+    "sourceUnit": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "unit_id", "ordinal", "logical_rows_hash"],
+      "properties": {
+        "kind": {"enum": ["source_page", "file_chunk", "derived_table"]},
+        "unit_id": {"type": "string", "minLength": 1},
+        "ordinal": {"type": "integer", "minimum": 1},
+        "logical_rows_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "lineage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["finalized", "execution", "references", "source_units"],
+      "properties": {
+        "finalized": {"const": true},
+        "execution": {"$ref": "#/$defs/lineageItem"},
+        "references": {"type": "object", "additionalProperties": {"$ref": "#/$defs/lineageItem"}},
+        "source_units": {
+          "type": "object", "minProperties": 1,
+          "additionalProperties": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sourceUnit"}}
+        }
+      }
+    },
+    "mappingPolicy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["policy_id", "source_calendar_field", "destination_calendar_id", "session_relation", "order_cutoff", "missing_destination_session", "selection_tie_break", "reference_fields", "session_fields", "freshness", "reason_enum"],
+      "properties": {
+        "policy_id": {"const": "cross_market_session_eligibility.v1"},
+        "source_calendar_field": {"const": "reference_stream.calendar_id"},
+        "destination_calendar_id": {"type": "string", "minLength": 1},
+        "session_relation": {"const": "same_official_session_label"},
+        "order_cutoff": {
+          "type": "object", "additionalProperties": false,
+          "required": ["basis", "offset", "available_time_comparison"],
+          "properties": {
+            "basis": {"const": "destination_open_minus"},
+            "offset": {"const": "PT1S"},
+            "available_time_comparison": {"const": "less_than_or_equal"}
+          }
+        },
+        "missing_destination_session": {"const": "skip_no_carry"},
+        "selection_tie_break": {"const": ["available_timestamp_desc", "event_timestamp_desc", "source_row_id_asc"]},
+        "reference_fields": {"type": "object", "minProperties": 5},
+        "session_fields": {"type": "object", "minProperties": 3},
+        "freshness": {
+          "type": "object", "additionalProperties": false,
+          "required": ["basis", "max_age_field", "comparison", "applies_after", "stale_reason", "stale_value_policy"],
+          "properties": {
+            "basis": {"const": "destination_session_open_minus_selected_available_time"},
+            "max_age_field": {"const": "reference_stream.availability_identity.max_age"},
+            "comparison": {"const": "less_than_or_equal"},
+            "applies_after": {"const": "order_cutoff_selection"},
+            "stale_reason": {"const": "stale_by_max_age"},
+            "stale_value_policy": {"const": "null_no_carry"}
+          }
+        },
+        "reason_enum": {"const": ["eligible_available_by_cutoff", "destination_session_missing", "available_after_cutoff", "stale_by_max_age"]}
+      }
+    }
+  }
+}

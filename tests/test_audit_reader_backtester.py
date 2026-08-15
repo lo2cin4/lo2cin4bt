@@ -89,7 +89,9 @@ def test_audit_reader_rejects_incomplete_feature_summary(tmp_path: Path) -> None
         AuditReaderBacktester.summarize_quality(artifact_path)
 
 
-def test_summarize_audit_sidecar_script_outputs_machine_readable_summary(tmp_path: Path) -> None:
+def test_summarize_audit_sidecar_script_outputs_machine_readable_summary(
+    tmp_path: Path,
+) -> None:
     artifact_path = tmp_path / "demo.parquet"
     pd.DataFrame({"x": [1]}).to_parquet(artifact_path, index=False)
     metadata_path = tmp_path / "demo_metadata.json"

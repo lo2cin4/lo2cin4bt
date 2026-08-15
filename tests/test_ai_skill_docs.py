@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 import re
@@ -178,11 +178,16 @@ def _extract_type_fields(relative_path: str, type_name: str) -> set[str]:
 def _extract_const_object_keys(relative_path: str, const_name: str) -> set[str]:
     source = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
     block = _typescript_const_object_block(source, const_name)
-    return set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\{", block, re.MULTILINE))
+    return set(
+        re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\{", block, re.MULTILINE)
+    )
 
 
 def _docs_corpus() -> str:
-    return "\n".join((REFERENCE_ROOT / filename).read_text(encoding="utf-8") for filename in DOC_COVERAGE_FILES)
+    return "\n".join(
+        (REFERENCE_ROOT / filename).read_text(encoding="utf-8")
+        for filename in DOC_COVERAGE_FILES
+    )
 
 
 def _iter_public_brand_scan_files() -> list[Path]:
@@ -257,7 +262,9 @@ def test_lo2cin4bt_workagent_suite_and_skills_are_declared() -> None:
         assert f"name: {skill_name}" in skill
         assert "investment advice" in skill
 
-    pm_agent = (REPO_ROOT / "agents" / "lo2cin4bt_PM.agent.md").read_text(encoding="utf-8")
+    pm_agent = (REPO_ROOT / "agents" / "lo2cin4bt_PM.agent.md").read_text(
+        encoding="utf-8"
+    )
     assert "lo2cin4btWorkAgent" in pm_agent
     assert "does not route to specialist sub-agents" in pm_agent
     assert "investment advice" in pm_agent
@@ -269,9 +276,13 @@ def test_strategy_authoring_template_defines_ai_building_block_flow() -> None:
 
     template = template_path.read_text(encoding="utf-8")
     skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
-    contract = (REFERENCE_ROOT / "lo2cin4-agent-contract.md").read_text(encoding="utf-8")
+    contract = (REFERENCE_ROOT / "lo2cin4-agent-contract.md").read_text(
+        encoding="utf-8"
+    )
     agent = (REPO_ROOT / "agents" / "lo2cin4bt_PM.agent.md").read_text(encoding="utf-8")
-    ai_manual = (REPO_ROOT / "docs" / "ai" / "AI_MANUAL_SKILL.md").read_text(encoding="utf-8")
+    ai_manual = (REPO_ROOT / "docs" / "ai" / "AI_MANUAL_SKILL.md").read_text(
+        encoding="utf-8"
+    )
 
     for phrase in [
         "Strategy Building Blocks",
@@ -299,7 +310,9 @@ def test_strategy_authoring_template_defines_ai_building_block_flow() -> None:
         assert phrase in template
 
     assert "references/strategy-authoring-template.md" in skill
-    assert "Strategy authoring: `skills/lo2cin4bt-strategy-builder/SKILL.md`" in contract
+    assert (
+        "Strategy authoring: `skills/lo2cin4bt-strategy-builder/SKILL.md`" in contract
+    )
     assert "lo2cin4bt-strategy-builder" in agent
     for phrase in ["Strategy Building Blocks", "unsupported_needs_new_building_block"]:
         assert phrase in skill
@@ -378,7 +391,10 @@ def test_strategy_identity_contract_is_enforced_across_agent_handoffs() -> None:
 
     for path in required_files:
         text = path.read_text(encoding="utf-8")
-        assert "strategy-identity-and-summary.md" in text or "immutable run snapshot" in text
+        assert (
+            "strategy-identity-and-summary.md" in text
+            or "immutable run snapshot" in text
+        )
 
     pm_skill = required_files[0].read_text(encoding="utf-8")
     assert "result_selector_preview" in pm_skill
@@ -404,7 +420,10 @@ def test_public_strategy_config_copy_uses_computed_fields_not_legacy_features() 
 
     forbidden_by_file = {
         "Lecture/index.html": ["features"],
-        "Lecture/Module_02_Data_Providers/index.html": ["features", "benchmark?ndicators"],
+        "Lecture/Module_02_Data_Providers/index.html": [
+            "features",
+            "benchmark?ndicators",
+        ],
         "Lecture/Module_03_Strategy_Run_Config/index.html": [
             "features + signals",
             "<code>features</code>",
@@ -420,7 +439,12 @@ def test_public_strategy_config_copy_uses_computed_fields_not_legacy_features() 
         "Lecture/Module_07_Backtests_Report/index.html": ["feature warmup"],
         "README.md": ["`indicators`", "indicators[]", "`execution`"],
         "README.en.md": ["`indicators`", "indicators[]", "`execution`"],
-        "docs/ai/AI_MANUAL_SKILL.md": ["`indicators`", "`execution`", "execution.cost", "execution.session_scope"],
+        "docs/ai/AI_MANUAL_SKILL.md": [
+            "`indicators`",
+            "`execution`",
+            "execution.cost",
+            "execution.session_scope",
+        ],
         "docs/ai/AI_SKILL_LECTURE_GUIDE.md": ["`indicators`", "`execution`"],
         "backtester/contracts/strategy/mode-registry-v1.json": ["feature matrices"],
         "backtester/contracts/strategy/examples/strategy-run-us-sector-etf-yfinance-monthly-12-1-long-short-rotation-example.json": [
@@ -433,8 +457,15 @@ def test_public_strategy_config_copy_uses_computed_fields_not_legacy_features() 
             "execution.cost",
             "execution.session_scope",
         ],
-        "skills/lo2cin4bt/references/strategy-config-fields.md": ["indicators[]", "`indicators`"],
-        "skills/lo2cin4bt-strategy-builder/SKILL.md": ["indicators[]", "`indicators`", "execution timing"],
+        "skills/lo2cin4bt/references/strategy-config-fields.md": [
+            "indicators[]",
+            "`indicators`",
+        ],
+        "skills/lo2cin4bt-strategy-builder/SKILL.md": [
+            "indicators[]",
+            "`indicators`",
+            "execution timing",
+        ],
     }
 
     offenders: list[tuple[str, str]] = []
@@ -449,14 +480,20 @@ def test_public_strategy_config_copy_uses_computed_fields_not_legacy_features() 
 
 
 def test_metric_dictionary_covers_payload_metric_keys() -> None:
-    dictionary = (SKILL_ROOT / "references" / "metric-dictionary.md").read_text(encoding="utf-8")
+    dictionary = (SKILL_ROOT / "references" / "metric-dictionary.md").read_text(
+        encoding="utf-8"
+    )
 
     missing = [key for key in METRIC_KEY_MAP if f"`{key}`" not in dictionary]
     assert missing == []
 
 
 def test_teaching_docs_cover_frontend_public_payload_fields() -> None:
-    fields = set(_extract_const_object_keys("plotter/web/src/pages/BacktestsPage.tsx", "KPI_META"))
+    fields = set(
+        _extract_const_object_keys(
+            "plotter/web/src/pages/BacktestsPage.tsx", "KPI_META"
+        )
+    )
 
     for relative_path, type_names in FRONTEND_TYPE_FIELDS.items():
         for type_name in type_names:
@@ -469,7 +506,9 @@ def test_teaching_docs_cover_frontend_public_payload_fields() -> None:
 
 def test_beginner_first_run_mentions_current_runtime_contract() -> None:
     first_run = (SKILL_ROOT / "references" / "first-run.md").read_text(encoding="utf-8")
-    troubleshooting = (SKILL_ROOT / "references" / "troubleshooting.md").read_text(encoding="utf-8")
+    troubleshooting = (SKILL_ROOT / "references" / "troubleshooting.md").read_text(
+        encoding="utf-8"
+    )
 
     for text in [first_run, troubleshooting]:
         assert "Python 3.12" in text
@@ -479,7 +518,9 @@ def test_beginner_first_run_mentions_current_runtime_contract() -> None:
 
 
 def test_frontend_teaching_reference_covers_major_pages() -> None:
-    pages = (SKILL_ROOT / "references" / "frontend-pages.md").read_text(encoding="utf-8")
+    pages = (SKILL_ROOT / "references" / "frontend-pages.md").read_text(
+        encoding="utf-8"
+    )
 
     for page_name in [
         "Command Center",
@@ -526,7 +567,6 @@ def test_public_repository_boundaries_are_documented() -> None:
         "Safety Boundary",
     ]:
         assert phrase in contributing
-
 
 
 def test_public_skills_do_not_expose_company_local_paths() -> None:
@@ -612,11 +652,14 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         assert asset.exists(), asset
         assert asset.stat().st_size > 0, asset
 
-    logo_sources = (REPO_ROOT / "assets" / "readme" / "logos" / "LOGO_SOURCES.md").read_text(
-        encoding="utf-8"
-    )
+    logo_sources = (
+        REPO_ROOT / "assets" / "readme" / "logos" / "LOGO_SOURCES.md"
+    ).read_text(encoding="utf-8")
     assert "static.futunn.com/futuholdings/logo/futulogo.svg" in logo_sources
-    assert "interactivebrokers.com/images/common/logos/ibkr/interactive-brokers.svg" in logo_sources
+    assert (
+        "interactivebrokers.com/images/common/logos/ibkr/interactive-brokers.svg"
+        in logo_sources
+    )
     assert "brokerage.ibkr.com/images/web/ibg-llc.png" in logo_sources
     assert "GitHub-safe display wrapper" in logo_sources
 
@@ -642,8 +685,8 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
     assert sha256(ibkr_icon_path.read_bytes()).hexdigest() == (
         "24d168f07231fe7aacc53844c005d0f65fc45427086a430bb4f0450af914affe"
     )
-    assert "viewBox=\"0 0 816 184\"" in futu_logo
-    assert "fill=\"#FFFFFF\"" in futu_logo
+    assert 'viewBox="0 0 816 184"' in futu_logo
+    assert 'fill="#FFFFFF"' in futu_logo
     assert 'href="data:image/svg+xml;base64,' in futu_display
     assert 'href="futu.svg"' not in futu_display
     assert 'fill="#111827"' in futu_display
@@ -658,7 +701,7 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
     style_attribute_sentinel = "style" + "="
     class_attribute_sentinel = "class" + "="
     enable_background_sentinel = "enable" + "-background"
-    assert "viewBox=\"0 0 452 69\"" in ibkr_logo
+    assert 'viewBox="0 0 452 69"' in ibkr_logo
     assert style_attribute_sentinel not in ibkr_logo
     assert class_attribute_sentinel not in ibkr_logo
     assert enable_background_sentinel not in ibkr_logo
@@ -697,15 +740,15 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "assets/readme/zh-Hant/01-overview.png",
         "assets/readme/zh-Hant/02-run-center-first-run.png",
         "執行中心",
-            "短均線 `20` 到 `100`",
-            "長均線 `120` 到 `300`",
+        "短均線 `20` 到 `100`",
+        "長均線 `120` 到 `300`",
         "可連接資料來源",
         "| 標誌 | 資料來源 | 資料 | 狀態 | 說明 |",
         "| --- | --- | --- | --- | --- |",
         "assets/readme/logos/binance.svg",
         "assets/readme/logos/ibkr-icon.png",
         "目前支援的策略與研究流程",
-            "公開版本提供 9 個可初始化的回測示範",
+        "公開版本提供 12 個可初始化的回測示範",
         "橫截面多空排名與動量輪動",
         "參數矩陣（Parameter Matrix）",
         "前向分析（Walk-Forward Analysis，WFA）",
@@ -733,11 +776,11 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "You are lo2cin4bt/agents/lo2cin4bt_PM.agent.md",
         "![lo2cin4bt neon platform preview](assets/readme/lo2cin4btneon.jpg)",
         "QQQ daily SMA Cross",
-            "quantitative strategy backtesting framework built by lo2cin4 using AI",
+        "quantitative strategy backtesting framework built by lo2cin4 using AI",
         "What Is lo2cin4bt",
         "Why Choose lo2cin4bt",
-            "One shared Rust execution route",
-            "Metricstracker computes through Rust/Polars",
+        "One shared Rust execution route",
+        "Metricstracker computes through Rust/Polars",
         "annualization days and risk-free rate",
         "Copy this prompt to AI",
         "skills/lo2cin4bt/SKILL.md",
@@ -760,7 +803,7 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "assets/readme/logos/binance.svg",
         "assets/readme/logos/ibkr-icon.png",
         "Supported Strategies and Research Workflows",
-            "nine backtest examples that can be initialized locally",
+        "twelve backtest examples that can be initialized locally",
         "Cross-sectional long-short ranking and momentum rotation",
         "Walk-Forward Analysis (WFA)",
         "Reusable Strategy Building Blocks",
@@ -771,7 +814,7 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "backtester/contracts/strategy/examples/",
         "initialize the current supported examples",
         "workspace/runs/",
-            "does not provide investment advice",
+        "does not provide investment advice",
         "does not support order placement",
     ]:
         assert phrase in readme_en
@@ -864,7 +907,7 @@ def test_readme_beginner_accessibility_copy_has_no_hidden_references() -> None:
 
 def test_readme_headings_use_emoji_without_adding_emoji_to_body_copy() -> None:
     emoji_pattern = re.compile(
-        "[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u25B6\u2600-\u27BF]"
+        "[\U0001f1e6-\U0001f1ff\U0001f300-\U0001faff\u25b6\u2600-\u27bf]"
     )
 
     for filename in ["README.md", "README.en.md"]:
@@ -915,7 +958,11 @@ def test_readme_local_links_resolve_to_tracked_repository_files() -> None:
                 if resolved.is_relative_to(REPO_ROOT.resolve())
                 else ""
             )
-            if not relative_path or not resolved.is_file() or relative_path not in repository_files:
+            if (
+                not relative_path
+                or not resolved.is_file()
+                or relative_path not in repository_files
+            ):
                 broken.append(raw_target)
 
         assert not broken, f"Broken local links in {filename}: {broken}"
@@ -1020,7 +1067,9 @@ def test_broker_docs_are_optional_market_data_not_first_run_or_live_trading() ->
     corpus = "\n".join(
         [
             (REPO_ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8"),
-            (REPO_ROOT / "docs" / "ai" / "AI_SKILL_LECTURE_GUIDE.md").read_text(encoding="utf-8"),
+            (REPO_ROOT / "docs" / "ai" / "AI_SKILL_LECTURE_GUIDE.md").read_text(
+                encoding="utf-8"
+            ),
             (REPO_ROOT / "Troubleshooting.md").read_text(encoding="utf-8"),
             (SKILL_ROOT / "references" / "first-run.md").read_text(encoding="utf-8"),
         ]

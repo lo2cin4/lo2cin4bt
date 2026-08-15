@@ -25,7 +25,7 @@
           <pre class="mermaid">
 flowchart LR
   Config["策略執行設定檔（strategy_run config）"] --> Normalize["Python 設定正規化與驗證"]
-  Data["市場資料載入器（dataloader）<br/>資料能力與品質檢查"] --> Request["引擎請求與市場資料套件（EngineRequest + MarketDataBundle）"]
+  Data["市場資料載入器（dataloader）<br/>資料能力、來源描述與品質檢查"] --> Request["引擎請求與市場資料套件（EngineRequest + MarketDataBundle v3）"]
   Normalize --> Request
   Request --> Rust["持續運行的 Rust 引擎服務（engine_service）<br/>週期衍生／訊號／成交／記帳"]
   Rust --> Result["標準結果套件（CanonicalResultBundle）"]
@@ -44,7 +44,7 @@ flowchart LR
         <h2>各層責任</h2>
         <table>
           <tr><th>模組</th><th>用途</th><th>不可做的事</th></tr>
-          <tr><td>資料載入器（<code>dataloader/</code>）</td><td>讀取、對齊及標記市場資料來源。</td><td>不可自行計算策略回報。</td></tr>
+          <tr><td>資料載入器（<code>dataloader/</code>）</td><td>讀取來源、建立原始資料描述、檢查品質，交由 Rust 資料核心封存及對齊。</td><td>不可自行計算策略回報、持倉或另一套資料對齊結果。</td></tr>
           <tr><td>回測控制層（<code>backtester/</code>）</td><td>把公開設定檔（config）正規化成共享 Rust 請求（Rust request），並管理持續運行的 Rust 服務。</td><td>不可為每個策略家族新增獨立執行路線。</td></tr>
           <tr><td>Rust 計算核心（<code>rust/lo2cin4bt_core/</code>）</td><td>計算指標、訊號、持倉、成交、成本、風控、資金曲線、績效指標（metrics）及繪圖套件（PlotBundle）。</td><td>未通過強制結果驗證器（result validator）的結果不可交給前端。</td></tr>
           <tr><td>驗證工作流程（<code>validation_workflow/</code>）</td><td>設定檔（config）選擇前向分析（WFA）或滾動驗證（rolling validation）時負責編排。</td><td>不可把參數矩陣（Parameter Matrix）或普通回測當成前向分析（WFA）。</td></tr>
@@ -61,7 +61,7 @@ flowchart LR
           <ul>
             <li><code>skills/lo2cin4bt/references/runtime-architecture.md</code></li>
             <li><code>backtester/EngineRequest_backtester.py</code></li>
-            <li><code>backtester/RustCoreBridge_backtester.py</code></li>
+            <li><code>runtime_transport/rust_core_bridge.py</code></li>
             <li><code>rust/lo2cin4bt_core/src/engine_runtime.rs</code></li>
             <li><code>rust/lo2cin4bt_core/src/result_validator.rs</code></li>
             <li><code>rust/lo2cin4bt_core/src/metrics.rs</code></li>

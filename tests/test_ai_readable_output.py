@@ -45,7 +45,9 @@ def test_ai_readable_output_materializes_shared_metrics_series(tmp_path: Path) -
     assert embedded["series"][0]["y"] == [101.0]
 
 
-def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(tmp_path: Path) -> None:
+def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(
+    tmp_path: Path,
+) -> None:
     registry = AppRegistry(tmp_path)
     service = AppPayloadService(tmp_path, registry)
     run_id = "20260515_ai_pack"
@@ -125,9 +127,12 @@ def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(tmp
     payload = json.loads(output_path.read_text(encoding="utf-8"))
 
     assert payload["contract_id"] == "lo2cin4bt-app-ai-readable-output-v1"
-    assert payload["source_payloads"]["metrics_overview_payload"]["rows"][0][
-        "future_metric_score"
-    ] == 2.5
+    assert (
+        payload["source_payloads"]["metrics_overview_payload"]["rows"][0][
+            "future_metric_score"
+        ]
+        == 2.5
+    )
     assert (
         payload["snapshot_payloads"]["data_lineage_manifest"]["contract_id"]
         == "lo2cin4bt-app-data-lineage-manifest-v1"
@@ -155,9 +160,9 @@ def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(tmp
     assert "generated_at" in ai_artifact
     assert "description" not in ai_artifact
     schema = json.loads(
-        (REPO_ROOT / "app" / "contracts" / "artifact-manifest-v1.schema.json").read_text(
-            encoding="utf-8"
-        )
+        (
+            REPO_ROOT / "app" / "contracts" / "artifact-manifest-v1.schema.json"
+        ).read_text(encoding="utf-8")
     )
     Draft202012Validator(schema).validate(manifest)
     registry_entry = registry.load_registry_entry(run_id)
@@ -207,7 +212,9 @@ def test_latest_runs_summary_keeps_lineage_registry_fields(tmp_path: Path) -> No
     assert summary["lineage_status"] == "partial"
 
 
-def test_ai_readable_output_does_not_profile_manifest_paths_outside_repo(tmp_path: Path) -> None:
+def test_ai_readable_output_does_not_profile_manifest_paths_outside_repo(
+    tmp_path: Path,
+) -> None:
     registry = AppRegistry(tmp_path)
     service = AppPayloadService(tmp_path, registry)
     run_id = "20260515_malicious_manifest"
@@ -227,7 +234,9 @@ def test_ai_readable_output_does_not_profile_manifest_paths_outside_repo(tmp_pat
             "config_filename": "example.json",
         }
     )
-    registry.write_stage_status(run_id, {"schema_version": "1.0", "status": "completed", "stages": []})
+    registry.write_stage_status(
+        run_id, {"schema_version": "1.0", "status": "completed", "stages": []}
+    )
     registry.write_artifact_manifest(
         run_id,
         {

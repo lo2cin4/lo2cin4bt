@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/provider-connector-authority-v1.schema.json",
+  "title": "ProviderConnectorAuthorityV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract_id",
+    "registry_role",
+    "bundle_contract",
+    "migration_policy",
+    "fallback_policy",
+    "file_route_selectors",
+    "connectors",
+    "aliases"
+  ],
+  "properties": {
+    "schema_version": {"const": "provider_connector_authority.v1"},
+    "contract_id": {"const": "lo2cin4bt.provider_connector_authority.v1"},
+    "registry_role": {"enum": ["active_runtime", "target_blueprint"]},
+    "bundle_contract": {"const": "market_data_bundle.v3"},
+    "migration_policy": {"const": "atomic_cutover"},
+    "fallback_policy": {"const": "forbidden"},
+    "file_route_selectors": {
+      "type": "array",
+      "prefixItems": [{"const": "file"}],
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "connectors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binance", "coinbase", "yfinance", "futu", "ibkr", "csv", "parquet", "xlsx"],
+      "properties": {
+        "binance": {"$ref": "#/$defs/connector"},
+        "coinbase": {"$ref": "#/$defs/connector"},
+        "yfinance": {"$ref": "#/$defs/connector"},
+        "futu": {"$ref": "#/$defs/connector"},
+        "ibkr": {"$ref": "#/$defs/connector"},
+        "csv": {"$ref": "#/$defs/connector"},
+        "parquet": {"$ref": "#/$defs/connector"},
+        "xlsx": {"$ref": "#/$defs/connector"}
+      }
+    },
+    "aliases": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/alias"}
+    },
+    "activation_prerequisites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prerequisite_id", "status", "required_resolution"],
+        "properties": {
+          "prerequisite_id": {"type": "string", "minLength": 1},
+          "status": {"enum": ["pass", "blocked"]},
+          "required_resolution": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"registry_role": {"const": "active_runtime"}}, "required": ["registry_role"]},
+      "then": {
+        "properties": {
+          "connectors": {
+            "patternProperties": {
+              ".*": {"properties": {"activation_state": {"const": "active"}}}
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"bundle_contract": {"const": "market_data_bundle.v3"}}, "required": ["bundle_contract"]},
+            "then": {
+              "properties": {
+                "connectors": {
+                  "patternProperties": {
+                    ".*": {
+                      "properties": {
+                        "output_contract": {"const": "market_data_ingress_batch.v1"},
+                        "transport_shape": {"const": "arrow_record_batch"},
+                        "supported_scopes": {"$ref": "#/$defs/executionAndReferenceScopes"}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "connectors": {
+                  "properties": {
+                    "binance": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionOnlyScopes"}}},
+                    "coinbase": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionOnlyScopes"}}},
+                    "yfinance": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionOnlyScopes"}}},
+                    "futu": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionOnlyScopes"}}},
+                    "ibkr": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionOnlyScopes"}}},
+                    "csv": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionAndReferenceScopes"}}},
+                    "parquet": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionAndReferenceScopes"}}},
+                    "xlsx": {"properties": {"supported_scopes": {"$ref": "#/$defs/executionAndReferenceScopes"}}}
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "else": {
+        "properties": {
+          "bundle_contract": {"const": "market_data_bundle.v3"},
+          "connectors": {
+            "patternProperties": {
+              ".*": {
+                "properties": {
+                  "activation_state": {"const": "target"},
+                  "output_contract": {"const": "market_data_ingress_batch.v1"},
+                  "transport_shape": {"const": "arrow_record_batch"},
+                  "supported_scopes": {"$ref": "#/$defs/executionAndReferenceScopes"}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "connector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_kind",
+        "connector_id",
+        "language",
+        "output_contract",
+        "transport_shape",
+        "supported_scopes",
+        "activation_state",
+        "executable_authority_count"
+      ],
+      "properties": {
+        "source_kind": {"enum": ["provider", "file_source"]},
+        "connector_id": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]*$"},
+        "language": {"enum": ["rust", "python"]},
+        "output_contract": {"enum": [null, "market_data_ingress_batch.v1"]},
+        "transport_shape": {
+          "enum": [
+            "python_dict_of_wide_dataframes",
+            "python_reference_dataframe",
+            "arrow_record_batch"
+          ]
+        },
+        "supported_scopes": {
+          "type": "array",
+          "items": {"enum": ["execution", "reference"]},
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "activation_state": {"enum": ["active", "target"]},
+        "executable_authority_count": {"const": 1},
+        "certified_source_selectors": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"output_contract": {"const": null}}, "required": ["output_contract"]},
+          "then": {
+            "properties": {
+              "transport_shape": {
+                "enum": ["python_dict_of_wide_dataframes", "python_reference_dataframe"]
+              }
+            }
+          },
+          "else": {"properties": {"transport_shape": {"const": "arrow_record_batch"}}}
+        }
+      ]
+    },
+    "executionOnlyScopes": {
+      "type": "array",
+      "prefixItems": [{"const": "execution"}],
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "executionAndReferenceScopes": {
+      "type": "array",
+      "prefixItems": [{"const": "execution"}, {"const": "reference"}],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "alias": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_kind", "canonical_source_id", "executable", "connector_id"],
+      "properties": {
+        "source_kind": {"enum": ["provider", "file_source"]},
+        "canonical_source_id": {
+          "enum": ["binance", "coinbase", "yfinance", "futu", "ibkr", "csv", "parquet", "xlsx"]
+        },
+        "executable": {"const": false},
+        "connector_id": {"type": "null"}
+      }
+    }
+  }
+}

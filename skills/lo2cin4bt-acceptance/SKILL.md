@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-acceptance
 description: Repo-local acceptance skill for lo2cin4bt. Use when checking whether a deliverable satisfies the user request, repo contracts, skills, public/GitHub boundary, tests, stale docs, forbidden paths, and no-trading-advice disclaimers.
-version: 2.2.1
+version: 2.3.0
 status: active
 category: auditor
 use_when:
@@ -59,7 +59,7 @@ Acceptance review checks deliverable quality only. It does not endorse any strat
 - docs and skills agree on paths and names
 - evidence is current
 - tests or scans match change risk
-- new strategy configs use a specific four-part `platform.display_label` with no `Backtest`, workflow, date, or run id prefix
+- new strategy configs use the canonical three-part `platform.display_label` (`assets | strategy concept | provider`) with no `Backtest`, workflow, date, run type, or run id prefix
 - result-selector and strategy-logic previews are derived from the executable config, not copied from user prose or `metadata.notes`
 - app-managed run identity and Strategy Logic agree with the saved `strategy_run.json` snapshot
 - Python remains control-plane only and all result-changing calculations use the shared Rust engine, mandatory Rust validator, Rust metrics, and PlotBundle contract

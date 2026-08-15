@@ -88,7 +88,9 @@ class ConfigData:
 
         self.dataloader_config = copy.deepcopy(config_dict.get("dataloader", {}))
         self.backtester_config = copy.deepcopy(config_dict.get("backtester", {}))
-        self.metricstracker_config = copy.deepcopy(config_dict.get("metricstracker", {}))
+        self.metricstracker_config = copy.deepcopy(
+            config_dict.get("metricstracker", {})
+        )
         self.statanalyser_config = copy.deepcopy(config_dict.get("statanalyser", {}))
         self.engine_request = copy.deepcopy(config_dict.get("engine_request", {}))
 
@@ -107,9 +109,21 @@ class ConfigData:
         """
 
         engine_request = self.engine_request
-        strategy = engine_request.get("strategy", {}) if isinstance(engine_request, dict) else {}
-        workflow = engine_request.get("workflow", {}) if isinstance(engine_request, dict) else {}
-        data = engine_request.get("data_requirements", {}) if isinstance(engine_request, dict) else {}
+        strategy = (
+            engine_request.get("strategy", {})
+            if isinstance(engine_request, dict)
+            else {}
+        )
+        workflow = (
+            engine_request.get("workflow", {})
+            if isinstance(engine_request, dict)
+            else {}
+        )
+        data = (
+            engine_request.get("data_requirements", {})
+            if isinstance(engine_request, dict)
+            else {}
+        )
         config_summary = {
             "file_name": self.file_name,
             "file_path": self.file_path,
@@ -171,7 +185,9 @@ class ConfigLoader:
                     "Autorunner configs must use schema_version=strategy_run; "
                     "legacy dataloader/backtester runtime shells are not supported."
                 )
-            runtime_config = self._runtime_shell_from_strategy_run(config_dict, config_file)
+            runtime_config = self._runtime_shell_from_strategy_run(
+                config_dict, config_file
+            )
             return ConfigData(runtime_config, config_file)
 
         except Exception as e:
@@ -228,9 +244,13 @@ class ConfigLoader:
             self._display_load_error(f"讀取失敗: {e}", Path(config_file).name)
             return None
 
-    def _runtime_shell_from_strategy_run(self, config_dict: Dict[str, Any], config_file: str) -> Dict[str, Any]:
+    def _runtime_shell_from_strategy_run(
+        self, config_dict: Dict[str, Any], config_file: str
+    ) -> Dict[str, Any]:
         """Compile one canonical strategy_run into the internal runtime sections."""
-        normalized = normalize_strategy_run_config(config_dict, source_path=Path(config_file))
+        normalized = normalize_strategy_run_config(
+            config_dict, source_path=Path(config_file)
+        )
         platform = self._dict_section(normalized, "platform")
         mode = str(platform.get("strategy_mode_id") or "").strip().lower()
         workflow = str(platform.get("workflow_id") or "").strip().lower()
@@ -271,7 +291,11 @@ class ConfigLoader:
     def _strategy_run_dataloader_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         data = self._dict_section(config, "data")
         universe = self._dict_section(config, "universe")
-        symbols = [str(item).strip().upper() for item in universe.get("symbols", []) if str(item).strip()]
+        symbols = [
+            str(item).strip().upper()
+            for item in universe.get("symbols", [])
+            if str(item).strip()
+        ]
         return {
             "source": "multi_asset",
             "start_date": str(data.get("start_date") or ""),

@@ -1,0 +1,13 @@
+# quick-xml is locked only through object_store's optional cloud feature. The
+# production graph enables object_store/fs via Polars and does not enable any
+# cloud feature; `cargo tree --target all --edges all -i quick-xml` is empty.
+# Remove these exceptions when object_store accepts quick-xml >=0.41.0.
+[advisories]
+ignore = ["RUSTSEC-2026-0194", "RUSTSEC-2026-0195"]
+informational_warnings = ["unmaintained"]
+
+[output]
+deny = []
+format = "terminal"
+quiet = false
+show_tree = true

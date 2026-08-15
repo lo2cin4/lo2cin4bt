@@ -1,0 +1,407 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt.local/contracts/runtime/market-data-loader-v3-reference-handoff-v1.schema.json",
+  "title": "MarketDataBundle v3 atomic raw-ingress loader handoff",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract_id",
+    "prerequisites",
+    "activation_gate",
+    "active_route",
+    "execution_binding",
+    "reference_binding",
+    "atomic_seal",
+    "resource_limits",
+    "artifact_ownership",
+    "failure_semantics",
+    "happy_path"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "market_data_loader_v3_reference_handoff.v1"
+    },
+    "contract_id": {
+      "const": "lo2cin4bt.market_data_loader_v3_reference_handoff.v1"
+    },
+    "prerequisites": {
+      "const": {
+        "reference_identity_r1": "pass",
+        "reference_max_age_r2": "green"
+      }
+    },
+    "activation_gate": {
+      "const": {
+        "reference_max_age_r2_independent_final_review": "required_before_activation",
+        "loader_contract_independent_final_review": "required_before_green",
+        "status": "blocked_pending_r2_and_loader_independent_final_reviews"
+      }
+    },
+    "active_route": {
+      "const": {
+        "bundle_schema_version": "market_data_bundle.v3",
+        "entrypoints": [
+          "MultiAssetMarketDataLoader.load_bundle",
+          "MultiAssetMarketDataLoader.load"
+        ],
+        "v3_branch_position": "before_legacy_frame_loading",
+        "real_collector_boundary": "MultiAssetMarketDataLoader._collect_v3_atomic_ingress_handoff",
+        "legacy_frame_loader": "forbidden",
+        "python_reference_projection": "forbidden",
+        "python_raw_artifact_parquet_read": "forbidden",
+        "python_alignment_sort_select_fill_carry": "forbidden",
+        "connector_loader_second_tabular_copy_count": 0,
+        "fallback": "forbidden",
+        "rust_bundle_seal_calls": 1,
+        "python_seal_adapter": "seal_execution_ingress_as_v3",
+        "rust_atomic_endpoint": "run_market_data_bundle_v3_atomic_ingress_seal_via_cli",
+        "mapping_authority": "shared_rust_market_data_kernel"
+      }
+    },
+    "execution_binding": {
+      "const": {
+        "artifact_type": "ExecutionIngressArtifact",
+        "artifact_fields": [
+          "artifact_root",
+          "artifact_relative_path",
+          "content_hash",
+          "capability",
+          "metadata_accounting",
+          "provider_id",
+          "connector_id",
+          "source_identity",
+          "session_windows",
+          "calendar_rules_version"
+        ],
+        "artifact_path_policy": "resolved_root_plus_relative_path_contained_within_declared_owned_root",
+        "content_hash_algorithm": "sha256_file_bytes",
+        "hash_verification_authority": "rust_atomic_seal_while_reading",
+        "source_identity": "exact_execution_connector_request_identity_v1",
+        "source_identity_snapshot": "deep_immutable",
+        "session_windows_snapshot": "deep_immutable"
+      }
+    },
+    "reference_binding": {
+      "const": {
+        "supported_source_kinds": [
+          "provider_bars",
+          "local_file"
+        ],
+        "artifact_type": "ReferenceIngressArtifact",
+        "artifact_fields": [
+          "feature_spec",
+          "artifact_root",
+          "artifact_relative_path",
+          "content_hash",
+          "capability",
+          "metadata_accounting",
+          "connector_id",
+          "source_identity",
+          "session_windows",
+          "calendar_rules_version"
+        ],
+        "cardinality": "exactly_one_per_declared_external_feature",
+        "order": "exact_external_features_declaration_order_reject_not_sort",
+        "identity": "exact_full_external_feature_time_v1",
+        "feature_spec_snapshot": "deep_immutable",
+        "source_identity_snapshot": "deep_immutable",
+        "session_windows_snapshot": "deep_immutable",
+        "artifact_path_policy": "resolved_root_plus_relative_path_contained_within_declared_owned_root",
+        "content_hash_algorithm": "sha256_file_bytes",
+        "hash_verification_authority": "rust_atomic_seal_while_reading",
+        "second_execution_aligned_copy_count": 0
+      }
+    },
+    "atomic_seal": {
+      "const": {
+        "python_adapter_role": "descriptor_only_no_raw_artifact_open",
+        "staging_authority": "rust_atomic_seal_only",
+        "staging_transfer": "single_rust_owned_atomic_seal_transaction",
+        "artifact_access_authority": "declared_owned_roots_plus_relative_paths_only",
+        "rust_permission_manifest": "one_capability_per_artifact_owned_root_relative_path_and_expected_hash",
+        "runtime_request_schema": "#/$defs/atomicSealPayload",
+        "runtime_request_validation": "draft_2020_12_before_rust_endpoint_spy",
+        "rust_consume_revalidation": [
+          "root_containment",
+          "sha256_while_reading",
+          "execution_source_identity",
+          "reference_cardinality_order_identity",
+          "aggregate_handoff_metadata_limits"
+        ],
+        "python_forbidden_operations": [
+          "open_raw_execution_parquet",
+          "open_raw_reference_parquet",
+          "copy_execution_tabular_artifact",
+          "copy_reference_tabular_artifact",
+          "build_session_arrow_table",
+          "derive_reference_mapping"
+        ],
+        "publication": "only_after_all_artifacts_and_sessions_validate_in_one_rust_transaction"
+      }
+    },
+    "resource_limits": {
+      "const": {
+        "connector_batch_rows": 8192,
+        "connector_batch_decoded_bytes": 67108864,
+        "connector_batch_scope": "each_connector_batch_before_decode",
+        "max_python_handoff_metadata_rows": 32768,
+        "max_python_handoff_metadata_bytes": 67108864,
+        "python_handoff_metadata_scope": "execution_and_all_reference_artifact_descriptors_and_session_windows_combined",
+        "python_handoff_metadata_enforcement": "before_python_list_arrow_or_json_materialization",
+        "metadata_budget_observer": "IngressHandoffMetadataBudget.reserve_before_materialize",
+        "metadata_reservation_unit": "one_artifact_descriptor_or_one_session_window",
+        "canonical_metadata_encoding": "canonical_json_utf8_sort_keys_compact_separators",
+        "descriptor_byte_scope": "complete_descriptor_without_metadata_accounting_plus_each_session_window_canonical_bytes",
+        "metadata_accounting_authority": "producer_computed_caller_reported_values_forbidden",
+        "aggregate_builder_boundary": "build_v3_atomic_ingress_seal_request_after_all_reservations",
+        "aggregate_materializer_boundary": "materialize_v3_atomic_ingress_seal_request_after_budget_snapshot",
+        "overflow_side_effects": "zero_aggregate_builder_json_arrow_materializer_and_rust_seal_calls_close_open_resources",
+        "raw_artifact_materialization": "file_backed_descriptors_only"
+      }
+    },
+    "artifact_ownership": {
+      "const": {
+        "owner_before_seal": "loader_handoff",
+        "capability_allocator": "loader_mints_one_root_and_unforgeable_token_before_each_connector_call",
+        "root_authority": "exact_allocator_issued_root_only",
+        "token_binding": "connector_returned_token_and_root_must_match_the_same_allocator_issue",
+        "symlink_reparse_policy": "reject_any_root_or_relative_component_with_symlink_or_reparse_identity",
+        "cleanup_scope": "validated_connector_owned_artifact_roots_only",
+        "local_input_files": "borrowed_never_deleted",
+        "cleanup_order": "close_handles_then_remove_validated_owned_roots",
+        "success": "remove_owned_connector_artifact_roots_after_seal_returns",
+        "error": "remove_owned_connector_artifact_roots_before_reraising",
+        "pre_seal_cancel": "close_and_remove_already_created_owned_connector_artifact_roots"
+      }
+    },
+    "failure_semantics": {
+      "const": {
+        "execution_missing_artifact": "execution_ingress_artifact_missing",
+        "execution_outside_artifact_root": "execution_ingress_artifact_outside_owned_root",
+        "execution_tampered_artifact": "execution_ingress_artifact_hash_mismatch",
+        "reference_missing_artifact": "reference_ingress_artifact_missing",
+        "reference_outside_artifact_root": "reference_ingress_artifact_outside_owned_root",
+        "reference_tampered_artifact": "reference_ingress_artifact_hash_mismatch",
+        "reference_cardinality": "reference_ingress_cardinality_mismatch",
+        "reference_duplicate_feature": "reference_ingress_duplicate_feature",
+        "reference_reordered_feature": "reference_ingress_order_mismatch",
+        "reference_identity": "reference_ingress_identity_mismatch",
+        "unallocated_artifact_root": "ingress_artifact_ownership_capability_invalid",
+        "ownership_token_mismatch": "ingress_artifact_ownership_capability_invalid",
+        "symlink_or_reparse_artifact_root": "ingress_artifact_ownership_capability_invalid",
+        "handoff_metadata_limit": "ingress_handoff_metadata_limit_exceeded",
+        "canceled_before_seal": "canceled_before_bundle_seal",
+        "public_bundle_count": 0
+      }
+    },
+    "happy_path": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_artifact",
+        "external_features",
+        "reference_artifacts",
+        "aggregate_metadata"
+      ],
+      "properties": {
+        "execution_artifact": {"$ref": "#/$defs/executionArtifact"},
+        "external_features": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "https://lo2cin4bt/contracts/runtime/external-feature-time-v1.schema.json"
+          }
+        },
+        "reference_artifacts": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"$ref": "#/$defs/referenceArtifact"}
+        },
+        "aggregate_metadata": {"$ref": "#/$defs/aggregateMetadata"}
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sessionWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_label",
+        "open_timestamp",
+        "close_timestamp"
+      ],
+      "properties": {
+        "session_label": {"type": "string", "minLength": 1},
+        "open_timestamp": {"type": "string", "format": "date-time"},
+        "close_timestamp": {"type": "string", "format": "date-time"}
+      }
+    },
+    "sourceIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "stream_role",
+        "source_kind",
+        "canonical_source_id",
+        "provider_id",
+        "connector_id"
+      ],
+      "properties": {
+        "schema_version": {"const": "connector_source_identity.v1"},
+        "stream_role": {"enum": ["execution", "reference"]},
+        "source_kind": {"enum": ["provider_bars", "local_file"]},
+        "canonical_source_id": {"type": "string", "minLength": 1},
+        "provider_id": {"type": "string", "minLength": 1},
+        "connector_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "artifactCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "ownership_token",
+        "allocator_root",
+        "artifact_relative_path",
+        "expected_hash",
+        "stream_role",
+        "canonical_source_id",
+        "cleanup_authority"
+      ],
+      "properties": {
+        "schema_version": {"const": "loader_artifact_capability.v1"},
+        "ownership_token": {"type": "string", "pattern": "^loader-cap-[a-z0-9-]+$"},
+        "allocator_root": {"type": "string", "minLength": 1},
+        "artifact_relative_path": {"type": "string", "minLength": 1},
+        "expected_hash": {"$ref": "#/$defs/sha256"},
+        "stream_role": {"enum": ["execution", "reference"]},
+        "canonical_source_id": {"type": "string", "minLength": 1},
+        "cleanup_authority": {"const": "exact_allocator_issued_root_only"}
+      }
+    },
+    "metadataAccounting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reserved_rows",
+        "reserved_encoded_bytes",
+        "reservation_phase"
+      ],
+      "properties": {
+        "reserved_rows": {"type": "integer", "minimum": 1, "maximum": 8192},
+        "reserved_encoded_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
+        "reservation_phase": {"const": "before_python_materialization"}
+      }
+    },
+    "aggregateMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reserved_rows",
+        "reserved_encoded_bytes",
+        "max_rows",
+        "max_encoded_bytes",
+        "reservation_mode"
+      ],
+      "properties": {
+        "reserved_rows": {"type": "integer", "minimum": 1, "maximum": 32768},
+        "reserved_encoded_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
+        "max_rows": {"const": 32768},
+        "max_encoded_bytes": {"const": 67108864},
+        "reservation_mode": {"const": "streaming_before_materialize"}
+      }
+    },
+    "executionArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_root",
+        "artifact_relative_path",
+        "content_hash",
+        "capability",
+        "metadata_accounting",
+        "provider_id",
+        "connector_id",
+        "source_identity",
+        "session_windows",
+        "calendar_rules_version"
+      ],
+      "properties": {
+        "artifact_root": {"type": "string", "minLength": 1},
+        "artifact_relative_path": {"type": "string", "minLength": 1},
+        "content_hash": {"$ref": "#/$defs/sha256"},
+        "capability": {"$ref": "#/$defs/artifactCapability"},
+        "metadata_accounting": {"$ref": "#/$defs/metadataAccounting"},
+        "provider_id": {"type": "string", "minLength": 1},
+        "connector_id": {"type": "string", "minLength": 1},
+        "source_identity": {"$ref": "#/$defs/sourceIdentity"},
+        "session_windows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/sessionWindow"}
+        },
+        "calendar_rules_version": {"type": "string", "minLength": 1}
+      }
+    },
+    "referenceArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_spec",
+        "artifact_root",
+        "artifact_relative_path",
+        "content_hash",
+        "capability",
+        "metadata_accounting",
+        "connector_id",
+        "source_identity",
+        "session_windows",
+        "calendar_rules_version"
+      ],
+      "properties": {
+        "feature_spec": {
+          "$ref": "https://lo2cin4bt/contracts/runtime/external-feature-time-v1.schema.json"
+        },
+        "artifact_root": {"type": "string", "minLength": 1},
+        "artifact_relative_path": {"type": "string", "minLength": 1},
+        "content_hash": {"$ref": "#/$defs/sha256"},
+        "capability": {"$ref": "#/$defs/artifactCapability"},
+        "metadata_accounting": {"$ref": "#/$defs/metadataAccounting"},
+        "connector_id": {"type": "string", "minLength": 1},
+        "source_identity": {"$ref": "#/$defs/sourceIdentity"},
+        "session_windows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/sessionWindow"}
+        },
+        "calendar_rules_version": {"type": "string", "minLength": 1}
+      }
+    },
+    "atomicSealPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "execution_artifact",
+        "reference_artifacts",
+        "aggregate_metadata"
+      ],
+      "properties": {
+        "schema_version": {"const": "market_data_loader_v3_atomic_ingress_seal_request.v1"},
+        "execution_artifact": {"$ref": "#/$defs/executionArtifact"},
+        "reference_artifacts": {
+          "type": "array",
+          "minItems": 0,
+          "items": {"$ref": "#/$defs/referenceArtifact"}
+        },
+        "aggregate_metadata": {"$ref": "#/$defs/aggregateMetadata"}
+      }
+    }
+  }
+}

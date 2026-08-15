@@ -1,0 +1,40 @@
+{
+  "schema_version": "parquet_market_data_ingress_request.v1",
+  "connector_id": "parquet_rust_v1",
+  "stream_role": "reference",
+  "mode": "reference_table",
+  "source_identity": {
+    "source_id": "reference_market_direction",
+    "provider_id": "parquet",
+    "connector_id": "parquet_rust_v1"
+  },
+  "source_path": "data/reference.parquet",
+  "reference": {
+    "feature_id": "reference_market_direction",
+    "source_calendar_id": "XKRX",
+    "timezone": "Asia/Seoul",
+    "columns": {
+      "event_timestamp": "event_timestamp",
+      "available_timestamp": "available_timestamp",
+      "symbol": "symbol",
+      "value": "value",
+      "source_session_label": "source_session_label",
+      "source_row_id": "source_row_id"
+    },
+    "availability_identity": {
+      "model": "explicit_column",
+      "lag": "PT0S",
+      "lag_semantics": "source_column",
+      "identity_component": "available_timestamp",
+      "event_time_field": "event_timestamp",
+      "available_time_field": "available_timestamp"
+    }
+  },
+  "ingress_path": "outputs/runtime/reference-ingress.parquet",
+  "batch_rows": 8192,
+  "max_decoded_batch_bytes": 67108864,
+  "cancellation": {
+    "token_id": "cancel-reference-example",
+    "checkpoint": "between_batches"
+  }
+}

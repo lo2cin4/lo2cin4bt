@@ -34,7 +34,7 @@ Set `platform.display_label` using this shape:
 Example:
 
 ```text
-VOO-GLD | 90D Momentum 250D SMA Filter | yfinance | Example
+VOO-GLD | 90D Momentum 250D SMA Filter | yfinance
 ```
 
 Rules:
@@ -46,10 +46,11 @@ Rules:
   `Monthly Pair Spread Same Session` over generic labels such as `Factor`,
   `Selection`, `Multi-Leg`, or `Strategy`.
 - `<provider>` must agree with `data.provider`.
-- `<run type>` describes authoring intent such as `Example`, `Test`, or
-  `Production`; it is not the workflow.
-- Do not include `Backtest`, `Workflow`, a date, `run_id`, `Parameter Matrix`,
-  or `Single Backtest`. The application adds execution identity itself.
+- `platform.run_type` separately describes authoring intent such as `example`,
+  `test`, or `production`; it is not duplicated inside `display_label`.
+- Do not include `Backtest`, `Workflow`, run type, a date, `run_id`,
+  `Parameter Matrix`, or `Single Backtest`. The application adds execution
+  identity and run-type badges itself.
 - Keep `metadata.strategy_id` as a stable machine slug. Do not use it as the
   human-facing strategy name.
 - The short name never controls execution. If it disagrees with the structured
@@ -130,7 +131,8 @@ precisely, return `needs_clarification` or revise the config.
 
 ## Validation Checklist
 
-- `platform.display_label` follows the four-part authoring shape.
+- `platform.display_label` follows the canonical three-part authoring shape
+  (`assets | strategy concept | provider`); run type is separate metadata.
 - Assets and provider agree with their structured fields.
 - The strategy concept is specific and contains no generic family-only label.
 - No executable rule exists only in `display_label` or `metadata.notes`.

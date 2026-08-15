@@ -25,9 +25,15 @@ class MultiAssetPortfolioExporterBacktester:
         export_csv: bool = False,
     ) -> None:
         self.result = result
-        self.run_id = self._slugify(run_id or result.strategy_id or "portfolio", max_length=64)
+        self.run_id = self._slugify(
+            run_id or result.strategy_id or "portfolio", max_length=64
+        )
         self.export_csv = bool(export_csv)
-        self.output_dir = Path(output_dir) if output_dir else Path(__file__).resolve().parent.parent / "outputs" / "portfolio"
+        self.output_dir = (
+            Path(output_dir)
+            if output_dir
+            else Path(__file__).resolve().parent.parent / "outputs" / "portfolio"
+        )
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def export(self) -> List[str]:
@@ -43,7 +49,9 @@ class MultiAssetPortfolioExporterBacktester:
             "holdings": self.result.holdings,
             "rebalance_audit": self.result.rebalance_audit,
             "rebalance_trades": self.result.rebalance_trades,
-            "risk_gate_events": getattr(self.result, "risk_gate_events", pd.DataFrame()),
+            "risk_gate_events": getattr(
+                self.result, "risk_gate_events", pd.DataFrame()
+            ),
         }
         for name, frame in artifacts.items():
             if not isinstance(frame, pd.DataFrame) or frame.empty:
@@ -58,28 +66,44 @@ class MultiAssetPortfolioExporterBacktester:
 
         metadata_path = self.output_dir / f"{base}_metadata.json"
         metadata_path.write_text(
-            json.dumps(self._metadata_payload(paths), ensure_ascii=False, indent=2, default=str),
+            json.dumps(
+                self._metadata_payload(paths), ensure_ascii=False, indent=2, default=str
+            ),
             encoding="utf-8",
         )
         paths.append(str(metadata_path))
 
         validation_path = self.output_dir / f"{base}_run_validation_report.json"
         validation_path.write_text(
-            json.dumps(self._validation_payload(paths), ensure_ascii=False, indent=2, default=str),
+            json.dumps(
+                self._validation_payload(paths),
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ),
             encoding="utf-8",
         )
         paths.append(str(validation_path))
 
         risk_summary_path = self.output_dir / f"{base}_risk_gate_summary.json"
         risk_summary_path.write_text(
-            json.dumps(self._risk_gate_summary_payload(), ensure_ascii=False, indent=2, default=str),
+            json.dumps(
+                self._risk_gate_summary_payload(),
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ),
             encoding="utf-8",
         )
         paths.append(str(risk_summary_path))
         return paths
 
     def _metadata_payload(self, artifact_paths: List[str]) -> Dict[str, Any]:
-        validation = self.result.validation_report if isinstance(self.result.validation_report, dict) else {}
+        validation = (
+            self.result.validation_report
+            if isinstance(self.result.validation_report, dict)
+            else {}
+        )
         rust_summary = validation.get("rust_timeline_accounting_summary")
         if not isinstance(rust_summary, dict):
             raise ValueError("Portfolio export requires Rust accounting summary")
@@ -99,7 +123,9 @@ class MultiAssetPortfolioExporterBacktester:
                 "holdings": int(len(self.result.holdings)),
                 "rebalance_audit": int(len(self.result.rebalance_audit)),
                 "rebalance_trades": int(len(self.result.rebalance_trades)),
-                "risk_gate_events": int(len(getattr(self.result, "risk_gate_events", pd.DataFrame()))),
+                "risk_gate_events": int(
+                    len(getattr(self.result, "risk_gate_events", pd.DataFrame()))
+                ),
             },
             "summary": {
                 **equity_summary,
@@ -125,7 +151,9 @@ class MultiAssetPortfolioExporterBacktester:
             "holding_rows": int(len(self.result.holdings)),
             "rebalance_rows": int(len(self.result.rebalance_audit)),
             "rebalance_trade_rows": int(len(self.result.rebalance_trades)),
-            "risk_gate_event_rows": int(len(getattr(self.result, "risk_gate_events", pd.DataFrame()))),
+            "risk_gate_event_rows": int(
+                len(getattr(self.result, "risk_gate_events", pd.DataFrame()))
+            ),
             "weight_columns": [
                 str(col)
                 for col in self.result.equity_curve.columns
@@ -136,14 +164,20 @@ class MultiAssetPortfolioExporterBacktester:
         return payload
 
     def _risk_gate_summary_payload(self) -> Dict[str, Any]:
-        validation = self.result.validation_report if isinstance(self.result.validation_report, dict) else {}
+        validation = (
+            self.result.validation_report
+            if isinstance(self.result.validation_report, dict)
+            else {}
+        )
         summary = validation.get("risk_gate_summary")
         if isinstance(summary, dict):
             return dict(summary)
         risk_gate_events = getattr(self.result, "risk_gate_events", pd.DataFrame())
         return {
             "schema_version": "risk_gate_summary.v1",
-            "event_count": int(len(risk_gate_events)) if isinstance(risk_gate_events, pd.DataFrame) else 0,
+            "event_count": int(len(risk_gate_events))
+            if isinstance(risk_gate_events, pd.DataFrame)
+            else 0,
             "gates_triggered": [],
         }
 

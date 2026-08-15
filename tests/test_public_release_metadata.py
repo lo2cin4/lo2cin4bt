@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-RELEASE_VERSION = "2.2.1"
+RELEASE_VERSION = "2.3.0"
 LICENSE_ID = "CC-BY-NC-4.0"
 UV_VERSION = "0.11.32"
 RETIRED_REQUIREMENTS_FILES = (
@@ -82,12 +82,12 @@ def test_python_installation_route_uses_locked_uv_project() -> None:
         issues.append("missing uv.lock")
 
     runtime_dependencies = project.get("dependencies")
-    if not isinstance(runtime_dependencies, list) or len(runtime_dependencies) != 41:
-        issues.append("[project].dependencies must contain 41 runtime specs")
+    if not isinstance(runtime_dependencies, list) or len(runtime_dependencies) != 42:
+        issues.append("[project].dependencies must contain 42 runtime specs")
 
     dev_dependencies = groups.get("dev")
-    if not isinstance(dev_dependencies, list) or len(dev_dependencies) != 10:
-        issues.append("[dependency-groups].dev must contain 10 direct specs")
+    if not isinstance(dev_dependencies, list) or len(dev_dependencies) != 11:
+        issues.append("[dependency-groups].dev must contain 11 direct specs")
 
     broker_dependencies = groups.get("brokers")
     if not isinstance(broker_dependencies, list) or len(broker_dependencies) != 2:
@@ -132,7 +132,9 @@ def test_generated_contract_writer_uses_platform_independent_lf() -> None:
         encoding="utf-8"
     )
 
-    assert 'write_text(stable_json(payload), encoding="utf-8", newline="\\n")' in exporter
+    assert (
+        'write_text(stable_json(payload), encoding="utf-8", newline="\\n")' in exporter
+    )
 
 
 def test_repository_text_defaults_are_cross_platform_and_binary_assets_are_explicit() -> (

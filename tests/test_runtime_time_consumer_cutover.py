@@ -47,9 +47,10 @@ def test_autorunner_runtime_packet_preserves_typed_time_only() -> None:
     assert loaded is not None
     assert LEGACY_TIME_FIELDS.isdisjoint(loaded.dataloader_config)
     assert loaded.dataloader_config["bar_time"] == _strategy()["data"]["bar_time"]
-    assert loaded.dataloader_config["stream_binding"] == _strategy()["data"][
-        "stream_binding"
-    ]
+    assert (
+        loaded.dataloader_config["stream_binding"]
+        == _strategy()["data"]["stream_binding"]
+    )
 
 
 def test_wfa_runtime_packet_preserves_typed_time_only() -> None:
@@ -64,9 +65,7 @@ def test_wfa_runtime_packet_preserves_typed_time_only() -> None:
     assert LEGACY_TIME_FIELDS.isdisjoint(loaded.dataloader_config)
     strategy_data = loaded.backtester_config["strategy_run_config"]["data"]
     assert loaded.dataloader_config["bar_time"] == strategy_data["bar_time"]
-    assert loaded.dataloader_config["stream_binding"] == strategy_data[
-        "stream_binding"
-    ]
+    assert loaded.dataloader_config["stream_binding"] == strategy_data["stream_binding"]
 
 
 def test_unified_portfolio_context_carries_typed_time_only() -> None:
@@ -80,8 +79,10 @@ def test_unified_portfolio_context_carries_typed_time_only() -> None:
     )
     normalized = config_mod.normalize_strategy_run_config(_strategy())
 
-    portfolio = runner_mod.UnifiedBacktestRunnerBacktester._portfolio_config_from_normalized(
-        normalized
+    portfolio = (
+        runner_mod.UnifiedBacktestRunnerBacktester._portfolio_config_from_normalized(
+            normalized
+        )
     )
 
     assert LEGACY_TIME_FIELDS.isdisjoint(portfolio["data_context"])
@@ -116,7 +117,6 @@ def test_autorunner_data_loader_rejects_legacy_time_and_records_bar_spec() -> No
 def test_provider_adapters_derive_native_interval_only_from_typed_bar_spec() -> None:
     ibkr_mod = __import__("dataloader.ibkr_loader", fromlist=["dummy"])
     futu_mod = __import__("dataloader.futu_loader", fromlist=["dummy"])
-    multi_asset_mod = __import__("dataloader.market_data_loader", fromlist=["dummy"])
     data = _strategy()["data"]
     spec = {"execution_stream": _execution_stream(data)}
 
@@ -125,16 +125,12 @@ def test_provider_adapters_derive_native_interval_only_from_typed_bar_spec() -> 
 
     assert ibkr_mod.IBKRMarketDataLoader._bar_size(spec) == "1 day"
     assert futu_mod.FutuMarketDataLoader._futu_ktype(spec, KLType) == "K_DAY"
-    assert (
-        multi_asset_mod.MultiAssetMarketDataLoader._provider_interval(
-            spec,
-            provider="binance",
-        )
-        == "1d"
-    )
-    assert (
-        multi_asset_mod.MultiAssetMarketDataLoader._coinbase_granularity(spec)
-        == 86400
+    # Binance and Coinbase interval derivation is Rust-owned after the v3
+    # cutover; the deleted Python adapter must not reappear as a second route.
+    multi_asset_mod = __import__("dataloader.market_data_loader", fromlist=["dummy"])
+    assert not hasattr(multi_asset_mod.MultiAssetMarketDataLoader, "_provider_interval")
+    assert not hasattr(
+        multi_asset_mod.MultiAssetMarketDataLoader, "_coinbase_granularity"
     )
 
     with pytest.raises(ValueError, match="typed execution_stream"):

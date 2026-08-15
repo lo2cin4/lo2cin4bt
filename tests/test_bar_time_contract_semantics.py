@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from backtester.timeframe_contracts import validate_bar_time_contract
+from runtime_contracts.timeframe_contracts import validate_bar_time_contract
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +15,7 @@ BAR_TIME_EXAMPLE = (
     RUNTIME_CONTRACT_ROOT / "examples" / "bar-time-contract-v1.example.json"
 )
 PROVIDER_CAPABILITY_EXAMPLE = (
-    RUNTIME_CONTRACT_ROOT
-    / "examples"
-    / "provider-timeframe-capability-v1.example.json"
+    RUNTIME_CONTRACT_ROOT / "examples" / "provider-timeframe-capability-v1.example.json"
 )
 
 
@@ -98,7 +96,9 @@ def test_external_stream_must_exact_match_provider_capability() -> None:
         validate_bar_time_contract(payload, _capabilities())
 
 
-def test_provider_native_timestamp_timezone_is_independent_from_session_timezone() -> None:
+def test_provider_native_timestamp_timezone_is_independent_from_session_timezone() -> (
+    None
+):
     capabilities = _capabilities()
     capability = next(iter(capabilities.values()))
     capability["supported_timeframes"][0]["timestamp_semantics"]["timezone"] = "UTC"

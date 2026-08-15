@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
-from backtester.timeframe_contracts import validate_bar_time_contract
+from runtime_contracts.timeframe_contracts import validate_bar_time_contract
 
 from .registry import (
     MULTI_ASSET_CONDITION,
@@ -21,6 +21,7 @@ from .registry import (
 
 AI_STRATEGY_AUTHORING = "ai.strategy_authoring"
 SUPPORTED_TIMELINE_ACTIONS = {
+    "apply_position_decision",
     "enter",
     "exit",
     "flatten",
@@ -46,6 +47,113 @@ def timeline_action_is_pre_session_known(
 
     signals = _dict(config.get("signals"))
     return _condition_is_pre_session_known(signals.get(signal_name))
+
+
+def timeline_action_has_sealed_pre_session_proof(
+    action: Mapping[str, Any],
+    config: Mapping[str, Any],
+) -> bool:
+    """Return whether an open action is backed by one sealed reference proof.
+
+    The proof is structural: the action signal must depend only on a declared
+    reference stream; a dynamic target must bind a target field from that same
+    sealed domain.  The reference must use the canonical fail-closed cutoff and
+    forbid carry. Runtime still replays the sealed row-level proof before use.
+    """
+
+    if str(action.get("price") or "").strip().lower() != "open":
+        return False
+    signals = _dict(config.get("signals"))
+    signal_name = str(action.get("signal") or "").strip()
+    signal_has_proof = _condition_has_sealed_reference_proof(
+        signals.get(signal_name), config
+    )
+    action_id = str(action.get("action") or "").strip().lower()
+    if action_id == "apply_position_decision":
+        position_decision = _dict(signals.get(signal_name))
+        field_name = str(position_decision.get("field") or "").strip()
+        return bool(field_name) and _field_has_sealed_reference_proof(
+            field_name, config
+        )
+    return action_id == "set_target_weights" and signal_has_proof
+
+
+def _condition_has_sealed_reference_proof(
+    condition: Any,
+    config: Mapping[str, Any],
+) -> bool:
+    if not isinstance(condition, Mapping):
+        return False
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list) and children:
+            return all(
+                _condition_has_sealed_reference_proof(child, config)
+                for child in children
+            )
+    if "not" in condition:
+        return _condition_has_sealed_reference_proof(condition.get("not"), config)
+    field_name = str(condition.get("field") or "").strip()
+    return bool(field_name) and _field_has_sealed_reference_proof(field_name, config)
+
+
+def _field_has_sealed_reference_proof(
+    field_name: str,
+    config: Mapping[str, Any],
+) -> bool:
+    computed = {
+        str(field.get("name") or "").strip(): field
+        for field in list(config.get("computed_fields") or [])
+        if isinstance(field, Mapping) and str(field.get("name") or "").strip()
+    }
+    field = computed.get(field_name)
+    domain = _dict(field.get("evaluation_domain")) if field is not None else {}
+    feature_id = (
+        str(domain.get("feature_id") or "").strip()
+        if str(domain.get("kind") or "").strip() == "reference_stream"
+        else field_name
+    )
+
+    features = list(_dict(config.get("data")).get("external_features") or [])
+    feature = next(
+        (
+            item
+            for item in features
+            if isinstance(item, Mapping)
+            and str(item.get("feature_id") or "").strip() == feature_id
+        ),
+        None,
+    )
+    if feature is None:
+        return False
+    alignment = _dict(feature.get("alignment"))
+    cutoff = _dict(alignment.get("order_cutoff"))
+    return (
+        str(alignment.get("carry_policy") or "").strip().lower() == "forbidden"
+        and str(cutoff.get("comparison") or "").strip()
+        == "available_time <= order_cutoff < destination_session_open"
+    )
+
+
+def timeline_action_is_sealed_same_session_flatten(
+    action: Mapping[str, Any],
+    config: Mapping[str, Any],
+) -> bool:
+    """Return whether a close flatten is paired with a sealed open target action."""
+
+    if (
+        str(action.get("action") or "").strip().lower() != "flatten"
+        or str(action.get("price") or "").strip().lower() != "close"
+    ):
+        return False
+    signal_name = str(action.get("signal") or "").strip()
+    actions = list(_dict(config.get("fill_model")).get("actions") or [])
+    return any(
+        isinstance(candidate, Mapping)
+        and str(candidate.get("signal") or "").strip() == signal_name
+        and timeline_action_has_sealed_pre_session_proof(candidate, config)
+        for candidate in actions
+    )
 
 
 def _condition_is_pre_session_known(condition: Any) -> bool:
@@ -140,7 +248,9 @@ class _StrategyRunSupportChecker:
         computed_fields = config.get("computed_fields") or []
         if isinstance(computed_fields, list):
             for index, indicator in enumerate(computed_fields):
-                self._check_indicator(indicator, f"computed_fields[{index}]", section="computed_fields[]")
+                self._check_indicator(
+                    indicator, f"computed_fields[{index}]", section="computed_fields[]"
+                )
 
         signals = _dict(config.get("signals"))
         self._check_condition(signals.get("entry"), "signals.entry")
@@ -256,7 +366,9 @@ class _StrategyRunSupportChecker:
 
     def _check_indicator(self, indicator: Any, path: str, *, section: str) -> None:
         if not isinstance(indicator, Mapping):
-            self._issue(path, "", MULTI_ASSET_INDICATORS, f"{section} entries must be objects")
+            self._issue(
+                path, "", MULTI_ASSET_INDICATORS, f"{section} entries must be objects"
+            )
             return
         op = indicator.get("op") or indicator.get("type")
         self._check_op(op, MULTI_ASSET_INDICATORS, f"{path}.op")
@@ -271,7 +383,12 @@ class _StrategyRunSupportChecker:
                 self._check_condition(child, f"{path}[{index}]")
             return
         if not isinstance(node, Mapping):
-            self._issue(path, str(node), MULTI_ASSET_CONDITION, "condition nodes must be objects or lists")
+            self._issue(
+                path,
+                str(node),
+                MULTI_ASSET_CONDITION,
+                "condition nodes must be objects or lists",
+            )
             return
 
         op = node.get("op")
@@ -282,7 +399,12 @@ class _StrategyRunSupportChecker:
             self._check_op("all", MULTI_ASSET_CONDITION, f"{path}.all")
             all_children = node.get("all")
             if not isinstance(all_children, list):
-                self._issue(f"{path}.all", str(all_children), MULTI_ASSET_CONDITION, "all must be a list")
+                self._issue(
+                    f"{path}.all",
+                    str(all_children),
+                    MULTI_ASSET_CONDITION,
+                    "all must be a list",
+                )
                 return
             for index, child in enumerate(all_children):
                 self._check_condition(child, f"{path}.all[{index}]")
@@ -291,7 +413,12 @@ class _StrategyRunSupportChecker:
             self._check_op("any", MULTI_ASSET_CONDITION, f"{path}.any")
             any_children = node.get("any")
             if not isinstance(any_children, list):
-                self._issue(f"{path}.any", str(any_children), MULTI_ASSET_CONDITION, "any must be a list")
+                self._issue(
+                    f"{path}.any",
+                    str(any_children),
+                    MULTI_ASSET_CONDITION,
+                    "any must be a list",
+                )
                 return
             for index, child in enumerate(any_children):
                 self._check_condition(child, f"{path}.any[{index}]")
@@ -312,12 +439,19 @@ class _StrategyRunSupportChecker:
 
     def _check_rebalance_trigger(self, trigger: Any, path: str) -> None:
         if not isinstance(trigger, Mapping):
-            self._issue(path, "", MULTI_ASSET_REBALANCE_TRIGGER, "rebalance.trigger must be an object")
+            self._issue(
+                path,
+                "",
+                MULTI_ASSET_REBALANCE_TRIGGER,
+                "rebalance.trigger must be an object",
+            )
             return
         op = trigger.get("op")
         self._check_op(op, MULTI_ASSET_REBALANCE_TRIGGER, f"{path}.op")
 
-    def _check_timeline_fill_model(self, fill_model: Mapping[str, Any], config: Mapping[str, Any]) -> None:
+    def _check_timeline_fill_model(
+        self, fill_model: Mapping[str, Any], config: Mapping[str, Any]
+    ) -> None:
         if str(fill_model.get("timing") or "").strip().lower() != "timeline":
             return
         actions = fill_model.get("actions")
@@ -334,7 +468,9 @@ class _StrategyRunSupportChecker:
         for index, action in enumerate(actions):
             path = f"fill_model.actions[{index}]"
             if not isinstance(action, Mapping):
-                self._issue(path, "", "execution.timeline", "timeline actions must be objects")
+                self._issue(
+                    path, "", "execution.timeline", "timeline actions must be objects"
+                )
                 continue
             action_name = str(action.get("action") or "").strip().lower()
             if action_name not in SUPPORTED_TIMELINE_ACTIONS:
@@ -342,7 +478,8 @@ class _StrategyRunSupportChecker:
                     f"{path}.action",
                     action_name,
                     "execution.timeline",
-                    "action must be one of: " + ", ".join(sorted(SUPPORTED_TIMELINE_ACTIONS)),
+                    "action must be one of: "
+                    + ", ".join(sorted(SUPPORTED_TIMELINE_ACTIONS)),
                 )
             price = str(action.get("price") or "").strip().lower()
             if price not in {"open", "close"}:
@@ -381,6 +518,8 @@ class _StrategyRunSupportChecker:
                 not offset_is_param_ref
                 and offset == 0
                 and not timeline_action_is_pre_session_known(action, config)
+                and not timeline_action_has_sealed_pre_session_proof(action, config)
+                and not timeline_action_is_sealed_same_session_flatten(action, config)
             ):
                 self._issue(
                     f"{path}.offset_bars",
@@ -439,7 +578,9 @@ class _StrategyRunSupportChecker:
             self._issue(path, normalized, usage_site, "op is required")
             return
         if normalized.startswith("template."):
-            authoring_report = self.registry.support_report(normalized, usage_site=AI_STRATEGY_AUTHORING)
+            authoring_report = self.registry.support_report(
+                normalized, usage_site=AI_STRATEGY_AUTHORING
+            )
             if authoring_report.get("supported"):
                 self._issue(
                     path,
@@ -450,9 +591,13 @@ class _StrategyRunSupportChecker:
                 return
         report = self.registry.support_report(normalized, usage_site=usage_site)
         if not report.get("supported"):
-            self._issue(path, normalized, usage_site, str(report.get("reason") or "unsupported"))
+            self._issue(
+                path, normalized, usage_site, str(report.get("reason") or "unsupported")
+            )
 
-    def _check_registry_params(self, op: Any, node: Mapping[str, Any], path: str, usage_site: str) -> None:
+    def _check_registry_params(
+        self, op: Any, node: Mapping[str, Any], path: str, usage_site: str
+    ) -> None:
         normalized = str(op or "").strip().lower()
         if not normalized:
             return
@@ -460,11 +605,15 @@ class _StrategyRunSupportChecker:
         if not report.get("supported"):
             return
         spec = self.registry.resolve(normalized)
-        params_schema = spec.get("params_schema", {}) if isinstance(spec, Mapping) else {}
+        params_schema = (
+            spec.get("params_schema", {}) if isinstance(spec, Mapping) else {}
+        )
         if not isinstance(params_schema, Mapping):
             return
         validator = Draft202012Validator(dict(params_schema))
-        for error in sorted(validator.iter_errors(dict(node)), key=lambda item: list(item.absolute_path)):
+        for error in sorted(
+            validator.iter_errors(dict(node)), key=lambda item: list(item.absolute_path)
+        ):
             suffix = ".".join(str(item) for item in error.absolute_path)
             issue_path = f"{path}.{suffix}" if suffix else path
             self._issue(

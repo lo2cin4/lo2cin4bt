@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "release": "2.3.0",
+  "phase": 14,
+  "decision_rule": "Delete only after product-consumer count is zero and replacement tests exist; otherwise keep the public facade or move private responsibility without a compatibility wrapper.",
+  "records": [
+    {
+      "id": "loader-public-load",
+      "symbols": ["MultiAssetMarketDataLoader.load"],
+      "disposition": "delete",
+      "target_phase": 17,
+      "consumer_evidence": [
+        "load_bundle now sends execution-only and reference requests through the same atomic ingress handoff",
+        "legacy direct-load tests were migrated to connector, descriptor, atomic-seal and replay acceptance"
+      ],
+      "reason": "Phase 17 removed the last internal dependency and deleted the frame-returning public method without a compatibility fallback."
+    },
+    {
+      "id": "loader-retired-provider-frame-dispatch",
+      "symbols": [
+        "_download_yfinance",
+        "_download_binance",
+        "_download_binance_symbol",
+        "_download_coinbase",
+        "_download_coinbase_symbol",
+        "_download_futu",
+        "_download_ibkr",
+        "_download_yfinance_symbols_individually"
+      ],
+      "disposition": "delete",
+      "target_phase": 17,
+      "consumer_evidence": [
+        "backtester/contracts/runtime/provider-connector-authority-v1.json registers only market_data_ingress_batch.v1 active connectors",
+        "legacy *_python_frames_v1 connector ids are absent from the active authority registry",
+        "repository search finds only certification tests calling the private legacy download helpers"
+      ],
+      "reason": "These frame-returning provider routes are not active authorities. Migrate the remaining certification assertions to the active ingress connector and delete the unreachable dispatch without a fallback."
+    },
+    {
+      "id": "loader-legacy-frame-projection",
+      "symbols": [
+        "_load_wide_frames",
+        "_load_csv_wide_ingress",
+        "_load_rust_file_wide_ingress",
+        "_ingress_to_active_bundle_projection",
+        "_project_sealed_provider_artifact",
+        "_validate_provider_frames",
+        "_validate_provider_bar_continuity",
+        "_read_wide_market_frame"
+      ],
+      "disposition": "delete",
+      "target_phase": 17,
+      "consumer_evidence": [
+        "product autorunner calls load_bundle rather than these private projection helpers",
+        "direct consumers are legacy frame and connector tests",
+        "v3 active connector results already contain the sealed ingress descriptor required by the single-seal route"
+      ],
+      "reason": "After load_bundle stops routing execution-only requests through load, these compatibility projections have zero product consumers and must be removed rather than wrapped."
+    },
+    {
+      "id": "loader-python-reference-projection",
+      "symbols": [
+        "_with_external_features",
+        "_load_external_feature_frame",
+        "_load_provider_reference_feature",
+        "_project_reference_feature_artifact",
+        "_read_tabular_frame",
+        "_read_file_connector_frame",
+        "_resolve_column"
+      ],
+      "disposition": "delete",
+      "target_phase": 17,
+      "consumer_evidence": [
+        "load_bundle external_features uses _collect_v3_atomic_ingress_handoff",
+        "the active handoff sends raw execution and reference descriptors to the one Rust atomic seal",
+        "remaining consumers are compatibility tests around the old Python-aligned frame path"
+      ],
+      "reason": "Reference alignment and eligibility are Rust-owned. Keeping the Python projection would recreate a second interpretation path."
+    },
+    {
+      "id": "loader-active-ingress-coordination",
+      "symbols": [
+        "_collect_v3_provider_descriptor",
+        "_collect_v3_file_execution_descriptor",
+        "_collect_v3_file_reference_descriptor",
+        "_collect_v3_atomic_ingress_handoff",
+        "load_bundle"
+      ],
+      "disposition": "move",
+      "target_phase": 17,
+      "consumer_evidence": [
+        "autorunner/DataLoader_autorunner.py constructs MultiAssetMarketDataLoader and calls load_bundle",
+        "provider and file connector acceptance tests exercise the descriptor collectors and atomic handoff"
+      ],
+      "reason": "Keep load_bundle as the public facade and move cohesive descriptor, provider, execution, reference and seal coordination behind one-way internal modules."
+    },
+    {
+      "id": "app-runtime-private-responsibilities",
+      "symbols": [
+        "AppRuntimeService._lineage_*",
+        "AppRuntimeService._collect_*_artifacts",
+        "AppRuntimeService._write_*",
+        "AppRuntimeService._detail_*",
+        "AppRuntimeService._run_*_stage",
+        "AppRuntimeService._list_configs"
+      ],
+      "disposition": "move",
+      "target_phase": 15,
+      "consumer_evidence": [
+        "app/api/service.py and app/api/scheduler.py import the AppRuntimeService facade",
+        "repository search shows no product module calling the private responsibility groups directly"
+      ],
+      "reason": "Separate lineage, artifact storage, detail projection, registry state and orchestration while keeping AppRuntimeService signatures and observable behavior unchanged."
+    },
+    {
+      "id": "app-payload-private-responsibilities",
+      "symbols": [
+        "AppPayloadService._build_parameter_matrix_payload",
+        "AppPayloadService._wfa_*",
+        "AppPayloadService._build_ai_*",
+        "AppPayloadService._render_*",
+        "AppPayloadService._portfolio_*"
+      ],
+      "disposition": "move",
+      "target_phase": 16,
+      "consumer_evidence": [
+        "app/api/service.py and app/api/scheduler.py consume AppPayloadService",
+        "frontend and payload tests exercise public ensure/build methods rather than private helper groups"
+      ],
+      "reason": "Move Parameter Matrix, WFA, AI-readable, strategy display and portfolio projections into cohesive builders while retaining AppPayloadService as the facade."
+    },
+    {
+      "id": "rust-engine-runtime-private-responsibilities",
+      "symbols": [
+        "engine_runtime request/window validation",
+        "engine_runtime batch plan cache",
+        "engine_runtime typed execution semantics",
+        "engine_runtime decision bar graph",
+        "engine_runtime accounting input projection"
+      ],
+      "disposition": "move",
+      "target_phase": 18,
+      "consumer_evidence": [
+        "rust/lo2cin4bt_core/src/lib.rs re-exports only the frozen engine execution facade",
+        "engine service and focused runtime tests consume the public facade"
+      ],
+      "reason": "Extract crate-private cohesive modules; do not add another route classifier, public execution entry or compatibility path."
+    },
+    {
+      "id": "rust-market-kernel-private-responsibilities",
+      "symbols": [
+        "market_data_kernel contract validation",
+        "market_data_kernel ingress validation",
+        "market_data_kernel eligibility derivation",
+        "market_data_kernel replay",
+        "market_data_kernel atomic seal",
+        "market_data_kernel scratch recovery"
+      ],
+      "disposition": "move",
+      "target_phase": 19,
+      "consumer_evidence": [
+        "rust/lo2cin4bt_core/src/lib.rs re-exports the existing MDBv3 seal/replay facade",
+        "atomic seal, replay, tamper, cancellation and recovery tests exercise that facade"
+      ],
+      "reason": "Split internal responsibilities while keeping one MDBv3 authority, one logical hash implementation and fail-closed recovery behavior."
+    }
+  ]
+}

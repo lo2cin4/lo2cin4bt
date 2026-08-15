@@ -63,6 +63,7 @@
       "decision_stream_id": "execution_daily"
     },
     "start_date": "2015-01-01",
+    "end_date": "2026-08-01",
     "start_policy": "common_available",
     "benchmark": {
       "provider": "yfinance",

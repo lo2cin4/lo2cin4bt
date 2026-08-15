@@ -70,7 +70,10 @@ def _typed_daily_data(provider: str = "local") -> dict:
 def _base_strategy_config():
     return {
         "schema_version": "strategy_run",
-        "platform": {"strategy_mode_id": "multi_asset_portfolio", "workflow_id": "single_backtest"},
+        "platform": {
+            "strategy_mode_id": "multi_asset_portfolio",
+            "workflow_id": "single_backtest",
+        },
         "data": _typed_daily_data(),
         "universe": {"symbols": ["QQQ"]},
         "computed_fields": [],
@@ -78,8 +81,15 @@ def _base_strategy_config():
         "selection": {},
         "allocation": {"method": "equal_weight", "position_limit": 1.0},
         "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-        "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
+        "fill_model": {
+            "timing": "signal_close_for_next_bar",
+            "price": "close_to_close",
+        },
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_only",
+        },
         "parameter_domains": {},
         "outputs": {"equity_curve": True},
     }
@@ -89,7 +99,9 @@ def test_strategy_run_support_checker_accepts_top_level_rsi_computed_field() -> 
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     checker_mod = __import__("backtester.ops.support_checker", fromlist=["dummy"])
     config = _base_strategy_config()
-    config["computed_fields"] = [{"name": "rsi_14", "op": "indicator.rsi", "source": "close", "period": 14}]
+    config["computed_fields"] = [
+        {"name": "rsi_14", "op": "indicator.rsi", "source": "close", "period": 14}
+    ]
     config["signals"] = {
         "entry": {"field": "rsi_14", "op": "lt", "value": 20},
         "exit": {"field": "rsi_14", "op": "gt", "value": 80},
@@ -114,7 +126,9 @@ def test_strategy_run_support_checker_rejects_inline_rsi_feature() -> None:
         "top_n": 1,
     }
 
-    with pytest.raises(mod.StrategyRunConfigError, match="selection\\.eligible\\.left\\.feature"):
+    with pytest.raises(
+        mod.StrategyRunConfigError, match="selection\\.eligible\\.left\\.feature"
+    ):
         mod.validate_strategy_run_config(config)
 
 
@@ -131,7 +145,10 @@ def test_strategy_run_support_checker_rejects_all_public_inline_features() -> No
         "top_n": 1,
     }
 
-    with pytest.raises(mod.StrategyRunConfigError, match="inline feature nodes are not part of the public"):
+    with pytest.raises(
+        mod.StrategyRunConfigError,
+        match="inline feature nodes are not part of the public",
+    ):
         mod.validate_strategy_run_config(config)
 
 
@@ -141,12 +158,39 @@ def test_strategy_run_support_checker_accepts_public_computed_fields() -> None:
     config["computed_fields"] = [
         {"name": "ema_20", "op": "indicator.ema", "source": "close", "period": 20},
         {"name": "z_20", "op": "indicator.zscore", "source": "close", "period": 20},
-        {"name": "p90_20", "op": "indicator.percentile", "source": "close", "period": 20, "percentile": 90},
-        {"name": "bb_upper_20", "op": "indicator.bollinger", "source": "close", "period": 20, "band": "upper"},
+        {
+            "name": "p90_20",
+            "op": "indicator.percentile",
+            "source": "close",
+            "period": 20,
+            "percentile": 90,
+        },
+        {
+            "name": "bb_upper_20",
+            "op": "indicator.bollinger",
+            "source": "close",
+            "period": 20,
+            "band": "upper",
+        },
         {"name": "atr_14", "op": "indicator.atr", "period": 14},
-        {"name": "macd_line", "op": "indicator.macd", "source": "close", "output": "line"},
-        {"name": "macd_signal", "op": "indicator.macd", "source": "close", "output": "signal"},
-        {"name": "macd_histogram", "op": "indicator.macd", "source": "close", "output": "histogram"},
+        {
+            "name": "macd_line",
+            "op": "indicator.macd",
+            "source": "close",
+            "output": "line",
+        },
+        {
+            "name": "macd_signal",
+            "op": "indicator.macd",
+            "source": "close",
+            "output": "signal",
+        },
+        {
+            "name": "macd_histogram",
+            "op": "indicator.macd",
+            "source": "close",
+            "output": "histogram",
+        },
     ]
     config["selection"] = {
         "eligible": {"field": "close", "op": "gt", "right_field": "ema_20"},
@@ -169,11 +213,17 @@ def test_strategy_run_support_checker_accepts_public_computed_fields() -> None:
     ]
 
 
-def test_strategy_run_support_checker_rejects_combined_computed_fields_and_legacy_aliases() -> None:
+def test_strategy_run_support_checker_rejects_combined_computed_fields_and_legacy_aliases() -> (
+    None
+):
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _base_strategy_config()
-    config["features"] = [{"name": "sma_3", "op": "indicator.sma", "source": "close", "period": 3}]
-    config["computed_fields"] = [{"name": "ema_3", "op": "indicator.ema", "source": "close", "period": 3}]
+    config["features"] = [
+        {"name": "sma_3", "op": "indicator.sma", "source": "close", "period": 3}
+    ]
+    config["computed_fields"] = [
+        {"name": "ema_3", "op": "indicator.ema", "source": "close", "period": 3}
+    ]
 
     with pytest.raises(mod.StrategyRunConfigError, match="computed_fields\\[\\]"):
         mod.validate_strategy_run_config(config)
@@ -187,7 +237,9 @@ def test_strategy_run_support_checker_rejects_combined_computed_fields_and_legac
         ("features", "features[] has been retired; use computed_fields[]"),
     ],
 )
-def test_strategy_run_support_checker_reports_malformed_alias_section(section, expected) -> None:
+def test_strategy_run_support_checker_reports_malformed_alias_section(
+    section, expected
+) -> None:
     checker_mod = __import__("backtester.ops.support_checker", fromlist=["dummy"])
     config = _base_strategy_config()
     config[section] = ["not-an-object"]
@@ -209,20 +261,29 @@ def test_strategy_run_support_checker_rejects_retired_execution_section() -> Non
 
     assert report["supported"] is False
     assert report["issues"][0]["path"] == "execution"
-    assert report["issues"][0]["reason"] == "execution{} has been retired; use fill_model{}"
+    assert (
+        report["issues"][0]["reason"]
+        == "execution{} has been retired; use fill_model{}"
+    )
 
 
 def test_strategy_run_support_checker_rejects_unknown_op_before_runtime() -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _base_strategy_config()
-    config["computed_fields"] = [{"name": "vcp", "op": "indicator.vcp", "source": "close"}]
+    config["computed_fields"] = [
+        {"name": "vcp", "op": "indicator.vcp", "source": "close"}
+    ]
 
     with pytest.raises(mod.StrategyRunConfigError, match="computed_fields\\[0\\]\\.op"):
         mod.validate_strategy_run_config(config)
 
 
-@pytest.mark.parametrize("field_name", ["frequency", "interval", "calendar", "timezone"])
-def test_strategy_run_support_checker_rejects_legacy_data_time_fields(field_name: str) -> None:
+@pytest.mark.parametrize(
+    "field_name", ["frequency", "interval", "calendar", "timezone"]
+)
+def test_strategy_run_support_checker_rejects_legacy_data_time_fields(
+    field_name: str,
+) -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _base_strategy_config()
     config["data"][field_name] = "legacy"
@@ -240,14 +301,23 @@ def test_strategy_run_support_checker_rejects_subdaily_market_data_timeframes() 
         mod.validate_strategy_run_config(config)
 
 
-def test_strategy_run_support_checker_rejects_invalid_indicator_enum_before_runtime() -> None:
+def test_strategy_run_support_checker_rejects_invalid_indicator_enum_before_runtime() -> (
+    None
+):
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _base_strategy_config()
     config["computed_fields"] = [
-        {"name": "bad_macd", "op": "indicator.macd", "source": "close", "output": "macd_signal"}
+        {
+            "name": "bad_macd",
+            "op": "indicator.macd",
+            "source": "close",
+            "output": "macd_signal",
+        }
     ]
 
-    with pytest.raises(mod.StrategyRunConfigError, match="computed_fields\\[0\\]\\.output"):
+    with pytest.raises(
+        mod.StrategyRunConfigError, match="computed_fields\\[0\\]\\.output"
+    ):
         mod.validate_strategy_run_config(config)
 
 
@@ -284,7 +354,9 @@ def test_strategy_run_support_checker_rejects_invalid_indicator_enum_before_runt
 def test_strategy_run_support_checker_rejects_indicator_alias_ops(op_name) -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _base_strategy_config()
-    config["computed_fields"] = [{"name": "alias_probe", "op": op_name, "source": "close", "period": 20}]
+    config["computed_fields"] = [
+        {"name": "alias_probe", "op": op_name, "source": "close", "period": 20}
+    ]
 
     with pytest.raises(mod.StrategyRunConfigError, match="computed_fields\\[0\\]\\.op"):
         mod.validate_strategy_run_config(config)
@@ -316,9 +388,14 @@ def test_strategy_run_support_checker_accepts_timeline_offset_param_ref() -> Non
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     checker_mod = __import__("backtester.ops.support_checker", fromlist=["dummy"])
     config = _base_strategy_config()
-    config["platform"] = {"strategy_mode_id": "multi_asset_portfolio", "workflow_id": "parameter_matrix"}
+    config["platform"] = {
+        "strategy_mode_id": "multi_asset_portfolio",
+        "workflow_id": "parameter_matrix",
+    }
     config["universe"] = {"symbols": ["SPY", "IEF"]}
-    config["signals"] = {"entry": {"field": "market_breadth", "op": "crosses_below", "value": 10}}
+    config["signals"] = {
+        "entry": {"field": "market_breadth", "op": "crosses_below", "value": 10}
+    }
     config["allocation"] = {"method": "fixed_weights", "weights": {"SPY": 1.0}}
     config["rebalance"] = {"trigger": {"op": "target.change"}}
     config["fill_model"] = {
@@ -341,7 +418,9 @@ def test_strategy_run_support_checker_accepts_timeline_offset_param_ref() -> Non
             },
         ],
     }
-    config["parameter_domains"] = {"delay_bars": {"type": "range", "start": 10, "end": 30, "step": 10}}
+    config["parameter_domains"] = {
+        "delay_bars": {"type": "range", "start": 10, "end": 30, "step": 10}
+    }
 
     mod.validate_strategy_run_config(config)
     assert checker_mod.strategy_run_support_report(config)["supported"] is True
@@ -351,7 +430,12 @@ def test_strategy_run_support_checker_rejects_zero_delay_dynamic_selection() -> 
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _base_strategy_config()
     config["computed_fields"] = [
-        {"name": "momentum_20", "op": "indicator.momentum", "source": "close", "period": 20}
+        {
+            "name": "momentum_20",
+            "op": "indicator.momentum",
+            "source": "close",
+            "period": 20,
+        }
     ]
     config["selection"] = {"rank_by": "momentum_20", "rank_order": "desc", "top_n": 1}
     config["fill_model"] = {
@@ -366,11 +450,16 @@ def test_strategy_run_support_checker_rejects_zero_delay_dynamic_selection() -> 
         ],
     }
 
-    with pytest.raises(mod.StrategyRunConfigError, match="pre-session-known calendar or static action"):
+    with pytest.raises(
+        mod.StrategyRunConfigError,
+        match="sealed pre-session dependency proof",
+    ):
         mod.validate_strategy_run_config(config)
 
 
-def test_strategy_run_support_checker_accepts_zero_delay_preknown_calendar_action() -> None:
+def test_strategy_run_support_checker_accepts_zero_delay_preknown_calendar_action() -> (
+    None
+):
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     checker_mod = __import__("backtester.ops.support_checker", fromlist=["dummy"])
     config = _base_strategy_config()
@@ -419,16 +508,23 @@ def test_strategy_run_support_checker_rejects_zero_delay_data_signal() -> None:
         ],
     }
 
-    with pytest.raises(mod.StrategyRunConfigError, match="data-dependent signals"):
+    with pytest.raises(
+        mod.StrategyRunConfigError,
+        match="sealed pre-session dependency proof",
+    ):
         mod.validate_strategy_run_config(config)
 
 
 def test_strategy_run_support_checker_rejects_template_ops_at_runtime() -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = _base_strategy_config()
-    config["computed_fields"] = [{"name": "starter", "op": "template.single_asset_ma_cross"}]
+    config["computed_fields"] = [
+        {"name": "starter", "op": "template.single_asset_ma_cross"}
+    ]
 
-    with pytest.raises(mod.StrategyRunConfigError, match="template\\.\\* building blocks"):
+    with pytest.raises(
+        mod.StrategyRunConfigError, match="template\\.\\* building blocks"
+    ):
         mod.validate_strategy_run_config(config)
 
 
@@ -437,15 +533,21 @@ def test_strategy_run_support_checker_rejects_malformed_condition_shapes() -> No
 
     string_node = _base_strategy_config()
     string_node["signals"] = {"entry": "indicator.future_magic"}
-    with pytest.raises(mod.StrategyRunConfigError, match="condition nodes must be objects or lists"):
+    with pytest.raises(
+        mod.StrategyRunConfigError, match="condition nodes must be objects or lists"
+    ):
         mod.validate_strategy_run_config(string_node)
 
     malformed_all = _base_strategy_config()
-    malformed_all["selection"] = {"eligible": {"all": {"field": "close", "op": "gt", "value": 0}}}
+    malformed_all["selection"] = {
+        "eligible": {"all": {"field": "close", "op": "gt", "value": 0}}
+    }
     with pytest.raises(mod.StrategyRunConfigError, match="all must be a list"):
         mod.validate_strategy_run_config(malformed_all)
 
     malformed_any = _base_strategy_config()
-    malformed_any["selection"] = {"eligible": {"any": {"field": "close", "op": "gt", "value": 0}}}
+    malformed_any["selection"] = {
+        "eligible": {"any": {"field": "close", "op": "gt", "value": 0}}
+    }
     with pytest.raises(mod.StrategyRunConfigError, match="any must be a list"):
         mod.validate_strategy_run_config(malformed_any)

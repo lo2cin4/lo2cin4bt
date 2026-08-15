@@ -82,7 +82,11 @@ def test_agents_and_skills_enforce_independent_repo_github_publishing() -> None:
         ROOT / "agents" / "lo2cin4btWorkAgent.agent.md",
         ROOT / "skills" / "lo2cin4bt-pm" / "SKILL.md",
         ROOT / "skills" / "lo2cin4bt-acceptance" / "SKILL.md",
-        ROOT / "skills" / "lo2cin4bt" / "references" / "workspace-and-github-boundary.md",
+        ROOT
+        / "skills"
+        / "lo2cin4bt"
+        / "references"
+        / "workspace-and-github-boundary.md",
     )
     combined = "\n".join(path.read_text(encoding="utf-8") for path in required_sources)
 
@@ -101,17 +105,22 @@ def test_agents_and_skills_enforce_independent_repo_github_publishing() -> None:
 
 def test_only_implemented_strategy_preset_is_public() -> None:
     schema = json.loads(
-        (ROOT / "backtester" / "contracts" / "runtime" / "engine-request-v2.schema.json")
-        .read_text(encoding="utf-8")
+        (
+            ROOT
+            / "backtester"
+            / "contracts"
+            / "runtime"
+            / "engine-request-v2.schema.json"
+        ).read_text(encoding="utf-8")
     )
     preset_values = schema["$defs"]["strategy"]["properties"]["strategy_preset_id"][
         "enum"
     ]
     assert preset_values == [None, "single_asset_signal"]
 
-    config_source = (
-        ROOT / "backtester" / "StrategyRunConfig_backtester.py"
-    ).read_text(encoding="utf-8")
+    config_source = (ROOT / "backtester" / "StrategyRunConfig_backtester.py").read_text(
+        encoding="utf-8"
+    )
     assert '"fixed_allocation_basic"' not in config_source
     assert '"simple_rotation"' not in config_source
 
@@ -157,18 +166,26 @@ def test_specialized_skills_use_one_canonical_reference_root() -> None:
             duplicate_roots.append(str(local_reference_root.relative_to(ROOT)))
     assert not unresolved, f"unresolved canonical reads: {unresolved}"
     assert not ambiguous, f"ambiguous local reference reads: {ambiguous}"
-    assert not duplicate_roots, f"duplicate specialized reference roots: {duplicate_roots}"
+    assert not duplicate_roots, (
+        f"duplicate specialized reference roots: {duplicate_roots}"
+    )
 
 
 def test_strategy_registry_matches_executable_schema_and_runtime() -> None:
     contracts = ROOT / "backtester" / "contracts" / "strategy"
-    schema = json.loads((contracts / "strategy-run.schema.json").read_text(encoding="utf-8"))
-    registry = json.loads((contracts / "mode-registry-v1.json").read_text(encoding="utf-8"))
+    schema = json.loads(
+        (contracts / "strategy-run.schema.json").read_text(encoding="utf-8")
+    )
+    registry = json.loads(
+        (contracts / "mode-registry-v1.json").read_text(encoding="utf-8")
+    )
     platform = schema["properties"]["platform"]["properties"]
     schema_profiles = set(platform["strategy_profile_id"]["enum"])
     registry_profiles = {item["id"] for item in registry["strategy_profiles"]}
     active_profiles = {
-        item["id"] for item in registry["strategy_profiles"] if item["status"] == "active"
+        item["id"]
+        for item in registry["strategy_profiles"]
+        if item["status"] == "active"
     }
     schema_presets = set(platform["strategy_preset_id"]["enum"])
     registry_presets = {item["id"] for item in registry["strategy_presets"]}
@@ -219,9 +236,9 @@ def test_lecture_teaches_exact_workflow_and_required_parameter_domains() -> None
     module_04 = (
         ROOT / "Lecture" / "Module_04_Backtest_Basics" / "index.html"
     ).read_text(encoding="utf-8")
-    lab_02 = (
-        ROOT / "Lecture" / "Lab_02_Parameter_Matrix" / "index.html"
-    ).read_text(encoding="utf-8")
+    lab_02 = (ROOT / "Lecture" / "Lab_02_Parameter_Matrix" / "index.html").read_text(
+        encoding="utf-8"
+    )
     assert "<code>strategy_run</code> 是人類與人工智能（AI）共用的策略輸入" in module_03
     assert "每份 <code>strategy_run</code> 都要有" in module_03
     assert "由 <code>platform.workflow_id</code> 設定" in module_04
@@ -247,18 +264,18 @@ def test_frontend_reference_matches_current_router_boundary() -> None:
 
 
 def test_metric_dictionary_covers_every_rust_equity_metric() -> None:
-    rust_metrics = (
-        ROOT / "rust" / "lo2cin4bt_core" / "src" / "metrics.rs"
-    ).read_text(encoding="utf-8")
+    rust_metrics = (ROOT / "rust" / "lo2cin4bt_core" / "src" / "metrics.rs").read_text(
+        encoding="utf-8"
+    )
     dictionary = (
-        ROOT / "skills" / "lo2cin4bt" / "references" / "metric-dictionary.md"
-    ).read_text(encoding="utf-8").lower()
+        (ROOT / "skills" / "lo2cin4bt" / "references" / "metric-dictionary.md")
+        .read_text(encoding="utf-8")
+        .lower()
+    )
     struct_body = rust_metrics.split("pub struct EquityMetricRow", 1)[1].split(
         "}\n", 1
     )[0]
-    serialized_names = re.findall(
-        r'#\[serde\(rename = "([^"]+)"\)\]', struct_body
-    )
+    serialized_names = re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', struct_body)
     aliases = {
         "annualized_return (cagr)": "cagr",
         "bah_annualized_return (cagr)": "bah_cagr",
@@ -277,9 +294,7 @@ def test_metric_dictionary_covers_every_rust_equity_metric() -> None:
 
 
 def test_ai_manual_describes_only_the_shared_rust_runtime() -> None:
-    manual = (ROOT / "docs" / "ai" / "AI_MANUAL_SKILL.md").read_text(
-        encoding="utf-8"
-    )
+    manual = (ROOT / "docs" / "ai" / "AI_MANUAL_SKILL.md").read_text(encoding="utf-8")
     retired_phrases = (
         "Rust event-driven or vectorized portfolio runner",
         "supported Rust/vectorized compute route",
@@ -347,9 +362,9 @@ def test_lecture_teaches_current_intraday_provider_and_artifact_contracts() -> N
 
 
 def test_lecture_teaches_shared_rust_route_and_explicit_wfa() -> None:
-    system_map = (
-        ROOT / "Lecture" / "Module_01_System_Map" / "index.html"
-    ).read_text(encoding="utf-8")
+    system_map = (ROOT / "Lecture" / "Module_01_System_Map" / "index.html").read_text(
+        encoding="utf-8"
+    )
     wfa = (
         ROOT / "Lecture" / "Module_08_WFA_Rolling_Validation" / "index.html"
     ).read_text(encoding="utf-8")
@@ -357,10 +372,7 @@ def test_lecture_teaches_shared_rust_route_and_explicit_wfa() -> None:
     assert "result_validator.rs" in system_map
     assert "validation_workflow" in system_map
     assert "Parameter Matrix" in wfa
-    assert (
-        "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py"
-        in wfa
-    )
+    assert "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py" in wfa
 
 
 def test_lecture_local_links_resolve() -> None:

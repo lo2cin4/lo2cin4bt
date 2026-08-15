@@ -1,0 +1,39 @@
+{
+  "schema_version": "run_job_lifecycle.v1",
+  "contract_id": "lo2cin4bt.run_job_lifecycle.v1",
+  "job_id": "batch-001-job-01",
+  "run_id": "run-001",
+  "state": "canceled",
+  "stage": "terminal",
+  "progress": {
+    "unit": "page",
+    "completed": 41,
+    "total": 3462,
+    "through_timestamp": "2020-01-29T11:59:00Z"
+  },
+  "process": {
+    "owner_token": "run-owner-run-001",
+    "pid": 42100,
+    "process_group_id": 42100,
+    "exit_observed": true,
+    "exit_observed_at": "2026-08-02T01:00:02Z",
+    "exit_event_id": "event-process-exit-001"
+  },
+  "resources": {
+    "network_active": false,
+    "network_stop_observed_at": "2026-08-02T01:00:03Z",
+    "network_stop_event_id": "event-network-stop-001",
+    "capacity_held": false,
+    "capacity_release_observed_at": "2026-08-02T01:00:04Z",
+    "capacity_release_event_id": "event-capacity-release-001",
+    "unsealed_temp_artifacts": 0,
+    "cleanup_observed_at": "2026-08-02T01:00:05Z",
+    "cleanup_event_id": "event-cleanup-001"
+  },
+  "cancellation": {
+    "requested_at": "2026-08-02T01:00:00Z",
+    "acknowledged_at": "2026-08-02T01:00:01Z",
+    "terminal_at": "2026-08-02T01:00:06Z",
+    "termination_mode": "cooperative"
+  }
+}

@@ -34,7 +34,9 @@ class AppAPIService:
     def __init__(self, repo_root: Path):
         self.repo_root = Path(repo_root).resolve()
         self.server_session_id = f"app-{uuid4().hex[:12]}"
-        self.server_started_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.server_started_at = (
+            datetime.now().astimezone().isoformat(timespec="seconds")
+        )
         self.registry = AppRegistry(self.repo_root)
         self.runtime = AppRuntimeService(
             self.repo_root,
@@ -62,19 +64,15 @@ class AppAPIService:
             "metrics_parquet",
         ]
         try:
-            from backtester.RustCoreBridge_backtester import prewarm_rust_batch_services
+            from runtime_transport.rust_core_bridge import prewarm_rust_batch_services
 
             states = prewarm_rust_batch_services(service_names)
             missing = sorted(set(service_names).difference(states))
             unhealthy = {
-                name: state
-                for name, state in states.items()
-                if state != "ready"
+                name: state for name, state in states.items() if state != "ready"
             }
             if missing or unhealthy:
-                raise RuntimeError(
-                    f"missing={missing}; unhealthy={unhealthy}"
-                )
+                raise RuntimeError(f"missing={missing}; unhealthy={unhealthy}")
         except Exception as exc:
             LOGGER.warning("Rust batch service prewarm failed: %s", exc)
             return {
@@ -101,7 +99,9 @@ class AppAPIService:
         failed_by_module: Dict[str, int] = {}
         for row in completed_runs:
             module_name = str(row.get("module", "") or "unknown")
-            completed_by_module[module_name] = completed_by_module.get(module_name, 0) + 1
+            completed_by_module[module_name] = (
+                completed_by_module.get(module_name, 0) + 1
+            )
         for row in failed_runs:
             module_name = str(row.get("module", "") or "unknown")
             failed_by_module[module_name] = failed_by_module.get(module_name, 0) + 1
@@ -111,7 +111,9 @@ class AppAPIService:
             "server_started_at": self.server_started_at,
             "rust_batch_services": self.rust_batch_services,
             "active_batches": active_batches,
-            "recent_runs": [self._decorate_run(row) for row in visible_runs[:8]],
+            "successful_runs": [
+                self._decorate_run(row) for row in completed_runs
+            ],
             "resource_snapshot": {
                 "cpu_count": os.cpu_count() or 1,
                 "scheduler_capacity": self.scheduler.capacity,
@@ -120,8 +122,6 @@ class AppAPIService:
                 "failed_runs": len(failed_runs),
                 "completed_by_module": completed_by_module,
                 "failed_by_module": failed_by_module,
-                "recent_successful_runs": len(completed_runs[:8]),
-                "recent_failed_runs": len(failed_runs[:8]),
                 "latest_result_time": str(
                     latest_result.get("completed_at")
                     or latest_result.get("created_at")
@@ -153,11 +153,21 @@ class AppAPIService:
         if not backtest_id or len(backtest_id) > 500:
             raise ValueError("backtest_id is required")
         parsed_base_url = urlparse(str(base_url or ""))
-        if parsed_base_url.scheme not in {"http", "https"} or parsed_base_url.hostname not in {"127.0.0.1", "localhost", "::1", "testserver"}:
+        if parsed_base_url.scheme not in {
+            "http",
+            "https",
+        } or parsed_base_url.hostname not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+            "testserver",
+        }:
             raise ValueError("base_url must target the local app server")
         self.registry.load_registry_entry(run_id)
 
-        contract_path = self.repo_root / "app" / "contracts" / "screenshot-bundle-v1.contract.json"
+        contract_path = (
+            self.repo_root / "app" / "contracts" / "screenshot-bundle-v1.contract.json"
+        )
         runner_path = self.repo_root / "scripts" / "capture_screenshot_bundle.mjs"
         if not contract_path.exists() or not runner_path.exists():
             raise FileNotFoundError("Screenshot bundle contract or runner is missing")
@@ -168,12 +178,16 @@ class AppAPIService:
             if isinstance(item, dict) and item.get("filename")
         ]
         if len(expected_filenames) != 10 or len(set(expected_filenames)) != 10:
-            raise ValueError("Screenshot bundle contract must define exactly 10 unique PNG files")
+            raise ValueError(
+                "Screenshot bundle contract must define exactly 10 unique PNG files"
+            )
 
         node_executable = shutil.which("node")
         if not node_executable:
             raise RuntimeError("Node.js is required to capture screenshot bundles")
-        capture_id = f"{datetime.now().astimezone().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}"
+        capture_id = (
+            f"{datetime.now().astimezone().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}"
+        )
         run_root = self.registry.build_run_paths(run_id)["screenshot_dir"]
         final_dir = run_root / capture_id
         staging_dir = run_root / f".{capture_id}.tmp"
@@ -202,13 +216,25 @@ class AppAPIService:
                 check=False,
             )
             if completed.returncode != 0:
-                detail = (completed.stderr or completed.stdout or "unknown screenshot runner failure").strip()
+                detail = (
+                    completed.stderr
+                    or completed.stdout
+                    or "unknown screenshot runner failure"
+                ).strip()
                 raise RuntimeError(f"Screenshot bundle capture failed: {detail}")
-            missing = [name for name in expected_filenames if not (staging_dir / name).is_file()]
+            missing = [
+                name
+                for name in expected_filenames
+                if not (staging_dir / name).is_file()
+            ]
             if missing:
-                raise RuntimeError(f"Screenshot bundle is incomplete: {', '.join(missing)}")
+                raise RuntimeError(
+                    f"Screenshot bundle is incomplete: {', '.join(missing)}"
+                )
             manifest = {
-                "schema_version": str(contract.get("schema_version", "screenshot_bundle.v1")),
+                "schema_version": str(
+                    contract.get("schema_version", "screenshot_bundle.v1")
+                ),
                 "capture_id": capture_id,
                 "run_id": run_id,
                 "backtest_id": backtest_id,
@@ -252,10 +278,16 @@ class AppAPIService:
         }
         normalized = str(target or "").strip().lower()
         if normalized in workspace_targets:
-            path = (self.repo_root / "workspace" / workspace_targets[normalized]).resolve()
+            path = (
+                self.repo_root / "workspace" / workspace_targets[normalized]
+            ).resolve()
         elif normalized in {"autorunner-output", "backtest-output", "backtests-output"}:
             path = self._latest_run_artifact_folder("autorunner")
-        elif normalized in {"wfa-output", "walk-forward-output", "validation-workflow-output"}:
+        elif normalized in {
+            "wfa-output",
+            "walk-forward-output",
+            "validation-workflow-output",
+        }:
             path = self._latest_run_artifact_folder(VALIDATION_WORKFLOW_CANONICAL)
         elif normalized in output_targets:
             path = (self.repo_root / output_targets[normalized]).resolve()
@@ -278,7 +310,9 @@ class AppAPIService:
             preferred = self._preferred_artifact_folder(run_id, module)
             if preferred is not None:
                 return preferred
-        snapshots_root = (self.repo_root / "outputs" / "app" / "run_snapshots").resolve()
+        snapshots_root = (
+            self.repo_root / "outputs" / "app" / "run_snapshots"
+        ).resolve()
         snapshots_root.mkdir(parents=True, exist_ok=True)
         return snapshots_root
 
@@ -409,9 +443,7 @@ class AppAPIService:
             and not self._is_hidden_sample_run(row)
             and self._has_metrics_renderable_output(str(row.get("run_id", "")))
             and self._has_current_time_context(str(row.get("run_id", "")))
-            and self._has_current_metrics_annualization(
-                str(row.get("run_id", ""))
-            )
+            and self._has_current_metrics_annualization(str(row.get("run_id", "")))
         ]
         return self._dedupe_preferred_runs(autorunner_runs)
 
@@ -458,7 +490,9 @@ class AppAPIService:
                 )
                 or self.registry.resolve_run_paths(str(row.get("run_id", "")))[
                     "snapshot_dir"
-                ].joinpath("statanalyser_summary.json").exists()
+                ]
+                .joinpath("statanalyser_summary.json")
+                .exists()
             )
         ]
 
@@ -503,7 +537,9 @@ class AppAPIService:
         output_templates = []
         for item in templates:
             normalized = dict(item) if isinstance(item, dict) else {}
-            normalized["is_default"] = str(normalized.get("name", "")).strip() == default_name
+            normalized["is_default"] = (
+                str(normalized.get("name", "")).strip() == default_name
+            )
             output_templates.append(normalized)
         return {
             "schema_version": "1.1",
@@ -519,7 +555,11 @@ class AppAPIService:
         acceptance = payload.get("acceptance", {}) if isinstance(payload, dict) else {}
         store = self._load_parameter_review_template_store()
         templates = store.get("templates", []) if isinstance(store, dict) else []
-        templates = [item for item in templates if str(item.get("name", "")).strip().lower() != name.lower()]
+        templates = [
+            item
+            for item in templates
+            if str(item.get("name", "")).strip().lower() != name.lower()
+        ]
         templates.append(
             {
                 "name": name,
@@ -537,7 +577,9 @@ class AppAPIService:
         return {
             "status": "saved",
             "name": name,
-            "default_template_name": str(store.get("default_template_name", "") or "").strip(),
+            "default_template_name": str(
+                store.get("default_template_name", "") or ""
+            ).strip(),
             "template_count": len(templates),
         }
 
@@ -557,12 +599,16 @@ class AppAPIService:
         store["templates"] = filtered
         default_name = str(store.get("default_template_name", "") or "").strip()
         if default_name and default_name.lower() == normalized_name.lower():
-            store["default_template_name"] = str(filtered[0].get("name", "")) if filtered else ""
+            store["default_template_name"] = (
+                str(filtered[0].get("name", "")) if filtered else ""
+            )
         self._write_parameter_review_template_store(store)
         return {
             "status": "deleted",
             "name": normalized_name,
-            "default_template_name": str(store.get("default_template_name", "") or "").strip(),
+            "default_template_name": str(
+                store.get("default_template_name", "") or ""
+            ).strip(),
             "template_count": len(filtered),
         }
 
@@ -573,7 +619,11 @@ class AppAPIService:
         store = self._load_parameter_review_template_store()
         templates = store.get("templates", []) if isinstance(store, dict) else []
         matched = next(
-            (item for item in templates if str(item.get("name", "")).strip().lower() == normalized_name.lower()),
+            (
+                item
+                for item in templates
+                if str(item.get("name", "")).strip().lower() == normalized_name.lower()
+            ),
             None,
         )
         if not matched:
@@ -622,9 +672,7 @@ class AppAPIService:
         payload["strategy_summary"] = strategy_summary
         payload["time_context"] = copy.deepcopy(time_context)
         payload["annualization"] = annualization
-        payload["projected_session_count"] = matching_row.get(
-            "projected_session_count"
-        )
+        payload["projected_session_count"] = matching_row.get("projected_session_count")
         payload["projected_return_interval_count"] = matching_row.get(
             "projected_return_interval_count"
         )
@@ -637,14 +685,18 @@ class AppAPIService:
             self.runtime.materialize_backtest_detail(run_id, backtest_id)
             return self.backtest_detail_contract.path(run_id, backtest_id)
 
-    def export_backtest_csv(self, run_id: str, backtest_id: str) -> tuple[pd.DataFrame, str]:
+    def export_backtest_csv(
+        self, run_id: str, backtest_id: str
+    ) -> tuple[pd.DataFrame, str]:
         artifact_path = self._artifact_existing_path(run_id, "backtester_parquet")
         if artifact_path is None:
             artifact_path = self._artifact_existing_path(
                 run_id, "portfolio_equity_curve_parquet"
             )
         if artifact_path is None:
-            raise FileNotFoundError(f"Backtest result parquet not found for run {run_id}")
+            raise FileNotFoundError(
+                f"Backtest result parquet not found for run {run_id}"
+            )
 
         records = pd.read_parquet(
             artifact_path,
@@ -655,7 +707,9 @@ class AppAPIService:
             raise FileNotFoundError(f"Backtest {backtest_id} not found in run {run_id}")
 
         label = str(self.backtest_detail(run_id, backtest_id).get("label", backtest_id))
-        safe_label = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in label).strip("_") or str(backtest_id)
+        safe_label = "".join(
+            ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in label
+        ).strip("_") or str(backtest_id)
         filename = f"{safe_label}_{backtest_id}.csv"
         return records, filename
 
@@ -671,10 +725,14 @@ class AppAPIService:
         path = self.payloads.ensure_ai_readable_output(run_id)
         return AppPayloadService._load_json(path, {})
 
-    def _dedupe_preferred_runs(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _dedupe_preferred_runs(
+        self, rows: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
         grouped: Dict[str, List[Dict[str, Any]]] = {}
         for row in rows:
-            key = str(row.get("config_filename", "")).strip() or str(row.get("run_id", ""))
+            key = str(row.get("config_filename", "")).strip() or str(
+                row.get("run_id", "")
+            )
             grouped.setdefault(key, []).append(row)
 
         def score(item: Dict[str, Any]) -> tuple[int, int, str]:
@@ -730,7 +788,10 @@ class AppAPIService:
             backtester_config["strategy_run_config"] = strategy_run_config
             payload["backtester_config"] = backtester_config
         if str(row.get("module", "")) == "autorunner":
-            index_path = self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "backtest_result_index.json"
+            index_path = (
+                self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+                / "backtest_result_index.json"
+            )
             payload["semantic_index_complete"] = index_path.exists()
             if not index_path.exists():
                 payload["strategy_label_mode"] = "internal_id_fallback"
@@ -746,7 +807,9 @@ class AppAPIService:
                 if metadata_path.exists():
                     metadata = AppPayloadService._load_json(metadata_path, {})
                     if isinstance(metadata, dict):
-                        payload["strategy_summary"] = self.payloads._portfolio_strategy_summary(run_id, metadata)
+                        payload["strategy_summary"] = (
+                            self.payloads._portfolio_strategy_summary(run_id, metadata)
+                        )
                     break
         preferred_types = {
             "autorunner": "metricstracker_parquet",
@@ -757,7 +820,9 @@ class AppAPIService:
         preferred = preferred_types.get(str(row.get("module", "")))
         preferred_candidates = [preferred] if preferred else []
         if str(row.get("module", "")) == "autorunner":
-            preferred_candidates.extend(["portfolio_metadata_json", "portfolio_equity_curve_parquet"])
+            preferred_candidates.extend(
+                ["portfolio_metadata_json", "portfolio_equity_curve_parquet"]
+            )
         if preferred_candidates:
             for artifact in artifacts:
                 if artifact.get("artifact_type") not in preferred_candidates:
@@ -776,7 +841,9 @@ class AppAPIService:
                 break
         payload["primary_artifact_name"] = artifact_name
         if module_matches(str(row.get("module", "")), VALIDATION_WORKFLOW_CANONICAL):
-            payload["selector_label"] = str(payload.get("display_label", "")).strip() or str(artifact_name or run_id)
+            payload["selector_label"] = str(
+                payload.get("display_label", "")
+            ).strip() or str(artifact_name or run_id)
         return payload
 
     def _has_artifact_type(self, run_id: str, artifact_type: str) -> bool:
@@ -805,14 +872,11 @@ class AppAPIService:
             return True
 
         plot_bundle = paths["chart_payload_dir"] / "asset_curve_compare.json"
-        return (
-            self._json_header_has_contract(
-                plot_bundle,
-                '"schema_version":"plot_bundle_index.v1"',
-                '"contract_id":"lo2cin4bt.plot_bundle_index.v1"',
-            )
-            and self._has_artifact_type(run_id, "metricstracker_parquet")
-        )
+        return self._json_header_has_contract(
+            plot_bundle,
+            '"schema_version":"plot_bundle_index.v1"',
+            '"contract_id":"lo2cin4bt.plot_bundle_index.v1"',
+        ) and self._has_artifact_type(run_id, "metricstracker_parquet")
 
     @staticmethod
     def _json_header_has_contract(path: Path, *markers: str) -> bool:
@@ -831,7 +895,11 @@ class AppAPIService:
         label = str(row.get("display_label", "")).lower()
         semantic = str(row.get("semantic_label", "")).lower()
         sample_markers = ("multi_asset_sample", "sample-monthly-top2", "aaa-bbb-ccc")
-        return any(marker in value for marker in sample_markers for value in (config_name, label, semantic))
+        return any(
+            marker in value
+            for marker in sample_markers
+            for value in (config_name, label, semantic)
+        )
 
     def _artifact_existing_path(self, run_id: str, artifact_type: str) -> Path | None:
         if not run_id:
@@ -867,10 +935,14 @@ class AppAPIService:
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"Unable to read {execution_plan_path}: {exc}") from exc
         if not isinstance(payload, dict):
-            raise ValueError(f"Execution plan must contain a JSON object: {execution_plan_path}")
+            raise ValueError(
+                f"Execution plan must contain a JSON object: {execution_plan_path}"
+            )
         param_axes = payload.get("param_axes", [])
         if not isinstance(param_axes, list):
-            raise ValueError(f"Execution plan param_axes must be a list: {execution_plan_path}")
+            raise ValueError(
+                f"Execution plan param_axes must be a list: {execution_plan_path}"
+            )
         axes = [
             axis.get("name")
             for axis in param_axes
@@ -889,7 +961,9 @@ class AppAPIService:
             else {"schema_version": "1.1", "default_template_name": "", "templates": []}
         )
         if not isinstance(payload, dict):
-            raise ValueError(f"Parameter review template store requires a JSON object: {path}")
+            raise ValueError(
+                f"Parameter review template store requires a JSON object: {path}"
+            )
         payload.setdefault("schema_version", "1.1")
         payload.setdefault("default_template_name", "")
         payload.setdefault("templates", [])
@@ -897,7 +971,9 @@ class AppAPIService:
 
     def _write_parameter_review_template_store(self, payload: Dict[str, Any]) -> None:
         path = self._parameter_review_templates_path()
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
     def _default_parameter_review_overrides(self) -> Dict[str, Dict[str, Any]]:
         store = self._load_parameter_review_template_store()
@@ -905,7 +981,8 @@ class AppAPIService:
         templates = store.get("templates", []) if isinstance(store, dict) else []
         default_template = next(
             (
-                item for item in templates
+                item
+                for item in templates
                 if str(item.get("name", "")).strip().lower() == default_name
             ),
             None,

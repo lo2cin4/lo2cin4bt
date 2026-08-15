@@ -41,7 +41,9 @@ class BacktestDetailContractService:
             raise ValueError("backtest detail requires BacktestDetailBundle.v3")
         if payload.get("contract_id") != "lo2cin4bt.backtest_detail_bundle.v3":
             raise ValueError("backtest detail contract_id is invalid")
-        if payload.get("run_id") != run_id or str(payload.get("backtest_id")) != str(backtest_id):
+        if payload.get("run_id") != run_id or str(payload.get("backtest_id")) != str(
+            backtest_id
+        ):
             raise ValueError("backtest detail identity does not match request")
         if not isinstance(payload.get("ohlc"), list) or not payload["ohlc"]:
             raise ValueError("backtest detail OHLC is empty")
@@ -112,7 +114,9 @@ class BacktestDetailContractService:
                 "profit_concentration",
                 "recovery_time",
             }.issubset(diagnostics):
-                raise ValueError("portfolio detail risk-diagnostics contract is incomplete")
+                raise ValueError(
+                    "portfolio detail risk-diagnostics contract is incomplete"
+                )
             contribution_summary = payload.get("asset_contribution_summary")
             if not isinstance(contribution_summary, dict) or not {
                 "portfolio_total_return",
@@ -127,7 +131,11 @@ class BacktestDetailContractService:
             ):
                 raise ValueError("portfolio detail contribution rows are incomplete")
         hashes = payload.get("source_hashes")
-        if not isinstance(hashes, list) or not hashes or any(len(str(value)) != 64 for value in hashes):
+        if (
+            not isinstance(hashes, list)
+            or not hashes
+            or any(len(str(value)) != 64 for value in hashes)
+        ):
             raise ValueError("backtest detail source hashes are invalid")
 
     @staticmethod
@@ -144,14 +152,18 @@ class BacktestDetailContractService:
                 and source.get("result_hashes") == payload.get("source_hashes")
             ):
                 return
-        raise ValueError("backtest detail does not reference a matching validated canonical result")
+        raise ValueError(
+            "backtest detail does not reference a matching validated canonical result"
+        )
 
     @staticmethod
     def _read_json(path: Path) -> Dict[str, Any]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise FileNotFoundError(f"backtest detail contract is unavailable: {path}") from exc
+            raise FileNotFoundError(
+                f"backtest detail contract is unavailable: {path}"
+            ) from exc
         if not isinstance(payload, dict):
             raise ValueError("backtest detail contract must be an object")
         return payload

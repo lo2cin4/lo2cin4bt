@@ -12,22 +12,40 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from verification.scripts.compare_utils import compare_dataframes, ensure_directory, write_json
-from verification.scripts.paths import FIXTURE_ROOT, NEW_ROOT, OLD_ROOT, VERIFICATION_ROOT, WORKER_SCRIPT
+from verification.scripts.compare_utils import (
+    compare_dataframes,
+    ensure_directory,
+    write_json,
+)
+from verification.scripts.paths import (
+    FIXTURE_ROOT,
+    NEW_ROOT,
+    OLD_ROOT,
+    VERIFICATION_ROOT,
+    WORKER_SCRIPT,
+)
 from verification.scripts.run_truth_validation_batch import load_manifest
 
 
 def _iter_dataloader_cases(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return [case for case in manifest.get("cases", []) if case.get("module") == "dataloader" and case.get("enabled", True)]
+    return [
+        case
+        for case in manifest.get("cases", [])
+        if case.get("module") == "dataloader" and case.get("enabled", True)
+    ]
 
 
 def _write_case_file(case: Dict[str, Any], result_dir: Path) -> Path:
     case_file = result_dir / "resolved_case_input.json"
-    case_file.write_text(json.dumps(case, ensure_ascii=False, indent=2), encoding="utf-8")
+    case_file.write_text(
+        json.dumps(case, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return case_file
 
 
-def _run_worker(project_root: Path, case: Dict[str, Any], output_root: Path, result_dir: Path) -> Dict[str, Any]:
+def _run_worker(
+    project_root: Path, case: Dict[str, Any], output_root: Path, result_dir: Path
+) -> Dict[str, Any]:
     ensure_directory(output_root)
     case_file = _write_case_file(case, result_dir)
     subprocess.run(
@@ -57,9 +75,15 @@ def run_batch(batch_id: str = "first_round") -> Dict[str, Any]:
 
     for case in cases:
         case_id = case.get("case_id") or case.get("id")
-        result_dir = ensure_directory(VERIFICATION_ROOT / "results" / batch_id / case_id)
-        old_output_root = ensure_directory(VERIFICATION_ROOT / "baseline_old" / batch_id / case_id)
-        new_output_root = ensure_directory(VERIFICATION_ROOT / "candidate_new" / batch_id / case_id)
+        result_dir = ensure_directory(
+            VERIFICATION_ROOT / "results" / batch_id / case_id
+        )
+        old_output_root = ensure_directory(
+            VERIFICATION_ROOT / "baseline_old" / batch_id / case_id
+        )
+        new_output_root = ensure_directory(
+            VERIFICATION_ROOT / "candidate_new" / batch_id / case_id
+        )
 
         old_payload = _run_worker(OLD_ROOT, case, old_output_root, result_dir)
         new_payload = _run_worker(NEW_ROOT, case, new_output_root, result_dir)
@@ -94,10 +118,14 @@ def run_batch(batch_id: str = "first_round") -> Dict[str, Any]:
     summary = {
         "batch_id": batch_id,
         "module": "dataloader",
-        "status": "PASS" if all(case["status"] == "PASS" for case in batch_results) else "FAIL",
+        "status": "PASS"
+        if all(case["status"] == "PASS" for case in batch_results)
+        else "FAIL",
         "cases": batch_results,
     }
-    summary_dir = ensure_directory(VERIFICATION_ROOT / "results" / batch_id / "dataloader")
+    summary_dir = ensure_directory(
+        VERIFICATION_ROOT / "results" / batch_id / "dataloader"
+    )
     write_json(summary_dir / "summary.json", summary)
     (summary_dir / "summary.md").write_text(
         "\n".join(
@@ -119,7 +147,9 @@ def run_batch(batch_id: str = "first_round") -> Dict[str, Any]:
     return summary
 
 
-def _update_master_batch_summary(batch_id: str, dataloader_results: List[Dict[str, Any]]) -> None:
+def _update_master_batch_summary(
+    batch_id: str, dataloader_results: List[Dict[str, Any]]
+) -> None:
     summary_json = VERIFICATION_ROOT / "results" / batch_id / "summary.json"
     summary_md = VERIFICATION_ROOT / "results" / batch_id / "summary.md"
     if not summary_json.exists():
@@ -135,7 +165,9 @@ def _update_master_batch_summary(batch_id: str, dataloader_results: List[Dict[st
             case["difference_count"] = result_map[case_id]["difference_count"]
 
     payload["dataloader_status"] = (
-        "PASS" if all(item["status"] == "PASS" for item in dataloader_results) else "FAIL"
+        "PASS"
+        if all(item["status"] == "PASS" for item in dataloader_results)
+        else "FAIL"
     )
     write_json(summary_json, payload)
 
@@ -161,7 +193,9 @@ def _update_master_batch_summary(batch_id: str, dataloader_results: List[Dict[st
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Run dataloader truth-validation cases.")
+    parser = argparse.ArgumentParser(
+        description="Run dataloader truth-validation cases."
+    )
     parser.add_argument("--batch-id", default="first_round")
     args = parser.parse_args()
     payload = run_batch(args.batch_id)

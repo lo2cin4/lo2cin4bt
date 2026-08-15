@@ -18,7 +18,9 @@ def _prepare_sys_path(project_root: Path) -> None:
 
 def _replace_tokens(value: Any, replacements: Dict[str, str]) -> Any:
     if isinstance(value, dict):
-        return {key: _replace_tokens(inner, replacements) for key, inner in value.items()}
+        return {
+            key: _replace_tokens(inner, replacements) for key, inner in value.items()
+        }
     if isinstance(value, list):
         return [_replace_tokens(item, replacements) for item in value]
     if isinstance(value, str):
@@ -69,9 +71,13 @@ def _dataframe_payload(df: pd.DataFrame) -> Dict[str, Any]:
     for column in preview.columns:
         series = preview[column]
         if pd.api.types.is_numeric_dtype(series):
-            numeric_preview[column] = [None if pd.isna(v) else float(v) for v in series.tolist()]
+            numeric_preview[column] = [
+                None if pd.isna(v) else float(v) for v in series.tolist()
+            ]
         else:
-            numeric_preview[column] = [None if pd.isna(v) else str(v) for v in series.tolist()]
+            numeric_preview[column] = [
+                None if pd.isna(v) else str(v) for v in series.tolist()
+            ]
 
     payload = {
         "rows": int(len(df)),
@@ -85,12 +91,15 @@ def _dataframe_payload(df: pd.DataFrame) -> Dict[str, Any]:
         payload["predictor_non_null"] = int(df["X"].notna().sum())
     if "close_return" in df.columns:
         payload["close_return_preview"] = [
-            None if pd.isna(v) else float(v) for v in df["close_return"].head(5).tolist()
+            None if pd.isna(v) else float(v)
+            for v in df["close_return"].head(5).tolist()
         ]
     return payload
 
 
-def run_dataloader_case(project_root: Path, case_config: Dict[str, Any], output_root: Path) -> Dict[str, Any]:
+def run_dataloader_case(
+    project_root: Path, case_config: Dict[str, Any], output_root: Path
+) -> Dict[str, Any]:
     _prepare_sys_path(project_root)
     from autorunner.DataLoader_autorunner import DataLoaderAutorunner
 
@@ -119,7 +128,9 @@ def run_dataloader_case(project_root: Path, case_config: Dict[str, Any], output_
     return payload
 
 
-def run_statanalyser_case(project_root: Path, case_config: Dict[str, Any], output_root: Path) -> Dict[str, Any]:
+def run_statanalyser_case(
+    project_root: Path, case_config: Dict[str, Any], output_root: Path
+) -> Dict[str, Any]:
     _prepare_sys_path(project_root)
     import utils as utils_module
 
@@ -130,9 +141,15 @@ def run_statanalyser_case(project_root: Path, case_config: Dict[str, Any], outpu
     predictor_col = target["predictor_column"]
     return_col = target["return_column"]
     tests_config = case_config["statanalyser"].get("tests", {})
-    enabled_tests = [name for name, cfg in tests_config.items() if isinstance(cfg, dict) and cfg.get("enabled")]
+    enabled_tests = [
+        name
+        for name, cfg in tests_config.items()
+        if isinstance(cfg, dict) and cfg.get("enabled")
+    ]
     if len(enabled_tests) != 1:
-        raise ValueError(f"Expected exactly one enabled statanalyser test, got {enabled_tests}")
+        raise ValueError(
+            f"Expected exactly one enabled statanalyser test, got {enabled_tests}"
+        )
 
     test_name = enabled_tests[0]
     analysis_config = tests_config.get(test_name, {})
@@ -166,7 +183,10 @@ def run_statanalyser_case(project_root: Path, case_config: Dict[str, Any], outpu
         analyzer = test_module.CorrelationTest(data, predictor_col, return_col)
         results = analyzer.analyze()
         normalized_rows = []
-        for lag, values in sorted(results.get("correlation_results", {}).items(), key=lambda item: int(item[0])):
+        for lag, values in sorted(
+            results.get("correlation_results", {}).items(),
+            key=lambda item: int(item[0]),
+        ):
             row: dict[str, Any] = {"lag": int(lag)}
             for key, value in values.items():
                 row[key] = float(value)
@@ -192,8 +212,12 @@ def run_statanalyser_case(project_root: Path, case_config: Dict[str, Any], outpu
             result_row.update(results.get(series_name, {}))
             normalized_rows.append(result_row)
         summary = {
-            "predictor_adf_stationary": results.get("predictor", {}).get("adf_stationary"),
-            "predictor_kpss_stationary": results.get("predictor", {}).get("kpss_stationary"),
+            "predictor_adf_stationary": results.get("predictor", {}).get(
+                "adf_stationary"
+            ),
+            "predictor_kpss_stationary": results.get("predictor", {}).get(
+                "kpss_stationary"
+            ),
             "return_adf_stationary": results.get("return", {}).get("adf_stationary"),
             "return_kpss_stationary": results.get("return", {}).get("kpss_stationary"),
         }
@@ -258,7 +282,9 @@ def run_statanalyser_case(project_root: Path, case_config: Dict[str, Any], outpu
         ]
         summary = normalized_rows[0].copy()
     else:
-        raise NotImplementedError(f"Unsupported statanalyser test in worker: {test_name}")
+        raise NotImplementedError(
+            f"Unsupported statanalyser test in worker: {test_name}"
+        )
 
     normalized_rows = _json_safe(normalized_rows)
     summary = _json_safe(summary)
@@ -288,7 +314,9 @@ def run_statanalyser_case(project_root: Path, case_config: Dict[str, Any], outpu
     return payload
 
 
-def run_backtester_case(project_root: Path, case_config: Dict[str, Any], output_root: Path) -> Dict[str, Any]:
+def run_backtester_case(
+    project_root: Path, case_config: Dict[str, Any], output_root: Path
+) -> Dict[str, Any]:
     _prepare_sys_path(project_root)
     from autorunner.DataLoader_autorunner import DataLoaderAutorunner
     from autorunner.BacktestRunner_autorunner import BacktestRunnerAutorunner
@@ -334,9 +362,13 @@ def run_backtester_case(project_root: Path, case_config: Dict[str, Any], output_
     return payload
 
 
-def run_metrics_case(project_root: Path, case_config: Dict[str, Any], output_root: Path) -> Dict[str, Any]:
+def run_metrics_case(
+    project_root: Path, case_config: Dict[str, Any], output_root: Path
+) -> Dict[str, Any]:
     _prepare_sys_path(project_root)
-    from metricstracker.MetricsArtifactWriter_metricstracker import export_metrics_artifacts
+    from metricstracker.MetricsArtifactWriter_metricstracker import (
+        export_metrics_artifacts,
+    )
 
     backtester_payload = run_backtester_case(project_root, case_config, output_root)
     backtester_parquet = output_root / "backtester_output.parquet"
@@ -372,7 +404,9 @@ def run_metrics_case(project_root: Path, case_config: Dict[str, Any], output_roo
         "metrics_parquet_path": str(metrics_parquet),
         "metadata_json_path": str(metadata_json),
         "metrics_dataframe": _dataframe_payload(metrics_df),
-        "metadata_rows": len(metadata_payload) if isinstance(metadata_payload, list) else 1,
+        "metadata_rows": len(metadata_payload)
+        if isinstance(metadata_payload, list)
+        else 1,
     }
     (output_root / "metrics_snapshot.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
@@ -385,7 +419,9 @@ def run_metrics_case(project_root: Path, case_config: Dict[str, Any], output_roo
     return payload
 
 
-def run_wfa_case(project_root: Path, case_config: Dict[str, Any], output_root: Path) -> Dict[str, Any]:
+def run_wfa_case(
+    project_root: Path, case_config: Dict[str, Any], output_root: Path
+) -> Dict[str, Any]:
     _prepare_sys_path(project_root)
     import utils as utils_module
     import validation_workflow.WalkForwardEngine_validation_workflow as engine_module
@@ -430,13 +466,21 @@ def run_wfa_case(project_root: Path, case_config: Dict[str, Any], output_root: P
     if isinstance(inline_config, dict):
         config_path = output_root / config_name
         output_root.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(json.dumps(inline_config, ensure_ascii=False, indent=2), encoding="utf-8")
+        config_path.write_text(
+            json.dumps(inline_config, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     else:
         candidates = [
-            project_root / "records" / "autorunner" / "validation_workflow_autorunner" / config_name,
+            project_root
+            / "records"
+            / "autorunner"
+            / "validation_workflow_autorunner"
+            / config_name,
             project_root / "autorunner" / "templates" / config_name,
         ]
-        config_path = next((path for path in candidates if path.exists()), candidates[0])
+        config_path = next(
+            (path for path in candidates if path.exists()), candidates[0]
+        )
     if not config_path.exists():
         raise FileNotFoundError(f"WFA config missing: {config_path}")
 
@@ -508,16 +552,23 @@ def run_wfa_case(project_root: Path, case_config: Dict[str, Any], output_root: P
     }
     if not objective_names and isinstance(results.get("metadata"), dict):
         objective_names = list(results["metadata"].get("objectives", []))
-    if not objective_result_counts and isinstance(results.get("selected_optimum"), pd.DataFrame):
+    if not objective_result_counts and isinstance(
+        results.get("selected_optimum"), pd.DataFrame
+    ):
         selected = results["selected_optimum"]
         if "objective" in selected.columns:
             objective_result_counts = {
                 str(key): int(value)
-                for key, value in selected["objective"].value_counts().sort_index().items()
+                for key, value in selected["objective"]
+                .value_counts()
+                .sort_index()
+                .items()
             }
 
     window_count = int(len(window_boundaries))
-    metadata = results.get("metadata") if isinstance(results.get("metadata"), dict) else {}
+    metadata = (
+        results.get("metadata") if isinstance(results.get("metadata"), dict) else {}
+    )
     if window_count == 0 and metadata.get("window_count") is not None:
         window_count = int(metadata["window_count"])
 
@@ -546,7 +597,9 @@ def run_wfa_case(project_root: Path, case_config: Dict[str, Any], output_root: P
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run a single truth-validation case inside a project root.")
+    parser = argparse.ArgumentParser(
+        description="Run a single truth-validation case inside a project root."
+    )
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--case-file", required=True)
     parser.add_argument("--output-root", required=True)
@@ -567,11 +620,17 @@ def main() -> None:
 
     module_name = resolved_case["module"]
     if module_name == "dataloader":
-        payload = run_dataloader_case(project_root, resolved_case["config"], output_root)
+        payload = run_dataloader_case(
+            project_root, resolved_case["config"], output_root
+        )
     elif module_name == "statanalyser":
-        payload = run_statanalyser_case(project_root, resolved_case["config"], output_root)
+        payload = run_statanalyser_case(
+            project_root, resolved_case["config"], output_root
+        )
     elif module_name == "backtester":
-        payload = run_backtester_case(project_root, resolved_case["config"], output_root)
+        payload = run_backtester_case(
+            project_root, resolved_case["config"], output_root
+        )
     elif module_name == "metrics":
         payload = run_metrics_case(project_root, resolved_case["config"], output_root)
     elif module_name == "wfa":

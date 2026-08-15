@@ -6,14 +6,12 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import pytest
 
-from backtester.RustCoreBridge_backtester import (
+from runtime_transport.rust_core_bridge import (
     run_metrics_batch_via_cli,
     run_plot_bundle_via_cli,
 )
-from dataloader.market_data_loader import MultiAssetMarketDataLoader
 from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame
 from tests.test_strategy_run_examples_runtime import (
     _domain_values,
@@ -36,6 +34,7 @@ _FIXTURE_PATH = (
 )
 _GOLDEN = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
 _PUBLIC_STRATEGY_KEYS = tuple(_GOLDEN["public_strategies"])
+_RUST_COLD_BUILD_TEST_TIMEOUT_SECONDS = 600
 
 
 def _assert_optional_approx(actual: Any, expected: Any) -> None:
@@ -73,6 +72,7 @@ def test_xnys_multilevel_bar_time_vertical_slice_golden() -> None:
         [
             "cargo",
             "test",
+            "--lib",
             "engine_runtime::timestamp_tests::one_minute_to_five_minute_to_hour_to_session_executes_at_next_external_open",
             "--",
             "--exact",
@@ -80,119 +80,10 @@ def test_xnys_multilevel_bar_time_vertical_slice_golden() -> None:
         cwd=rust_crate,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=_RUST_COLD_BUILD_TEST_TIMEOUT_SECONDS,
         check=False,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
-
-
-@pytest.mark.golden
-def test_dataloader_matches_content_addressed_golden_bundle(tmp_path: Path) -> None:
-    expected = _GOLDEN["dataloader"]
-    source_frame = pd.DataFrame(
-        {
-            "Time": ["2024-01-04", "2024-01-02", "2024-01-03"],
-            "AAA": [102, 100, 101],
-            "BBB": [198, 200, 199],
-        }
-    )
-    fields = {}
-    for name in ("open", "high", "low", "close", "volume"):
-        source = tmp_path / f"{name}.csv"
-        source_frame.to_csv(source, index=False)
-        fields[name] = {"path": str(source), "time_column": "Time"}
-    timeline_path = tmp_path / "execution_timeline.csv"
-    pd.DataFrame(
-        {
-            "Time": ["2024-01-02", "2024-01-03", "2024-01-04"],
-            "external_execution_sequence": [0, 1, 2],
-            "bar_open_timestamp": [
-                "2024-01-02T14:30:00Z",
-                "2024-01-03T14:30:00Z",
-                "2024-01-04T14:30:00Z",
-            ],
-            "bar_close_timestamp": [
-                "2024-01-02T21:00:00Z",
-                "2024-01-03T21:00:00Z",
-                "2024-01-04T21:00:00Z",
-            ],
-            "available_timestamp": [
-                "2024-01-02T21:00:00Z",
-                "2024-01-03T21:00:00Z",
-                "2024-01-04T21:00:00Z",
-            ],
-            "session_label": ["2024-01-02", "2024-01-03", "2024-01-04"],
-        }
-    ).to_csv(timeline_path, index=False)
-    execution_stream = {
-        "stream_id": "execution_daily",
-        "role": "execution",
-        "source": {"kind": "external", "provider_id": "fixture"},
-        "session_scope": "regular",
-        "row_key_kind": "session_label",
-        "bar_spec": {
-            "aggregation": "time",
-            "step": 1,
-            "unit": "day",
-            "price_type": "last",
-            "alignment": "session_open",
-        },
-        "timestamp_semantics": {
-            "timestamp_convention": "bar_close",
-            "interval_boundary": "left_open_right_closed",
-            "external_execution_sequence_column": "external_execution_sequence",
-            "bar_open_time_column": "bar_open_timestamp",
-            "bar_close_time_column": "bar_close_timestamp",
-            "available_time_column": "available_timestamp",
-            "session_label_column": "session_label",
-            "availability_policy": "bar_close",
-        },
-        "timeline_table": "execution_timeline",
-        "ohlcv_tables": {
-            "open": "open",
-            "high": "high",
-            "low": "low",
-            "close": "close",
-            "volume": "volume",
-        },
-    }
-
-    bundle = MultiAssetMarketDataLoader(repo_root=tmp_path).load_bundle(
-        {
-            "provider": "fixture",
-            "symbols": ["AAA", "BBB"],
-            "calendar_id": "XNYS",
-            "timezone": "America/New_York",
-            "adjustment_policy": "raw",
-            "execution_stream": execution_stream,
-            "execution_timeline": {
-                "path": str(timeline_path),
-                "time_column": "Time",
-            },
-            "session_windows": [
-                {
-                    "session_label": label,
-                    "open_timestamp": f"{label}T14:30:00Z",
-                    "close_timestamp": f"{label}T21:00:00Z",
-                }
-                for label in ("2024-01-02", "2024-01-03", "2024-01-04")
-            ],
-            **fields,
-        },
-        output_root=tmp_path / "bundles",
-    )
-    manifest = bundle.read_manifest()
-    close = bundle.load_frames()["close"].reset_index()
-    close["Time"] = close["Time"].dt.strftime("%Y-%m-%d")
-
-    assert manifest["schema_version"] == expected["schema_version"]
-    assert manifest["contract_id"] == expected["contract_id"]
-    assert manifest["bundle_id"] == expected["bundle_id"]
-    assert manifest["content_hash"] == expected["content_hash"]
-    assert manifest["tables"]["close"]["content_hash"] == expected["table_hash"]
-    for field in ("symbols", "calendar", "timezone", "execution_stream", "session_windows"):
-        assert manifest[field] == expected[field]
-    assert close.to_dict("records") == expected["rows"]
 
 
 @pytest.mark.golden
@@ -238,8 +129,16 @@ def test_metricstracker_matches_rust_metrics_golden() -> None:
         "equity": [100, 110, 121, 115, 126.5, 100, 95, 90, 99, 89.1],
         "bah_equity": [100, 104, 108, 112, 116, 100, 101, 102, 103, 104],
         "session_labels": [
-            "2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05",
-            "2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05",
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-04",
+            "2024-01-05",
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-04",
+            "2024-01-05",
         ],
         "trade_actions": [0, 1, 0, 4, 4, 0, 1, 0, 4, 4],
         "trade_returns": [None, None, None, 0.15, 0.10, None, None, None, -0.10, -0.05],

@@ -61,9 +61,19 @@ def test_failed_stationarity_tests_are_unavailable_not_false(
 
     assert result["predictor"]["adf_stationary"] is None
     assert result["predictor"]["kpss_stationary"] is None
-    assert "RuntimeError: insufficient statistical input" in result["predictor"]["adf_error"]
-    assert "RuntimeError: insufficient statistical input" in result["predictor"]["kpss_error"]
+    assert (
+        "RuntimeError: insufficient statistical input"
+        in result["predictor"]["adf_error"]
+    )
+    assert (
+        "RuntimeError: insufficient statistical input"
+        in result["predictor"]["kpss_error"]
+    )
     assert result["return"]["adf_stationary"] is None
     assert result["return"]["kpss_stationary"] is None
-    assert "RuntimeError: insufficient statistical input" in result["return"]["adf_error"]
-    assert "RuntimeError: insufficient statistical input" in result["return"]["kpss_error"]
+    assert (
+        "RuntimeError: insufficient statistical input" in result["return"]["adf_error"]
+    )
+    assert (
+        "RuntimeError: insufficient statistical input" in result["return"]["kpss_error"]
+    )

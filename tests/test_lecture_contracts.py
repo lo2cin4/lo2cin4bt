@@ -48,9 +48,9 @@ def test_lecture_has_complete_navigation_and_no_broken_local_links() -> None:
 
 
 def test_strategy_run_lecture_example_validates_against_current_schema() -> None:
-    page = (
-        LECTURE / "Module_03_Strategy_Run_Config" / "index.html"
-    ).read_text(encoding="utf-8")
+    page = (LECTURE / "Module_03_Strategy_Run_Config" / "index.html").read_text(
+        encoding="utf-8"
+    )
     match = re.search(
         r"<h2>現行可執行策略設定範本（profile）</h2>\s*<pre><code>(.*?)</code></pre>",
         page,
@@ -61,11 +61,7 @@ def test_strategy_run_lecture_example_validates_against_current_schema() -> None
     config = json.loads(html.unescape(match.group(1)))
     schema = json.loads(
         (
-            ROOT
-            / "backtester"
-            / "contracts"
-            / "strategy"
-            / "strategy-run.schema.json"
+            ROOT / "backtester" / "contracts" / "strategy" / "strategy-run.schema.json"
         ).read_text(encoding="utf-8")
     )
     Draft202012Validator(schema).validate(config)
@@ -84,7 +80,9 @@ def test_lecture_does_not_teach_retired_runtime_paths() -> None:
         "retired review role": "QuantReview",
     }
 
-    found = [name for name, pattern in retired_patterns.items() if pattern in lecture_text]
+    found = [
+        name for name, pattern in retired_patterns.items() if pattern in lecture_text
+    ]
     assert not found, f"Lecture still teaches retired concepts: {found}"
 
 
@@ -128,9 +126,7 @@ def test_beginner_home_has_learning_map_glossary_and_two_routes() -> None:
 
 
 def test_first_lab_has_expected_results_troubleshooting_and_checklist() -> None:
-    lab = (LECTURE / "Lab_01_Run_A_Backtest" / "index.html").read_text(
-        encoding="utf-8"
-    )
+    lab = (LECTURE / "Lab_01_Run_A_Backtest" / "index.html").read_text(encoding="utf-8")
     assert lab.count("預期結果") >= 5
     assert lab.count("常見問題") >= 5
     assert 'data-checklist="lab-01-backtest"' in lab
@@ -246,9 +242,9 @@ def test_inline_copy_controls_remain_compact() -> None:
 
 def test_agent_skill_routing_uses_semantic_color_lanes() -> None:
     home = (LECTURE / "index.html").read_text(encoding="utf-8")
-    module = (
-        LECTURE / "Module_00_Getting_Started" / "index.html"
-    ).read_text(encoding="utf-8")
+    module = (LECTURE / "Module_00_Getting_Started" / "index.html").read_text(
+        encoding="utf-8"
+    )
     css = (LECTURE / "assets" / "lecture.css").read_text(encoding="utf-8")
     lanes = (
         "lane-pm",
@@ -278,13 +274,13 @@ def test_agent_skill_routing_uses_semantic_color_lanes() -> None:
 
 
 def test_system_map_uses_chinese_first_technical_terms() -> None:
-    module = (
-        LECTURE / "Module_01_System_Map" / "index.html"
-    ).read_text(encoding="utf-8")
+    module = (LECTURE / "Module_01_System_Map" / "index.html").read_text(
+        encoding="utf-8"
+    )
     required = (
         "設定檔（config）",
         "策略執行設定檔（strategy_run config）",
-        "引擎請求與市場資料套件（EngineRequest + MarketDataBundle）",
+        "引擎請求與市場資料套件（EngineRequest + MarketDataBundle v3）",
         "標準結果套件（CanonicalResultBundle）",
         "績效指標與繪圖套件（metrics + PlotBundle）",
         "前向分析（WFA）",
@@ -307,9 +303,9 @@ def test_system_map_uses_chinese_first_technical_terms() -> None:
 
 
 def test_data_provider_module_uses_chinese_first_technical_terms() -> None:
-    module = (
-        LECTURE / "Module_02_Data_Providers" / "index.html"
-    ).read_text(encoding="utf-8")
+    module = (LECTURE / "Module_02_Data_Providers" / "index.html").read_text(
+        encoding="utf-8"
+    )
     required = (
         "回測器（Backtester）",
         "前向分析（WFA）",
@@ -344,9 +340,9 @@ def test_data_provider_module_uses_chinese_first_technical_terms() -> None:
 def test_shared_lecture_glossary_explains_difficult_terms() -> None:
     lecture_js = (LECTURE / "assets" / "lecture.js").read_text(encoding="utf-8")
     lecture_css = (LECTURE / "assets" / "lecture.css").read_text(encoding="utf-8")
-    module_05 = (
-        LECTURE / "Module_05_Strategy_Semantics" / "index.html"
-    ).read_text(encoding="utf-8")
+    module_05 = (LECTURE / "Module_05_Strategy_Semantics" / "index.html").read_text(
+        encoding="utf-8"
+    )
     required_terms = (
         "能力判斷（capability verdict）",
         "執行中心（Run Center）",
@@ -389,7 +385,9 @@ def test_shared_lecture_glossary_explains_difficult_terms() -> None:
     )
 
     assert not [term for term in required_terms if term not in lecture_js]
-    assert not [contract for contract in behavior_contracts if contract not in lecture_js]
+    assert not [
+        contract for contract in behavior_contracts if contract not in lecture_js
+    ]
     assert not [contract for contract in css_contracts if contract not in lecture_css]
     assert "它不是只檢查預設指標" in lecture_js
     assert "資料來源、指標、訊號、選股、配置、成交、風控及驗證規則" in module_05
@@ -403,8 +401,42 @@ def test_lecture_has_no_retired_flat_time_fields_or_old_release_label() -> None:
     assert "lo2cin4bt 2.1.0" not in lecture_text
     assert '"frequency"' not in lecture_text
     assert "頻率（frequency）" not in lecture_text
-    assert "lo2cin4bt 2.2.1" in lecture_text
+    assert "lo2cin4bt 2.3.0" in lecture_text
     assert "run_failure.v1" in lecture_text
+
+
+def test_lecture_and_agent_docs_describe_the_current_mdbv3_data_route() -> None:
+    module_01 = (LECTURE / "Module_01_System_Map" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    module_02 = (LECTURE / "Module_02_Data_Providers" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    module_10 = (
+        LECTURE / "Module_10_Data_Provider_Extension" / "index.html"
+    ).read_text(encoding="utf-8")
+    module_08 = (
+        LECTURE / "Module_08_WFA_Rolling_Validation" / "index.html"
+    ).read_text(encoding="utf-8")
+    ai_guide = (ROOT / "docs" / "ai" / "AI_SKILL_LECTURE_GUIDE.md").read_text(
+        encoding="utf-8"
+    )
+    work_agent = (ROOT / "agents" / "lo2cin4btWorkAgent.agent.md").read_text(
+        encoding="utf-8"
+    )
+    pm_agent = (ROOT / "agents" / "lo2cin4bt_PM.agent.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "2.3.0 改變了什麼" in module_08
+    assert "2.2.0 改變了什麼" not in module_08
+    assert "MarketDataBundle v3" in module_01
+    assert "原始資料描述（ingress descriptor）" in module_02
+    assert "Rust 資料核心（MDBv3 kernel）" in module_02
+    assert "原子封存（atomic seal）" in module_10
+    for source in (ai_guide, work_agent, pm_agent):
+        assert "MDBv3" in source
+        assert "唯一" in source or "only" in source
 
 
 def test_reader_facing_lecture_copy_has_no_optional_adverbs() -> None:
@@ -414,7 +446,5 @@ def test_reader_facing_lecture_copy_has_no_optional_adverbs() -> None:
         for pattern in BANNED_OPTIONAL_ADVERB_PATTERNS:
             matches = sorted(set(pattern.findall(source)))
             if matches:
-                failures.append(
-                    f"{page.relative_to(ROOT)}: {', '.join(matches)}"
-                )
+                failures.append(f"{page.relative_to(ROOT)}: {', '.join(matches)}")
     assert not failures, "Optional adverbs found:\n" + "\n".join(failures)

@@ -58,7 +58,10 @@ class SharedChartSeriesStore:
         *,
         expected_kind: str | None = None,
     ) -> Any:
-        if not isinstance(ref, dict) or ref.get("schema_version") != SHARED_SERIES_REF_SCHEMA_VERSION:
+        if (
+            not isinstance(ref, dict)
+            or ref.get("schema_version") != SHARED_SERIES_REF_SCHEMA_VERSION
+        ):
             raise ValueError("shared series reference is invalid")
         series_id = str(ref.get("series_id") or "")
         kind = str(ref.get("kind") or "")
@@ -75,11 +78,16 @@ class SharedChartSeriesStore:
             or envelope.get("kind") != kind
         ):
             raise ValueError("shared series envelope is invalid")
-        if hashlib.sha256(self._canonical_bytes(envelope.get("value"))).hexdigest() != series_id:
+        if (
+            hashlib.sha256(self._canonical_bytes(envelope.get("value"))).hexdigest()
+            != series_id
+        ):
             raise ValueError("shared series content hash does not match its value")
         return envelope.get("value")
 
-    def compact_plot_bundle(self, run_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def compact_plot_bundle(
+        self, run_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
         return self._compact_series_payload(
             run_id,
             payload,
@@ -87,7 +95,9 @@ class SharedChartSeriesStore:
             contract_id="lo2cin4bt.plot_bundle_index.v1",
         )
 
-    def materialize_plot_bundle(self, run_id: str, index: Dict[str, Any]) -> Dict[str, Any]:
+    def materialize_plot_bundle(
+        self, run_id: str, index: Dict[str, Any]
+    ) -> Dict[str, Any]:
         return self._materialize_series_payload(
             run_id,
             index,
@@ -130,7 +140,9 @@ class SharedChartSeriesStore:
         refs: Dict[str, Dict[str, str]] = {}
         for field in ("ohlc_by_asset", "benchmark_series"):
             if field in compact_payload:
-                refs[field] = self.put(run_id, f"backtest_detail.{field}", compact_payload.pop(field))
+                refs[field] = self.put(
+                    run_id, f"backtest_detail.{field}", compact_payload.pop(field)
+                )
         return {
             "schema_version": "backtest_detail_index.v1",
             "contract_id": "lo2cin4bt.backtest_detail_index.v1",
@@ -202,13 +214,19 @@ class SharedChartSeriesStore:
         if not isinstance(series, list):
             raise ValueError("series index must contain a series list")
         payload = dict(index["payload"])
-        payload["series"] = [self._materialize_one_series(run_id, item) for item in series]
+        payload["series"] = [
+            self._materialize_one_series(run_id, item) for item in series
+        ]
         return payload
 
     def _compact_one_series(self, run_id: str, item: Any) -> Any:
         if item is None:
             return None
-        if not isinstance(item, dict) or not isinstance(item.get("x"), list) or not isinstance(item.get("y"), list):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("x"), list)
+            or not isinstance(item.get("y"), list)
+        ):
             raise ValueError("chart series must contain x and y lists")
         compact = {key: value for key, value in item.items() if key not in {"x", "y"}}
         compact["data_ref"] = self.put(
@@ -227,7 +245,11 @@ class SharedChartSeriesStore:
         if not isinstance(ref, dict):
             raise ValueError("chart series data reference is invalid")
         data = self.load(run_id, ref, expected_kind="chart_xy")
-        if not isinstance(data, dict) or not isinstance(data.get("x"), list) or not isinstance(data.get("y"), list):
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("x"), list)
+            or not isinstance(data.get("y"), list)
+        ):
             raise ValueError("shared chart series data is invalid")
         materialized = {key: value for key, value in item.items() if key != "data_ref"}
         materialized.update(data)
@@ -254,14 +276,19 @@ class SharedChartSeriesStore:
     def _path(self, run_id: str, content_hash: str) -> Path:
         if not _CONTENT_HASH.fullmatch(content_hash):
             raise ValueError("shared series content hash is invalid")
-        return self.registry.resolve_run_paths(run_id)["shared_series_dir"] / f"{content_hash}.json"
+        return (
+            self.registry.resolve_run_paths(run_id)["shared_series_dir"]
+            / f"{content_hash}.json"
+        )
 
     @staticmethod
     def read_json(path: Path) -> Dict[str, Any]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise FileNotFoundError(f"shared chart payload is unavailable: {path}") from exc
+            raise FileNotFoundError(
+                f"shared chart payload is unavailable: {path}"
+            ) from exc
         if not isinstance(payload, dict):
             raise ValueError("shared chart payload must be an object")
         return payload

@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/run-job-lifecycle-v1.schema.json",
+  "title": "RunJobLifecycleV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract_id",
+    "job_id",
+    "run_id",
+    "state",
+    "stage",
+    "progress",
+    "process",
+    "resources",
+    "cancellation"
+  ],
+  "properties": {
+    "schema_version": {"const": "run_job_lifecycle.v1"},
+    "contract_id": {"const": "lo2cin4bt.run_job_lifecycle.v1"},
+    "job_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "state": {"enum": ["queued", "running", "canceling", "canceled", "completed", "failed"]},
+    "stage": {"enum": ["queued", "dataloader", "bundle", "backtester", "validator", "metrics", "artifacts", "canceling", "terminal"]},
+    "progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "completed", "total", "through_timestamp"],
+      "properties": {
+        "unit": {"enum": ["page", "row", "candidate", "window", "stage"]},
+        "completed": {"type": "integer", "minimum": 0},
+        "total": {"type": ["integer", "null"], "minimum": 1},
+        "through_timestamp": {"type": ["string", "null"], "format": "date-time"}
+      }
+    },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner_token", "pid", "process_group_id", "exit_observed", "exit_observed_at", "exit_event_id"],
+      "properties": {
+        "owner_token": {"type": ["string", "null"]},
+        "pid": {"type": ["integer", "null"], "minimum": 1},
+        "process_group_id": {"type": ["integer", "string", "null"]},
+        "exit_observed": {"type": "boolean"},
+        "exit_observed_at": {"type": ["string", "null"], "format": "date-time"},
+        "exit_event_id": {"type": ["string", "null"]}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_active", "network_stop_observed_at", "network_stop_event_id",
+        "capacity_held", "capacity_release_observed_at", "capacity_release_event_id",
+        "unsealed_temp_artifacts", "cleanup_observed_at", "cleanup_event_id"
+      ],
+      "properties": {
+        "network_active": {"type": "boolean"},
+        "network_stop_observed_at": {"type": ["string", "null"], "format": "date-time"},
+        "network_stop_event_id": {"type": ["string", "null"]},
+        "capacity_held": {"type": "boolean"},
+        "capacity_release_observed_at": {"type": ["string", "null"], "format": "date-time"},
+        "capacity_release_event_id": {"type": ["string", "null"]},
+        "unsealed_temp_artifacts": {"type": "integer", "minimum": 0},
+        "cleanup_observed_at": {"type": ["string", "null"], "format": "date-time"},
+        "cleanup_event_id": {"type": ["string", "null"]}
+      }
+    },
+    "cancellation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requested_at", "acknowledged_at", "terminal_at", "termination_mode"],
+      "properties": {
+        "requested_at": {"type": ["string", "null"], "format": "date-time"},
+        "acknowledged_at": {"type": ["string", "null"], "format": "date-time"},
+        "terminal_at": {"type": ["string", "null"], "format": "date-time"},
+        "termination_mode": {"enum": ["not_requested", "cooperative", "forced_same_path"]}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"state": {"const": "canceled"}}, "required": ["state"]},
+      "then": {
+        "properties": {
+          "stage": {"const": "terminal"},
+          "process": {
+            "properties": {
+              "owner_token": {"type": "string", "minLength": 1},
+              "pid": {"type": "integer"},
+              "process_group_id": {"oneOf": [{"type": "integer"}, {"type": "string", "minLength": 1}]},
+              "exit_observed": {"const": true},
+              "exit_observed_at": {"type": "string"},
+              "exit_event_id": {"type": "string", "minLength": 1}
+            }
+          },
+          "resources": {
+            "properties": {
+              "network_active": {"const": false},
+              "network_stop_observed_at": {"type": "string"},
+              "network_stop_event_id": {"type": "string", "minLength": 1},
+              "capacity_held": {"const": false},
+              "capacity_release_observed_at": {"type": "string"},
+              "capacity_release_event_id": {"type": "string", "minLength": 1},
+              "unsealed_temp_artifacts": {"const": 0},
+              "cleanup_observed_at": {"type": "string"},
+              "cleanup_event_id": {"type": "string", "minLength": 1}
+            }
+          },
+          "cancellation": {
+            "properties": {
+              "requested_at": {"type": "string"},
+              "acknowledged_at": {"type": "string"},
+              "terminal_at": {"type": "string"},
+              "termination_mode": {"enum": ["cooperative", "forced_same_path"]}
+            }
+          }
+        }
+      }
+    }
+  ]
+}

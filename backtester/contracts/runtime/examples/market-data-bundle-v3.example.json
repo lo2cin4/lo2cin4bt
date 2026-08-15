@@ -1,0 +1,282 @@
+{
+  "schema_version": "market_data_bundle.v3",
+  "contract_id": "lo2cin4bt.market_data_bundle.v3",
+  "bundle_id": "mdbv3-sha256-aef673a318fabfec51c68257d4daee368a491d4c830c834a004d4994fa700047",
+  "seal": {
+    "state": "sealed",
+    "descriptor_version": "market_data_bundle_seal_descriptor.v1",
+    "canonicalization": "rfc8785-jcs",
+    "unicode_policy": "reject_non_nfc",
+    "hash_algorithm": "sha256",
+    "content_hash": "aef673a318fabfec51c68257d4daee368a491d4c830c834a004d4994fa700047"
+  },
+  "ingress_contract": "market_data_ingress_batch.v1",
+  "aggregation_policy": {
+    "engine": "shared_rust_bar_aggregation",
+    "direct_source": "preserve_declared_bar",
+    "derived_source": "aggregate_only_when_declared"
+  },
+  "execution_stream": {
+    "stream_id": "execution_1d",
+    "role": "execution",
+    "symbols": ["SNDK"],
+    "provider_id": "yfinance",
+    "connector_id": "yfinance_python_v1",
+    "calendar_id": "XNYS",
+    "timezone": "America/New_York",
+    "session_scope": "regular",
+    "price_basis": "split_dividend_adjusted",
+    "bar_spec": {"aggregation": "time", "step": 1, "unit": "day", "price_type": "last", "partial_final_bar_policy": "omit"},
+    "timestamp_semantics": {"timestamp_convention": "bar_close", "interval_boundary": "left_open_right_closed", "availability_policy": "bar_close"},
+    "table": "execution_rows",
+    "session_window_table": "XNYS"
+  },
+  "reference_streams": [
+    {
+      "feature_id": "reference_market_direction",
+      "feature_identity": {
+        "schema_version": "external_feature_time.v1",
+        "contract_id": "lo2cin4bt.external_feature_time.v1",
+        "feature_id": "reference_market_direction",
+        "source": {
+          "kind": "provider_bars",
+          "provider_id": "yfinance",
+          "symbol": "^KS11",
+          "window": {"start": "2024-03-01T00:00:00Z", "end_exclusive": "2024-07-08T00:00:00Z"}
+        },
+        "field": "close",
+        "bar_spec": {"aggregation": "time", "step": 1, "unit": "day", "price_type": "last", "partial_final_bar_policy": "omit"},
+        "calendar_id": "XKRX",
+        "timezone": "Asia/Seoul",
+        "availability": {
+          "model": "provider_session_close_plus_assumed_lag",
+          "lag": "PT1S",
+          "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+          "identity_component": "assumed_lag_pt1s",
+          "event_time_field": "event_timestamp",
+          "available_time_field": "available_timestamp",
+          "max_age": "P1D"
+        },
+        "alignment": {
+          "destination_execution_stream_id": "execution_1d",
+          "destination_calendar_id": "XNYS",
+          "destination_timezone": "America/New_York",
+          "session_relation": "same_official_session_label",
+          "carry_policy": "forbidden",
+          "order_cutoff": {
+            "model": "explicit_utc_timestamp_evidence",
+            "timestamp_field": "order_cutoff_timestamp",
+            "destination_open_field": "destination_open_timestamp",
+            "comparison": "available_time <= order_cutoff < destination_session_open"
+          },
+          "close_action": "pre_scheduled_destination_session_close",
+          "missing_destination_close": "fail_run"
+        },
+        "validator_replay": {
+          "source": "raw_market_data_bundle_v3_tables",
+          "policy": "non_circular_recompute",
+          "evidence_fields": ["source_row_id", "value", "event_timestamp", "available_timestamp", "source_session_label", "destination_session_label", "order_cutoff_timestamp", "destination_open_timestamp", "scheduled_close_timestamp"]
+        }
+      },
+      "source": {"kind": "provider_bars", "provider_id": "yfinance", "symbol": "^KS11"},
+      "connector_id": "yfinance_python_v1",
+      "availability_identity": {
+        "model": "provider_session_close_plus_assumed_lag",
+        "lag": "PT1S",
+        "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+        "identity_component": "assumed_lag_pt1s",
+        "event_time_field": "event_timestamp",
+        "available_time_field": "available_timestamp",
+        "max_age": "P1D"
+      },
+      "calendar_id": "XKRX",
+      "timezone": "Asia/Seoul",
+      "bar_spec": {"aggregation": "time", "step": 1, "unit": "day", "price_type": "last", "partial_final_bar_policy": "omit"},
+      "event_time_field": "event_timestamp",
+      "available_time_field": "available_timestamp",
+      "source_row_id_field": "source_row_id",
+      "table": "reference_market_direction",
+      "session_window_table": "XKRX"
+    }
+  ],
+  "calendars": {
+    "XNYS": {
+      "calendar_id": "XNYS",
+      "timezone": "America/New_York",
+      "rules_version": "fixture-2024-v1",
+      "logical_rows_hash": "5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
+      "session_window_table": "XNYS"
+    },
+    "XKRX": {
+      "calendar_id": "XKRX",
+      "timezone": "Asia/Seoul",
+      "rules_version": "fixture-2024-v1",
+      "logical_rows_hash": "a1c24966f77725acfe5b5a1febde9578a5929397b04cf854194b4401ecbd0658",
+      "session_window_table": "XKRX"
+    }
+  },
+  "tables": {
+    "execution_rows": {
+      "table_id": "execution_rows",
+      "role": "execution_rows",
+      "transport": "parquet",
+      "path": "tables/execution_rows.parquet",
+      "row_count": 4,
+      "ordered_fields": [
+        {"name": "source_row_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "row_identity"},
+        {"name": "execution_stream_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "stream_identity"},
+        {"name": "symbol", "arrow_type": "utf8", "nullable": false, "semantic_role": "instrument_identity"},
+        {"name": "session_label", "arrow_type": "utf8", "nullable": false, "semantic_role": "official_session_label"},
+        {"name": "event_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "event_time"},
+        {"name": "available_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "available_time"},
+        {"name": "open", "arrow_type": "float64", "nullable": false, "semantic_role": "open_price"},
+        {"name": "high", "arrow_type": "float64", "nullable": false, "semantic_role": "high_price"},
+        {"name": "low", "arrow_type": "float64", "nullable": false, "semantic_role": "low_price"},
+        {"name": "close", "arrow_type": "float64", "nullable": false, "semantic_role": "close_price"},
+        {"name": "volume", "arrow_type": "float64", "nullable": false, "semantic_role": "volume"}
+      ],
+      "logical_rows_hash_algorithm": "arrow-logical-row-sha256.v1",
+      "logical_rows_hash": "ade29158971af18feeb6520d4051c7730b3eca69ff1f4a3920738312d7ea5ca0"
+    },
+    "reference_rows": {
+      "reference_market_direction": {
+        "table_id": "reference_rows.reference_market_direction",
+        "role": "reference_rows",
+        "transport": "parquet",
+        "path": "tables/reference_market_direction.parquet",
+        "row_count": 5,
+        "ordered_fields": [
+          {"name": "feature_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "feature_identity"},
+          {"name": "symbol", "arrow_type": "utf8", "nullable": false, "semantic_role": "instrument_identity"},
+          {"name": "value", "arrow_type": "float64", "nullable": false, "semantic_role": "feature_value"},
+          {"name": "event_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "event_time"},
+          {"name": "available_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "available_time"},
+          {"name": "source_session_label", "arrow_type": "utf8", "nullable": false, "semantic_role": "official_session_label"},
+          {"name": "source_row_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "row_identity"}
+        ],
+        "logical_rows_hash_algorithm": "arrow-logical-row-sha256.v1",
+        "logical_rows_hash": "e60eeed553f5cd0ddb8ea2ac863a50b248628f49a18716f18c17ed33db4b4053"
+      }
+    },
+    "session_windows": {
+      "XNYS": {
+        "table_id": "session_windows.XNYS",
+        "role": "session_windows",
+        "transport": "parquet",
+        "path": "tables/session_windows_xnys.parquet",
+        "row_count": 4,
+        "ordered_fields": [
+          {"name": "calendar_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "calendar_identity"},
+          {"name": "session_label", "arrow_type": "utf8", "nullable": false, "semantic_role": "official_session_label"},
+          {"name": "open_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "session_open"},
+          {"name": "close_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "session_close"},
+          {"name": "session_kind", "arrow_type": "utf8", "nullable": false, "semantic_role": "session_kind"}
+        ],
+        "logical_rows_hash_algorithm": "arrow-logical-row-sha256.v1",
+        "logical_rows_hash": "5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4"
+      },
+      "XKRX": {
+        "table_id": "session_windows.XKRX",
+        "role": "session_windows",
+        "transport": "parquet",
+        "path": "tables/session_windows_xkrx.parquet",
+        "row_count": 5,
+        "ordered_fields": [
+          {"name": "calendar_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "calendar_identity"},
+          {"name": "session_label", "arrow_type": "utf8", "nullable": false, "semantic_role": "official_session_label"},
+          {"name": "open_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "session_open"},
+          {"name": "close_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "session_close"},
+          {"name": "session_kind", "arrow_type": "utf8", "nullable": false, "semantic_role": "session_kind"}
+        ],
+        "logical_rows_hash_algorithm": "arrow-logical-row-sha256.v1",
+        "logical_rows_hash": "a1c24966f77725acfe5b5a1febde9578a5929397b04cf854194b4401ecbd0658"
+      }
+    },
+    "eligibility_mapping": {
+      "table_id": "eligibility_mapping",
+      "role": "eligibility_mapping",
+      "transport": "parquet",
+      "path": "tables/eligibility_mapping.parquet",
+      "row_count": 5,
+      "ordered_fields": [
+        {"name": "feature_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "feature_identity"},
+        {"name": "source_row_id", "arrow_type": "utf8", "nullable": false, "semantic_role": "row_identity"},
+        {"name": "source_session_label", "arrow_type": "utf8", "nullable": false, "semantic_role": "source_session_label"},
+        {"name": "destination_session_label", "arrow_type": "utf8", "nullable": true, "semantic_role": "destination_session_label"},
+        {"name": "order_cutoff_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": true, "semantic_role": "order_cutoff"},
+        {"name": "destination_open_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": true, "semantic_role": "destination_open"},
+        {"name": "selected_event_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "selected_event_time"},
+        {"name": "selected_available_timestamp", "arrow_type": "timestamp_ns_utc", "nullable": false, "semantic_role": "selected_available_time"},
+        {"name": "eligible", "arrow_type": "bool", "nullable": false, "semantic_role": "eligibility"},
+        {"name": "reason", "arrow_type": "utf8", "nullable": false, "semantic_role": "eligibility_reason"}
+      ],
+      "logical_rows_hash_algorithm": "arrow-logical-row-sha256.v1",
+      "logical_rows_hash": "8e54e56a130e83f60b6e3d3a0732953315b8a25575943513bbe6533a6be5e581"
+    }
+  },
+  "quality": {
+    "missing": "fail",
+    "duplicate": "fail",
+    "out_of_order": "fail",
+    "non_finite": "fail",
+    "ohlcv": "fail_outside_tolerance",
+    "carry": "forbidden_unless_explicitly_declared"
+  },
+  "lineage": {
+    "finalized": true,
+    "execution": {
+      "source_hash": "ade29158971af18feeb6520d4051c7730b3eca69ff1f4a3920738312d7ea5ca0",
+      "connector_id": "yfinance_python_v1",
+      "availability_model": "provider_session_close_plus_assumed_lag:PT1S:assumed_lag_pt1s"
+    },
+    "references": {
+      "reference_market_direction": {
+        "source_hash": "e60eeed553f5cd0ddb8ea2ac863a50b248628f49a18716f18c17ed33db4b4053",
+        "connector_id": "yfinance_python_v1",
+        "availability_model": "provider_session_close_plus_assumed_lag:PT1S:assumed_lag_pt1s"
+      }
+    },
+    "source_units": {
+      "eligibility_mapping": [{"kind": "derived_table", "unit_id": "cross_market_session_eligibility.v1", "ordinal": 1, "logical_rows_hash": "8e54e56a130e83f60b6e3d3a0732953315b8a25575943513bbe6533a6be5e581"}],
+      "execution_rows": [{"kind": "file_chunk", "unit_id": "fixture-execution-rows", "ordinal": 1, "logical_rows_hash": "ade29158971af18feeb6520d4051c7730b3eca69ff1f4a3920738312d7ea5ca0"}],
+      "reference_rows.reference_market_direction": [{"kind": "file_chunk", "unit_id": "fixture-reference-market-direction", "ordinal": 1, "logical_rows_hash": "e60eeed553f5cd0ddb8ea2ac863a50b248628f49a18716f18c17ed33db4b4053"}],
+      "session_windows.XKRX": [{"kind": "file_chunk", "unit_id": "fixture-session-xkrx", "ordinal": 1, "logical_rows_hash": "a1c24966f77725acfe5b5a1febde9578a5929397b04cf854194b4401ecbd0658"}],
+      "session_windows.XNYS": [{"kind": "file_chunk", "unit_id": "fixture-session-xnys", "ordinal": 1, "logical_rows_hash": "5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4"}]
+    }
+  },
+  "mapping_derivation_policy": {
+    "policy_id": "cross_market_session_eligibility.v1",
+    "source_calendar_field": "reference_stream.calendar_id",
+    "destination_calendar_id": "XNYS",
+    "session_relation": "same_official_session_label",
+    "order_cutoff": {
+      "basis": "destination_open_minus",
+      "offset": "PT1S",
+      "available_time_comparison": "less_than_or_equal"
+    },
+    "missing_destination_session": "skip_no_carry",
+    "selection_tie_break": ["available_timestamp_desc", "event_timestamp_desc", "source_row_id_asc"],
+    "reference_fields": {
+      "feature_id": "feature_id",
+      "source_row_id": "source_row_id",
+      "session_label": "source_session_label",
+      "event_time": "event_timestamp",
+      "available_time": "available_timestamp"
+    },
+    "session_fields": {
+      "calendar_id": "calendar_id",
+      "session_label": "session_label",
+      "open_time": "open_timestamp"
+    },
+    "freshness": {
+      "basis": "destination_session_open_minus_selected_available_time",
+      "max_age_field": "reference_stream.availability_identity.max_age",
+      "comparison": "less_than_or_equal",
+      "applies_after": "order_cutoff_selection",
+      "stale_reason": "stale_by_max_age",
+      "stale_value_policy": "null_no_carry"
+    },
+    "reason_enum": ["eligible_available_by_cutoff", "destination_session_missing", "available_after_cutoff", "stale_by_max_age"]
+  },
+  "compatibility_policy": "reject_v2_without_fallback"
+}

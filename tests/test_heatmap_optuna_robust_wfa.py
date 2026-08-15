@@ -286,10 +286,10 @@ def test_acceptance_evaluator_computes_robust_score() -> None:
     evaluator = WFAAcceptanceEvaluator({"min_oos_is_ratio": 0.7})
     result = evaluator.evaluate(
         {
-                "mean_is_sharpe": 1.0,
-                "mean_oos_sharpe": 0.8,
-                "mean_oos_calmar": 0.6,
-                "oos_std": 0.1,
+            "mean_is_sharpe": 1.0,
+            "mean_oos_sharpe": 0.8,
+            "mean_oos_calmar": 0.6,
+            "oos_std": 0.1,
             "max_drawdown": -0.2,
         }
     )

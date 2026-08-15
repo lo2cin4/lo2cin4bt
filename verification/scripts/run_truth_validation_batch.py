@@ -20,13 +20,17 @@ DEFAULT_BATCH_ID = "first_round"
 DEFAULT_MANIFEST_PATH = MANIFEST_ROOT / f"{DEFAULT_BATCH_ID}_cases.json"
 
 
-def resolve_manifest_path(batch_id: str = DEFAULT_BATCH_ID, path: Path | None = None) -> Path:
+def resolve_manifest_path(
+    batch_id: str = DEFAULT_BATCH_ID, path: Path | None = None
+) -> Path:
     if path is not None:
         return path
     return MANIFEST_ROOT / f"{batch_id}_cases.json"
 
 
-def load_manifest(batch_id: str = DEFAULT_BATCH_ID, path: Path | None = None) -> Dict[str, Any]:
+def load_manifest(
+    batch_id: str = DEFAULT_BATCH_ID, path: Path | None = None
+) -> Dict[str, Any]:
     manifest_path = resolve_manifest_path(batch_id, path)
     if not manifest_path.exists():
         raise FileNotFoundError(f"Truth validation manifest missing: {manifest_path}")
@@ -35,7 +39,9 @@ def load_manifest(batch_id: str = DEFAULT_BATCH_ID, path: Path | None = None) ->
     return payload
 
 
-def initialize_batch(batch_id: str, manifest: Dict[str, Any], fixture_root: Path | None = None) -> Dict[str, Any]:
+def initialize_batch(
+    batch_id: str, manifest: Dict[str, Any], fixture_root: Path | None = None
+) -> Dict[str, Any]:
     prepare_fixtures(fixture_root)
 
     batch_cases: List[Dict[str, Any]] = []
@@ -58,7 +64,9 @@ def initialize_batch(batch_id: str, manifest: Dict[str, Any], fixture_root: Path
     results_dir = ensure_directory(VERIFICATION_ROOT / "results" / batch_id)
     summary = {
         "batch_id": batch_id,
-        "manifest": manifest.get("_manifest_path", str(resolve_manifest_path(batch_id))),
+        "manifest": manifest.get(
+            "_manifest_path", str(resolve_manifest_path(batch_id))
+        ),
         "status": "INITIALIZED",
         "case_count": len(batch_cases),
         "cases": batch_cases,
@@ -139,12 +147,18 @@ def main() -> None:
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     if args.refresh:
-        print(json.dumps(refresh_batch_summary(args.batch_id), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                refresh_batch_summary(args.batch_id), ensure_ascii=False, indent=2
+            )
+        )
         return
     manifest_path = Path(args.manifest).resolve() if args.manifest else None
     print(
         json.dumps(
-            initialize_batch(args.batch_id, load_manifest(args.batch_id, manifest_path)),
+            initialize_batch(
+                args.batch_id, load_manifest(args.batch_id, manifest_path)
+            ),
             ensure_ascii=False,
             indent=2,
         )

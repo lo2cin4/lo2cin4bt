@@ -12,22 +12,40 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from verification.scripts.compare_utils import compare_dataframes, ensure_directory, write_json
-from verification.scripts.paths import FIXTURE_ROOT, NEW_ROOT, OLD_ROOT, VERIFICATION_ROOT, WORKER_SCRIPT
+from verification.scripts.compare_utils import (
+    compare_dataframes,
+    ensure_directory,
+    write_json,
+)
+from verification.scripts.paths import (
+    FIXTURE_ROOT,
+    NEW_ROOT,
+    OLD_ROOT,
+    VERIFICATION_ROOT,
+    WORKER_SCRIPT,
+)
 from verification.scripts.run_truth_validation_batch import load_manifest
 
 
 def _iter_wfa_cases(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return [case for case in manifest.get("cases", []) if case.get("module") == "wfa" and case.get("enabled", True)]
+    return [
+        case
+        for case in manifest.get("cases", [])
+        if case.get("module") == "wfa" and case.get("enabled", True)
+    ]
 
 
 def _write_case_file(case: Dict[str, Any], result_dir: Path) -> Path:
     case_file = result_dir / "resolved_case_input.json"
-    case_file.write_text(json.dumps(case, ensure_ascii=False, indent=2), encoding="utf-8")
+    case_file.write_text(
+        json.dumps(case, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return case_file
 
 
-def _run_worker(project_root: Path, case: Dict[str, Any], output_root: Path, result_dir: Path) -> Dict[str, Any]:
+def _run_worker(
+    project_root: Path, case: Dict[str, Any], output_root: Path, result_dir: Path
+) -> Dict[str, Any]:
     ensure_directory(output_root)
     case_file = _write_case_file(case, result_dir)
     subprocess.run(
@@ -50,7 +68,9 @@ def _run_worker(project_root: Path, case: Dict[str, Any], output_root: Path, res
     return json.loads((output_root / "worker_payload.json").read_text(encoding="utf-8"))
 
 
-def _compare_windows(left: List[Dict[str, Any]], right: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _compare_windows(
+    left: List[Dict[str, Any]], right: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
     if left == right:
         return []
     return [{"field": "window_boundaries", "left": left, "right": right}]
@@ -73,19 +93,35 @@ def run_batch(batch_id: str = "third_round") -> Dict[str, Any]:
     for case in cases:
         case_id = case.get("case_id") or case.get("id")
         compare_mode = case.get("compare_mode", "old_vs_new")
-        result_dir = ensure_directory(VERIFICATION_ROOT / "results" / batch_id / case_id)
-        new_output_root = ensure_directory(VERIFICATION_ROOT / "candidate_new" / batch_id / case_id)
+        result_dir = ensure_directory(
+            VERIFICATION_ROOT / "results" / batch_id / case_id
+        )
+        new_output_root = ensure_directory(
+            VERIFICATION_ROOT / "candidate_new" / batch_id / case_id
+        )
 
         if compare_mode == "old_vs_new":
-            old_output_root = ensure_directory(VERIFICATION_ROOT / "baseline_old" / batch_id / case_id)
+            old_output_root = ensure_directory(
+                VERIFICATION_ROOT / "baseline_old" / batch_id / case_id
+            )
             old_payload = _run_worker(OLD_ROOT, case, old_output_root, result_dir)
             new_payload = _run_worker(NEW_ROOT, case, new_output_root, result_dir)
 
             scalar_differences: List[Dict[str, Any]] = []
-            for field in ["resolved_mode", "window_count", "objective_names", "objective_result_counts", "csv_export_count"]:
+            for field in [
+                "resolved_mode",
+                "window_count",
+                "objective_names",
+                "objective_result_counts",
+                "csv_export_count",
+            ]:
                 if old_payload.get(field) != new_payload.get(field):
                     scalar_differences.append(
-                        {"field": field, "left": old_payload.get(field), "right": new_payload.get(field)}
+                        {
+                            "field": field,
+                            "left": old_payload.get(field),
+                            "right": new_payload.get(field),
+                        }
                     )
 
             scalar_differences.extend(
@@ -99,13 +135,19 @@ def run_batch(batch_id: str = "third_round") -> Dict[str, Any]:
             objective_compares: Dict[str, Any] = {}
             old_snapshots = _collect_objective_snapshots(old_output_root)
             new_snapshots = _collect_objective_snapshots(new_output_root)
-            all_objectives = sorted(set(old_snapshots.keys()) | set(new_snapshots.keys()))
+            all_objectives = sorted(
+                set(old_snapshots.keys()) | set(new_snapshots.keys())
+            )
             for objective in all_objectives:
                 old_df = old_snapshots.get(objective)
                 new_df = new_snapshots.get(objective)
                 if old_df is None or new_df is None:
                     objective_differences.append(
-                        {"field": f"objective_snapshot:{objective}", "left": old_df is not None, "right": new_df is not None}
+                        {
+                            "field": f"objective_snapshot:{objective}",
+                            "left": old_df is not None,
+                            "right": new_df is not None,
+                        }
                     )
                     continue
                 compare = compare_dataframes(
@@ -117,10 +159,17 @@ def run_batch(batch_id: str = "third_round") -> Dict[str, Any]:
                 objective_compares[objective] = compare
                 if not compare["pass"]:
                     objective_differences.extend(
-                        [{"objective": objective, **difference} for difference in compare["differences"]]
+                        [
+                            {"objective": objective, **difference}
+                            for difference in compare["differences"]
+                        ]
                     )
 
-            status = "PASS" if not scalar_differences and not objective_differences else "FAIL"
+            status = (
+                "PASS"
+                if not scalar_differences and not objective_differences
+                else "FAIL"
+            )
             case_result = {
                 "case_id": case_id,
                 "module": "wfa",
@@ -159,7 +208,9 @@ def run_batch(batch_id: str = "third_round") -> Dict[str, Any]:
     summary = {
         "batch_id": batch_id,
         "module": "wfa",
-        "status": "PASS" if all(case["status"] == "PASS" for case in batch_results) else "FAIL",
+        "status": "PASS"
+        if all(case["status"] == "PASS" for case in batch_results)
+        else "FAIL",
         "cases": batch_results,
     }
     summary_dir = ensure_directory(VERIFICATION_ROOT / "results" / batch_id / "wfa")
@@ -184,14 +235,30 @@ def run_batch(batch_id: str = "third_round") -> Dict[str, Any]:
     return summary
 
 
-def _validate_candidate_wfa_truth(case: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
+def _validate_candidate_wfa_truth(
+    case: Dict[str, Any], payload: Dict[str, Any]
+) -> Dict[str, Any]:
     expected = case.get("expected_truth", {})
     differences: List[Dict[str, Any]] = []
-    for field in ["resolved_mode", "window_count", "objective_names", "objective_result_counts"]:
+    for field in [
+        "resolved_mode",
+        "window_count",
+        "objective_names",
+        "objective_result_counts",
+    ]:
         if field in expected and payload.get(field) != expected[field]:
-            differences.append({"field": field, "expected": expected[field], "actual": payload.get(field)})
+            differences.append(
+                {
+                    "field": field,
+                    "expected": expected[field],
+                    "actual": payload.get(field),
+                }
+            )
     min_csv_export_count = expected.get("min_csv_export_count")
-    if min_csv_export_count is not None and payload.get("csv_export_count", 0) < min_csv_export_count:
+    if (
+        min_csv_export_count is not None
+        and payload.get("csv_export_count", 0) < min_csv_export_count
+    ):
         differences.append(
             {
                 "field": "csv_export_count",
@@ -202,7 +269,9 @@ def _validate_candidate_wfa_truth(case: Dict[str, Any], payload: Dict[str, Any])
     return {"pass": not differences, "differences": differences}
 
 
-def _update_master_batch_summary(batch_id: str, wfa_results: List[Dict[str, Any]]) -> None:
+def _update_master_batch_summary(
+    batch_id: str, wfa_results: List[Dict[str, Any]]
+) -> None:
     summary_json = VERIFICATION_ROOT / "results" / batch_id / "summary.json"
     summary_md = VERIFICATION_ROOT / "results" / batch_id / "summary.md"
     if not summary_json.exists():
@@ -214,7 +283,9 @@ def _update_master_batch_summary(batch_id: str, wfa_results: List[Dict[str, Any]
         if case_id in result_map:
             case["status"] = result_map[case_id]["status"]
             case["difference_count"] = result_map[case_id]["difference_count"]
-    payload["wfa_status"] = "PASS" if all(item["status"] == "PASS" for item in wfa_results) else "FAIL"
+    payload["wfa_status"] = (
+        "PASS" if all(item["status"] == "PASS" for item in wfa_results) else "FAIL"
+    )
     write_json(summary_json, payload)
 
     lines = [
@@ -223,7 +294,13 @@ def _update_master_batch_summary(batch_id: str, wfa_results: List[Dict[str, Any]
         f"- status: {payload.get('status', 'INITIALIZED')}",
         f"- case_count: {payload.get('case_count', len(payload.get('cases', [])))}",
     ]
-    for field in ["dataloader_status", "statanalyser_status", "backtester_status", "metrics_status", "wfa_status"]:
+    for field in [
+        "dataloader_status",
+        "statanalyser_status",
+        "backtester_status",
+        "metrics_status",
+        "wfa_status",
+    ]:
         if field in payload:
             lines.append(f"- {field}: {payload[field]}")
     lines.extend(["", "## Cases"])

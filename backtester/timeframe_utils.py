@@ -44,11 +44,35 @@ def is_subdaily_timeframe(value: Any) -> bool:
     shorthand = re.fullmatch(r"(\d+)([a-z]+)", compact)
     if shorthand:
         unit = shorthand.group(2)
-        if unit in {"m", "min", "mins", "minute", "minutes", "s", "sec", "secs", "second", "seconds"}:
+        if unit in {
+            "m",
+            "min",
+            "mins",
+            "minute",
+            "minutes",
+            "s",
+            "sec",
+            "secs",
+            "second",
+            "seconds",
+        }:
             return True
         if unit in {"h", "hr", "hrs", "hour", "hours"}:
             return True
-        if unit in {"d", "day", "days", "w", "wk", "wks", "week", "weeks", "mo", "mon", "month", "months"}:
+        if unit in {
+            "d",
+            "day",
+            "days",
+            "w",
+            "wk",
+            "wks",
+            "week",
+            "weeks",
+            "mo",
+            "mon",
+            "month",
+            "months",
+        }:
             return False
     intraday_tokens = (
         "min",

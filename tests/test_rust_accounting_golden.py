@@ -22,7 +22,7 @@ def _cases() -> list[dict]:
 @pytest.mark.golden
 @pytest.mark.parametrize("case", _cases(), ids=lambda case: case["case_id"])
 def test_rust_accounting_matches_immutable_golden_fixture(case: dict) -> None:
-    bridge = importlib.import_module("backtester.RustCoreBridge_backtester")
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
 

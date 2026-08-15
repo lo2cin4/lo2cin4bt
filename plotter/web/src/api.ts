@@ -5,22 +5,42 @@ const API_BASE = '/api/app'
 export class AppApiError extends Error {
   status: number
   path: string
+  code: string
   detail: string
 
-  constructor(path: string, status: number, detail: string) {
+  constructor(path: string, status: number, code: string, detail: string) {
     super('app_api_request_failed')
     this.name = 'AppApiError'
     this.status = status
     this.path = path
+    this.code = code
     this.detail = detail
+  }
+}
+
+async function readApiError(response: Response): Promise<{ code: string; detail: string }> {
+  const fallback = `HTTP ${response.status}`
+  try {
+    const payload = await response.json() as {
+      error?: { code?: unknown; message?: unknown }
+      detail?: unknown
+    }
+    return {
+      code: typeof payload.error?.code === 'string' ? payload.error.code : 'request_failed',
+      detail: typeof payload.error?.message === 'string'
+        ? payload.error.message
+        : typeof payload.detail === 'string' ? payload.detail : fallback,
+    }
+  } catch {
+    return { code: 'request_failed', detail: fallback }
   }
 }
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`)
   if (!response.ok) {
-    const detail = await response.text()
-    throw new AppApiError(path, response.status, detail)
+    const error = await readApiError(response)
+    throw new AppApiError(path, response.status, error.code, error.detail)
   }
   return response.json() as Promise<T>
 }
@@ -36,8 +56,8 @@ async function requestJson<T>(path: string, method: string, payload?: unknown): 
     body: payload === undefined ? undefined : JSON.stringify(payload),
   })
   if (!response.ok) {
-    const detail = await response.text()
-    throw new AppApiError(path, response.status, detail)
+    const error = await readApiError(response)
+    throw new AppApiError(path, response.status, error.code, error.detail)
   }
   return response.json() as Promise<T>
 }

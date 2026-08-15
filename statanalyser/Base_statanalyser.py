@@ -48,7 +48,11 @@ class BaseStatAnalyser(ABC):
 
     @staticmethod
     def _available_predictor_factors(data: pd.DataFrame) -> list[str]:
-        return [col for col in data.columns if col not in BaseStatAnalyser._PREDICTOR_EXCLUDES]
+        return [
+            col
+            for col in data.columns
+            if col not in BaseStatAnalyser._PREDICTOR_EXCLUDES
+        ]
 
     @staticmethod
     def _default_return_column(data: pd.DataFrame) -> str:
@@ -82,14 +86,18 @@ class BaseStatAnalyser(ABC):
 
         source = pd.to_numeric(df[predictor_col], errors="coerce")
         if source.isna().any() or not np.isfinite(source.to_numpy()).all():
-            raise ValueError(f"Predictor column contains invalid values: {predictor_col}")
+            raise ValueError(
+                f"Predictor column contains invalid values: {predictor_col}"
+            )
         if diff_mode != "absolute":
             raise ValueError(f"Unsupported Python diff_mode: {diff_mode}")
         diff_col = f"{predictor_col}_abs_diff"
         df[diff_col] = source.diff()
         invalid = ~np.isfinite(df[diff_col].iloc[1:].to_numpy())
         if invalid.any():
-            raise ValueError(f"Difference calculation produced invalid values: {diff_col}")
+            raise ValueError(
+                f"Difference calculation produced invalid values: {diff_col}"
+            )
         return diff_col, df
 
     @staticmethod
@@ -180,10 +188,14 @@ class BaseStatAnalyser(ABC):
             except ValueError as exc:
                 raise ValueError("Time column must be convertible to datetime") from exc
         elif not isinstance(df.index, pd.DatetimeIndex):
-            raise ValueError("DataFrame must use DatetimeIndex or include a 'Time' column")
+            raise ValueError(
+                "DataFrame must use DatetimeIndex or include a 'Time' column"
+            )
 
         if predictor_col not in df.columns or return_col not in df.columns:
-            raise ValueError(f"Missing predictor/return columns: {predictor_col}, {return_col}")
+            raise ValueError(
+                f"Missing predictor/return columns: {predictor_col}, {return_col}"
+            )
 
         if np.isnan(df[[predictor_col, return_col]].values).any():
             raise ValueError("Predictor/return columns contain NaN")

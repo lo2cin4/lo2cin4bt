@@ -58,9 +58,8 @@ class WFAAcceptanceEvaluator:
 
         min_oos_calmar = self.acceptance_config.get("min_oos_calmar")
         oos_calmar = normalized.get("mean_oos_calmar")
-        if (
-            min_oos_calmar is not None
-            and (oos_calmar is None or oos_calmar <= float(min_oos_calmar))
+        if min_oos_calmar is not None and (
+            oos_calmar is None or oos_calmar <= float(min_oos_calmar)
         ):
             reasons.append("oos_calmar_not_positive")
 
@@ -106,7 +105,9 @@ class WFAAcceptanceEvaluator:
             metrics=normalized,
         )
 
-    def compute_robust_score(self, metrics: Dict[str, Optional[float]]) -> Optional[float]:
+    def compute_robust_score(
+        self, metrics: Dict[str, Optional[float]]
+    ) -> Optional[float]:
         mean_oos_sharpe = metrics.get("mean_oos_sharpe")
         if mean_oos_sharpe is None:
             return None

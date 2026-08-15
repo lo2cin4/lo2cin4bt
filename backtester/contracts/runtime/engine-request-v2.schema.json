@@ -174,7 +174,9 @@
               "or",
               "session.same_session_close",
               "target.change",
+              "template.cross_market_reference_signed_target",
               "template.fixed_allocation_rebalance",
+              "template.intraday_drop_hold",
               "template.momentum_rotation",
               "template.monthly_nth_weekday_same_session",
               "template.single_asset_ma_cross"
@@ -184,7 +186,7 @@
         "required_actions": {
           "type": "array",
           "uniqueItems": true,
-          "items": {"enum": ["enter", "exit", "flatten", "set_target_weights"]}
+          "items": {"enum": ["apply_position_decision", "enter", "exit", "flatten", "set_target_weights"]}
         }
       }
     },
@@ -227,10 +229,11 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["start", "end"],
+              "required": ["history_start", "start", "end"],
               "properties": {
-                "start": {"type": "string", "minLength": 1},
-                "end": {"type": "string", "minLength": 1}
+                "history_start": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "start": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "end": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
               }
             }
           ]
@@ -240,6 +243,36 @@
     "dataRequirements": {
       "type": "object",
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "enum": [
+                  "yfinance",
+                  "yf",
+                  "binance",
+                  "binance_spot",
+                  "coinbase",
+                  "coinbase_exchange",
+                  "futu",
+                  "futu_openapi",
+                  "ibkr",
+                  "interactive_brokers",
+                  "interactivebrokers"
+                ]
+              }
+            },
+            "required": ["provider"]
+          },
+          "then": {
+            "properties": {
+              "start_date": {"type": "string", "minLength": 1},
+              "end_date": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      ],
       "required": [
         "bundle_schema_version",
         "provider",
@@ -254,7 +287,7 @@
         "benchmark"
       ],
       "properties": {
-        "bundle_schema_version": {"const": "market_data_bundle.v2"},
+        "bundle_schema_version": {"const": "market_data_bundle.v3"},
         "provider": {"type": "string", "minLength": 1},
         "symbols": {
           "type": "array",
@@ -280,7 +313,10 @@
         "start_date": {"type": ["string", "null"]},
         "end_date": {"type": ["string", "null"]},
         "start_policy": {"type": ["string", "null"]},
-        "external_features": {"type": "array", "items": {"type": "object"}},
+        "external_features": {
+          "type": "array",
+          "items": {"$ref": "external-feature-time-v1.schema.json"}
+        },
         "benchmark": {}
       }
     },

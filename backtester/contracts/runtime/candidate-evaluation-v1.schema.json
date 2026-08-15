@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/runtime/candidate-evaluation-v1.schema.json",
+  "title": "CandidateEvaluationV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "contract_id", "parameter_domains", "expected_candidate_count",
+    "identity", "first_pass", "retained_replay", "artifact_identity", "workflow_reuse"
+  ],
+  "properties": {
+    "schema_version": {"const": "candidate_evaluation.v1"},
+    "contract_id": {"const": "lo2cin4bt.candidate_evaluation.v1"},
+    "parameter_domains": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/domain"},
+      "minProperties": 1
+    },
+    "expected_candidate_count": {"type": "integer", "minimum": 1},
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format", "base_strategy_id", "workflow_id", "parameter_order",
+        "decimal_normalization", "range_grid_origin", "range_canonical_scale",
+        "numeric_scale_equivalence"
+      ],
+      "properties": {
+        "format": {"const": "base_strategy_id:workflow_id:parameter_suffix"},
+        "base_strategy_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+        "workflow_id": {"enum": ["parameter_matrix", "walk_forward_analysis"]},
+        "parameter_order": {"const": "sorted_parameter_name"},
+        "decimal_normalization": {"const": "preserve_domain_declared_scale_before_suffix"},
+        "range_grid_origin": {"const": "start"},
+        "range_canonical_scale": {"const": "max_start_end_step_lexical_scale"},
+        "numeric_scale_equivalence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["inputs", "canonical_decimal", "suffix_fragment"],
+          "properties": {
+            "inputs": {"const": ["2.0", "2.00"]},
+            "canonical_decimal": {"const": "2.0"},
+            "suffix_fragment": {"const": "entry_drop_pct_2p0"}
+          }
+        }
+      }
+    },
+    "first_pass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["materialization", "timeline_points_per_candidate", "required_fields"],
+      "properties": {
+        "materialization": {"const": "summary_only"},
+        "timeline_points_per_candidate": {"const": 0},
+        "required_fields": {
+          "type": "array",
+          "minItems": 5,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1},
+          "allOf": [
+            {"contains": {"const": "candidate_id"}},
+            {"contains": {"const": "resolved_params"}},
+            {"contains": {"const": "objective_value"}},
+            {"contains": {"const": "validation_status"}},
+            {"contains": {"const": "rank"}}
+          ]
+        }
+      }
+    },
+    "retained_replay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["limit", "materialization", "identity_policy"],
+      "properties": {
+        "limit": {"const": 10},
+        "materialization": {"const": "full"},
+        "identity_policy": {"const": "exact_candidate_id"}
+      }
+    },
+    "artifact_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first_pass", "retained_top10", "full_replay", "wfa", "selector_fallback_policy"],
+      "properties": {
+        "first_pass": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["candidate_count", "candidate_set", "ordering"],
+          "properties": {
+            "candidate_count": {"type": "integer", "minimum": 1},
+            "candidate_set": {"const": "complete_ordered_candidate_set"},
+            "ordering": {"const": "sorted_parameter_name_cartesian_domain_order"}
+          }
+        },
+        "retained_top10": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["subset_of", "candidate_ids"],
+          "properties": {
+            "subset_of": {"const": "first_pass.candidate_ids"},
+            "candidate_ids": {
+              "type": "array", "minItems": 10, "maxItems": 10, "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^[^:]+:[^:]+:[^:]+$"}
+            }
+          }
+        },
+        "full_replay": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["request_field", "artifact_field", "candidate_id_match", "identity_sample"],
+          "properties": {
+            "request_field": {"const": "candidate_id"},
+            "artifact_field": {"const": "candidate_id"},
+            "candidate_id_match": {"const": "request_equals_artifact_exactly"},
+            "identity_sample": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["request_candidate_id", "summary_candidate_id", "artifact_candidate_id"],
+              "properties": {
+                "request_candidate_id": {"type": "string", "pattern": "^[^:]+:[^:]+:[^:]+$"},
+                "summary_candidate_id": {"type": "string", "pattern": "^[^:]+:[^:]+:[^:]+$"},
+                "artifact_candidate_id": {"type": "string", "pattern": "^[^:]+:[^:]+:[^:]+$"}
+              }
+            }
+          }
+        },
+        "wfa": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["candidate_id_field", "window_backtest_id_field", "window_backtest_id_role", "candidate_identity_replacement", "identity_sample"],
+          "properties": {
+            "candidate_id_field": {"const": "candidate_id"},
+            "window_backtest_id_field": {"const": "window_backtest_id"},
+            "window_backtest_id_role": {"const": "execution_identity_only"},
+            "candidate_identity_replacement": {"const": "forbidden"},
+            "identity_sample": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["candidate_id", "window_backtest_id", "selector_source", "selector_candidate_id"],
+              "properties": {
+                "candidate_id": {"type": "string", "pattern": "^[^:]+:walk_forward_analysis:[^:]+$"},
+                "window_backtest_id": {"type": "string", "minLength": 1},
+                "selector_source": {"const": "explicit_candidate_id"},
+                "selector_candidate_id": {"type": "string", "pattern": "^[^:]+:walk_forward_analysis:[^:]+$"}
+              }
+            }
+          }
+        },
+        "selector_fallback_policy": {"const": "forbidden"}
+      }
+    },
+    "workflow_reuse": {"const": ["parameter_matrix", "walk_forward_analysis"]}
+  },
+  "$defs": {
+    "decimal": {"type": "string", "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"},
+    "positiveDecimal": {
+      "type": "string",
+      "pattern": "^(?:[1-9][0-9]*(?:\\.[0-9]+)?|0\\.(?:[0-9]*[1-9][0-9]*))$"
+    },
+    "rangeDomain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "start", "end", "step", "inclusive_end", "number_format", "normalization", "grid_origin", "canonical_scale"],
+      "properties": {
+        "type": {"const": "range"},
+        "start": {"$ref": "#/$defs/decimal"},
+        "end": {"$ref": "#/$defs/decimal"},
+        "step": {"$ref": "#/$defs/positiveDecimal"},
+        "inclusive_end": {"const": true},
+        "number_format": {"const": "exact_decimal"},
+        "normalization": {"const": "start_relative_grid_preserve_domain_scale"},
+        "grid_origin": {"const": "start"},
+        "canonical_scale": {"const": "max_start_end_step_lexical_scale"}
+      }
+    },
+    "setDomain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "values", "canonical_scale_step", "number_format", "normalization"],
+      "properties": {
+        "type": {"const": "set"},
+        "values": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/decimal"}},
+        "canonical_scale_step": {"$ref": "#/$defs/positiveDecimal"},
+        "number_format": {"const": "exact_decimal"},
+        "normalization": {"const": "quantize_to_step_scale"}
+      }
+    },
+    "domain": {"oneOf": [{"$ref": "#/$defs/rangeDomain"}, {"$ref": "#/$defs/setDomain"}]}
+  }
+}

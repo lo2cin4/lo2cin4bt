@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import itertools
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import re
@@ -19,11 +20,17 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from backtester.ops.support_checker import (
     StrategyBuildingBlockSupportError,
+    timeline_action_has_sealed_pre_session_proof,
+    timeline_action_is_pre_session_known,
+    timeline_action_is_sealed_same_session_flatten,
     validate_strategy_run_support,
 )
 from backtester.ops.registry import build_registry, materialize_operation_defaults
 from backtester.RuntimeContracts_backtester import build_normalized_strategy_plan
-from backtester.timeframe_contracts import validate_bar_time_contract
+from runtime_contracts.timeframe_contracts import (
+    parse_external_feature_max_age_ns,
+    validate_bar_time_contract,
+)
 
 
 SCHEMA_VERSION = "strategy_run"
@@ -70,12 +77,7 @@ ALLOCATION_METHOD_IDS = {
     "equal_weight",
     "equal_weight_long_short",
     "fixed_weights",
-    "fixed_weight_profiles",
     "position_state",
-    "position_target_weight",
-    "target_weight_frame",
-    "target_weights_frame",
-    "explicit_target_weights",
     "calendar_event_overlay",
 }
 
@@ -94,6 +96,18 @@ LEGACY_DATA_TIME_FIELDS = {
     "calendar",
     "timezone",
 }
+
+COMPUTED_FIELD_SOURCE_KEYS = (
+    "source",
+    "right_source",
+    "true_source",
+    "false_source",
+    "high_source",
+    "high",
+    "low_source",
+    "low",
+    "close_source",
+)
 
 STRATEGY_RUN_TOP_LEVEL_FIELDS = {
     "schema_version",
@@ -120,6 +134,10 @@ STRATEGY_RUN_TOP_LEVEL_FIELDS = {
 
 class StrategyRunConfigError(ValueError):
     """Raised when a strategy run config cannot be normalized or planned."""
+
+    def __init__(self, message: str, *, error_code: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.error_code = error_code
 
 
 @dataclass(frozen=True)
@@ -177,7 +195,9 @@ def normalize_strategy_run_config(
     """
 
     raw = deepcopy(dict(raw_config or {}))
-    if is_strategy_run_schema_version(raw.get("schema_version")) and _looks_like_current_strategy_run(raw):
+    if is_strategy_run_schema_version(
+        raw.get("schema_version")
+    ) and _looks_like_current_strategy_run(raw):
         return _finalize_normalized(raw)
     raise StrategyRunConfigError(
         "Unsupported strategy run config; expected a canonical strategy run config."
@@ -217,7 +237,9 @@ def resolve_wfa_strategy_run_path(
     return str(normalized.get("strategy_run_path") or "").strip()
 
 
-def validate_repo_relative_json_path(path_text: Any, *, field_name: str = "path") -> str:
+def validate_repo_relative_json_path(
+    path_text: Any, *, field_name: str = "path"
+) -> str:
     """Validate a repo-relative JSON config reference.
 
     Runtime callers use this in addition to JSON Schema because some paths are
@@ -230,10 +252,16 @@ def validate_repo_relative_json_path(path_text: Any, *, field_name: str = "path"
     path = Path(text)
     normalized = text.replace("\\", "/")
     parts = PurePosixPath(normalized).parts
-    if path.is_absolute() or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+    if (
+        path.is_absolute()
+        or normalized.startswith("/")
+        or re.match(r"^[A-Za-z]:", normalized)
+    ):
         raise StrategyRunConfigError(f"{field_name} must be a repo-relative JSON path")
     if any(part == ".." for part in parts):
-        raise StrategyRunConfigError(f"{field_name} must not contain parent-directory segments")
+        raise StrategyRunConfigError(
+            f"{field_name} must not contain parent-directory segments"
+        )
     if not normalized.lower().endswith(".json"):
         raise StrategyRunConfigError(f"{field_name} must point to a JSON config")
     return text
@@ -248,7 +276,9 @@ def is_wfa_run_schema_version(value: Any) -> bool:
 
 
 def _looks_like_current_strategy_run(config: Mapping[str, Any]) -> bool:
-    return all(isinstance(config.get(key), Mapping) for key in ("platform", "data", "universe"))
+    return all(
+        isinstance(config.get(key), Mapping) for key in ("platform", "data", "universe")
+    )
 
 
 def plan_strategy_execution(config: Mapping[str, Any]) -> Dict[str, Any]:
@@ -269,7 +299,11 @@ def plan_strategy_execution(config: Mapping[str, Any]) -> Dict[str, Any]:
     preset_id = str(platform.get("strategy_preset_id") or "").strip()
     workflow_id = platform["workflow_id"]
     symbols = list(universe.get("symbols") or [])
-    result_type = "portfolio" if mode_id in PORTFOLIO_MODE_IDS or len(symbols) > 1 else "single_asset"
+    result_type = (
+        "portfolio"
+        if mode_id in PORTFOLIO_MODE_IDS or len(symbols) > 1
+        else "single_asset"
+    )
     if len(symbols) == 1 and preset_id == "single_asset_signal":
         result_type = "single_asset"
     has_computed_fields = bool(normalized.get("computed_fields"))
@@ -309,7 +343,10 @@ def plan_strategy_execution(config: Mapping[str, Any]) -> Dict[str, Any]:
         {
             "id": "indicator_precompute",
             "backend": "vector",
-            "enabled": has_computed_fields or has_factor_pipeline or has_signals or has_selection,
+            "enabled": has_computed_fields
+            or has_factor_pipeline
+            or has_signals
+            or has_selection,
             "outputs": ["indicator_frame"],
         },
         {
@@ -350,7 +387,9 @@ def plan_strategy_execution(config: Mapping[str, Any]) -> Dict[str, Any]:
         result_type=result_type,
         universe_size=len(symbols),
         uses_factor_pipeline=has_factor_pipeline,
-        vector_precompute=any(stage["enabled"] and stage["backend"] == "vector" for stage in stages),
+        vector_precompute=any(
+            stage["enabled"] and stage["backend"] == "vector" for stage in stages
+        ),
         accounting_backend="sequential",
         execution_backend="vector_hybrid",
         requires_portfolio_accounting=True,
@@ -359,7 +398,9 @@ def plan_strategy_execution(config: Mapping[str, Any]) -> Dict[str, Any]:
         stages=stages,
         reason=reason,
     ).to_dict()
-    execution_plan["resolved_strategy_snapshot"] = _resolved_strategy_snapshot(normalized)
+    execution_plan["resolved_strategy_snapshot"] = _resolved_strategy_snapshot(
+        normalized
+    )
     execution_plan["engine_capability_requirements"] = _engine_capability_requirements(
         normalized,
         execution_plan=execution_plan,
@@ -371,7 +412,9 @@ def plan_strategy_execution(config: Mapping[str, Any]) -> Dict[str, Any]:
     execution_plan["param_axes"] = _param_axes(normalized)
     execution_plan["combo_guard"] = _combo_guard(normalized)
     execution_plan["plan_hash"] = _plan_hash(execution_plan)
-    execution_plan["normalized_strategy_plan"] = build_normalized_strategy_plan(execution_plan)
+    execution_plan["normalized_strategy_plan"] = build_normalized_strategy_plan(
+        execution_plan
+    )
     return execution_plan
 
 
@@ -395,8 +438,13 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
         )
     out["factor_pipeline"] = _dict(out.get("factor_pipeline"))
     computed_fields = list(out.get("computed_fields") or [])
-    if "features" in out or "indicators" in out or (
-        isinstance(out.get("metadata"), dict) and "legacy_backtester" in out["metadata"]
+    if (
+        "features" in out
+        or "indicators" in out
+        or (
+            isinstance(out.get("metadata"), dict)
+            and "legacy_backtester" in out["metadata"]
+        )
     ):
         raise StrategyRunConfigError(
             "Current strategy_run configs must use computed_fields[] and must not include metadata.legacy_backtester."
@@ -450,6 +498,10 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
         materialize_operation_defaults(field, registry=registry)
         for field in out["computed_fields"]
     ]
+    validate_computed_field_evaluation_domains(
+        out["computed_fields"],
+        out["data"].get("external_features"),
+    )
     _validate_long_short_rotation_contract(out)
     _materialize_runtime_execution_defaults(out)
     _align_simulated_account_with_risk(
@@ -473,33 +525,200 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
 
     platform = out["platform"]
     platform["strategy_mode_id"] = str(platform.get("strategy_mode_id") or "").strip()
-    platform["strategy_profile_id"] = str(platform.get("strategy_profile_id") or "").strip()
-    platform["strategy_preset_id"] = str(platform.get("strategy_preset_id") or "").strip()
+    platform["strategy_profile_id"] = str(
+        platform.get("strategy_profile_id") or ""
+    ).strip()
+    platform["strategy_preset_id"] = str(
+        platform.get("strategy_preset_id") or ""
+    ).strip()
     platform["workflow_id"] = str(platform.get("workflow_id") or "").strip().lower()
     if platform["strategy_mode_id"] not in STRATEGY_MODE_IDS:
-        raise StrategyRunConfigError(f"Unknown strategy_mode_id: {platform['strategy_mode_id']}")
+        raise StrategyRunConfigError(
+            f"Unknown strategy_mode_id: {platform['strategy_mode_id']}"
+        )
     if platform["strategy_profile_id"] not in STRATEGY_PROFILE_IDS:
-        raise StrategyRunConfigError(f"Unknown strategy_profile_id: {platform['strategy_profile_id']}")
+        raise StrategyRunConfigError(
+            f"Unknown strategy_profile_id: {platform['strategy_profile_id']}"
+        )
     if platform["strategy_preset_id"] not in STRATEGY_PRESET_IDS:
-        raise StrategyRunConfigError(f"Unknown strategy_preset_id: {platform['strategy_preset_id']}")
+        raise StrategyRunConfigError(
+            f"Unknown strategy_preset_id: {platform['strategy_preset_id']}"
+        )
     if platform["workflow_id"] not in WORKFLOW_IDS:
         raise StrategyRunConfigError(f"Unknown workflow_id: {platform['workflow_id']}")
-    if platform["workflow_id"] == "walk_forward_analysis" and not out["parameter_domains"]:
+    if (
+        platform["workflow_id"] == "walk_forward_analysis"
+        and not out["parameter_domains"]
+    ):
         raise StrategyRunConfigError("walk_forward_analysis requires parameter_domains")
     symbols = out["universe"].get("symbols")
-    if not isinstance(symbols, list) or not [item for item in symbols if str(item).strip()]:
+    if not isinstance(symbols, list) or not [
+        item for item in symbols if str(item).strip()
+    ]:
         raise StrategyRunConfigError("Strategy Run Config requires universe.symbols")
-    out["universe"]["symbols"] = [str(item).strip().upper() for item in symbols if str(item).strip()]
+    out["universe"]["symbols"] = [
+        str(item).strip().upper() for item in symbols if str(item).strip()
+    ]
     runtime_cost = _dict(_dict(out.get("fill_model")).get("cost"))
     runtime_cost.setdefault("short_borrow_rate_annual", 0.0)
     runtime_cost.setdefault("borrow_day_count", 252)
     out["fill_model"]["cost"] = runtime_cost
     _validate_strategy_profile(out)
+    _validate_position_decision_contract(out)
+    _validate_timeline_target_action_contract(out)
     try:
         validate_strategy_run_support(out)
     except StrategyBuildingBlockSupportError as exc:
         raise StrategyRunConfigError(str(exc)) from exc
     return out
+
+
+def _validate_timeline_target_action_contract(config: Mapping[str, Any]) -> None:
+    """Fail closed on same-bar dependencies and forbidden static targets."""
+
+    fill_model = _dict(config.get("fill_model"))
+    if str(fill_model.get("timing") or "").strip().lower() != "timeline":
+        return
+    actions = list(fill_model.get("actions") or [])
+    risk = _dict(config.get("risk"))
+    allow_short = bool(risk.get("allow_short", False))
+
+    if not allow_short and _has_negative_target_weights(actions):
+        raise StrategyRunConfigError(
+            "Negative target weights require risk.allow_short=true.",
+            error_code="negative_target_short_forbidden",
+        )
+
+    for action in actions:
+        if not isinstance(action, Mapping):
+            continue
+        raw_offset = action.get("offset_bars")
+        if isinstance(raw_offset, Mapping):
+            continue
+        if not isinstance(raw_offset, (str, int, float)):
+            continue
+        try:
+            offset = int(raw_offset)
+        except (TypeError, ValueError):
+            continue
+        if (
+            offset == 0
+            and not timeline_action_is_pre_session_known(action, config)
+            and not timeline_action_has_sealed_pre_session_proof(action, config)
+            and not timeline_action_is_sealed_same_session_flatten(action, config)
+        ):
+            raise StrategyRunConfigError(
+                "A data-dependent offset_bars=0 action requires a sealed "
+                "pre-session dependency proof.",
+                error_code="pre_session_dependency_proof_invalid",
+            )
+
+
+def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
+    """Keep data, strategy intent, and execution scheduling as separate layers."""
+
+    signals = _dict(config.get("signals"))
+    raw_decision = signals.get("position_decision")
+    if raw_decision is None:
+        return
+    if not isinstance(raw_decision, Mapping):
+        raise StrategyRunConfigError("signals.position_decision must be an object")
+
+    retired_direct_target_field = "_".join(("target", "weight", "field"))
+    legacy_fields = sorted(
+        field
+        for field in ("entry", "exit", retired_direct_target_field)
+        if field in signals
+    )
+    if legacy_fields:
+        raise StrategyRunConfigError(
+            "signals.position_decision cannot be combined with legacy direct-target "
+            "or entry/exit routes: " + ", ".join(legacy_fields)
+        )
+
+    expected = {
+        "kind": "long_short_flat",
+        "positive": "long",
+        "negative": "short",
+        "zero": "flat",
+        "missing": "no_action",
+    }
+    unknown = sorted(set(raw_decision) - ({"field"} | set(expected)))
+    missing = sorted(({"field"} | set(expected)) - set(raw_decision))
+    if unknown or missing:
+        raise StrategyRunConfigError(
+            "signals.position_decision fields are invalid: "
+            f"missing={missing}, unknown={unknown}"
+        )
+    for field, required in expected.items():
+        if str(raw_decision.get(field) or "").strip() != required:
+            raise StrategyRunConfigError(
+                f"signals.position_decision.{field} must be {required}"
+            )
+    source_field = str(raw_decision.get("field") or "").strip()
+    computed_names = {
+        str(item.get("name") or "").strip()
+        for item in list(config.get("computed_fields") or [])
+        if isinstance(item, Mapping)
+    }
+    if not source_field or source_field not in computed_names:
+        raise StrategyRunConfigError(
+            "signals.position_decision.field must reference a computed_fields name"
+        )
+
+    allocation = _dict(config.get("allocation"))
+    if str(allocation.get("method") or "").strip() != "position_state":
+        raise StrategyRunConfigError(
+            "signals.position_decision requires allocation.method=position_state"
+        )
+    required_weights = {
+        "long_weight": lambda value: value > 0.0,
+        "short_weight": lambda value: value < 0.0,
+        "flat_weight": lambda value: value == 0.0,
+    }
+    for name, predicate in required_weights.items():
+        raw_value = allocation.get(name)
+        if not isinstance(raw_value, (int, float)) or isinstance(raw_value, bool):
+            raise StrategyRunConfigError(
+                f"allocation.{name} must be numeric for position_decision"
+            )
+        try:
+            value = float(raw_value)
+        except (TypeError, ValueError) as exc:
+            raise StrategyRunConfigError(
+                f"allocation.{name} must be numeric for position_decision"
+            ) from exc
+        if not math.isfinite(value) or not predicate(value):
+            raise StrategyRunConfigError(
+                f"allocation.{name} has an invalid long/short/flat value"
+            )
+    if not bool(_dict(config.get("risk")).get("allow_short", False)):
+        raise StrategyRunConfigError(
+            "position_decision with a negative short_weight requires "
+            "risk.allow_short=true",
+            error_code="negative_target_short_forbidden",
+        )
+
+    actions = list(_dict(config.get("fill_model")).get("actions") or [])
+    expected_actions = [
+        {
+            "signal": "position_decision",
+            "offset_bars": 0,
+            "price": "open",
+            "action": "apply_position_decision",
+        },
+        {
+            "signal": "position_decision",
+            "offset_bars": 0,
+            "price": "close",
+            "action": "flatten",
+        },
+    ]
+    if actions != expected_actions:
+        raise StrategyRunConfigError(
+            "position_decision requires one official-open apply_position_decision "
+            "action followed by one official-close flatten action"
+        )
 
 
 def _validate_data_time_contract(data: Mapping[str, Any]) -> None:
@@ -566,6 +785,156 @@ def _validate_data_time_contract(data: Mapping[str, Any]) -> None:
             "data.stream_binding.decision_stream_id must reference a decision stream "
             "or the execution stream"
         )
+    _validate_external_feature_time_contract(data)
+
+
+def _validate_external_feature_time_contract(data: Mapping[str, Any]) -> None:
+    """Require every external feature to carry explicit availability evidence.
+
+    A reference value is not executable merely because it has a timestamp.  The
+    strategy config must say when that value became usable; otherwise a later
+    loader could accidentally treat a future close as known at the destination
+    open.  The detailed schema is enforced by the runtime contract, while this
+    early check gives the user a deterministic configuration error.
+    """
+
+    raw_features = data.get("external_features")
+    if raw_features is None:
+        return
+    if not isinstance(raw_features, list):
+        raise StrategyRunConfigError("data.external_features must be a list")
+    for index, feature in enumerate(raw_features):
+        if not isinstance(feature, Mapping):
+            raise StrategyRunConfigError(
+                f"data.external_features[{index}] must be an object"
+            )
+        schema_version = str(feature.get("schema_version") or "").strip()
+        if schema_version != "external_feature_time.v1":
+            raise StrategyRunConfigError(
+                f"data.external_features[{index}] requires schema_version "
+                "external_feature_time.v1 before available_time can be trusted"
+            )
+        availability = feature.get("availability")
+        if not isinstance(availability, Mapping):
+            raise StrategyRunConfigError(
+                f"data.external_features[{index}] requires explicit "
+                "available_time semantics"
+            )
+        try:
+            parse_external_feature_max_age_ns(availability.get("max_age"))
+        except ValueError as exc:
+            raise StrategyRunConfigError(str(exc)) from exc
+        if availability.get("event_time_field") != "event_timestamp":
+            raise StrategyRunConfigError(
+                f"data.external_features[{index}].availability.event_time_field "
+                "must be event_timestamp"
+            )
+        if availability.get("available_time_field") != "available_timestamp":
+            raise StrategyRunConfigError(
+                f"data.external_features[{index}].availability.available_time_field "
+                "must be available_timestamp"
+            )
+
+
+def validate_computed_field_evaluation_domains(
+    computed_fields: Any,
+    external_features: Any,
+    *,
+    section: str = "computed_fields",
+) -> None:
+    """Fail closed when one computed-field dependency crosses evaluation domains."""
+
+    fields = list(computed_fields or [])
+    if not all(isinstance(field, Mapping) for field in fields):
+        raise StrategyRunConfigError(f"{section} entries must be objects")
+
+    features = list(external_features or [])
+    if not all(isinstance(feature, Mapping) for feature in features):
+        raise StrategyRunConfigError("data.external_features entries must be objects")
+    feature_ids = [str(feature.get("feature_id") or "").strip() for feature in features]
+    if any(not feature_id for feature_id in feature_ids):
+        raise StrategyRunConfigError(
+            "data.external_features[].feature_id must not be empty"
+        )
+    if len(feature_ids) != len(set(feature_ids)):
+        raise StrategyRunConfigError(
+            "data.external_features[].feature_id must be unique"
+        )
+    declared_features = set(feature_ids)
+
+    field_names: list[str] = []
+    field_domains: dict[str, tuple[str, str] | None] = {}
+    for index, raw_field in enumerate(fields):
+        field = dict(raw_field)
+        name = str(field.get("name") or "").strip()
+        if not name:
+            raise StrategyRunConfigError(f"{section}[{index}].name must not be empty")
+        if name in field_domains:
+            raise StrategyRunConfigError(f"{section}[].name must be unique: {name}")
+        field_names.append(name)
+
+        raw_domain = field.get("evaluation_domain")
+        if raw_domain is None:
+            field_domains[name] = None
+            continue
+        if not isinstance(raw_domain, Mapping):
+            raise StrategyRunConfigError(
+                f"{section}[{index}].evaluation_domain must be an object"
+            )
+        expected_keys = {"kind", "feature_id"}
+        missing = sorted(expected_keys - set(raw_domain))
+        unknown = sorted(set(raw_domain) - expected_keys)
+        if missing or unknown:
+            raise StrategyRunConfigError(
+                f"{section}[{index}].evaluation_domain fields are invalid: "
+                f"missing={missing}, unknown={unknown}"
+            )
+        kind = str(raw_domain.get("kind") or "").strip()
+        feature_id = str(raw_domain.get("feature_id") or "").strip()
+        if kind != "reference_stream":
+            raise StrategyRunConfigError(
+                f"{section}[{index}].evaluation_domain.kind must be reference_stream"
+            )
+        if feature_id not in declared_features:
+            raise StrategyRunConfigError(
+                f"{section}[{index}].evaluation_domain.feature_id must reference "
+                f"one declared external feature: {feature_id}"
+            )
+        field_domains[name] = (kind, feature_id)
+
+    computed_names = set(field_names)
+    for index, raw_field in enumerate(fields):
+        field = dict(raw_field)
+        name = field_names[index]
+        field_domain = field_domains[name]
+        for source_key in COMPUTED_FIELD_SOURCE_KEYS:
+            source_name = field.get(source_key)
+            if not isinstance(source_name, str) or not source_name.strip():
+                continue
+            source_name = source_name.strip()
+            if source_name in computed_names:
+                source_domain = field_domains[source_name]
+            elif source_name in declared_features:
+                source_domain = ("reference_stream", source_name)
+            else:
+                source_domain = None
+
+            if source_domain is not None and field_domain is None:
+                raise StrategyRunConfigError(
+                    f"{section}[{index}] {source_key}={source_name!r} is reference-domain; "
+                    "every derived chain field requires the same evaluation_domain"
+                )
+            if field_domain is not None and source_domain != field_domain:
+                actual = (
+                    "execution_stream"
+                    if source_domain is None
+                    else f"reference_stream:{source_domain[1]}"
+                )
+                raise StrategyRunConfigError(
+                    f"{section}[{index}] {source_key}={source_name!r} crosses "
+                    f"evaluation_domain: expected reference_stream:{field_domain[1]}, "
+                    f"got {actual}"
+                )
 
 
 def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
@@ -631,7 +1000,9 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
         account["leverage_limit"] = float(account["leverage_limit"])
         venue["settlement_days"] = int(venue["settlement_days"])
     except (TypeError, ValueError) as exc:
-        raise StrategyRunConfigError("Simulation numeric fields must be valid numbers") from exc
+        raise StrategyRunConfigError(
+            "Simulation numeric fields must be valid numbers"
+        ) from exc
     venue["venue_id"] = str(venue["venue_id"]).strip()
     venue["oms_type"] = str(venue["oms_type"]).strip().lower()
     venue["book_type"] = str(venue["book_type"]).strip().lower()
@@ -639,17 +1010,26 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
     clock = {key: str(value).strip().lower() for key, value in clock.items()}
 
     if not re.fullmatch(r"[A-Z]{3}", account["base_currency"]):
-        raise StrategyRunConfigError("simulation.account.base_currency must be a 3-letter code")
+        raise StrategyRunConfigError(
+            "simulation.account.base_currency must be a 3-letter code"
+        )
     if account["balance_mode"] not in {"normalized_equity", "cash"}:
         raise StrategyRunConfigError("Unknown simulation.account.balance_mode")
     if account["position_mode"] not in {"netting", "hedging"}:
         raise StrategyRunConfigError("Unknown simulation.account.position_mode")
     if account["account_type"] not in {"cash", "margin"}:
         raise StrategyRunConfigError("Unknown simulation.account.account_type")
-    if not math.isfinite(account["starting_balance"]) or account["starting_balance"] <= 0:
-        raise StrategyRunConfigError("simulation.account.starting_balance must be positive")
+    if (
+        not math.isfinite(account["starting_balance"])
+        or account["starting_balance"] <= 0
+    ):
+        raise StrategyRunConfigError(
+            "simulation.account.starting_balance must be positive"
+        )
     if not math.isfinite(account["leverage_limit"]) or account["leverage_limit"] < 1:
-        raise StrategyRunConfigError("simulation.account.leverage_limit must be at least 1")
+        raise StrategyRunConfigError(
+            "simulation.account.leverage_limit must be at least 1"
+        )
     if account["account_type"] == "cash" and account["leverage_limit"] != 1:
         raise StrategyRunConfigError("cash accounts require leverage_limit=1")
     if venue["oms_type"] not in {"netting", "hedging"}:
@@ -719,7 +1099,11 @@ def _validate_strategy_profile(config: Mapping[str, Any]) -> None:
         return
     mode_id = str(platform.get("strategy_mode_id") or "").strip()
     universe = _dict(config.get("universe"))
-    symbols = [str(item).strip().upper() for item in list(universe.get("symbols") or []) if str(item).strip()]
+    symbols = [
+        str(item).strip().upper()
+        for item in list(universe.get("symbols") or [])
+        if str(item).strip()
+    ]
     fill_model = _dict(config.get("fill_model"))
     risk = _dict(config.get("risk"))
     if profile_id == "selection_timing_portfolio":
@@ -730,17 +1114,23 @@ def _validate_strategy_profile(config: Mapping[str, Any]) -> None:
         selection = _dict(config.get("selection"))
         signals = _dict(config.get("signals"))
         allocation = _dict(config.get("allocation"))
-        if not selection and not (signals.get("entry") or signals.get("exit")):
+        if not selection and not (
+            signals.get("entry")
+            or signals.get("exit")
+            or signals.get("position_decision")
+        ):
             raise StrategyRunConfigError(
-                "selection_timing_portfolio requires selection{} or entry/exit signals"
+                "selection_timing_portfolio requires selection{}, entry/exit signals, "
+                "or one position_decision block"
             )
         if not allocation:
             raise StrategyRunConfigError(
                 "selection_timing_portfolio requires allocation{} to describe position sizing"
             )
-        has_long_short_count = _positive_int(selection.get("long_top_n")) is not None and _positive_int(
-            selection.get("short_bottom_n")
-        ) is not None
+        has_long_short_count = (
+            _positive_int(selection.get("long_top_n")) is not None
+            and _positive_int(selection.get("short_bottom_n")) is not None
+        )
         if (
             selection
             and selection.get("top_n") in (None, "")
@@ -785,7 +1175,10 @@ def _validate_strategy_profile(config: Mapping[str, Any]) -> None:
             )
         allocation = _dict(config.get("allocation"))
         fill_model = _dict(config.get("fill_model"))
-        has_calendar_overlay = str(allocation.get("method") or "").strip().lower() == "calendar_event_overlay"
+        has_calendar_overlay = (
+            str(allocation.get("method") or "").strip().lower()
+            == "calendar_event_overlay"
+        )
         has_timeline = str(fill_model.get("timing") or "").strip().lower() == "timeline"
         if not has_calendar_overlay and not has_timeline:
             raise StrategyRunConfigError(
@@ -805,6 +1198,12 @@ def _validate_strategy_profile(config: Mapping[str, Any]) -> None:
             raise StrategyRunConfigError(
                 "pair_spread_portfolio requires fill_model.timing=timeline"
             )
+        if str(_dict(config.get("allocation")).get("method") or "").strip() != (
+            "fixed_weights"
+        ):
+            raise StrategyRunConfigError(
+                "pair_spread_portfolio requires allocation.method=fixed_weights"
+            )
         actions = list(fill_model.get("actions") or [])
         if not actions:
             raise StrategyRunConfigError(
@@ -816,7 +1215,10 @@ def _validate_strategy_profile(config: Mapping[str, Any]) -> None:
             raise StrategyRunConfigError(
                 "pair_spread_portfolio requires at least one negative target weight in timeline actions"
             )
-        if not bool(risk.get("allow_short", False)) and long_short_mode not in {"long_short", "market_neutral"}:
+        if not bool(risk.get("allow_short", False)) and long_short_mode not in {
+            "long_short",
+            "market_neutral",
+        }:
             raise StrategyRunConfigError(
                 "pair_spread_portfolio requires risk.allow_short=true or risk.long_short=long_short/market_neutral"
             )
@@ -833,6 +1235,13 @@ def _validate_strategy_profile(config: Mapping[str, Any]) -> None:
         if str(fill_model.get("timing") or "").strip().lower() != "timeline":
             raise StrategyRunConfigError(
                 "multi_leg_event_portfolio requires fill_model.timing=timeline"
+            )
+        if str(_dict(config.get("allocation")).get("method") or "").strip() != (
+            "calendar_event_overlay"
+        ):
+            raise StrategyRunConfigError(
+                "multi_leg_event_portfolio requires "
+                "allocation.method=calendar_event_overlay"
             )
         if not list(fill_model.get("actions") or []):
             raise StrategyRunConfigError(
@@ -876,7 +1285,10 @@ def _apply_strategy_profile_defaults(config: Dict[str, Any]) -> None:
         if not str(allocation.get("method") or "").strip():
             allocation["method"] = "equal_weight"
         allocation.setdefault("cash_policy", "keep_unallocated_cash")
-        if allocation.get("position_limit") in (None, "") and long_short_count is not None:
+        if (
+            allocation.get("position_limit") in (None, "")
+            and long_short_count is not None
+        ):
             long_gross = float(allocation.get("long_gross_exposure") or 0.0)
             short_gross = float(allocation.get("short_gross_exposure") or 0.0)
             allocation["position_limit"] = max(
@@ -887,10 +1299,17 @@ def _apply_strategy_profile_defaults(config: Dict[str, Any]) -> None:
             allocation["position_limit"] = 1.0 / float(top_n)
         if not rebalance or not _dict(rebalance.get("trigger")):
             rebalance["trigger"] = {"op": "calendar.every_session"}
-    elif signals.get("entry") or signals.get("exit"):
+    elif (
+        signals.get("entry") or signals.get("exit") or signals.get("position_decision")
+    ):
         if not str(allocation.get("method") or "").strip():
             allocation["method"] = "position_state"
-        allocation.setdefault("target_weight", 1.0)
+        if signals.get("position_decision"):
+            allocation.setdefault("long_weight", 1.0)
+            allocation.setdefault("short_weight", -1.0)
+            allocation.setdefault("flat_weight", 0.0)
+        else:
+            allocation.setdefault("target_weight", 1.0)
 
     config["selection"] = selection
     config["allocation"] = allocation
@@ -926,9 +1345,8 @@ def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
     risk.setdefault("allow_short", False)
     if risk.get("max_gross_exposure") in (None, ""):
         risk["max_gross_exposure"] = 1.0
-    if (
-        not str(risk.get("gate_action") or "").strip()
-        and any(risk.get(name) not in (None, "") for name in ("max_daily_loss", "max_drawdown"))
+    if not str(risk.get("gate_action") or "").strip() and any(
+        risk.get(name) not in (None, "") for name in ("max_daily_loss", "max_drawdown")
     ):
         risk["gate_action"] = "flatten"
     if str(risk.get("gate_action") or "").strip().lower() == "reduce_exposure":
@@ -954,7 +1372,9 @@ def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
     if allocation_method == "equal_weight":
         allocation.setdefault("long_gross_exposure", float(risk["max_gross_exposure"]))
         allocation.setdefault("short_gross_exposure", 0.0)
-    elif allocation_method == "position_state":
+    elif allocation_method == "position_state" and not _dict(config.get("signals")).get(
+        "position_decision"
+    ):
         allocation.setdefault("target_weight", float(risk["max_gross_exposure"]))
 
     position_policy = _dict(fill_model.get("position_policy"))
@@ -971,8 +1391,7 @@ def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
             continue
         raw_weights = _dict(action_map.get("weights"))
         baseline_weights = {
-            str(symbol): float(weight)
-            for symbol, weight in raw_weights.items()
+            str(symbol): float(weight) for symbol, weight in raw_weights.items()
         }
         break
     fill_model["baseline_weights"] = baseline_weights
@@ -1012,13 +1431,22 @@ def _validate_long_short_rotation_contract(config: Mapping[str, Any]) -> None:
         )
     selected_count = long_top_n + short_bottom_n
     if selected_count > len(symbols):
-        raise StrategyRunConfigError("long and short selection counts exceed universe symbols")
+        raise StrategyRunConfigError(
+            "long and short selection counts exceed universe symbols"
+        )
     max_positions = _positive_int(risk.get("max_positions"))
     if max_positions is not None and selected_count > max_positions:
-        raise StrategyRunConfigError("long and short selection counts exceed risk.max_positions")
+        raise StrategyRunConfigError(
+            "long and short selection counts exceed risk.max_positions"
+        )
     if not bool(risk.get("allow_short", False)):
-        raise StrategyRunConfigError("equal_weight_long_short requires risk.allow_short=true")
-    if str(risk.get("long_short") or "").strip().lower() not in {"long_short", "market_neutral"}:
+        raise StrategyRunConfigError(
+            "equal_weight_long_short requires risk.allow_short=true"
+        )
+    if str(risk.get("long_short") or "").strip().lower() not in {
+        "long_short",
+        "market_neutral",
+    }:
         raise StrategyRunConfigError(
             "equal_weight_long_short requires risk.long_short=long_short or market_neutral"
         )
@@ -1035,33 +1463,53 @@ def _validate_long_short_rotation_contract(config: Mapping[str, Any]) -> None:
     if long_gross <= 0 or short_gross <= 0:
         raise StrategyRunConfigError("long and short gross exposure must be positive")
     if long_gross + short_gross > max_gross + 1e-12:
-        raise StrategyRunConfigError("configured long and short gross exposure exceeds risk max gross exposure")
+        raise StrategyRunConfigError(
+            "configured long and short gross exposure exceeds risk max gross exposure"
+        )
     if abs((long_gross - short_gross) - target_net) > 1e-12:
-        raise StrategyRunConfigError("target_net_exposure must equal long gross minus short gross exposure")
+        raise StrategyRunConfigError(
+            "target_net_exposure must equal long gross minus short gross exposure"
+        )
 
-    if fill_model.get("timing") != "signal_close_for_next_bar" or fill_model.get("price") != "next_open":
+    if (
+        fill_model.get("timing") != "signal_close_for_next_bar"
+        or fill_model.get("price") != "next_open"
+    ):
         raise StrategyRunConfigError(
             "equal_weight_long_short requires signal_close_for_next_bar timing and next_open price"
         )
     if "short_borrow_rate_annual" not in cost:
-        raise StrategyRunConfigError("short_borrow_rate_annual must be explicit for short strategies")
+        raise StrategyRunConfigError(
+            "short_borrow_rate_annual must be explicit for short strategies"
+        )
     try:
         borrow_rate = float(cost["short_borrow_rate_annual"])
         day_count = int(cost.get("borrow_day_count", 252))
     except (TypeError, ValueError) as exc:
-        raise StrategyRunConfigError("short borrow cost fields must be numeric") from exc
+        raise StrategyRunConfigError(
+            "short borrow cost fields must be numeric"
+        ) from exc
     if not math.isfinite(borrow_rate) or borrow_rate < 0 or day_count <= 0:
         raise StrategyRunConfigError("short borrow cost fields are invalid")
 
     for field in list(config.get("computed_fields") or []):
-        if str(_dict(field).get("op") or "").strip().lower() != "indicator.calendar_return":
+        if (
+            str(_dict(field).get("op") or "").strip().lower()
+            != "indicator.calendar_return"
+        ):
             continue
         item = _dict(field)
         if str(item.get("sampling") or "").strip().lower() != "month_end":
-            raise StrategyRunConfigError("indicator.calendar_return requires sampling=month_end")
+            raise StrategyRunConfigError(
+                "indicator.calendar_return requires sampling=month_end"
+            )
         start_lag = _positive_int(item.get("start_lag"))
         raw_end_lag = item.get("end_lag")
-        end_lag = int(raw_end_lag) if isinstance(raw_end_lag, int) and raw_end_lag >= 0 else None
+        end_lag = (
+            int(raw_end_lag)
+            if isinstance(raw_end_lag, int) and raw_end_lag >= 0
+            else None
+        )
         if start_lag is None or end_lag is None or start_lag <= end_lag:
             raise StrategyRunConfigError(
                 "indicator.calendar_return requires start_lag greater than end_lag, with end_lag >= 0"
@@ -1212,9 +1660,7 @@ def _resolved_strategy_snapshot(config: Mapping[str, Any]) -> Dict[str, Any]:
         "computed_fields_count": len(list(config.get("computed_fields") or [])),
         "parameter_domain_keys": sorted(_dict(config.get("parameter_domains")).keys()),
         "profile_contract": profile_contract,
-        "outputs_enabled": sorted(
-            key for key, value in outputs.items() if bool(value)
-        ),
+        "outputs_enabled": sorted(key for key, value in outputs.items() if bool(value)),
     }
 
 
@@ -1229,7 +1675,9 @@ def _engine_capability_requirements(
     fill_model = _dict(config.get("fill_model"))
     risk = _dict(config.get("risk"))
     parameter_domains = _dict(config.get("parameter_domains"))
-    workflow_id = str(execution_plan.get("workflow_id") or platform.get("workflow_id") or "")
+    workflow_id = str(
+        execution_plan.get("workflow_id") or platform.get("workflow_id") or ""
+    )
     profile_id = str(platform.get("strategy_profile_id") or "")
     result_type = str(execution_plan.get("result_type") or "")
     signals = _dict(config.get("signals"))
@@ -1277,7 +1725,9 @@ def _engine_capability_requirements(
         "workflow_id": workflow_id,
         "result_type": result_type,
         "requires_typed_bar_time": True,
-        "requires_portfolio_accounting": bool(execution_plan.get("requires_portfolio_accounting")),
+        "requires_portfolio_accounting": bool(
+            execution_plan.get("requires_portfolio_accounting")
+        ),
         "requires_vector_precompute": bool(execution_plan.get("vector_precompute")),
         "supports_factor_pipeline": bool(config.get("factor_pipeline")),
         "supports_parameter_matrix": bool(parameter_domains),
@@ -1316,9 +1766,13 @@ def _canonical_runtime_plan(
         "profile_id": str(platform.get("strategy_profile_id") or ""),
         "preset_id": str(platform.get("strategy_preset_id") or ""),
         "strategy_mode_id": str(platform.get("strategy_mode_id") or ""),
-        "workflow_id": str(execution_plan.get("workflow_id") or platform.get("workflow_id") or ""),
+        "workflow_id": str(
+            execution_plan.get("workflow_id") or platform.get("workflow_id") or ""
+        ),
         "universe_shape": {
-            "scope": "portfolio" if len(symbols) > 1 or execution_plan.get("result_type") == "portfolio" else "single_asset",
+            "scope": "portfolio"
+            if len(symbols) > 1 or execution_plan.get("result_type") == "portfolio"
+            else "single_asset",
             "symbol_count": len(symbols),
             "symbols": symbols,
         },
@@ -1351,12 +1805,17 @@ def _canonical_runtime_plan(
         "workflow_shape": {
             "parameter_domain_count": len(parameter_domains),
             "parameter_domain_keys": sorted(parameter_domains.keys()),
-            "can_optimize_parameters": bool(execution_plan.get("can_optimize_parameters")),
+            "can_optimize_parameters": bool(
+                execution_plan.get("can_optimize_parameters")
+            ),
             "is_rolling_validation": bool(execution_plan.get("is_rolling_validation")),
         },
         "profile_contract": profile_contract,
         "producer_requirements": list(
-            _dict(execution_plan.get("engine_capability_requirements")).get("producer_requirements") or []
+            _dict(execution_plan.get("engine_capability_requirements")).get(
+                "producer_requirements"
+            )
+            or []
         ),
         "stage_ids": [str(stage.get("id") or "") for stage in stages],
     }
@@ -1426,24 +1885,44 @@ def parameter_domain_values(spec: Any) -> List[Any]:
         return []
     if isinstance(spec.get("values"), list):
         return list(spec["values"])
-    if str(spec.get("type") or "").strip().lower() == "range" or {"start", "end"}.issubset(spec.keys()):
+    if str(spec.get("type") or "").strip().lower() == "range" or {
+        "start",
+        "end",
+    }.issubset(spec.keys()):
         start = spec.get("start")
         end = spec.get("end")
         step = spec.get("step", 1)
         if start is None or end is None:
             return []
         try:
-            start_int = int(start)
-            end_int = int(end)
-            step_int = int(step)
-        except (TypeError, ValueError):
+            start_decimal = Decimal(str(start))
+            end_decimal = Decimal(str(end))
+            step_decimal = Decimal(str(step))
+        except (InvalidOperation, TypeError, ValueError):
             return [start, end] if start is not None and end is not None else []
-        if step_int == 0:
+        if not all(
+            value.is_finite() for value in (start_decimal, end_decimal, step_decimal)
+        ):
             return []
-        if start_int <= end_int and step_int > 0:
-            return list(range(start_int, end_int + 1, step_int))
-        if start_int >= end_int and step_int < 0:
-            return list(range(start_int, end_int - 1, step_int))
+        if step_decimal == 0:
+            return []
+        ascending = start_decimal <= end_decimal and step_decimal > 0
+        descending = start_decimal >= end_decimal and step_decimal < 0
+        if ascending or descending:
+            values: List[Any] = []
+            current = start_decimal
+            comparison = (
+                (lambda value: value <= end_decimal)
+                if ascending
+                else (lambda value: value >= end_decimal)
+            )
+            while comparison(current):
+                if current == current.to_integral_value():
+                    values.append(int(current))
+                else:
+                    values.append(float(current))
+                current += step_decimal
+            return values
     return []
 
 
@@ -1456,10 +1935,7 @@ def expand_parameter_combinations(domains: Mapping[str, Any]) -> List[Dict[str, 
     axes = [parameter_domain_values(domains[name]) for name in names]
     if any(not values for values in axes):
         return []
-    return [
-        dict(zip(names, values))
-        for values in itertools.product(*axes)
-    ]
+    return [dict(zip(names, values)) for values in itertools.product(*axes)]
 
 
 def _profile_contract(config: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1471,7 +1947,11 @@ def _profile_contract(config: Mapping[str, Any]) -> Dict[str, Any]:
     risk = _dict(config.get("risk"))
     fill_model = _dict(config.get("fill_model"))
     allocation = _dict(config.get("allocation"))
-    symbols = [str(item).strip().upper() for item in list(universe.get("symbols") or []) if str(item).strip()]
+    symbols = [
+        str(item).strip().upper()
+        for item in list(universe.get("symbols") or [])
+        if str(item).strip()
+    ]
     timeline_shape = _timeline_action_shape(fill_model)
 
     base = {
@@ -1490,10 +1970,14 @@ def _profile_contract(config: Mapping[str, Any]) -> Dict[str, Any]:
             "eligible_defined": bool(selection.get("eligible")),
             "ranking_key": str(selection.get("rank_by") or ""),
             "rank_order": str(selection.get("rank_order") or ""),
-            "holdings_cap": _first_present_positive_int(selection.get("top_n"), risk.get("max_positions")),
+            "holdings_cap": _first_present_positive_int(
+                selection.get("top_n"), risk.get("max_positions")
+            ),
             "entry_signal_defined": bool(signals.get("entry")),
             "exit_signal_defined": bool(signals.get("exit")),
             "allocation_method": str(allocation.get("method") or ""),
+            "allow_short": bool(risk.get("allow_short", False)),
+            "long_short_mode": str(risk.get("long_short") or ""),
         }
     if profile_id == "rotation_portfolio":
         return {
@@ -1502,7 +1986,9 @@ def _profile_contract(config: Mapping[str, Any]) -> Dict[str, Any]:
             "universe_scan": True,
             "ranking_key": str(selection.get("rank_by") or ""),
             "rank_order": str(selection.get("rank_order") or ""),
-            "holdings_cap": _first_present_positive_int(selection.get("top_n"), risk.get("max_positions")),
+            "holdings_cap": _first_present_positive_int(
+                selection.get("top_n"), risk.get("max_positions")
+            ),
             "allocation_method": str(allocation.get("method") or ""),
         }
     if profile_id == "allocation_portfolio":
@@ -1510,7 +1996,9 @@ def _profile_contract(config: Mapping[str, Any]) -> Dict[str, Any]:
             **base,
             "contract_kind": "allocation",
             "allocation_method": str(allocation.get("method") or ""),
-            "weight_keys": sorted(str(key) for key in _dict(allocation.get("weights")).keys()),
+            "weight_keys": sorted(
+                str(key) for key in _dict(allocation.get("weights")).keys()
+            ),
         }
     if profile_id == "calendar_event_portfolio":
         return {
