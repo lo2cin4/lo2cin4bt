@@ -17,6 +17,15 @@ pub(super) fn timeline_accounting_config(
             )
         })?
         .to_string();
+    let simultaneous_signal_policy = request
+        .simulation
+        .fill_model
+        .get("position_policy")
+        .and_then(|value| value.get("simultaneous_signal_policy"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("reject")
+        .to_string();
     Ok(TimelineAccountingConfig {
         starting_equity: accounting.starting_equity,
         cost_rate: accounting.cost_rate,
@@ -29,6 +38,7 @@ pub(super) fn timeline_accounting_config(
         session_label_by_event_time: accounting.session_label_by_event_time,
         position_policy: TimelinePositionPolicy {
             on_entry_signal_while_holding: overlap,
+            simultaneous_signal_policy,
         },
         risk_gates: crate::timeline::TimelineRiskGateConfig {
             max_positions: accounting.risk_gates.max_positions,

@@ -20,6 +20,59 @@ def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+def publish_test_result_package(
+    registry: AppRegistry,
+    run_id: str,
+    artifacts: list[dict[str, object]],
+    *,
+    workflow: str = "backtest",
+    candidate_ids: list[str] | None = None,
+) -> None:
+    """Publish fixture artifacts through the same committed contract as production."""
+
+    specs: list[dict[str, object]] = []
+    for artifact in artifacts:
+        path = Path(str(artifact["path"]))
+        schema_version = str(artifact.get("schema_version") or "artifact_table.v1")
+        if path.suffix.lower() == ".json":
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                schema_version = str(payload.get("schema_version") or schema_version)
+        specs.append(
+            {
+                "path": path,
+                "artifact_type": str(artifact["artifact_type"]),
+                "schema_version": schema_version,
+                "row_count": registry.result_packages.count_rows(path),
+                **(
+                    {"candidate_id": str(artifact["candidate_id"])}
+                    if artifact.get("candidate_id")
+                    else {}
+                ),
+            }
+        )
+    shared_root = registry.build_run_paths(run_id)["shared_series_dir"]
+    for path in sorted(shared_root.glob("**/*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        specs.append(
+            {
+                "path": path,
+                "artifact_type": "chart_shared_series_json",
+                "schema_version": str(payload["schema_version"]),
+                "row_count": registry.result_packages.count_rows(path),
+            }
+        )
+    registry.publish_result_package(
+        run_id=run_id,
+        workflow=workflow,
+        candidates=[
+            {"candidate_id": value}
+            for value in (candidate_ids or [f"{run_id}:result"])
+        ],
+        artifacts=specs,
+    )
+
+
 def build_portfolio_contract_run(
     root: Path,
 ) -> tuple[MetricsContractPayloadService, AppPayloadService, AppRegistry, str]:
@@ -188,10 +241,15 @@ def build_portfolio_contract_run(
     )
     pd.DataFrame(trade_rows).to_parquet(trades_path, index=False)
     pd.DataFrame({"placeholder": [1]}).to_parquet(metrics_path, index=False)
-    registry.write_artifact_manifest(
+    registry.write_snapshot_file(
         run_id,
-        {
-            "artifacts": [
+        "execution_plan.json",
+        {"param_axes": [{"name": "window"}, {"name": "threshold"}]},
+    )
+    publish_test_result_package(
+        registry,
+        run_id,
+        [
                 {
                     "artifact_type": "metricstracker_metadata",
                     "path": str(metadata_path),
@@ -205,13 +263,8 @@ def build_portfolio_contract_run(
                     "artifact_type": "portfolio_rebalance_trades_parquet",
                     "path": str(trades_path),
                 },
-            ]
-        },
-    )
-    registry.write_snapshot_file(
-        run_id,
-        "execution_plan.json",
-        {"param_axes": [{"name": "window"}, {"name": "threshold"}]},
+        ],
+        candidate_ids=[str(row["Backtest_id"]) for row in metadata],
     )
     return (
         MetricsContractPayloadService(registry),
@@ -255,8 +308,9 @@ def build_wfa_contract_run(root: Path) -> tuple[AppAPIService, str]:
             "wfa_row_type": ["selected_optimum"],
         }
     ).to_parquet(wfa_path, index=False)
+    wfa_metadata_path = wfa_path.with_name("wfa_contract_metadata.json")
     _write_json(
-        wfa_path.with_name("wfa_contract_metadata.json"),
+        wfa_metadata_path,
         {
             "row_contract": "selected_optimum_per_window",
             "annualization": {
@@ -288,18 +342,21 @@ def build_wfa_contract_run(root: Path) -> tuple[AppAPIService, str]:
             "run_type": "test",
         }
     )
-    service.registry.write_artifact_manifest(
+    publish_test_result_package(
+        service.registry,
         run_id,
-        {
-            "schema_version": "1.0",
-            "artifacts": [
+        [
                 {
                     "artifact_type": "wfa_parquet",
                     "path": str(wfa_path),
                     "status": "ready",
-                }
-            ],
-        },
+                },
+                {
+                    "artifact_type": "audit_sidecar",
+                    "path": str(wfa_metadata_path),
+                },
+        ],
+        workflow=VALIDATION_WORKFLOW_CANONICAL,
     )
     return service, run_id
 

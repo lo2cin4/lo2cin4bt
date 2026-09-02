@@ -112,7 +112,11 @@ pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Resul
         }
         validate_bar_spec(&stream.bar_spec)?;
         validate_reference_source(&stream.source)?;
-        validate_availability_source(&stream.source, &stream.availability_identity)?;
+        validate_availability_source(
+            &stream.source,
+            &stream.availability_identity,
+            &stream.bar_spec,
+        )?;
         validate_external_feature_identity(stream, &manifest.execution_stream)?;
         if !features.insert(stream.feature_id.clone()) {
             return Err(format!(
@@ -443,9 +447,16 @@ pub(super) fn validate_external_feature_identity(
 pub(super) fn validate_availability_source(
     source: &ReferenceSource,
     availability: &AvailabilityIdentity,
+    bar_spec: &BarSpec,
 ) -> Result<(), String> {
     let common_fields_valid = match availability {
         AvailabilityIdentity::ProviderSessionClosePlusAssumedLag {
+            lag_semantics,
+            event_time_field,
+            available_time_field,
+            ..
+        }
+        | AvailabilityIdentity::ProviderBarClosePlusAssumedLag {
             lag_semantics,
             event_time_field,
             available_time_field,
@@ -466,6 +477,15 @@ pub(super) fn validate_availability_source(
         (
             ReferenceSource::ProviderBars { .. },
             AvailabilityIdentity::ProviderSessionClosePlusAssumedLag {
+                lag,
+                lag_semantics,
+                identity_component,
+                ..
+            },
+        )
+        | (
+            ReferenceSource::ProviderBars { .. },
+            AvailabilityIdentity::ProviderBarClosePlusAssumedLag {
                 lag,
                 lag_semantics,
                 identity_component,
@@ -493,6 +513,23 @@ pub(super) fn validate_availability_source(
     };
     if !common_fields_valid || !compatible {
         return Err("reference source/availability contract is invalid".to_string());
+    }
+    match availability {
+        AvailabilityIdentity::ProviderBarClosePlusAssumedLag { .. }
+            if !matches!(bar_spec.unit.as_str(), "minute" | "hour") =>
+        {
+            return Err(
+                "provider bar-close availability requires a minute or hour bar_spec".to_string(),
+            );
+        }
+        AvailabilityIdentity::ProviderSessionClosePlusAssumedLag { .. }
+            if matches!(bar_spec.unit.as_str(), "minute" | "hour") =>
+        {
+            return Err(
+                "provider session-close availability cannot label minute or hour bars".to_string(),
+            );
+        }
+        _ => {}
     }
     parse_external_feature_max_age_ns(availability.max_age())
         .map(|_| ())

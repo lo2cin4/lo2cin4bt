@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from referencing import Registry, Resource
 
 
@@ -48,9 +48,22 @@ def _engine_request_validator() -> Draft202012Validator:
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     bar_time_schema_path = RUNTIME_CONTRACT_ROOT / "bar-time-contract-v1.schema.json"
     bar_time_schema = json.loads(bar_time_schema_path.read_text(encoding="utf-8"))
-    registry = Registry().with_resource(
-        bar_time_schema["$id"],
-        Resource.from_contents(bar_time_schema),
+    external_feature_schema_path = (
+        RUNTIME_CONTRACT_ROOT / "external-feature-time-v1.schema.json"
+    )
+    external_feature_schema = json.loads(
+        external_feature_schema_path.read_text(encoding="utf-8")
+    )
+    registry = (
+        Registry()
+        .with_resource(
+            bar_time_schema["$id"],
+            Resource.from_contents(bar_time_schema),
+        )
+        .with_resource(
+            external_feature_schema["$id"],
+            Resource.from_contents(external_feature_schema),
+        )
     )
     return Draft202012Validator(schema, registry=registry)
 

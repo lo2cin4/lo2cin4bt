@@ -1,4 +1,6 @@
+import hashlib
 import json
+import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,12 +8,72 @@ import pandas as pd
 import pytest
 
 from app.runtime.registry import AppRegistry
+from app.runtime.candidate_detail_locator import CandidateDetailLocatorError
 from app.runtime.module_identity import VALIDATION_WORKFLOW_CANONICAL
 from app.runtime.runtime import AppRuntimeService
+from app.runtime import run_orchestration as orchestration
 from dataloader.market_data_loader import MarketDataContractError
+from dataloader.bundle_loader import classify_atomic_seal_failure_progress_kind
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_shared_candidate_table_names_remain_stable_after_index_publication(
+    tmp_path: Path,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    shared_root = tmp_path / "profile_shared_parts"
+    shared_root.mkdir()
+    candidate_table = shared_root / "execution_equity_curve.parquet"
+    pd.DataFrame({"Backtest_id": ["candidate-1"], "Equity_value": [1.0]}).to_parquet(
+        candidate_table,
+        index=False,
+    )
+    config_file = tmp_path / "strategy-run-example.json"
+    config_file.write_text("{}", encoding="utf-8")
+    config_data = SimpleNamespace(
+        raw_config={},
+        dataloader_config={},
+        backtester_config={},
+        wfa_config={},
+    )
+
+    normalized = runtime._normalize_managed_artifact_names(
+        run_id="run-1",
+        module="autorunner",
+        config_file=config_file,
+        config_data=config_data,
+        artifacts=[candidate_table],
+    )
+
+    assert normalized == [candidate_table]
+    assert candidate_table.is_file()
+
+
+def test_atomic_seal_failure_progress_only_labels_reference_evidence_rejections() -> None:
+    assert (
+        classify_atomic_seal_failure_progress_kind(
+            RuntimeError(
+                "reference benchmark_btcusdt session/availability evidence is invalid"
+            )
+        )
+        == "bundle_reference_evidence_validation_failed"
+    )
+    assert (
+        classify_atomic_seal_failure_progress_kind(
+            RuntimeError("atomic seal output manifest could not be written")
+        )
+        == "bundle_seal_failed"
+    )
+
+
+def test_app_export_progress_starts_before_artifact_finalization() -> None:
+    source = inspect.getsource(orchestration._RunOrchestrationMixin.run_autorunner_config)
+
+    assert source.index('substep="export_start"') < source.index(
+        "artifacts = self._collect_autorunner_artifacts"
+    )
 
 
 def test_run_center_publishes_market_data_preflight_before_connector_io(
@@ -70,6 +132,430 @@ def test_run_center_publishes_market_data_preflight_before_connector_io(
 
     assert result["status"] == "failed"
     assert result["failure"]["error_code"] == "probe_stop"
+
+
+def test_run_center_unknown_preflight_has_no_unpaired_page_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "unknown-preflight-progress"
+    events: list[dict[str, object]] = []
+    config_path = (
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "examples"
+        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    )
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
+
+    class UnknownTotalProbeLoader:
+        def __init__(self, logger: object) -> None:
+            self.logger = logger
+
+        def load_market_data_bundle(self, *_args: object, **kwargs: object) -> None:
+            callback = kwargs["preflight_callback"]
+            assert callable(callback)
+            callback(
+                {
+                    "connector_id": "yfinance_python_v1",
+                    "estimated_rows": None,
+                    "estimated_pages": None,
+                    "estimated_requests": None,
+                }
+            )
+            raise MarketDataContractError(
+                "probe_stop",
+                "connector I/O probe stopped",
+                provider="yfinance",
+            )
+
+    monkeypatch.setattr(
+        "app.runtime.run_orchestration._autorunner_data_loader_cls",
+        lambda: UnknownTotalProbeLoader,
+    )
+
+    def emit(_stage: str, _message: str) -> None:
+        return None
+
+    emit.progress = lambda _stage, _message, event: events.append(event)  # type: ignore[attr-defined]
+    result = runtime.run_autorunner_config(str(config_path), emit)
+
+    assert result["status"] == "failed"
+    assert result["failure"]["error_code"] == "probe_stop"
+    preflight = next(event for event in events if event["substep"] == "execution_preflight")
+    assert preflight["unit"] is None
+    assert preflight["unit_current"] is None
+    assert preflight["unit_total"] is None
+    config_read = [event for event in events if event["substep"] == "config_read"]
+    assert [event["status"] for event in config_read] == ["running", "completed"]
+
+
+def test_run_center_config_progress_wraps_actual_operations_without_gaps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "config-progress-order"
+    trace: list[tuple[str, str, object]] = []
+    config_path = (
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "examples"
+        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    )
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
+
+    original_read = runtime._load_json_config
+
+    def recording_read(path: Path) -> dict[str, object]:
+        trace.append(("action", "config_read", "start"))
+        result = original_read(path)
+        trace.append(("action", "config_read", "complete"))
+        return result
+
+    monkeypatch.setattr(runtime, "_load_json_config", recording_read)
+
+    original_validator = orchestration._autorunner_config_validator_cls()
+
+    class RecordingValidator:
+        def __init__(self) -> None:
+            self.inner = original_validator()
+
+        def validate_config(self, path: str) -> bool:
+            trace.append(("action", "format_validation", "start"))
+            result = self.inner.validate_config(path)
+            trace.append(("action", "format_validation", "complete"))
+            return result
+
+        def get_validation_errors(self, path: str) -> list[str]:
+            return self.inner.get_validation_errors(path)
+
+    monkeypatch.setattr(
+        orchestration,
+        "_autorunner_config_validator_cls",
+        lambda: RecordingValidator,
+    )
+
+    original_loader = orchestration._autorunner_config_loader_cls()
+
+    class RecordingLoader:
+        def __init__(self) -> None:
+            self.inner = original_loader()
+
+        def load_config(self, path: str) -> object:
+            trace.append(("action", "engine_request_compile", "start"))
+            result = self.inner.load_config(path)
+            trace.append(("action", "engine_request_compile", "complete"))
+            return result
+
+    monkeypatch.setattr(
+        orchestration,
+        "_autorunner_config_loader_cls",
+        lambda: RecordingLoader,
+    )
+
+    class StopAfterConfigLoader:
+        def __init__(self, logger: object) -> None:
+            self.logger = logger
+
+        def load_market_data_bundle(self, *_args: object, **_kwargs: object) -> None:
+            trace.append(("action", "dataloader", "start"))
+            raise MarketDataContractError(
+                "probe_stop",
+                "stop after config progress order probe",
+                provider="binance",
+            )
+
+    monkeypatch.setattr(
+        orchestration,
+        "_autorunner_data_loader_cls",
+        lambda: StopAfterConfigLoader,
+    )
+
+    def emit(_stage: str, _message: str) -> None:
+        return None
+
+    emit.progress = lambda _stage, _message, event: trace.append(  # type: ignore[attr-defined]
+        ("event", str(event["substep"]), event)
+    )
+    result = runtime.run_autorunner_config(str(config_path), emit)
+
+    assert result["status"] == "failed"
+    config_events = [
+        item[2]
+        for item in trace
+        if item[0] == "event" and item[2]["major_stage"] == "config_validation"
+    ]
+    assert [
+        (event["substep"], event["status"], event["substep_current"], event["substep_total"])
+        for event in config_events
+    ] == [
+        ("config_read", "running", 1, 5),
+        ("config_read", "completed", 1, 5),
+        ("format_validation", "running", 2, 5),
+        ("format_validation", "completed", 2, 5),
+        ("engine_request_compile", "running", 3, 5),
+        ("engine_request_compile", "completed", 3, 5),
+        ("execution_capability_preflight", "running", 4, 5),
+        ("execution_capability_preflight", "completed", 4, 5),
+        ("config_ready", "completed", 5, 5),
+    ]
+    completed_config_events = [
+        event for event in config_events if event["status"] == "completed"
+    ]
+    assert [event["substep_current"] for event in completed_config_events] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
+    assert {event["substep_total"] for event in config_events} == {5}
+
+    def trace_index(kind: str, name: str, state: str) -> int:
+        for index, item in enumerate(trace):
+            if item[0] != kind or item[1] != name:
+                continue
+            if kind == "event" and isinstance(item[2], dict):
+                if item[2].get("status") == state:
+                    return index
+            elif item[2] == state:
+                return index
+        raise AssertionError(f"missing trace item: {kind} {name} {state}")
+
+    for name in ("config_read", "format_validation", "engine_request_compile"):
+        assert trace_index("event", name, "running") < trace_index("action", name, "start")
+        assert trace_index("action", name, "complete") < trace_index("event", name, "completed")
+    assert config_events[-1]["substep"] == "config_ready"
+
+
+def test_reference_evidence_failure_keeps_exact_substep_and_last_completed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "reference-evidence-progress"
+    events: list[dict[str, object]] = []
+    config_path = (
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "examples"
+        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    )
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
+
+    class ReferenceEvidenceProbeLoader:
+        def __init__(self, logger: object) -> None:
+            self.logger = logger
+
+        def load_market_data_bundle(self, *_args: object, **kwargs: object) -> None:
+            preflight = kwargs["preflight_callback"]
+            progress = kwargs["progress_callback"]
+            assert callable(preflight) and callable(progress)
+            preflight(
+                {
+                    "connector_id": "binance_rust_v1",
+                    "canonical_source_id": "BTCUSDT",
+                    "estimated_rows": 3,
+                    "estimated_pages": 1,
+                    "estimated_requests": None,
+                }
+            )
+            progress({"kind": "request_started", "subject": "BTCUSDT", "stream_role": "execution"})
+            progress({"kind": "request_completed", "subject": "BTCUSDT", "stream_role": "execution", "rows": 3, "pages": 1})
+            progress({"kind": "stream_validated", "subject": "BTCUSDT", "stream_role": "execution", "rows": 3})
+            progress({"kind": "request_started", "subject": "benchmark_btcusdt", "stream_role": "reference"})
+            progress({"kind": "request_completed", "subject": "benchmark_btcusdt", "stream_role": "reference", "rows": 3})
+            progress({"kind": "stream_validated", "subject": "benchmark_btcusdt", "stream_role": "reference", "rows": 3})
+            progress({"kind": "bundle_prepare", "subject": "market_data_bundle"})
+            progress({"kind": "bundle_prepare_completed", "subject": "market_data_bundle"})
+            progress({"kind": "bundle_validate", "subject": "market_data_bundle"})
+            progress({"kind": "bundle_validate_completed", "subject": "market_data_bundle"})
+            progress({"kind": "bundle_reference_evidence_validation_started", "subject": "market_data_bundle"})
+            progress(
+                {
+                    "kind": "bundle_reference_evidence_validation_failed",
+                    "subject": "market_data_bundle",
+                    "message": "reference benchmark_btcusdt session/availability evidence is invalid",
+                }
+            )
+            raise MarketDataContractError(
+                "reference_evidence_invalid",
+                "reference benchmark_btcusdt session/availability evidence is invalid",
+                provider="binance",
+            )
+
+    monkeypatch.setattr(
+        "app.runtime.run_orchestration._autorunner_data_loader_cls",
+        lambda: ReferenceEvidenceProbeLoader,
+    )
+
+    def emit(_stage: str, _message: str) -> None:
+        return None
+
+    emit.progress = lambda _stage, _message, event: events.append(event)  # type: ignore[attr-defined]
+    result = runtime.run_autorunner_config(str(config_path), emit)
+
+    assert result["status"] == "failed"
+    failure = next(
+        event
+        for event in reversed(events)
+        if event.get("status") == "failed"
+        and event.get("substep") == "bundle_reference_evidence_validation"
+    )
+    assert failure["failure_substep"] == "bundle_reference_evidence_validation"
+    assert failure["last_successful_substep"] == "bundle_validate"
+    assert "session/availability evidence is invalid" in str(failure["message"])
+    data_events = [event for event in events if event.get("major_stage") == "dataloader"]
+    observed_steps = sorted({int(event["substep_current"]) for event in data_events})
+    assert observed_steps == list(range(1, max(observed_steps) + 1))
+
+
+def test_data_progress_success_path_is_consecutive_and_finishes_at_total(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "data-progress-success"
+    trace: list[tuple[str, object]] = []
+    config_path = (
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "examples"
+        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    )
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
+
+    class SuccessProgressProbeLoader:
+        def __init__(self, logger: object) -> None:
+            self.logger = logger
+
+        def load_market_data_bundle(self, *_args: object, **kwargs: object) -> object:
+            preflight = kwargs["preflight_callback"]
+            progress = kwargs["progress_callback"]
+            assert callable(preflight) and callable(progress)
+            preflight(
+                {
+                    "connector_id": "binance_rust_v1",
+                    "canonical_source_id": "BTCUSDT",
+                    "estimated_rows": 3,
+                    "estimated_pages": 1,
+                    "estimated_requests": None,
+                }
+            )
+            for subject, role in (
+                ("BTCUSDT", "execution"),
+                ("benchmark_btcusdt", "reference"),
+            ):
+                progress({"kind": "request_started", "subject": subject, "stream_role": role})
+                progress(
+                    {
+                        "kind": "request_completed",
+                        "subject": subject,
+                        "stream_role": role,
+                        "rows": 3,
+                        "pages": 1,
+                    }
+                )
+                progress(
+                    {
+                        "kind": "stream_validated",
+                        "subject": subject,
+                        "stream_role": role,
+                        "rows": 3,
+                    }
+                )
+            progress({"kind": "bundle_prepare", "subject": "market_data_bundle"})
+            progress({"kind": "bundle_prepare_completed", "subject": "market_data_bundle"})
+            progress({"kind": "bundle_validate", "subject": "market_data_bundle"})
+            progress({"kind": "bundle_validate_completed", "subject": "market_data_bundle"})
+            progress(
+                {
+                    "kind": "bundle_reference_evidence_validation_started",
+                    "subject": "market_data_bundle",
+                }
+            )
+            trace.append(("atomic_seal_success", "market_data_bundle"))
+            progress(
+                {
+                    "kind": "bundle_reference_evidence_validation_completed",
+                    "subject": "market_data_bundle",
+                }
+            )
+            progress(
+                {
+                    "kind": "bundle_seal_finalize_started",
+                    "subject": "market_data_bundle",
+                }
+            )
+            progress({"kind": "bundle_sealed", "subject": "probe_bundle"})
+
+            class ProbeBundle:
+                def read_manifest(self) -> dict[str, object]:
+                    return {"schema_version": "market_data_bundle.v3"}
+
+                def primary_frame(self) -> pd.DataFrame:
+                    raise MarketDataContractError(
+                        "probe_stop",
+                        "stop after successful data progress",
+                        provider="binance",
+                    )
+
+            return ProbeBundle()
+
+    monkeypatch.setattr(
+        orchestration,
+        "_autorunner_data_loader_cls",
+        lambda: SuccessProgressProbeLoader,
+    )
+
+    def emit(_stage: str, _message: str) -> None:
+        return None
+
+    emit.progress = lambda _stage, _message, event: trace.append(  # type: ignore[attr-defined]
+        ("progress", event)
+    )
+    result = runtime.run_autorunner_config(str(config_path), emit)
+
+    assert result["status"] == "failed"
+    data_events = [
+        item[1]
+        for item in trace
+        if item[0] == "progress"
+        and isinstance(item[1], dict)
+        and item[1].get("major_stage") == "dataloader"
+    ]
+    totals = {int(event["substep_total"]) for event in data_events}
+    assert len(totals) == 1
+    total = totals.pop()
+    observed_steps = sorted({int(event["substep_current"]) for event in data_events})
+    assert observed_steps == list(range(1, total + 1))
+    assert all(int(event["substep_current"]) <= int(event["substep_total"]) for event in data_events)
+    final_seal = next(
+        event
+        for event in reversed(data_events)
+        if event.get("substep") == "bundle_seal" and event.get("status") == "completed"
+    )
+    assert final_seal["substep_current"] == final_seal["substep_total"] == total
+    atomic_success_index = trace.index(("atomic_seal_success", "market_data_bundle"))
+    evidence_complete_index = next(
+        index
+        for index, item in enumerate(trace)
+        if item[0] == "progress"
+        and isinstance(item[1], dict)
+        and item[1].get("substep") == "bundle_reference_evidence_validation"
+        and item[1].get("status") == "completed"
+    )
+    assert atomic_success_index < evidence_complete_index
 
 
 def _typed_daily_data(provider: str, **extra: object) -> dict[str, object]:
@@ -165,23 +651,55 @@ def _valid_result_report(result_hash: str = "a" * 64) -> dict:
 def test_result_validation_stage_is_mandatory_and_writes_batch_report(
     tmp_path: Path,
 ) -> None:
+    from backtester.RuntimeContracts_backtester import build_canonical_result_bundle
+
     runtime = AppRuntimeService(tmp_path)
     run_id = "validated_run"
     stage_status = runtime._new_stage_status(run_id, "autorunner")  # noqa: SLF001
+    report = _valid_result_report()
     result = SimpleNamespace(
-        validation_report={"result_validation": _valid_result_report()}
+        validation_report={"result_validation": report}
+    )
+    snapshot_dir = runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    equity_path = snapshot_dir / "equity.parquet"
+    pd.DataFrame({"Equity_value": [100.0]}).to_parquet(equity_path, index=False)
+    canonical_path = snapshot_dir / "canonical.json"
+    canonical_path.write_text(
+        json.dumps(
+            build_canonical_result_bundle(
+                run_id=run_id,
+                candidates=[
+                    {
+                        "strategy_id": "validated-candidate",
+                        "run_validation": {"result_validation": report},
+                    }
+                ],
+                table_paths={"execution_equity_curve": str(equity_path)},
+                artifact_paths=[str(equity_path)],
+                result_table_kernel="rust_accounting_result_tables.v1",
+            )
+        ),
+        encoding="utf-8",
     )
     emitted = []
+    backtest_results = {
+        "portfolio_results": [result],
+        "exported_files": [str(canonical_path)],
+    }
 
     payload = runtime._run_result_validation_stage(  # noqa: SLF001
         run_id=run_id,
         stage_status=stage_status,
-        backtest_results={"portfolio_results": [result]},
+        backtest_results=backtest_results,
         emit=lambda stage, message: emitted.append((stage, message)),
     )
 
     assert payload["status"] == "valid"
     assert payload["validated_results"] == 1
+    assert backtest_results["validated_canonical_bundle_path"] == str(
+        canonical_path.resolve()
+    )
     valid_stage = next(
         item for item in stage_status["stages"] if item["stage"] == "valid"
     )
@@ -209,6 +727,65 @@ def test_result_validation_stage_fails_closed_when_report_is_missing(
             backtest_results={"portfolio_results": [result]},
             emit=lambda _stage, _message: None,
         )
+
+
+@pytest.mark.parametrize("result_shape", ["scalar", "single", "matrix", "profile"])
+def test_result_validation_hands_off_one_authoritative_canonical_bundle(
+    tmp_path: Path,
+    result_shape: str,
+) -> None:
+    from backtester.RuntimeContracts_backtester import build_canonical_result_bundle
+
+    runtime = AppRuntimeService(tmp_path)
+    run_id = f"authoritative-{result_shape}"
+    paths = runtime.registry.build_run_paths(run_id)
+    paths["snapshot_dir"].mkdir(parents=True, exist_ok=True)
+    equity_path = paths["snapshot_dir"] / f"{result_shape}-equity.parquet"
+    pd.DataFrame({"Equity_value": [100.0]}).to_parquet(equity_path, index=False)
+    report = _valid_result_report(
+        result_hash=hashlib.sha256(result_shape.encode("utf-8")).hexdigest()
+    )
+    candidate = {
+        "strategy_id": f"candidate-{result_shape}",
+        "run_validation": {"result_validation": report},
+    }
+    valid_bundle = build_canonical_result_bundle(
+        run_id=run_id,
+        candidates=[candidate],
+        table_paths={"execution_equity_curve": str(equity_path)},
+        artifact_paths=[str(equity_path)],
+        result_table_kernel="rust_accounting_result_tables.v1",
+    )
+    valid_path = paths["snapshot_dir"] / "valid-canonical.json"
+    valid_path.write_text(json.dumps(valid_bundle), encoding="utf-8")
+    empty_bundle = build_canonical_result_bundle(
+        run_id=run_id,
+        candidates=[candidate],
+        table_paths={},
+        artifact_paths=[],
+        result_table_kernel="rust_accounting_result_tables.v1",
+    )
+    empty_path = paths["snapshot_dir"] / "engine-metadata.json"
+    empty_path.write_text(json.dumps(empty_bundle), encoding="utf-8")
+    backtest_results = {
+        "portfolio_results": [
+            SimpleNamespace(
+                validation_report={"result_validation": report},
+            )
+        ],
+        "exported_files": [str(empty_path), str(valid_path)],
+    }
+
+    runtime._run_result_validation_stage(  # noqa: SLF001
+        run_id=run_id,
+        stage_status=runtime._new_stage_status(run_id, "autorunner"),  # noqa: SLF001
+        backtest_results=backtest_results,
+        emit=lambda _stage, _message: None,
+    )
+
+    assert backtest_results["validated_canonical_bundle_path"] == str(
+        valid_path.resolve()
+    )
 
 
 def test_empty_dataloader_health_does_not_report_zero_missing_ratio(
@@ -279,6 +856,10 @@ def test_metricstracker_stage_fails_closed(
 ) -> None:
     runtime = AppRuntimeService(tmp_path)
     stage_status = runtime._new_stage_status("metrics_run", "autorunner")  # noqa: SLF001
+    exact_error = (
+        "canonical equity curve is missing required Time column; candidate_id="
+        + ("x" * 300)
+    )
 
     class FailedMetricsRunner:
         def __init__(self, logger: object) -> None:
@@ -290,7 +871,12 @@ def test_metricstracker_stage_fails_closed(
                 "executed": True,
                 "success": 0,
                 "failed": 1,
-                "tasks": [{"status": "failed"}],
+                "tasks": [
+                    {
+                        "status": "failed",
+                        "error": exact_error,
+                    }
+                ],
             }
 
     monkeypatch.setattr(
@@ -298,13 +884,15 @@ def test_metricstracker_stage_fails_closed(
         lambda: FailedMetricsRunner,
     )
 
-    with pytest.raises(RuntimeError, match="exactly one successful"):
+    with pytest.raises(RuntimeError, match="missing required Time column") as exc_info:
         runtime._run_metrics_stage(  # noqa: SLF001
             stage_status,
             {},
             {"enable_metrics_analysis": True},
             lambda _stage, _message: None,
         )
+
+    assert exact_error in str(exc_info.value)
 
     metrics_stage = next(
         item for item in stage_status["stages"] if item["stage"] == "metricstracker"
@@ -1548,7 +2136,7 @@ def test_failed_run_writes_unknown_data_lineage_manifest(tmp_path: Path) -> None
     registry_payload["data_lineage_manifest_path"] = str(paths["data_lineage_manifest"])
     stage_status = runtime._new_stage_status(run_id, "autorunner")  # pylint: disable=protected-access
 
-    runtime._fail_run(  # pylint: disable=protected-access
+    result = runtime._fail_run(  # pylint: disable=protected-access
         run_id=run_id,
         registry_payload=registry_payload,
         stage_status=stage_status,
@@ -1560,6 +2148,9 @@ def test_failed_run_writes_unknown_data_lineage_manifest(tmp_path: Path) -> None
     registry_entry = runtime.registry.load_registry_entry(run_id)
     assert lineage["lineage_status"] == "unknown"
     assert registry_entry["lineage_status"] == "unknown"
+    assert result["failure"]["stage"] == "config_validation"
+    assert result["failure"]["message"] == "validation failed"
+    assert registry_entry["failure"]["message"] == "validation failed"
 
 
 def test_failed_run_projects_structured_data_error_for_frontend_and_ai(
@@ -1598,6 +2189,89 @@ def test_failed_run_projects_structured_data_error_for_frontend_and_ai(
     assert result["failure"]["error_code"] == "missing_bar"
     assert registry_entry["failure"]["provider"] == "binance"
     assert failed_stage["failure"]["details"]["missing_bar_count"] == 1
+
+
+def test_run_orchestration_keeps_typed_artifact_handoff_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The front-facing run failure must retain locator code, stage and substage."""
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "typed-artifact-handoff"
+    config_path = (
+        REPO_ROOT
+        / "backtester"
+        / "contracts"
+        / "strategy"
+        / "examples"
+        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    )
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
+
+    class _FakeBundle:
+        content_hash = "a" * 64
+
+        def __init__(self) -> None:
+            self.manifest_path = tmp_path / "bundle" / "manifest.json"
+            self.manifest_path.parent.mkdir(parents=True)
+            self.manifest_path.write_text("{}", encoding="utf-8")
+
+        def read_manifest(self) -> dict[str, object]:
+            return {
+                "schema_version": "market_data_bundle.v3",
+                "bundle_id": "bundle-typed-failure",
+                "tables": [],
+            }
+
+        @staticmethod
+        def primary_frame() -> pd.DataFrame:
+            return pd.DataFrame({"Time": pd.to_datetime(["2026-01-01"])})
+
+    class _FakeLoader:
+        def __init__(self, logger: object) -> None:
+            self.logger = logger
+
+        def load_market_data_bundle(
+            self, *_args: object, **_kwargs: object
+        ) -> _FakeBundle:
+            return _FakeBundle()
+
+    class _TypedFailureRunner:
+        def __init__(self, logger: object) -> None:
+            self.logger = logger
+
+        def run_backtest(self, *_args: object, **_kwargs: object) -> None:
+            raise CandidateDetailLocatorError(
+                "artifact_identity_mismatch",
+                "Rust shared result locator candidate identity is invalid",
+            )
+
+    monkeypatch.setattr(
+        orchestration,
+        "_autorunner_data_loader_cls",
+        lambda: _FakeLoader,
+    )
+    monkeypatch.setattr(
+        orchestration,
+        "_autorunner_backtest_runner_cls",
+        lambda: _TypedFailureRunner,
+    )
+
+    result = runtime.run_autorunner_config(str(config_path), lambda *_args: None)
+    registry_entry = runtime.registry.load_registry_entry(run_id)
+    written_stage = runtime.registry.load_stage_status(run_id)
+    failed_stage = next(
+        item for item in written_stage["stages"] if item["stage"] == "backtester"
+    )
+
+    for failure in (
+        result["failure"],
+        registry_entry["failure"],
+        failed_stage["failure"],
+    ):
+        assert failure["error_code"] == "artifact_identity_mismatch"
+        assert failure["stage"] == "backtester"
+        assert failure["details"]["substage"] == "artifact_handoff"
 
 
 def test_app_export_reads_json_artifacts_through_fail_closed_reader(
@@ -1671,6 +2345,61 @@ def test_app_export_accepts_empty_optional_benchmark_series(
     )
 
     assert len(artifacts) == 1
+
+
+def test_completion_detail_materialization_generates_one_fixed_detail_only() -> None:
+    runtime = object.__new__(AppRuntimeService)
+    calls: list[dict[str, object]] = []
+    runtime._write_backtest_detail_payloads = (  # type: ignore[attr-defined]
+        lambda run_id, artifacts, *, target_backtest_id=None: calls.append(
+            {
+                "run_id": run_id,
+                "artifacts": artifacts,
+                "target_backtest_id": target_backtest_id,
+            }
+        )
+        or [{"artifact_type": "backtest_detail_bundle_json"}]
+    )
+
+    result = runtime._completion_backtest_detail_artifacts(  # type: ignore[attr-defined]
+        "run-fixed",
+        [Path("artifact.parquet")],
+        {
+            "Backtest_id": "allocation:single_backtest:fixed",
+            "portfolio_matrix_summary": {"variant_count": 1},
+        },
+        {"platform": {"workflow_id": "single_backtest"}},
+        SimpleNamespace(backtester_config={}),
+    )
+
+    assert result == [{"artifact_type": "backtest_detail_bundle_json"}]
+    assert calls == [
+        {
+            "run_id": "run-fixed",
+            "artifacts": [Path("artifact.parquet")],
+            "target_backtest_id": "allocation:single_backtest:fixed",
+        }
+    ]
+
+
+def test_completion_detail_materialization_skips_parameter_matrix_fanout() -> None:
+    runtime = object.__new__(AppRuntimeService)
+    runtime._write_backtest_detail_payloads = (  # type: ignore[attr-defined]
+        lambda *_args, **_kwargs: pytest.fail("matrix completion must not fan out")
+    )
+
+    result = runtime._completion_backtest_detail_artifacts(  # type: ignore[attr-defined]
+        "run-matrix",
+        [Path("artifact.parquet")],
+        {
+            "Backtest_id": "candidate-1",
+            "portfolio_matrix_summary": {"variant_count": 400},
+        },
+        {"platform": {"workflow_id": "parameter_matrix"}},
+        SimpleNamespace(backtester_config={}),
+    )
+
+    assert result == []
 
 
 def test_intraday_chart_uses_execution_equity_instead_of_session_close_curve(

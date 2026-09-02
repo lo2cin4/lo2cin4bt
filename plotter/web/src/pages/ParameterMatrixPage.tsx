@@ -21,7 +21,10 @@ import {
   uiText,
 } from '../uiVocabulary'
 
-type HeatmapRow = { backtest_id: string; label: string; params: Record<string, unknown>; sharpe?: number; total_return?: number; cagr?: number; calmar?: number; max_drawdown?: number; profit_factor?: number | null; win_rate?: number; robust_score?: number; trade_count?: number; rebalance_count?: number | null; risk_gate_event_count?: number | null; exposure_time?: number; final_equity?: number | null; excess_return?: number | null; local_plateau_score?: number; strategy_id?: string; strategy_display_label?: string | null; date_range_start?: string; date_range_end?: string }
+type CandidateDetailArtifact = { schema_version: string; contract_id: string; artifact_type: string; candidate_id: string; request_id: string; request_hash: string; content_hash: string; relative_path: string; byte_count: number; row_count: number; mapping_count?: number; terminal_decision_count?: number }
+type CandidateDetailPayload = { schema_version: string; contract_id: string; run_id: string; candidate_id: string; artifact_run_id: string; status: string; artifact: CandidateDetailArtifact; validation: { descriptor_verified: boolean; content_hash_verified: boolean; schema_verified: boolean }; request_id: string; request_hash: string; result: Record<string, unknown>; timeline: Record<string, unknown>; bar_time_audit: Record<string, unknown> }
+type CandidateDetailRow = { stream: string; row: Record<string, unknown> }
+type HeatmapRow = { backtest_id: string; label: string; params: Record<string, unknown>; sharpe?: number; total_return?: number; cagr?: number; calmar?: number; max_drawdown?: number; profit_factor?: number | null; win_rate?: number; robust_score?: number; trade_count?: number; rebalance_count?: number | null; risk_gate_event_count?: number | null; exposure_time?: number; final_equity?: number | null; excess_return?: number | null; local_plateau_score?: number; strategy_id?: string; strategy_display_label?: string | null; date_range_start?: string; date_range_end?: string; candidate_detail_artifact?: CandidateDetailArtifact }
 type ShortlistRow = { select_default?: boolean; suggested_for_wfa?: boolean; rank: number; representative_type: string; label: string; params: Record<string, unknown>; source: string; robust_score?: number | null; mean_oos_sharpe?: number | null; oos_is_ratio?: number | null; stability_score?: number | null; cluster_id?: number | null; cluster_size?: number | null; local_plateau_score?: number | null; total_return?: number | null; cagr?: number | null; calmar?: number | null; trade_count?: number | null; rebalance_count?: number | null; risk_gate_event_count?: number | null; exposure_time?: number | null; final_equity?: number | null; excess_return?: number | null; max_drawdown?: number | null; profit_factor?: number | null; win_rate?: number | null; acceptance?: string; reason?: string; backtest_id: string; candidate_key?: string }
 type ParameterImportanceRow = { parameter: string; importance: number; unique_values: number }
 type ClusterSummaryRow = { cluster_id: number; size: number; representative_params: Record<string, unknown>; representative_combo_label?: string; mean_oos_sharpe?: number | null; stability_std?: number | null }
@@ -110,6 +113,15 @@ const parseDrawdownPercentToFloor = (value: string) => {
 }
 
 const formatParams = (params: Record<string, unknown> | undefined) => !params || !Object.keys(params).length ? '-' : Object.entries(params).map(([key, value]) => `${key}=${String(value)}`).join(' | ')
+const detailRows = (payload: CandidateDetailPayload | undefined, stream: 'audit' | 'timeline'): CandidateDetailRow[] => {
+  if (!payload) return []
+  const source = stream === 'audit' ? payload.bar_time_audit : payload.timeline
+  const groups = stream === 'audit'
+    ? [['mappings', source.mappings], ['terminal_decisions', source.terminal_decisions]]
+    : [['events', source.events], ['daily_events', source.daily_events], ['risk_gate_events', source.risk_gate_events], ['settlement_events', source.settlement_events]]
+  return groups.flatMap(([name, rows]) => Array.isArray(rows) ? rows.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object')).map((row) => ({ stream: String(name), row })) : [])
+}
+const detailRowJson = (row: CandidateDetailRow) => JSON.stringify(row.row, null, 2)
 const mostFrequentValue = (values: unknown[]) => {
   const counts = new Map<string, { raw: unknown; count: number }>()
   values.forEach((value) => {
@@ -305,6 +317,9 @@ export function ParameterMatrixPage() {
   const [fixedParams, setFixedParams] = useState<Record<string, string>>({})
   const [selectedHeatmapCell, setSelectedHeatmapCell] = useState<SelectedHeatmapCell | null>(null)
   const [selectedCellBacktestId, setSelectedCellBacktestId] = useState('')
+  const [detailCandidateId, setDetailCandidateId] = useState('')
+  const [detailStream, setDetailStream] = useState<'audit' | 'timeline'>('audit')
+  const [detailPage, setDetailPage] = useState(1)
   const [reviewRulesFeedback, setReviewRulesFeedback] = useState('')
   const [previewPayload, setPreviewPayload] = useState<HeatmapPayload | null>(null)
   const [templateName, setTemplateName] = useState('')
@@ -319,6 +334,18 @@ export function ParameterMatrixPage() {
   useEffect(() => { if (runId && runId !== selectedMetricsRunId) setSelectedMetricsRunId(runId) }, [runId, selectedMetricsRunId, setSelectedMetricsRunId])
 
   const query = useQuery({ queryKey: ['parameter-heatmap', runId], queryFn: () => api.parameterMatrix(runId), enabled: hasResolvedRun, staleTime: 60000 })
+  const detailQuery = useQuery({
+    queryKey: ['parameter-matrix-candidate-detail', runId, detailCandidateId],
+    queryFn: ({ signal }) => api.parameterMatrixCandidateDetail(runId, detailCandidateId, signal),
+    enabled: Boolean(hasResolvedRun && detailCandidateId),
+    retry: false,
+    staleTime: 60000,
+  })
+  const detailPayload = detailQuery.data as CandidateDetailPayload | undefined
+  const detailRowsForStream = useMemo(() => detailRows(detailPayload, detailStream), [detailPayload, detailStream])
+  const detailPageSize = 50
+  const detailTotalPages = Math.max(1, Math.ceil(detailRowsForStream.length / detailPageSize))
+  const visibleDetailRows = detailRowsForStream.slice((detailPage - 1) * detailPageSize, detailPage * detailPageSize)
   const serverPayload = query.data as HeatmapPayload | undefined
   const payload = previewPayload || serverPayload
   const isTableOnlyParameterReview = payload?.availability === 'table_only_single_axis'
@@ -372,6 +399,15 @@ export function ParameterMatrixPage() {
     },
     onError: (error: Error) => reportReviewError('parameter_template_default_failed', error),
   })
+
+  useEffect(() => {
+    setDetailPage(1)
+    setDetailStream('audit')
+  }, [detailCandidateId])
+
+  useEffect(() => {
+    setDetailPage((current) => Math.min(current, detailTotalPages))
+  }, [detailTotalPages])
 
   useEffect(() => {
     if (!serverPayload) return
@@ -791,6 +827,7 @@ export function ParameterMatrixPage() {
                       </div>
                     </div>
                     <div className="candidate-actions candidate-actions-sidebar">
+                      <button className="inline-action-button shortlist-action-button" onClick={() => setDetailCandidateId(selectedCellRow.backtest_id)}>{pm('逐 Bar 詳情', 'Bar Detail')}</button>
                       <button className="inline-action-button shortlist-action-button" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: selectedCellRow.backtest_id } })}>{pm('回測', 'Backtest')}</button>
                     </div>
                   </>
@@ -800,6 +837,57 @@ export function ParameterMatrixPage() {
               ) : (
                 <div className="research-side-copy">{pm('點擊任一熱圖區塊，即可在此檢視該策略，不需要離開診斷面板。', 'Click any heatmap cell to inspect that strategy without leaving the diagnostics panel.')}</div>
               )}
+            </div>
+            <div className="research-side-panel">
+              <div className="research-side-title">{pm('候選逐 Bar 詳情', 'Candidate Bar Detail')}</div>
+              {!detailCandidateId ? (
+                <div className="research-side-copy">{pm('從候選卡選擇「逐 Bar 詳情」；參數矩陣會保留在畫面上。', 'Select “Bar Detail” on any candidate card; the parameter matrix stays visible.')}</div>
+              ) : detailQuery.isLoading ? (
+                <div className="research-side-copy">{pm(`正在載入 ${detailCandidateId} 的完整 audit…`, `Loading the complete audit for ${detailCandidateId}…`)}</div>
+              ) : detailQuery.error ? (
+                <div className="research-side-copy">
+                  <div>{pm('逐 Bar 詳情暫時不可用；參數矩陣未受影響。', 'Candidate detail is unavailable; the parameter matrix is unchanged.')}</div>
+                  <button className="inline-action-button shortlist-action-button" onClick={() => detailQuery.refetch()}>{pm('重試', 'Retry')}</button>
+                </div>
+              ) : detailPayload ? (
+                <>
+                  <div className="research-side-copy" data-candidate-detail-id={detailPayload.candidate_id}>{detailPayload.candidate_id} | {pm('artifact 已驗證', 'artifact verified')}</div>
+                  <div className="candidate-strip-values">
+                    <span>{pm('mapping', 'Mappings')}: {detailPayload.artifact.mapping_count ?? '-'}</span>
+                    <span>{pm('terminal', 'Terminal')}: {detailPayload.artifact.terminal_decision_count ?? '-'}</span>
+                    <span>{pm('audit rows', 'Audit rows')}: {detailRows(detailPayload, 'audit').length}</span>
+                    <span>{pm('timeline rows', 'Timeline rows')}: {detailRows(detailPayload, 'timeline').length}</span>
+                    <span>{pm('bytes', 'Bytes')}: {detailPayload.artifact.byte_count}</span>
+                  </div>
+                  <div className="candidate-actions candidate-actions-sidebar">
+                    <a className="inline-action-button shortlist-action-button" href={api.parameterMatrixCandidateDetailRawUrl(runId, detailPayload.candidate_id)} download={`${detailPayload.candidate_id}.candidate-detail.json`} data-candidate-detail-download={detailPayload.candidate_id}>
+                      {pm('下載完整原始 artifact', 'Download raw artifact')}
+                    </a>
+                  </div>
+                  <div className="research-detail-controls">
+                    <div className="candidate-actions">
+                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'audit'} onClick={() => { setDetailStream('audit'); setDetailPage(1) }}>{pm('逐 Bar audit', 'Bar audit')}</button>
+                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'timeline'} onClick={() => { setDetailStream('timeline'); setDetailPage(1) }}>{pm('Timeline', 'Timeline')}</button>
+                    </div>
+                    <div className="research-side-copy">{detailStream === 'audit' ? pm('只顯示目前頁面的 50 行 audit；完整內容仍保留在原始 artifact。', 'Only the current 50 audit rows are rendered; the raw artifact remains complete.') : pm('只顯示目前頁面的 50 行 timeline；完整內容仍保留在原始 artifact。', 'Only the current 50 timeline rows are rendered; the raw artifact remains complete.')}</div>
+                  </div>
+                  <div className="research-detail-page-label">{pm('頁面', 'Page')} {detailPage} / {detailTotalPages} · {pm('目前顯示', 'Showing')} {visibleDetailRows.length} / {detailRowsForStream.length}</div>
+                  <div className="research-detail-rows" data-detail-stream={detailStream} data-detail-page={detailPage}>
+                    {visibleDetailRows.map((item, index) => (
+                      <details key={`${item.stream}-${(detailPage - 1) * detailPageSize + index}`} className="research-detail-row">
+                        <summary>{item.stream} · #{(detailPage - 1) * detailPageSize + index + 1}</summary>
+                        <pre className="research-detail-json">{detailRowJson(item)}</pre>
+                      </details>
+                    ))}
+                  </div>
+                  <div className="pagination-row research-detail-pagination">
+                    <button className="ghost-button" disabled={detailPage <= 1} onClick={() => setDetailPage(1)}>{pm('第一頁', 'First')}</button>
+                    <button className="ghost-button" disabled={detailPage <= 1} onClick={() => setDetailPage((current) => Math.max(1, current - 1))}>{t('common.previous')}</button>
+                    <button className="ghost-button" disabled={detailPage >= detailTotalPages} onClick={() => setDetailPage((current) => Math.min(detailTotalPages, current + 1))}>{t('common.next')}</button>
+                    <button className="ghost-button" disabled={detailPage >= detailTotalPages} onClick={() => setDetailPage(detailTotalPages)}>{pm('最後一頁', 'Last')}</button>
+                  </div>
+                </>
+              ) : null}
             </div>
           </aside>
         </div>
@@ -1041,6 +1129,7 @@ export function ParameterMatrixPage() {
                 </div>
                 <div className="candidate-card-footer">
                   <div className="candidate-actions">
+                    <button className="inline-action-button shortlist-action-button" onClick={() => setDetailCandidateId(row.backtest_id)}>{pm('逐 Bar 詳情', 'Bar Detail')}</button>
                     <button className="inline-action-button shortlist-action-button" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{pm('回測', 'Backtest')}</button>
                   </div>
                 </div>

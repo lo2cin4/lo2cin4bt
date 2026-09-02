@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
+from dataloader.reference_ingress import _ReferenceIngressMixin
+from dataloader.connectors.arrow_ingress import reference_availability_evidence
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_ROOT = REPO_ROOT / "backtester" / "contracts" / "runtime"
@@ -175,6 +178,40 @@ def test_untrusted_transport_union_validates_without_claiming_formal_ingress(
     assert "logical_rows_hash" not in payload
     assert "status" not in payload
     assert "published_path" not in payload
+
+
+def test_untrusted_transport_accepts_bar_close_reference_assumption():
+    payload = _transport(stream_role="reference")
+    payload["request_identity"]["availability_assumption"].update(
+        {
+            "model": "source_bar_close_plus_lag",
+            "lag_semantics": "elapsed_after_source_bar_close",
+        }
+    )
+
+    _validator("python-connector-transport-v1.schema.json").validate(payload)
+
+    translated = _ReferenceIngressMixin._provider_reference_transport_availability(
+        {
+            "model": "provider_bar_close_plus_assumed_lag",
+            "lag": "PT0S",
+            "identity_component": "benchmark_bar_close",
+        },
+        feature_id="benchmark_btcusdt",
+        provider="binance",
+    )
+    assert translated == {
+        "model": "source_bar_close_plus_lag",
+        "lag": {"value": 0, "unit": "second"},
+        "lag_semantics": "elapsed_after_source_bar_close",
+        "identity_component": "benchmark_bar_close",
+    }
+    assert reference_availability_evidence(
+        {
+            "provider_id": "binance",
+            "availability_assumption": {"model": "source_bar_close_plus_lag"},
+        }
+    ) == "source_bar_close"
 
 
 @pytest.mark.parametrize(

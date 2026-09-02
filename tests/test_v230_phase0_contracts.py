@@ -1334,6 +1334,10 @@ def test_reset_timer_executes_from_rust_computed_one_bar_return(tmp_path: Path) 
         _load(config_path),
         source_path=config_path,
     )
+    # This execution-only fixture does not seal a reference stream. The test
+    # covers reset-timer execution, so an undeclared benchmark must not leak
+    # into its EngineRequest.
+    normalized["data"].pop("benchmark", None)
     request = build_engine_request(normalized)
     runner = UnifiedBacktestRunnerBacktester()
     portfolio_config = runner._portfolio_config_from_normalized(normalized)
@@ -1494,6 +1498,12 @@ def _current_canceled_batch() -> dict[str, Any]:
                 "error": None,
                 "cancel_requested": True,
                 "cancel_requested_at": timestamp,
+                "process": {"exit_observed": True},
+                "resources": {
+                    "network_active": False,
+                    "capacity_held": False,
+                    "unsealed_temp_artifacts": 0,
+                },
                 "logs": [],
                 "result_refs": {},
             }

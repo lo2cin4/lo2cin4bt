@@ -21,9 +21,9 @@ use tempfile::Builder as TempDirBuilder;
 use thiserror::Error;
 
 use crate::file_market_data_ingress::{
-    execution_logical_fields, execution_record_batch, execution_schema, CanonicalExecutionRow,
-    FileIngressLiveByteLedger, FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS,
-    FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
+    execution_logical_fields, execution_record_batch, execution_schema, reference_record_batch,
+    reference_schema, CanonicalExecutionRow, CanonicalReferenceRow, FileIngressLiveByteLedger,
+    FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS, FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
 };
 use crate::market_data_kernel::LogicalRecordBatchHasher;
 
@@ -444,6 +444,72 @@ where
     Ok(result)
 }
 
+/// Fetch through the same certified Binance connector while sealing the
+/// configured independent benchmark/reference stream in the canonical scalar
+/// reference schema.  The network path is shared with execution ingress;
+/// only the final Arrow projection changes with the declared stream role.
+pub fn run_binance_market_data_reference_ingress<T, O>(
+    input: BinanceMarketDataIngressInput,
+    feature_id: String,
+    transport: &mut T,
+    observer: O,
+    output_path: impl AsRef<Path>,
+) -> Result<BinanceMarketDataIngressResult, BinanceIngressError>
+where
+    T: BinanceKlineTransport,
+    O: FnMut(&BinanceIngressProgress) -> bool,
+{
+    let output = output_path.as_ref().to_path_buf();
+    if output.exists() {
+        return Err(BinanceIngressError::TargetExists);
+    }
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    let scratch = TempDirBuilder::new()
+        .prefix(".binance-rust-reference-ingress-")
+        .tempdir_in(parent)
+        .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    let staged = scratch.path().join("binance-reference.parquet");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    let mut writer = ArrowWriter::try_new(file, reference_schema(), None)
+        .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    let canonical_input = input.clone();
+    let mut result =
+        run_binance_market_data_ingress_with_observer(input, transport, observer, |batch| {
+            let rows = canonical_execution_rows(&canonical_input, &batch)
+                .map_err(|error| error.to_string())?;
+            let reference_rows = rows
+                .iter()
+                .map(|row| CanonicalReferenceRow {
+                    feature_id: feature_id.clone(),
+                    symbol: row.symbol.clone(),
+                    value: row.close,
+                    event_ns: row.event_ns,
+                    available_ns: row.available_ns,
+                    source_session_label: row.session_label.clone(),
+                    source_row_id: row.source_row_id.clone(),
+                })
+                .collect::<Vec<_>>();
+            let record_batch = reference_record_batch(&reference_rows)?;
+            writer
+                .write(&record_batch)
+                .map_err(|error| error.to_string())
+        })?;
+    writer
+        .close()
+        .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    fs::rename(&staged, &output)
+        .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    result.ingress_path = Some(output.to_string_lossy().into_owned());
+    result.atomic_publish = true;
+    result.validation_state = "rust_validated_and_sealed_reference".to_string();
+    Ok(result)
+}
+
 /// Run the single certified Binance connector for several symbols and seal a
 /// single canonical execution artifact.  Per-symbol temporary artifacts are
 /// read in bounded Arrow batches and removed with the contained scratch
@@ -644,38 +710,45 @@ fn validate_multi_ingress_request(
     validate_ingress_request(&single)
 }
 
+struct BinanceAppendContext<'a, S> {
+    input: &'a BinanceMarketDataIngressInput,
+    pending: &'a mut Vec<BinanceKline>,
+    logical_hasher: &'a mut LogicalRecordBatchHasher,
+    sink: &'a mut S,
+    rows_completed: &'a mut usize,
+    batch_count: &'a mut usize,
+    pending_bytes: &'a mut usize,
+    ledger: &'a mut FileIngressLiveByteLedger,
+}
+
 fn append_binance_kline<S>(
     kline: BinanceKline,
-    input: &BinanceMarketDataIngressInput,
-    pending: &mut Vec<BinanceKline>,
-    logical_hasher: &mut LogicalRecordBatchHasher,
-    sink: &mut S,
-    rows_completed: &mut usize,
-    batch_count: &mut usize,
-    pending_bytes: &mut usize,
-    ledger: &mut FileIngressLiveByteLedger,
+    context: BinanceAppendContext<'_, S>,
 ) -> Result<(), BinanceIngressError>
 where
     S: FnMut(Vec<BinanceKline>) -> Result<(), String>,
 {
-    *pending_bytes = pending_bytes.saturating_add(size_of::<BinanceKline>());
-    pending.push(kline);
-    ledger
+    *context.pending_bytes = context
+        .pending_bytes
+        .saturating_add(size_of::<BinanceKline>());
+    context.pending.push(kline);
+    context
+        .ledger
         .reserve(
             FileIngressLiveMemory::PendingCanonicalRows,
             size_of::<BinanceKline>(),
         )
         .map_err(|attempted| BinanceIngressError::ResourceLimit { attempted })?;
-    if pending.len() == input.batch_rows {
+    if context.pending.len() == context.input.batch_rows {
         flush_batch(
-            pending,
-            input,
-            logical_hasher,
-            sink,
-            rows_completed,
-            batch_count,
-            pending_bytes,
-            ledger,
+            context.pending,
+            context.input,
+            context.logical_hasher,
+            context.sink,
+            context.rows_completed,
+            context.batch_count,
+            context.pending_bytes,
+            context.ledger,
         )?;
     }
     Ok(())
@@ -772,14 +845,16 @@ where
                             close,
                             volume: 0.0,
                         },
-                        &input,
-                        &mut pending,
-                        &mut logical_hasher,
-                        &mut sink,
-                        &mut rows_completed,
-                        &mut batch_count,
-                        &mut pending_bytes,
-                        &mut ledger,
+                        BinanceAppendContext {
+                            input: &input,
+                            pending: &mut pending,
+                            logical_hasher: &mut logical_hasher,
+                            sink: &mut sink,
+                            rows_completed: &mut rows_completed,
+                            batch_count: &mut batch_count,
+                            pending_bytes: &mut pending_bytes,
+                            ledger: &mut ledger,
+                        },
                     )?;
                     expected += Duration::seconds(interval_seconds);
                     last_close = Some(close);
@@ -789,14 +864,16 @@ where
                 }
                 append_binance_kline(
                     kline.clone(),
-                    &input,
-                    &mut pending,
-                    &mut logical_hasher,
-                    &mut sink,
-                    &mut rows_completed,
-                    &mut batch_count,
-                    &mut pending_bytes,
-                    &mut ledger,
+                    BinanceAppendContext {
+                        input: &input,
+                        pending: &mut pending,
+                        logical_hasher: &mut logical_hasher,
+                        sink: &mut sink,
+                        rows_completed: &mut rows_completed,
+                        batch_count: &mut batch_count,
+                        pending_bytes: &mut pending_bytes,
+                        ledger: &mut ledger,
+                    },
                 )?;
                 expected += Duration::seconds(interval_seconds);
                 last_timestamp = Some(kline.open_time);
@@ -815,14 +892,16 @@ where
                             close,
                             volume: 0.0,
                         },
-                        &input,
-                        &mut pending,
-                        &mut logical_hasher,
-                        &mut sink,
-                        &mut rows_completed,
-                        &mut batch_count,
-                        &mut pending_bytes,
-                        &mut ledger,
+                        BinanceAppendContext {
+                            input: &input,
+                            pending: &mut pending,
+                            logical_hasher: &mut logical_hasher,
+                            sink: &mut sink,
+                            rows_completed: &mut rows_completed,
+                            batch_count: &mut batch_count,
+                            pending_bytes: &mut pending_bytes,
+                            ledger: &mut ledger,
+                        },
                     )?;
                     expected += Duration::seconds(interval_seconds);
                     last_timestamp = Some(expected - Duration::seconds(interval_seconds));

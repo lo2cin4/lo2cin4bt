@@ -8,6 +8,11 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from runtime_contracts.candidate_detail_locator import (
+    ALL_ASSET_LEDGER_TABLES as ASSET_LEDGER_TABLES,
+    validate_asset_ledger_roles,
+)
+
 NORMALIZED_STRATEGY_PLAN_SCHEMA_VERSION = "normalized_strategy_plan.v1"
 CANONICAL_RESULT_BUNDLE_SCHEMA_VERSION = "canonical_result_bundle.v1"
 
@@ -77,6 +82,27 @@ def build_canonical_result_bundle(
             raise ValueError(
                 "canonical result bundle requires a valid result report per candidate"
             )
+        counts = result_validation.get("table_row_counts") or {}
+        if not isinstance(counts, Mapping):
+            raise ValueError("canonical result table row counts must be a mapping")
+        declared_ledger = ASSET_LEDGER_TABLES.intersection(counts)
+        published_ledger = {
+            role for role in ASSET_LEDGER_TABLES.intersection(table_paths)
+            if str(table_paths[role] or "").strip()
+        }
+        if declared_ledger or published_ledger:
+            validate_asset_ledger_roles(
+                {
+                    role: {"row_count": counts.get(role)}
+                    for role in declared_ledger | published_ledger
+                }
+            )
+            # A compact manifest has no table paths: its separately validated
+            # candidate index owns them. Full manifests must publish all roles.
+            if table_paths and published_ledger != declared_ledger:
+                raise ValueError(
+                    "canonical result bundle is missing declared asset ledger tables"
+                )
         result_hashes.append(result_hash)
     core = {
         "artifact_type": str(artifact_type or "multi_asset_portfolio_matrix_bundle"),

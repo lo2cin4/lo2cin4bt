@@ -336,6 +336,18 @@
       "properties": {
         "timing": {"type": "string"},
         "price": {"type": "string"},
+        "position_policy": {
+          "type": "object",
+          "properties": {
+            "on_entry_signal_while_holding": {
+              "enum": ["ignore_new_signal", "add_position", "reset_timer"]
+            },
+            "simultaneous_signal_policy": {
+              "enum": ["reject", "entry_priority", "exit_priority"]
+            }
+          },
+          "additionalProperties": true
+        },
         "cost": {
           "type": "object",
           "properties": {

@@ -107,7 +107,7 @@ def test_phase6_cross_market_template_is_registry_backed_and_golden_sealed() -> 
 
 
 @pytest.mark.golden
-def test_phase6_drop_hold_compact_reset_timer_shape_replays_one_winner(
+def test_phase6_drop_hold_unmanaged_run_preserves_all_full_candidates(
     tmp_path: Path,
 ) -> None:
     config = copy.deepcopy(_json(EXAMPLES / DROP_HOLD_NAME))
@@ -159,9 +159,9 @@ def test_phase6_drop_hold_compact_reset_timer_shape_replays_one_winner(
     summary = result["portfolio_matrix_summary"]
     assert summary["variant_count"] == 10
     assert summary["row_count"] == 10
-    assert summary["retained_result_count"] == 1
-    assert summary["compact_result_count"] == 9
-    assert len(result["portfolio_results"]) == 1
+    assert summary["retained_result_count"] == 10
+    assert summary["compact_result_count"] == 0
+    assert len(result["portfolio_results"]) == 10
     assert (
         result["portfolio_results"][0].validation_report["accounting_fast_path"]
         == "reset_timer_rust_engine_request_batch"

@@ -2,17 +2,50 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from app.api.backtest_detail_contract import BacktestDetailContractService
+from app.api.candidate_detail_contract import CandidateDetailContractError
 from app.api.service import AppAPIService
 from app.api.shared_chart_series import SharedChartSeriesStore
 from app.runtime.registry import AppRegistry
+from app.runtime.detail_projection import _DetailProjectionMixin
 
 
 def _write(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _publish_detail(registry: AppRegistry, run_id: str, candidate_id: str, path: Path, schema: str) -> None:
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    shared = []
+    for shared_path in registry.resolve_run_paths(run_id)["shared_series_dir"].rglob("*.json"):
+        shared_payload = json.loads(shared_path.read_text(encoding="utf-8"))
+        shared.append(
+            {
+                "path": shared_path,
+                "artifact_type": "chart_shared_series_json",
+                "schema_version": str(shared_payload["schema_version"]),
+                "row_count": 1,
+            }
+        )
+    registry.result_packages.publish(
+        run_id=run_id,
+        workflow="single",
+        candidates=[{"candidate_id": candidate_id}],
+        artifacts=[
+            {
+                "path": path,
+                "artifact_type": "backtest_detail_bundle_json",
+                "schema_version": str(stored.get("schema_version") or schema),
+                "row_count": 1,
+                "candidate_id": candidate_id,
+            },
+            *shared,
+        ],
+    )
 
 
 def test_backtest_detail_contract_accepts_matching_validated_source(
@@ -46,6 +79,7 @@ def test_backtest_detail_contract_accepts_matching_validated_source(
         detail,
         SharedChartSeriesStore(registry).compact_backtest_detail(run_id, payload),
     )
+    _publish_detail(registry, run_id, backtest_id, detail, payload["schema_version"])
 
     payload = BacktestDetailContractService(registry).load(run_id, backtest_id)
 
@@ -67,6 +101,7 @@ def test_backtest_detail_contract_rejects_identity_mismatch(tmp_path: Path) -> N
     }
     store = SharedChartSeriesStore(registry)
     store.write_json(detail, store.compact_backtest_detail("run-detail", payload))
+    _publish_detail(registry, "run-detail", "candidate-a", detail, payload["schema_version"])
 
     with pytest.raises(ValueError, match="identity"):
         BacktestDetailContractService(registry).load("run-detail", "candidate-a")
@@ -87,6 +122,7 @@ def test_backtest_detail_contract_rejects_stale_v1_cache(tmp_path: Path) -> None
     }
     store = SharedChartSeriesStore(registry)
     store.write_json(detail, store.compact_backtest_detail("run-detail", payload))
+    _publish_detail(registry, "run-detail", "candidate-a", detail, payload["schema_version"])
 
     with pytest.raises(ValueError, match="BacktestDetailBundle.v3"):
         BacktestDetailContractService(registry).load("run-detail", "candidate-a")
@@ -105,6 +141,7 @@ def test_backtest_detail_api_projects_canonical_time_and_annualization() -> None
         "risk_free_rate_annual": 0.04,
     }
     service = AppAPIService.__new__(AppAPIService)
+    service._canonical_backtest_id = lambda _run_id, backtest_id: backtest_id
     service.backtest_detail_contract = SimpleNamespace(
         load=lambda run_id, backtest_id: {
             "schema_version": "backtest_detail_bundle.v3",
@@ -137,3 +174,319 @@ def test_backtest_detail_api_projects_canonical_time_and_annualization() -> None
     assert payload["annualization"]["basis"] == "session_close_projection"
     assert payload["projected_session_count"] == 2
     assert payload["projected_return_interval_count"] == 1
+
+
+def _service_for_detail_fallback(
+    *,
+    detail_loads: list[object],
+    matrix: object = None,
+    candidate_payload: object = None,
+    materialize_error: Exception | None = None,
+) -> tuple[AppAPIService, list[str]]:
+    service = object.__new__(AppAPIService)
+    service._canonical_backtest_id = lambda _run_id, backtest_id: backtest_id
+    materialized: list[str] = []
+
+    def load_detail(_run_id: str, _backtest_id: str) -> object:
+        value = detail_loads.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def materialize(run_id: str, backtest_id: str) -> None:
+        materialized.append(f"{run_id}:{backtest_id}")
+        if materialize_error is not None:
+            raise materialize_error
+
+    service.backtest_detail_contract = SimpleNamespace(
+        load=load_detail,
+        path=lambda _run_id, _backtest_id: Path("detail.json"),
+        artifact_path=lambda _run_id, _backtest_id: Path(
+            "missing-detail.json"
+        ),
+    )
+    service.runtime = SimpleNamespace(materialize_backtest_detail=materialize)
+    service.payloads = SimpleNamespace(
+        load_persisted_parameter_matrix_payload=lambda _run_id: matrix
+        if matrix is not None
+        else (_ for _ in ()).throw(FileNotFoundError("no matrix"))
+    )
+    service.candidate_detail_contract = SimpleNamespace(
+        load=lambda _run_id, _candidate_id, _matrix: candidate_payload
+        if candidate_payload is not None
+        else {"result": {}, "timeline": {}, "artifact": {}},
+        resolve_download=lambda _run_id, _candidate_id, _matrix: (
+            Path("candidate-detail.json"), {}
+        ),
+    )
+    service.metrics_contract_payload = SimpleNamespace(
+        load=lambda _run_id: {
+            "strategy_summary": {"time_context": {"stream": "daily"}},
+            "annualization": {"periods_per_year": 252},
+            "rows": [
+                {
+                    "backtest_id": (
+                        str(matrix.get("rows", [{}])[0].get("backtest_id"))
+                        if isinstance(matrix, dict)
+                        else "fixed-1"
+                    ),
+                    "projected_session_count": 2,
+                    "projected_return_interval_count": 1,
+                }
+            ],
+        },
+        _strategy_summary=lambda _run_id, _registry_entry: {},
+        _read_json=lambda _path, default: default,
+    )
+    service.registry = SimpleNamespace(
+        load_registry_entry=lambda _run_id: {},
+        resolve_run_paths=lambda _run_id: {"snapshot_dir": Path("snapshot")},
+    )
+    return service, materialized
+
+
+def test_missing_fixed_detail_materializes_once_then_reads_canonical_detail() -> None:
+    detail = {
+        "schema_version": "backtest_detail_bundle.v3",
+        "run_id": "run-fixed",
+        "backtest_id": "fixed-1",
+    }
+    service, materialized = _service_for_detail_fallback(
+        detail_loads=[FileNotFoundError("missing"), detail]
+    )
+
+    result = service.backtest_detail("run-fixed", "fixed-1")
+
+    assert result["backtest_id"] == "fixed-1"
+    assert materialized == ["run-fixed:fixed-1"]
+
+
+def test_existing_detail_is_read_without_materialization() -> None:
+    detail = {
+        "schema_version": "backtest_detail_bundle.v3",
+        "run_id": "run-fixed",
+        "backtest_id": "fixed-1",
+    }
+    service, materialized = _service_for_detail_fallback(detail_loads=[detail])
+
+    result = service.backtest_detail("run-fixed", "fixed-1")
+
+    assert result["backtest_id"] == "fixed-1"
+    assert materialized == []
+
+
+def test_persisted_matrix_candidate_uses_static_artifact_without_materializing() -> None:
+    candidate = {
+        "run_id": "run-matrix",
+        "candidate_id": "candidate-1",
+        "status": "available",
+    }
+    service, materialized = _service_for_detail_fallback(
+        detail_loads=[FileNotFoundError("missing")],
+        matrix={"rows": [{"backtest_id": "candidate-1", "candidate_detail_artifact": {}}]},
+        candidate_payload=candidate,
+    )
+    service._candidate_backtest_detail = lambda _run_id, _backtest_id: candidate
+
+    result = service.backtest_detail("run-matrix", "candidate-1")
+
+    assert result is candidate
+    assert materialized == []
+
+
+def test_legacy_matrix_without_descriptor_uses_canonical_materializer() -> None:
+    detail = {
+        "schema_version": "backtest_detail_bundle.v3",
+        "run_id": "run-legacy-matrix",
+        "backtest_id": "candidate-1",
+    }
+    service, materialized = _service_for_detail_fallback(
+        detail_loads=[FileNotFoundError("missing"), detail],
+        matrix={"rows": [{"backtest_id": "candidate-1"}]},
+    )
+
+    result = service.backtest_detail("run-legacy-matrix", "candidate-1")
+
+    assert result["backtest_id"] == "candidate-1"
+    assert materialized == ["run-legacy-matrix:candidate-1"]
+
+
+def test_parameter_matrix_candidate_without_descriptor_fails_closed() -> None:
+    detail = {
+        "schema_version": "backtest_detail_api.v3",
+        "run_id": "run-legacy-matrix",
+        "backtest_id": "candidate-1",
+        "status": "available",
+    }
+    service, materialized = _service_for_detail_fallback(
+        detail_loads=[FileNotFoundError("missing"), detail],
+        matrix={"rows": [{"backtest_id": "candidate-1"}]},
+    )
+    service.candidate_detail_contract.load = lambda *_args: (
+        (_ for _ in ()).throw(
+            CandidateDetailContractError(
+                "artifact_unavailable", "candidate descriptor is missing"
+            )
+        )
+    )
+
+    with pytest.raises(CandidateDetailContractError, match="committed result package"):
+        service.parameter_matrix_candidate_detail("run-legacy-matrix", "candidate-1")
+
+    assert materialized == []
+
+
+def test_legacy_detail_metrics_keep_all_contract_keys_without_inventing_values() -> None:
+    metrics = _DetailProjectionMixin._detail_metrics_matrix(
+        {"Total_return": 0.0, "Max_drawdown": 0.0},
+        {"trade_count": 0, "avg_turnover": 0.0, "avg_gross_exposure": 0.0},
+    )
+
+    required = {
+        "average_loss",
+        "average_win",
+        "avg_holdings",
+        "calmar",
+        "gross_loss",
+        "gross_profit",
+        "kurtosis",
+        "max_consecutive_wins",
+        "recovery_factor",
+        "skewness",
+        "win_rate",
+    }
+    assert required.issubset(metrics)
+    assert metrics["calmar"] is None
+    assert metrics["win_rate"] is None
+
+
+def test_insufficient_detail_source_returns_explicit_unavailable_reason() -> None:
+    service, materialized = _service_for_detail_fallback(
+        detail_loads=[FileNotFoundError("missing")],
+        materialize_error=FileNotFoundError("source artifacts unavailable"),
+    )
+
+    with pytest.raises(Exception, match="detail_unavailable"):
+        service.backtest_detail("run-fixed", "fixed-1")
+
+    assert materialized == ["run-fixed:fixed-1"]
+
+
+def test_legacy_fixed_id_resolves_from_authoritative_snapshot_and_result_index(
+    tmp_path: Path,
+) -> None:
+    run_id = "run-legacy-fixed"
+    paths = AppRegistry(tmp_path).build_run_paths(run_id)
+    _write(
+        paths["snapshot_dir"] / "backtest_result_index.json",
+        {
+            "backtests": [
+                {
+                    "backtest_id": "strategy_base:single_backtest:fixed",
+                    "strategy_id": "strategy_base:single_backtest:fixed",
+                }
+            ]
+        },
+    )
+    _write(
+        paths["snapshot_dir"] / "run_snapshot.json",
+        {
+            "resolved_configs": {
+                "backtester_config": {"Backtest_id": "strategy_base"}
+            }
+        },
+    )
+    service = object.__new__(AppAPIService)
+    service.registry = AppRegistry(tmp_path)
+
+    assert (
+        service._canonical_backtest_id(run_id, "strategy_base")
+        == "strategy_base:single_backtest:fixed"
+    )
+
+
+def test_legacy_id_mapping_is_typed_unavailable_when_multiple_candidates_match(
+    tmp_path: Path,
+) -> None:
+    run_id = "run-ambiguous"
+    paths = AppRegistry(tmp_path).build_run_paths(run_id)
+    _write(
+        paths["snapshot_dir"] / "backtest_result_index.json",
+        {
+            "backtests": [
+                {"backtest_id": "strategy_base:parameter_matrix:a_1"},
+                {"backtest_id": "strategy_base:parameter_matrix:b_2"},
+            ]
+        },
+    )
+    _write(
+        paths["snapshot_dir"] / "run_snapshot.json",
+        {
+            "resolved_configs": {
+                "backtester_config": {"Backtest_id": "strategy_base"}
+            }
+        },
+    )
+    service = object.__new__(AppAPIService)
+    service.registry = AppRegistry(tmp_path)
+
+    with pytest.raises(Exception, match="multiple") as exc_info:
+        service._canonical_backtest_id(run_id, "strategy_base")
+    assert getattr(exc_info.value, "reason_code", "") == "identity_ambiguous"
+
+
+@pytest.mark.parametrize(
+    ("detail_time", "metric_time"),
+    [
+        ("2009-01-02", "2009-01-02T21:00:00Z"),
+        ("2024-01-02T21:00:00Z", "2024-01-02"),
+    ],
+)
+def test_legacy_matrix_alignment_uses_one_to_one_session_labels(
+    detail_time: str, metric_time: str
+) -> None:
+    detail = pd.DataFrame(
+        {"Time": [detail_time], "Session_label": ["2009-01-02"]}
+    )
+    metrics = pd.DataFrame(
+        {"Time": [metric_time], "Session_label": ["2009-01-02"]}
+    )
+
+    detail_key, metric_key = _DetailProjectionMixin._detail_alignment_keys(
+        detail, metrics
+    )
+
+    assert detail_key.tolist() == ["session:2009-01-02"]
+    assert metric_key.tolist() == ["session:2009-01-02"]
+
+
+def test_legacy_matrix_alignment_rejects_missing_session_intersection() -> None:
+    detail = pd.DataFrame(
+        {"Time": ["2009-01-02"], "Session_label": ["2009-01-02"]}
+    )
+    metrics = pd.DataFrame(
+        {"Time": ["2009-01-03T21:00:00Z"], "Session_label": ["2009-01-03"]}
+    )
+
+    with pytest.raises(ValueError, match="session label alignment"):
+        _DetailProjectionMixin._detail_alignment_keys(detail, metrics)
+
+
+def test_intraday_alignment_prefers_unique_matching_timestamps_over_repeated_sessions() -> None:
+    detail = pd.DataFrame(
+        {
+            "Time": ["2026-06-01T00:01:00Z", "2026-06-01T00:02:00Z"],
+            "Session_label": ["2026-06-01", "2026-06-01"],
+        }
+    )
+    metrics = detail.copy()
+
+    detail_key, metric_key = _DetailProjectionMixin._detail_alignment_keys(
+        detail, metrics
+    )
+
+    assert detail_key.tolist() == [
+        "time:2026-06-01T00:01:00Z",
+        "time:2026-06-01T00:02:00Z",
+    ]
+    assert metric_key.tolist() == detail_key.tolist()

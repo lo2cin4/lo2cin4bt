@@ -114,6 +114,16 @@ def test_public_strategy_matches_canonical_rust_golden(
         assert result_validation["schema_version"] == "result_validation_report.v1"
         assert result_validation["status"] == "valid"
         assert all(check["status"] == "passed" for check in result_validation["checks"])
+        assert any(
+            check["check_id"] == "asset_trade_ledger_reconciliation"
+            for check in result_validation["checks"]
+        )
+        assert result_validation["table_row_counts"]["asset_ledger_summary"] == 1
+        assert result_validation["table_row_counts"]["asset_trade_ledger"] >= 0
+        assert result_validation["table_row_counts"]["asset_fill_ledger"] >= 0
+        # The v1 asset ledger and actual post-execution holdings add hashed
+        # evidence, not a new financial baseline.
+        # NAV, activity and routing assertions above retain their original values.
         assert result_validation["result_hash"] == expected["result_hash"]
 
 
@@ -316,7 +326,16 @@ def test_canonical_pipeline_end_to_end_reaches_metrics_and_plot_bundle(
     assert validation["table_row_counts"] == expected["table_row_counts"]
     assert y_values[0] == pytest.approx(expected["first_equity"], abs=1e-12)
     assert y_values[-1] == pytest.approx(expected["last_equity"], abs=1e-12)
+    benchmark_relative_fields = {
+        "Information_ratio",
+        "Alpha",
+        "Beta",
+        "Excess_return",
+    }
     for field, value in expected["metrics"].items():
+        if field.startswith("BAH_") or field in benchmark_relative_fields:
+            assert field not in metrics
+            continue
         assert metrics[field] == pytest.approx(value, rel=1e-12, abs=1e-12)
     assert plot_bundle["schema_version"] == "plot_bundle.v1"
     assert plot_bundle["source_hashes"] == [expected["result_hash"]]

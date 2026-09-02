@@ -7,7 +7,7 @@ import json
 import math
 import re
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
@@ -129,6 +129,15 @@ def build_engine_request(
     if not resolved_request_id:
         raise ValueError("EngineRequest request_id must not be empty")
 
+    external_features = deepcopy(list(data.get("external_features") or []))
+    benchmark_reference = _external_benchmark_reference_feature(
+        data,
+        bar_time=bar_time,
+        external_features=external_features,
+    )
+    if benchmark_reference is not None:
+        external_features.append(benchmark_reference)
+
     request: Dict[str, Any] = {
         "schema_version": ENGINE_REQUEST_SCHEMA_VERSION,
         "contract_id": ENGINE_REQUEST_CONTRACT_ID,
@@ -168,7 +177,7 @@ def build_engine_request(
             "start_date": str(data.get("start_date") or "").strip() or None,
             "end_date": str(data.get("end_date") or "").strip() or None,
             "start_policy": str(data.get("start_policy") or "").strip() or None,
-            "external_features": deepcopy(list(data.get("external_features") or [])),
+            "external_features": external_features,
             "benchmark": deepcopy(data.get("benchmark")),
         },
         "simulation": {
@@ -194,6 +203,201 @@ def build_engine_request(
     request["request_hash"] = engine_request_hash(request)
     validate_engine_request(request)
     return request
+
+
+def _external_benchmark_reference_feature(
+    data: Mapping[str, Any],
+    *,
+    bar_time: Mapping[str, Any],
+    external_features: list[Any],
+) -> Dict[str, Any] | None:
+    """Compile a configured benchmark into the formal reference-stream contract.
+
+    A benchmark is reporting context, not a tradable universe member.  It
+    always receives its own typed provider request and sealed reference-stream
+    identity, including when provider and symbol match the execution stream.
+    This keeps benchmark loading on the shared provider route without changing
+    portfolio symbols or borrowing execution rows as benchmark data.
+    """
+
+    raw_benchmark = data.get("benchmark")
+    if raw_benchmark is None:
+        return None
+    benchmark = (
+        dict(raw_benchmark)
+        if isinstance(raw_benchmark, Mapping)
+        else {"symbol": str(raw_benchmark)}
+    )
+    symbol = str(benchmark.get("symbol") or "").strip()
+    if not symbol:
+        return None
+    benchmark_provider = str(
+        benchmark.get("provider")
+        or benchmark.get("provider_id")
+        or data.get("provider")
+        or data.get("source")
+    ).strip()
+    execution_stream_id = str(
+        dict(data.get("stream_binding") or {}).get("execution_stream_id") or ""
+    ).strip()
+    streams = list(dict(bar_time).get("streams") or [])
+    execution_stream = next(
+        (
+            dict(stream)
+            for stream in streams
+            if isinstance(stream, Mapping)
+            and str(stream.get("stream_id") or "") == execution_stream_id
+        ),
+        None,
+    )
+    session_model = dict(dict(bar_time).get("session_model") or {})
+    if not execution_stream or not session_model:
+        raise ValueError(
+            "external benchmark reference requires the typed execution stream"
+        )
+    start_raw = str(data.get("start_date") or "").strip()
+    end_raw = str(data.get("end_date") or "").strip()
+    if not start_raw or not end_raw:
+        raise ValueError(
+            "external benchmark reference requires explicit start_date and end_date"
+        )
+    start = _benchmark_reference_timestamp(start_raw)
+    end = _benchmark_reference_timestamp(end_raw)
+
+    feature_id = "benchmark_" + re.sub(r"[^a-z0-9]+", "_", symbol.lower()).strip("_")
+    if not feature_id or feature_id == "benchmark_":
+        raise ValueError("external benchmark symbol cannot produce a feature identity")
+    existing_ids = {
+        str(item.get("feature_id") or "")
+        for item in external_features
+        if isinstance(item, Mapping)
+    }
+    if feature_id in existing_ids:
+        raise ValueError(
+            "external benchmark reference feature_id conflicts with an existing "
+            f"external feature: {feature_id}"
+        )
+
+    stream_bar = dict(execution_stream.get("bar_spec") or {})
+    bar_spec = {
+        "aggregation": "time",
+        "step": stream_bar.get("step"),
+        "unit": stream_bar.get("unit"),
+        "price_type": "last",
+        "partial_final_bar_policy": "omit",
+    }
+    calendar_id = str(session_model.get("calendar_id") or "")
+    timezone = str(session_model.get("timezone") or "")
+    if not calendar_id or not timezone or not benchmark_provider:
+        raise ValueError(
+            "external benchmark reference requires provider, calendar_id and timezone"
+        )
+    availability = _benchmark_reference_availability(stream_bar, symbol)
+    return {
+        "feature_id": feature_id,
+        "schema_version": "external_feature_time.v1",
+        "contract_id": "lo2cin4bt.external_feature_time.v1",
+        "source": {
+            "kind": "provider_bars",
+            "provider_id": benchmark_provider,
+            "symbol": symbol,
+            "window": {"start": start, "end_exclusive": end},
+        },
+        "field": "close",
+        "bar_spec": bar_spec,
+        "calendar_id": calendar_id,
+        "timezone": timezone,
+        "availability": availability,
+        "alignment": {
+            "destination_execution_stream_id": execution_stream_id,
+            "destination_calendar_id": calendar_id,
+            "destination_timezone": timezone,
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open",
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run",
+        },
+        "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp",
+            ],
+        },
+    }
+
+
+def _benchmark_reference_availability(
+    bar_spec: Mapping[str, Any], symbol: str
+) -> Dict[str, str]:
+    """Compile benchmark availability without changing an existing model's meaning."""
+
+    unit = str(bar_spec.get("unit") or "").strip().lower()
+    try:
+        step = int(bar_spec.get("step"))
+    except (TypeError, ValueError) as error:
+        raise ValueError("external benchmark bar_spec.step must be a positive integer") from error
+    if step <= 0:
+        raise ValueError("external benchmark bar_spec.step must be a positive integer")
+    if unit == "minute":
+        model = "provider_bar_close_plus_assumed_lag"
+        identity_component = "benchmark_bar_close"
+        display_value = f"{symbol} benchmark source-bar close"
+        max_age = f"PT{step}M"
+    elif unit == "hour":
+        model = "provider_bar_close_plus_assumed_lag"
+        identity_component = "benchmark_bar_close"
+        display_value = f"{symbol} benchmark source-bar close"
+        max_age = f"PT{step}H"
+    else:
+        model = "provider_session_close_plus_assumed_lag"
+        identity_component = "benchmark_session_close"
+        display_value = f"{symbol} benchmark source-session close"
+        max_age = f"P{step}D" if unit == "day" else "P1D"
+    return {
+        "model": model,
+        "lag": "PT0S",
+        "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+        "identity_component": identity_component,
+        "display_value": display_value,
+        "event_time_field": "event_timestamp",
+        "available_time_field": "available_timestamp",
+        "max_age": max_age,
+    }
+
+
+def _benchmark_reference_timestamp(value: str) -> str:
+    """Canonicalize a benchmark window boundary to an RFC3339 UTC instant."""
+
+    text = str(value or "").strip()
+    try:
+        if len(text) == 10:
+            parsed = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        else:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            else:
+                parsed = parsed.astimezone(timezone.utc)
+    except ValueError as exc:
+        raise ValueError(
+            f"external benchmark reference window boundary is invalid: {value}"
+        ) from exc
+    return parsed.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def canonical_candidate_id(

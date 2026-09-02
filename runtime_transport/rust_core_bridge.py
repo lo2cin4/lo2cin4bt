@@ -110,6 +110,7 @@ def prewarm_rust_batch_services(
             "calendar_overlay_batch",
             "reset_timer_batch",
             "daily_rank_batch",
+            "metrics_parquet_preflight",
             "metrics_parquet",
         ]
     )
@@ -257,12 +258,18 @@ def _run_engine_service_operation(
     *,
     timeout: int,
     max_payload_bytes: int | None = None,
+    progress_callback: Any | None = None,
 ) -> Dict[str, Any]:
+    kwargs: Dict[str, Any] = {
+        "timeout": timeout,
+        "max_payload_bytes": max_payload_bytes,
+    }
+    if progress_callback is not None:
+        kwargs["progress_callback"] = progress_callback
     return _ENGINE_SERVICE_CLIENT.execute(
         operation,
         payload,
-        timeout=timeout,
-        max_payload_bytes=max_payload_bytes,
+        **kwargs,
     )
 
 
@@ -346,6 +353,54 @@ def run_metrics_parquet_via_cli(
     return _run_engine_service_operation("metrics_parquet", payload, timeout=timeout)
 
 
+def run_strategy_composition_files(
+    payload: Dict[str, Any], *, progress_callback: Any | None = None
+) -> Dict[str, Any]:
+    """Saved-file composition on the shared service; no full arrays or time cap."""
+    import uuid
+
+    request_id = "composition-" + uuid.uuid4().hex
+    callback_error: BaseException | None = None
+
+    def progress(event: Dict[str, Any]) -> None:
+        nonlocal callback_error
+        if callback_error is not None or progress_callback is None:
+            return
+        try:
+            progress_callback(event)
+        except BaseException as exc:
+            callback_error = exc
+            # Keep the queue occupied until this request reaches a terminal
+            # response. Do not release source pins while Rust is still reading.
+            if not _ENGINE_SERVICE_CLIENT.cancel_request(request_id):
+                _ENGINE_SERVICE_CLIENT.close()
+                raise
+
+    try:
+        result = _ENGINE_SERVICE_CLIENT.execute(
+            "strategy_composition_files", payload, timeout=None,
+            request_id=request_id, max_payload_bytes=128 * 1024,
+            progress_callback=progress,
+        )
+    except BaseException:
+        if callback_error is not None:
+            raise callback_error
+        raise
+    if callback_error is not None:
+        raise callback_error
+    return result
+
+
+def run_metrics_parquet_preflight_via_cli(
+    payload: Dict[str, Any], *, timeout: int = 30
+) -> Dict[str, Any]:
+    """Run the lightweight Rust metrics compatibility preflight."""
+
+    return _run_engine_service_operation(
+        "metrics_parquet_preflight", payload, timeout=timeout
+    )
+
+
 def run_plot_bundle_via_cli(
     payload: Dict[str, Any], *, timeout: int = 30
 ) -> Dict[str, Any]:
@@ -378,7 +433,8 @@ def run_market_data_bundle_v3_replay_via_cli(
 
 
 def run_csv_market_data_ingress_via_cli(
-    payload: Dict[str, Any], *, timeout: int = 30, metadata_observer: Any | None = None
+    payload: Dict[str, Any], *, timeout: int = 30, metadata_observer: Any | None = None,
+    progress_callback: Any | None = None,
 ) -> Dict[str, Any]:
     """Decode one explicit CSV ingress request through the Rust connector."""
 
@@ -391,6 +447,7 @@ def run_csv_market_data_ingress_via_cli(
             service_payload,
             timeout=timeout,
             max_payload_bytes=8 * 1024 * 1024,
+            progress_callback=progress_callback,
         )
     except EngineServiceError as exc:
         typed = _typed_market_data_service_error(exc)
@@ -400,7 +457,8 @@ def run_csv_market_data_ingress_via_cli(
 
 
 def run_parquet_market_data_ingress_via_cli(
-    payload: Dict[str, Any], *, timeout: int = 30, metadata_observer: Any | None = None
+    payload: Dict[str, Any], *, timeout: int = 30, metadata_observer: Any | None = None,
+    progress_callback: Any | None = None,
 ) -> Dict[str, Any]:
     """Decode one explicit Parquet ingress request through the Rust connector."""
 
@@ -413,6 +471,7 @@ def run_parquet_market_data_ingress_via_cli(
             service_payload,
             timeout=timeout,
             max_payload_bytes=8 * 1024 * 1024,
+            progress_callback=progress_callback,
         )
     except EngineServiceError as exc:
         typed = _typed_market_data_service_error(exc)
@@ -422,7 +481,7 @@ def run_parquet_market_data_ingress_via_cli(
 
 
 def run_python_connector_ingress_via_cli(
-    payload: Dict[str, Any], *, timeout: int = 30
+    payload: Dict[str, Any], *, timeout: int = 30, progress_callback: Any | None = None
 ) -> Dict[str, Any]:
     """Validate and seal one untrusted Python Arrow transport in Rust."""
 
@@ -432,6 +491,7 @@ def run_python_connector_ingress_via_cli(
             payload,
             timeout=timeout,
             max_payload_bytes=8 * 1024 * 1024,
+            progress_callback=progress_callback,
         )
     except EngineServiceError as exc:
         typed = _typed_market_data_service_error(exc)
@@ -441,7 +501,7 @@ def run_python_connector_ingress_via_cli(
 
 
 def run_binance_market_data_ingress_via_cli(
-    payload: Dict[str, Any], *, timeout: int = 120
+    payload: Dict[str, Any], *, timeout: int = 120, progress_callback: Any | None = None
 ) -> Dict[str, Any]:
     """Run the single certified Binance Rust network connector."""
 
@@ -451,6 +511,7 @@ def run_binance_market_data_ingress_via_cli(
             payload,
             timeout=timeout,
             max_payload_bytes=8 * 1024 * 1024,
+            progress_callback=progress_callback,
         )
     except EngineServiceError as exc:
         typed = _typed_market_data_service_error(exc)
@@ -460,7 +521,7 @@ def run_binance_market_data_ingress_via_cli(
 
 
 def run_coinbase_market_data_ingress_via_cli(
-    payload: Dict[str, Any], *, timeout: int = 120
+    payload: Dict[str, Any], *, timeout: int = 120, progress_callback: Any | None = None
 ) -> Dict[str, Any]:
     """Run the single certified Coinbase Rust network connector."""
 
@@ -470,6 +531,7 @@ def run_coinbase_market_data_ingress_via_cli(
             payload,
             timeout=timeout,
             max_payload_bytes=8 * 1024 * 1024,
+            progress_callback=progress_callback,
         )
     except EngineServiceError as exc:
         typed = _typed_market_data_service_error(exc)

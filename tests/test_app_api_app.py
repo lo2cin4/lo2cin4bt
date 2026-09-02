@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 import json
 import threading
@@ -10,6 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api import create_app
+from app.api.backtest_detail_contract import BacktestDetailUnavailableError
+from app.api.candidate_detail_contract import CandidateDetailContractError
 from app.api.scheduler import JOB_WEIGHTS
 from app.api.service import AppAPIService
 from tests.support.app_api_contract_fixtures import (
@@ -481,18 +484,18 @@ def test_output_target_path_opens_latest_artifact_folder(tmp_path: Path) -> None
             "config_filename": "example.json",
         }
     )
-    service.registry.write_artifact_manifest(
-        run_id,
-        {
-            "artifacts": [
-                {
-                    "artifact_type": "portfolio_equity_curve_parquet",
-                    "source_stage": "backtester",
-                    "status": "ready",
-                    "path": str(artifact_path),
-                }
-            ]
-        },
+    service.registry.publish_result_package(
+        run_id=run_id,
+        workflow="single",
+        candidates=[],
+        artifacts=[
+            {
+                "path": artifact_path,
+                "artifact_type": "portfolio_equity_curve_parquet",
+                "schema_version": "portfolio_equity_curve.v1",
+                "row_count": 0,
+            }
+        ],
     )
 
     assert service.local_folder_target_path("autorunner-output") == artifact_path.parent
@@ -506,10 +509,11 @@ def test_preferred_artifact_folder_rejects_corrupt_manifest(
     )
     service = AppAPIService(tmp_path)
     run_id = "corrupt_manifest"
-    manifest_path = service.registry.build_run_paths(run_id)["artifact_manifest"]
+    manifest_path = service.registry.result_packages.commit_path(run_id)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text("{bad json", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="artifact_manifests"):
+    with pytest.raises(ValueError, match="package_schema"):
         service._preferred_artifact_folder(run_id, "autorunner")  # noqa: SLF001
 
 
@@ -785,7 +789,7 @@ def test_batch_cancel_route_stops_running_job(
     assert not cleanup_paths["snapshot_dir"].exists()
 
 
-def test_stale_cancel_requested_job_is_force_finalized(
+def test_stale_cancel_requested_job_waits_for_worker_exit_before_cleanup(
     tmp_path: Path, monkeypatch
 ) -> None:
     repo = tmp_path / "repo"
@@ -833,13 +837,28 @@ def test_stale_cancel_requested_job_is_force_finalized(
         service.scheduler._batches[batch_id]["status"] = "running"  # noqa: SLF001
 
     response = client.get(f"/api/app/batches/{batch_id}")
-    release_runtime.set()
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["status"] == "canceled"
-    assert payload["jobs"][0]["status"] == "canceled"
-    assert "Canceled after stop request timeout" in payload["jobs"][0]["stage_message"]
+    assert payload["status"] == "running"
+    assert payload["jobs"][0]["status"] == "running"
+    assert payload["jobs"][0]["cancel_requested"] is True
+    assert payload["jobs"][0]["process"]["exit_observed"] is False
+    assert payload["jobs"][0]["resources"]["capacity_held"] is True
+    assert run_paths["run_registry"].exists()
+    assert run_paths["snapshot_dir"].exists()
+
+    release_runtime.set()
+    for _ in range(100):
+        payload = client.get(f"/api/app/batches/{batch_id}").json()
+        if payload["status"] == "canceled":
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail("canceled worker did not close after runtime exit")
+
+    assert payload["jobs"][0]["process"]["exit_observed"] is True
+    assert payload["jobs"][0]["resources"]["capacity_held"] is False
     assert not run_paths["run_registry"].exists()
     assert not run_paths["snapshot_dir"].exists()
 
@@ -891,6 +910,19 @@ def test_metrics_run_discovery_accepts_current_projected_contract(
         '"contract_id":"lo2cin4bt.metrics_overview_index.v1"}',
         encoding="utf-8",
     )
+    service.registry.publish_result_package(
+        run_id=run_id,
+        workflow="single",
+        candidates=[],
+        artifacts=[
+            {
+                "path": payload_path,
+                "artifact_type": "metrics_overview_payload_json",
+                "schema_version": "metrics_overview_index.v1",
+                "row_count": 1,
+            }
+        ],
+    )
 
     assert service._has_metrics_renderable_output(run_id) is True
 
@@ -917,7 +949,121 @@ def test_existing_parameter_matrix_payload_contract_smoke(tmp_path: Path) -> Non
     assert isinstance(payload.get("aggregation_modes"), list)
 
 
-def test_large_parameter_matrix_scheduler_weight_leaves_one_lane(
+def test_candidate_detail_uses_persisted_matrix_without_forced_rebuild() -> None:
+    from types import SimpleNamespace
+
+    service = object.__new__(AppAPIService)
+    calls = []
+    persisted = {"rows": [{"backtest_id": "candidate-1"}]}
+    service.payloads = SimpleNamespace(
+        load_persisted_parameter_matrix_payload=lambda run_id: calls.append(run_id)
+        or persisted
+    )
+    service.candidate_detail_contract = SimpleNamespace(
+        load=lambda run_id, candidate_id, matrix: {
+            "run_id": run_id,
+            "candidate_id": candidate_id,
+            "same_matrix": matrix is persisted,
+        }
+    )
+
+    result = service.parameter_matrix_candidate_detail("run-1", "candidate-1")
+
+    assert result["same_matrix"] is True
+    assert calls == ["run-1"]
+
+
+def test_candidate_detail_raw_route_streams_original_bytes_with_identity_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    app = create_app(tmp_path)
+    service: AppAPIService = app.state.app_service
+    artifact_path = tmp_path / "candidate-detail.json"
+    content = b'{"candidate_id":"candidate-1","complete":true}'
+    artifact_path.write_bytes(content)
+    descriptor = {
+        "candidate_id": "candidate-1",
+        "request_id": "request-1",
+        "request_hash": "a" * 64,
+        "content_hash": "sha256:" + hashlib.sha256(content).hexdigest(),
+        "byte_count": len(content),
+    }
+    monkeypatch.setattr(
+        service,
+        "parameter_matrix_candidate_detail_download",
+        lambda _run_id, _candidate_id: (artifact_path, descriptor),
+    )
+
+    response = TestClient(app).get(
+        "/api/app/metrics/run-1/parameter-matrix/candidates/candidate-1/detail/raw"
+    )
+
+    assert response.status_code == 200
+    assert response.content == content
+    assert response.headers["x-candidate-id"] == "candidate-1"
+    assert response.headers["x-artifact-content-hash"] == descriptor["content_hash"]
+    assert response.headers["x-artifact-byte-count"] == str(len(content))
+
+
+def test_candidate_detail_raw_route_maps_metadata_corruption_to_typed_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    app = create_app(tmp_path)
+    service: AppAPIService = app.state.app_service
+    def raise_metadata_error(_run_id: str, _candidate_id: str):
+        raise CandidateDetailContractError(
+            "artifact_metadata_mismatch",
+            "candidate detail artifact byte_count is invalid",
+        )
+
+    monkeypatch.setattr(
+        service,
+        "parameter_matrix_candidate_detail_download",
+        raise_metadata_error,
+    )
+
+    response = TestClient(app).get(
+        "/api/app/metrics/run-1/parameter-matrix/candidates/candidate-1/detail/raw"
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": {
+            "code": "artifact_metadata_mismatch",
+            "message": "candidate detail artifact byte_count is invalid",
+        }
+    }
+
+
+def test_backtest_detail_route_preserves_typed_unavailable_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    app = create_app(tmp_path)
+    monkeypatch.setattr(
+        app.state.app_service,
+        "backtest_detail_initial",
+        lambda _run_id, _backtest_id: (_ for _ in ()).throw(
+            BacktestDetailUnavailableError(
+                "detail_unavailable", "detail_unavailable: source rows are missing"
+            )
+        ),
+    )
+
+    response = TestClient(app).get("/api/app/backtests/run-1/fixed-1")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": {
+            "code": "detail_unavailable",
+            "message": "detail_unavailable: source rows are missing",
+        }
+    }
+
+
+def test_large_parameter_matrix_uses_the_single_global_lane(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"
@@ -940,12 +1086,11 @@ def test_large_parameter_matrix_scheduler_weight_leaves_one_lane(
     weight = service.scheduler._job_weight("autorunner", config)  # noqa: SLF001 - scheduler policy regression guard.
     message = service.scheduler._queue_message("autorunner", weight)  # noqa: SLF001 - scheduler policy regression guard.
 
-    assert weight == max(1, service.scheduler.capacity - 1)
-    assert weight < service.scheduler.capacity
-    assert "leaving one lane available" in message
+    assert weight == service.scheduler.capacity == 1
+    assert "previous job" in message
 
 
-def test_scheduler_capacity_keeps_one_lane_on_two_core_hosts(
+def test_scheduler_capacity_is_one_on_two_core_hosts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -953,12 +1098,12 @@ def test_scheduler_capacity_keeps_one_lane_on_two_core_hosts(
 
     service = AppAPIService(tmp_path / "repo")
 
-    assert service.scheduler.capacity == max(JOB_WEIGHTS.values()) + 1
+    assert service.scheduler.capacity == 1
     message = service.scheduler._queue_message("wfa", JOB_WEIGHTS["wfa"])  # noqa: SLF001
-    assert "leaving one lane available" in message
+    assert "previous job" in message
 
 
-def test_large_wfa_scheduler_weight_uses_sampled_candidate_budget_and_leaves_one_lane(
+def test_large_wfa_uses_the_single_global_lane(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"
@@ -1000,12 +1145,11 @@ def test_large_wfa_scheduler_weight_uses_sampled_candidate_budget_and_leaves_one
     weight = service.scheduler._job_weight("wfa", wfa)  # noqa: SLF001 - scheduler policy regression guard.
     message = service.scheduler._queue_message("wfa", weight)  # noqa: SLF001 - scheduler policy regression guard.
 
-    assert weight == max(2, service.scheduler.capacity - 1)
-    assert weight < service.scheduler.capacity
-    assert "leaving one lane available" in message
+    assert weight == service.scheduler.capacity == 1
+    assert "previous job" in message
 
 
-def test_wfa_scheduler_weight_strategy_run_path_routes_through_single_bridge(
+def test_wfa_strategy_run_path_routes_through_single_global_lane(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"
@@ -1045,10 +1189,10 @@ def test_wfa_scheduler_weight_strategy_run_path_routes_through_single_bridge(
 
     weight = service.scheduler._job_weight("wfa", wfa)  # noqa: SLF001 - compatibility bridge guard.
 
-    assert weight == max(2, service.scheduler.capacity - 1)
+    assert weight == service.scheduler.capacity == 1
 
 
-def test_scheduler_dispatch_prioritizes_light_job_that_fits_capacity(
+def test_scheduler_dispatch_preserves_submission_order(
     tmp_path: Path,
 ) -> None:
     repo = tmp_path / "repo"
@@ -1091,14 +1235,14 @@ def test_scheduler_dispatch_prioritizes_light_job_that_fits_capacity(
     batch = service.scheduler.submit_batch("mixed", [str(heavy_wfa), str(light)])
 
     with service.scheduler._lock:  # noqa: SLF001 - scheduler policy regression guard.
-        service.scheduler._active_weight = max(0, service.scheduler.capacity - 1)  # noqa: SLF001
+        service.scheduler._active_weight = 0  # noqa: SLF001
         next_ref = service.scheduler._next_schedulable_job_ref()  # noqa: SLF001
 
     assert next_ref is not None
-    assert next_ref["job_id"] == batch["jobs"][1]["job_id"]
+    assert next_ref["job_id"] == batch["jobs"][0]["job_id"]
 
 
-def test_scheduler_reserves_capacity_for_aged_heavy_job(tmp_path: Path) -> None:
+def test_scheduler_does_not_reorder_aged_jobs(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     light = repo / "workspace" / "runs" / "light.json"
     heavy_strategy = repo / "workspace" / "runs" / "strategy.json"
@@ -1125,22 +1269,24 @@ def test_scheduler_reserves_capacity_for_aged_heavy_job(tmp_path: Path) -> None:
     with service.scheduler._lock:  # noqa: SLF001 - scheduler policy regression guard.
         batch_id = "fairness-test"
         jobs = [
-            {
-                "job_id": "light",
-                "module": "autorunner",
+                {
+                    "job_id": "light",
+                    "module": "autorunner",
+                    "status": "queued",
                 "weight": 1,
                 "created_at": "2026-07-11T00:00:00+08:00",
                 "queued_monotonic": time.monotonic(),
             },
-            {
-                "job_id": "heavy",
-                "module": "wfa",
+                {
+                    "job_id": "heavy",
+                    "module": "wfa",
+                    "status": "queued",
                 "weight": 3,
                 "created_at": "2026-07-11T00:00:01+08:00",
                 "queued_monotonic": 0.0,
             },
         ]
-        service.scheduler.capacity = 4
+        service.scheduler.capacity = 1
         service.scheduler._batches = {batch_id: {"jobs": jobs}}  # noqa: SLF001
         service.scheduler._pending = [  # noqa: SLF001
             {"batch_id": batch_id, "job_id": "light"},
@@ -1151,7 +1297,7 @@ def test_scheduler_reserves_capacity_for_aged_heavy_job(tmp_path: Path) -> None:
         service.scheduler._pending = []  # noqa: SLF001
 
     assert next_ref is not None
-    assert next_ref["job_id"] == "heavy"
+    assert next_ref["job_id"] == "light"
 
 
 def test_existing_wfa_dashboard_payload_contract_smoke(tmp_path: Path) -> None:

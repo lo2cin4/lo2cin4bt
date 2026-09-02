@@ -5,7 +5,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
-      "request_hash": "cd4782741d0cec4181de7432045a6cc7f6c02b5dff9b76500e5d90e78e130097",
+      "request_hash": "6b448417324b64b2af7eacaa315a0554b733d1c9272b45c439a60145e897543a",
       "strategy": {
         "base_strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example",
         "strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
@@ -173,7 +173,72 @@
         "start_date": "2015-01-01",
         "end_date": "2026-08-01",
         "start_policy": "common_available",
-        "external_features": [],
+        "external_features": [
+          {
+            "feature_id": "benchmark_spy",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "provider_bars",
+              "provider_id": "yfinance",
+              "symbol": "SPY",
+              "window": {
+                "start": "2015-01-01T00:00:00Z",
+                "end_exclusive": "2026-08-01T00:00:00Z"
+              }
+            },
+            "field": "close",
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "availability": {
+              "model": "provider_session_close_plus_assumed_lag",
+              "lag": "PT0S",
+              "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+              "identity_component": "benchmark_session_close",
+              "display_value": "SPY benchmark source-session close",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P1D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "session_relation": "same_official_session_label",
+              "carry_policy": "forbidden",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
         "benchmark": {
           "provider": "yfinance",
           "symbol": "SPY",
@@ -258,7 +323,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
-      "request_hash": "97508d2eeff97196adba65ae951265fe571b71bef9b499729195d7be9cb07568",
+      "request_hash": "04b8a8de66bac4363f854d71e2bb1a734888a21687b0a91b28075e96c633ca20",
       "strategy": {
         "base_strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example",
         "strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
@@ -412,7 +477,72 @@
         "start_date": "2021-01-01",
         "end_date": "2026-08-01",
         "start_policy": "common_available",
-        "external_features": [],
+        "external_features": [
+          {
+            "feature_id": "benchmark_vti",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "provider_bars",
+              "provider_id": "yfinance",
+              "symbol": "VTI",
+              "window": {
+                "start": "2021-01-01T00:00:00Z",
+                "end_exclusive": "2026-08-01T00:00:00Z"
+              }
+            },
+            "field": "close",
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "availability": {
+              "model": "provider_session_close_plus_assumed_lag",
+              "lag": "PT0S",
+              "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+              "identity_component": "benchmark_session_close",
+              "display_value": "VTI benchmark source-session close",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P1D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "session_relation": "same_official_session_label",
+              "carry_policy": "forbidden",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
         "benchmark": {
           "provider": "yfinance",
           "symbol": "VTI",
@@ -506,7 +636,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
-      "request_hash": "aa9eadbfff18e4d37bf2f3738d7dba97e90bc7ff691d0dc269b376386500a2b5",
+      "request_hash": "2ab40eeed866e7fb8f6a45f252211544b4f001d97180220248a6f474670f06fe",
       "strategy": {
         "base_strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example",
         "strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
@@ -665,7 +795,72 @@
         "start_date": "2011-01-01",
         "end_date": "2026-08-01",
         "start_policy": "common_available",
-        "external_features": [],
+        "external_features": [
+          {
+            "feature_id": "benchmark_spy",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "provider_bars",
+              "provider_id": "yfinance",
+              "symbol": "SPY",
+              "window": {
+                "start": "2011-01-01T00:00:00Z",
+                "end_exclusive": "2026-08-01T00:00:00Z"
+              }
+            },
+            "field": "close",
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "availability": {
+              "model": "provider_session_close_plus_assumed_lag",
+              "lag": "PT0S",
+              "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+              "identity_component": "benchmark_session_close",
+              "display_value": "SPY benchmark source-session close",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P1D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "session_relation": "same_official_session_label",
+              "carry_policy": "forbidden",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
         "benchmark": {
           "provider": "yfinance",
           "symbol": "SPY",
@@ -751,7 +946,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:fixed",
-      "request_hash": "a72b18a303c467d7875cfaefd2f7fa6efef2c416ba861fe1ea5c0636ba936e21",
+      "request_hash": "0aa15ff869233cb05776df6330bf0dab054a7709fd10d55a5c596586f14d64ed",
       "strategy": {
         "base_strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example",
         "strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:fixed",
@@ -933,7 +1128,72 @@
         "start_date": "2017-08-17",
         "end_date": "2026-08-02T00:00:00Z",
         "start_policy": "common_available",
-        "external_features": [],
+        "external_features": [
+          {
+            "feature_id": "benchmark_btc_usd",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "provider_bars",
+              "provider_id": "coinbase",
+              "symbol": "BTC-USD",
+              "window": {
+                "start": "2017-08-17T00:00:00Z",
+                "end_exclusive": "2026-08-02T00:00:00Z"
+              }
+            },
+            "field": "close",
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "calendar_id": "CRYPTO_24_7",
+            "timezone": "UTC",
+            "availability": {
+              "model": "provider_session_close_plus_assumed_lag",
+              "lag": "PT0S",
+              "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+              "identity_component": "benchmark_session_close",
+              "display_value": "BTC-USD benchmark source-session close",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P1D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "CRYPTO_24_7",
+              "destination_timezone": "UTC",
+              "session_relation": "same_official_session_label",
+              "carry_policy": "forbidden",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
         "benchmark": {
           "provider": "coinbase",
           "symbol": "BTC-USD",
@@ -1040,7 +1300,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "spy_qqq_monthly_pair_spread_yfinance_example:single_backtest:fixed",
-      "request_hash": "baf1de1649b96fad6547a7f724b99bcd1e42edd6e702f9fbd5efc361ad79f92d",
+      "request_hash": "533e08a2612f288bbdc14529d859b2be9a303e612a501901d3dc8ba4972b9109",
       "strategy": {
         "base_strategy_id": "spy_qqq_monthly_pair_spread_yfinance_example",
         "strategy_id": "spy_qqq_monthly_pair_spread_yfinance_example:single_backtest:fixed",
@@ -1199,7 +1459,72 @@
         "start_date": "2015-01-01",
         "end_date": "2026-08-01",
         "start_policy": "common_available",
-        "external_features": [],
+        "external_features": [
+          {
+            "feature_id": "benchmark_spy",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "provider_bars",
+              "provider_id": "yfinance",
+              "symbol": "SPY",
+              "window": {
+                "start": "2015-01-01T00:00:00Z",
+                "end_exclusive": "2026-08-01T00:00:00Z"
+              }
+            },
+            "field": "close",
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "availability": {
+              "model": "provider_session_close_plus_assumed_lag",
+              "lag": "PT0S",
+              "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+              "identity_component": "benchmark_session_close",
+              "display_value": "SPY benchmark source-session close",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P1D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "session_relation": "same_official_session_label",
+              "carry_policy": "forbidden",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
         "benchmark": {
           "provider": "yfinance",
           "symbol": "SPY",
@@ -1303,7 +1628,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example:single_backtest:fixed",
-      "request_hash": "25f10820947d6a3562fef1be3c4ac1e2e0a990f7b23ef5c9fd2545c5113a9bae",
+      "request_hash": "707245d3a0128e7630f8f5b72879a26f9a3a159dd7f8debbf984543bc9ca820f",
       "strategy": {
         "base_strategy_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example",
         "strategy_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example:single_backtest:fixed",
@@ -1467,7 +1792,72 @@
         "start_date": "2015-01-01",
         "end_date": "2026-08-01",
         "start_policy": "common_available",
-        "external_features": [],
+        "external_features": [
+          {
+            "feature_id": "benchmark_qqq",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "provider_bars",
+              "provider_id": "yfinance",
+              "symbol": "QQQ",
+              "window": {
+                "start": "2015-01-01T00:00:00Z",
+                "end_exclusive": "2026-08-01T00:00:00Z"
+              }
+            },
+            "field": "close",
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "availability": {
+              "model": "provider_session_close_plus_assumed_lag",
+              "lag": "PT0S",
+              "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+              "identity_component": "benchmark_session_close",
+              "display_value": "QQQ benchmark source-session close",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P1D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "session_relation": "same_official_session_label",
+              "carry_policy": "forbidden",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
         "benchmark": {
           "provider": "yfinance",
           "symbol": "QQQ",

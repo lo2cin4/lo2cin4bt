@@ -82,6 +82,14 @@
     {
       "if": {"properties": {"source": {"properties": {"kind": {"const": "local_file"}}}}, "required": ["source"]},
       "then": {"properties": {"availability": {"$ref": "#/$defs/localFileAvailability"}}}
+    },
+    {
+      "if": {"properties": {"availability": {"properties": {"model": {"const": "provider_bar_close_plus_assumed_lag"}}}}, "required": ["availability"]},
+      "then": {"properties": {"bar_spec": {"properties": {"unit": {"enum": ["minute", "hour"]}}}}}
+    },
+    {
+      "if": {"properties": {"availability": {"properties": {"model": {"const": "provider_session_close_plus_assumed_lag"}}}}, "required": ["availability"]},
+      "then": {"properties": {"bar_spec": {"properties": {"unit": {"not": {"enum": ["minute", "hour"]}}}}}}
     }
   ],
   "$defs": {
@@ -136,7 +144,10 @@
         "event_time_field", "available_time_field", "max_age"
       ],
       "properties": {
-        "model": {"const": "provider_session_close_plus_assumed_lag"},
+        "model": {"enum": [
+          "provider_session_close_plus_assumed_lag",
+          "provider_bar_close_plus_assumed_lag"
+        ]},
         "lag": {"type": "string", "pattern": "^PT[0-9]+(?:\\.[0-9]+)?S$"},
         "lag_semantics": {"const": "fixture_assumption_not_historical_provider_fact"},
         "identity_component": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},

@@ -31,6 +31,12 @@ class AppRuntimeService(
 ):
     """Run managed app jobs and write registry/snapshot/manifests."""
 
+    def run_composition_config(self, config_path, emit):
+        """Use the same scheduler lane; composition owns no worker pool."""
+        from .composition_service import CompositionService, read_composition_job
+
+        return CompositionService(self.registry).run(read_composition_job(Path(config_path)), emit)
+
     def __init__(
         self,
         repo_root: Path,

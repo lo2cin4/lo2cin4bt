@@ -14,11 +14,14 @@ def test_main_import_does_not_pull_heavy_legacy_modules(monkeypatch) -> None:
 
     real_import = builtins.__import__
     blocked_roots = {
+        "exchange_calendars",
+        "fastapi",
         "numpy",
         "pandas",
         "backtester",
         "metricstracker",
         "statanalyser",
+        "uvicorn",
     }
 
     def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):

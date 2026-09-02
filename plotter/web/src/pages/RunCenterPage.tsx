@@ -9,6 +9,8 @@ import { StatusBadge } from '../components/StatusBadge'
 import { useAppStore } from '../store'
 import type { Language } from '../i18n'
 import { badgeLabel, jobLogLineLabel, operationErrorLabel } from '../uiVocabulary'
+import { formatStructuredProgressLabel } from './runProgress'
+import { formatRunLogLine, selectJobLogEntries } from './runLogs'
 
 type ConfigItem = {
   label: string
@@ -194,15 +196,10 @@ function isBatchCancelable(batch: Record<string, any>) {
 }
 
 function schedulerHint(progress: ReturnType<typeof batchProgress>, language: Language) {
-  if (progress.totalWeight >= 4) {
+  if (progress.total > 1) {
     return language === 'zh-Hant'
-      ? '排程：大型參數矩陣會獨佔工作容量；小型任務可先平行跑，後面的矩陣會等前面任務釋放容量。'
-      : 'Scheduler: large parameter matrices reserve full worker capacity; small jobs may run in parallel first, and later matrices wait for capacity.'
-  }
-  if (progress.running > 1) {
-    return language === 'zh-Hant'
-      ? '排程：目前有多個小型任務平行執行。'
-      : 'Scheduler: multiple small jobs are running in parallel.'
+      ? '排程：工作會按提交次序逐一執行；目前工作完成後，下一份才會開始。'
+      : 'Scheduler: jobs run one at a time in submission order; the next job waits for the current job to finish.'
   }
   return null
 }
@@ -368,6 +365,7 @@ function batchDebugPayload(batch: Record<string, any>) {
       status: job.status,
       stage: job.stage,
       stage_message: job.stage_message,
+      progress: job.progress,
       error: job.error,
       failure: job.failure,
       run_id: job.run_id,
@@ -1094,6 +1092,7 @@ export function RunCenterPage() {
                     const timing = jobTiming(job, nowMs, language)
                     const statusMessage = jobStatusMessage(job, language)
                     const displayJobStatus = jobDisplayStatus(job)
+                    const structuredProgress = formatStructuredProgressLabel(job.progress, language)
                     return (
                     <div key={job.job_id} className={`job-row ${jobStatusClass(displayJobStatus)}`}>
                       <span className="job-rail-marker" aria-hidden="true" />
@@ -1121,6 +1120,11 @@ export function RunCenterPage() {
                             {statusMessage.text}
                           </div>
                         ) : null}
+                        {structuredProgress ? (
+                          <div className="job-progress-detail">
+                            {structuredProgress}
+                          </div>
+                        ) : null}
                         <div className="job-stage-meter" aria-label={`${stage.percent}%`}>
                           <div className="job-stage-meter-fill" style={{ width: `${stage.percent}%` }} />
                         </div>
@@ -1132,18 +1136,22 @@ export function RunCenterPage() {
                             <span>{language === 'zh-Hant' ? '超過 3 分鐘無更新，可能卡住或仍在長算' : 'no update for 3m; may be stuck or still computing'}</span>
                           ) : null}
                         </div>
+                        <pre className="log-view job-log-view">
+                          {selectJobLogEntries(job, 8)
+                            .map((line: unknown) => formatRunLogLine(
+                              line,
+                              language,
+                              undefined,
+                              formatJobStage,
+                            ))
+                            .join('\n') || t('runCenter.noLogsYet')}
+                        </pre>
                       </div>
                       <StatusBadge status={displayJobStatus} />
                     </div>
                     )
                   })}
                 </div>
-                <pre className="log-view">
-                  {batch.jobs
-                    .flatMap((job: any) => (Array.isArray(job?.logs) ? job.logs.slice(-4) : []))
-                    .map((line: unknown) => formatJobStage(line, language))
-                    .join('\n') || t('runCenter.noLogsYet')}
-                </pre>
                   </>
                 ) : null}
               </div>

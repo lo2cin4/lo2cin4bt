@@ -1,4 +1,6 @@
 import type { MetricsOverviewPayloadV1 } from './contracts.generated'
+import type { Paged, CatalogRun, Candidate, Selection, CompositionJob, CompositionResult, CompositionCharts, TablePage } from './pages/compositionModel'
+import { chunkMetricsSeriesIds, mergeMetricsSeriesPayloads } from './metricsSeriesDelivery'
 
 const API_BASE = '/api/app'
 
@@ -36,8 +38,8 @@ async function readApiError(response: Response): Promise<{ code: string; detail:
   }
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`)
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, { signal })
   if (!response.ok) {
     const error = await readApiError(response)
     throw new AppApiError(path, response.status, error.code, error.detail)
@@ -63,6 +65,18 @@ async function requestJson<T>(path: string, method: string, payload?: unknown): 
 }
 
 export const api = {
+  compositionCatalog: (kind: string, q: string, page: number, signal?: AbortSignal, includeHistory = false) =>
+    getJson<Paged<CatalogRun>>(`/compositions/catalog?${new URLSearchParams({ kind, q, page: String(page), include_history: String(includeHistory) })}`, signal),
+  compositionCandidates: (runId: string, q: string, page: number, signal?: AbortSignal) =>
+    getJson<Paged<Candidate>>(`/compositions/sources/${encodeURIComponent(runId)}/candidates?${new URLSearchParams({ q, page: String(page) })}`, signal),
+  compositionSelection: (runId: string, candidateId: string, signal?: AbortSignal) =>
+    getJson<Selection>(`/compositions/sources/${encodeURIComponent(runId)}/selection?${new URLSearchParams({ candidate_id: candidateId })}`, signal),
+  createComposition: (job: CompositionJob) => postJson<any>('/compositions', job),
+  compositionResult: (runId: string, signal?: AbortSignal) => getJson<CompositionResult>(`/compositions/${encodeURIComponent(runId)}`, signal),
+  compositionCharts: (runId: string, signal?: AbortSignal) => getJson<CompositionCharts>(`/compositions/${encodeURIComponent(runId)}/charts`, signal),
+  compositionTable: (runId: string, role: string, page: number, pageSize: number, signal?: AbortSignal) =>
+    getJson<TablePage>(`/compositions/${encodeURIComponent(runId)}/tables/${encodeURIComponent(role)}?page=${page}&page_size=${pageSize}`, signal),
+  compositionDownload: (runId: string, role: string) => `${API_BASE}/compositions/${encodeURIComponent(runId)}/tables/${encodeURIComponent(role)}/download`,
   commandCenter: () => getJson<any>('/command-center'),
   runCenterConfigs: () => getJson<any>('/run-center/configs'),
   openFolder: (payload: { target: string }) =>
@@ -78,10 +92,28 @@ export const api = {
     postJson<any>('/screenshots', payload),
   wfaRuns: () => getJson<any[]>('/wfa/runs'),
   statRuns: () => getJson<any[]>('/statanalyser/runs'),
-  metricsOverview: (runId: string) =>
-    getJson<MetricsOverviewPayloadV1>(`/metrics/${runId}/overview`),
+  metricsOverview: (runId: string, signal?: AbortSignal) =>
+    getJson<MetricsOverviewPayloadV1>(`/metrics/${runId}/overview`, signal),
+  metricsPortfolioRun: (runId: string, candidateId: string, signal?: AbortSignal) =>
+    getJson<any>(`/metrics/${runId}/portfolio-runs/${encodeURIComponent(candidateId)}`, signal),
+  metricsSeries: async (runId: string, candidateIds: string[], signal?: AbortSignal) => {
+    const payloads = []
+    const batches = chunkMetricsSeriesIds(candidateIds)
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+      const batch = batches[batchIndex]
+      payloads.push(await getJson<any>(
+        `/metrics/${runId}/series?candidate_ids=${batch.map((value) => encodeURIComponent(value)).join(',')}&include_benchmark=${batchIndex === 0}`,
+        signal,
+      ))
+    }
+    return mergeMetricsSeriesPayloads(payloads)
+  },
   parameterMatrix: (runId: string) =>
     getJson<any>(`/metrics/${runId}/parameter-matrix`),
+  parameterMatrixCandidateDetail: (runId: string, candidateId: string, signal?: AbortSignal) =>
+    getJson<any>(`/metrics/${runId}/parameter-matrix/candidates/${encodeURIComponent(candidateId)}/detail`, signal),
+  parameterMatrixCandidateDetailRawUrl: (runId: string, candidateId: string) =>
+    `${API_BASE}/metrics/${runId}/parameter-matrix/candidates/${encodeURIComponent(candidateId)}/detail/raw`,
   parameterMatrixReviewPreview: (
     runId: string,
     payload: {
@@ -101,10 +133,23 @@ export const api = {
   setDefaultParameterReviewTemplate: (name: string) =>
     requestJson<any>('/parameter-review/templates/default', 'PUT', { name }),
   wfaDashboard: (runId: string) => getJson<any>(`/wfa/${runId}/dashboard`),
-  backtestDetail: (runId: string, backtestId: string) =>
-    getJson<any>(`/backtests/${runId}/${backtestId}`),
+  backtestDetail: (runId: string, backtestId: string, signal?: AbortSignal) =>
+    getJson<any>(`/backtests/${runId}/${backtestId}`, signal),
+  backtestDetailSection: (
+    runId: string,
+    backtestId: string,
+    section: string,
+    page = 1,
+    pageSize = 50,
+    signal?: AbortSignal,
+  ) => getJson<any>(
+    `/backtests/${runId}/${backtestId}/sections/${encodeURIComponent(section)}?page=${page}&page_size=${pageSize}`,
+    signal,
+  ),
   backtestCsvUrl: (runId: string, backtestId: string) =>
     `${API_BASE}/backtests/${runId}/${backtestId}/export.csv`,
+  backtestRawUrl: (runId: string, backtestId: string) =>
+    `${API_BASE}/backtests/${runId}/${backtestId}/export.raw`,
   statanalyserSummary: (runId: string) =>
     getJson<any>(`/statanalyser/${runId}`),
 }

@@ -171,11 +171,70 @@ pub enum MetricsError {
     ReturnSeries(String),
 }
 
+/// Benchmark-independent performance authority. Both ordinary backtests and
+/// strategy compositions call these same formulas. Callers choose and report
+/// their validated valuation grid and annualization basis explicitly.
+#[derive(Debug, Clone)]
+pub struct NavPerformance {
+    pub returns: Vec<f64>,
+    pub drawdown: Vec<f64>,
+    pub total_return: f64,
+    pub annualized_return: f64,
+    pub std: f64,
+    pub annualized_std: f64,
+    pub downside_risk: f64,
+    pub annualized_downside_risk: f64,
+    pub max_drawdown: f64,
+    pub average_drawdown: f64,
+    pub recovery_factor: f64,
+    pub sharpe: f64,
+    pub sortino: f64,
+    pub calmar: f64,
+}
+
+pub fn nav_performance(
+    equity: &[f64],
+    years: f64,
+    periods_per_year: f64,
+    risk_free_rate: f64,
+) -> Result<NavPerformance, MetricsError> {
+    if equity.is_empty() || !years.is_finite() || years < 0.0 {
+        return Err(MetricsError::InvalidSeriesLength);
+    }
+    validate_equity_series(equity, "equity")?;
+    if !periods_per_year.is_finite() || periods_per_year <= 0.0 {
+        return Err(MetricsError::InvalidTimeUnit);
+    }
+    if !risk_free_rate.is_finite() { return Err(MetricsError::InvalidRiskFreeRate); }
+    let returns = period_return_series(equity)
+        .map_err(|error| MetricsError::ReturnSeries(error.to_string()))?
+        .simple.into_iter().skip(1).collect::<Vec<_>>();
+    let drawdown = build_drawdown(equity);
+    let total_return = calc_total_return(equity);
+    let annualized_return = centralized_annualized_return(total_return, years);
+    let sqrt_time_unit = periods_per_year.sqrt();
+    let rf_per_period = risk_free_rate / periods_per_year;
+    let std = sample_std(&returns);
+    let downside_risk = calc_downside_risk(&returns, 0.0);
+    let max_drawdown = nan_min(&drawdown);
+    Ok(NavPerformance {
+        total_return, annualized_return, std,
+        annualized_std: calc_annualized_std(std, sqrt_time_unit),
+        downside_risk,
+        annualized_downside_risk: calc_annualized_std(downside_risk, sqrt_time_unit),
+        max_drawdown,
+        average_drawdown: calc_average_drawdown(&drawdown),
+        recovery_factor: safe_div(total_return, max_drawdown.abs(), f64::NAN),
+        sharpe: calc_sharpe(&returns, rf_per_period, sqrt_time_unit),
+        sortino: calc_sortino(&returns, rf_per_period, sqrt_time_unit),
+        calmar: safe_div(annualized_return, max_drawdown.abs(), f64::NAN),
+        returns, drawdown,
+    })
+}
+
 pub fn run_metrics_batch(input: MetricsBatchInput) -> Result<MetricsBatchSummary, MetricsError> {
     validate_metrics_input(&input)?;
     let mut metrics = Vec::with_capacity(input.group_start.len());
-    let sqrt_time_unit = (input.time_unit as f64).sqrt();
-    let rf_per_period = input.risk_free_rate / input.time_unit as f64;
 
     for group_idx in 0..input.group_start.len() {
         let start = input.group_start[group_idx];
@@ -193,51 +252,26 @@ pub fn run_metrics_batch(input: MetricsBatchInput) -> Result<MetricsBatchSummary
         let trade_stats = trade_stats_for_group(&input, start, end);
         let projected_return_interval_count = equity.len().saturating_sub(1);
         let years = projected_return_interval_count as f64 / input.time_unit as f64;
-        let returns = period_return_series(&equity)
-            .map_err(|error| MetricsError::ReturnSeries(error.to_string()))?
-            .simple
-            .into_iter()
-            .skip(1)
-            .collect::<Vec<_>>();
-        let bah_returns = period_return_series(&bah_equity)
-            .map_err(|error| MetricsError::ReturnSeries(error.to_string()))?
-            .simple
-            .into_iter()
-            .skip(1)
-            .collect::<Vec<_>>();
-        let drawdown = build_drawdown(&equity);
+        let NavPerformance {
+            returns, drawdown: _, total_return, annualized_return, std, annualized_std,
+            downside_risk, annualized_downside_risk, max_drawdown, average_drawdown,
+            recovery_factor, sharpe, sortino, calmar,
+        } = nav_performance(&equity, years, input.time_unit as f64, input.risk_free_rate)?;
+        let NavPerformance {
+            returns: bah_returns, drawdown: _, total_return: bah_total_return,
+            annualized_return: bah_annualized_return, std: bah_std,
+            annualized_std: bah_annualized_std, downside_risk: bah_downside_risk,
+            annualized_downside_risk: bah_annualized_downside_risk,
+            max_drawdown: bah_max_drawdown, average_drawdown: bah_average_drawdown,
+            recovery_factor: bah_recovery_factor, sharpe: bah_sharpe,
+            sortino: bah_sortino, calmar: bah_calmar,
+        } = nav_performance(&bah_equity, years, input.time_unit as f64, input.risk_free_rate)?;
         let intraday_max_drawdown = if projected_indices.len() < end - start {
             Some(nan_min(&build_drawdown(&input.equity[start..end])))
         } else {
             None
         };
-        let bah_drawdown = build_drawdown(&bah_equity);
-
-        let total_return = calc_total_return(&equity);
-        let bah_total_return = calc_total_return(&bah_equity);
         let excess_return = excess_return(total_return, bah_total_return);
-        let annualized_return = centralized_annualized_return(total_return, years);
-        let bah_annualized_return = centralized_annualized_return(bah_total_return, years);
-        let std = sample_std(&returns);
-        let bah_std = sample_std(&bah_returns);
-        let annualized_std = calc_annualized_std(std, sqrt_time_unit);
-        let bah_annualized_std = calc_annualized_std(bah_std, sqrt_time_unit);
-        let downside_risk = calc_downside_risk(&returns, 0.0);
-        let bah_downside_risk = calc_downside_risk(&bah_returns, 0.0);
-        let annualized_downside_risk = calc_annualized_std(downside_risk, sqrt_time_unit);
-        let bah_annualized_downside_risk = calc_annualized_std(bah_downside_risk, sqrt_time_unit);
-        let max_drawdown = nan_min(&drawdown);
-        let bah_max_drawdown = nan_min(&bah_drawdown);
-        let average_drawdown = calc_average_drawdown(&drawdown);
-        let bah_average_drawdown = calc_average_drawdown(&bah_drawdown);
-        let recovery_factor = safe_div(total_return, max_drawdown.abs(), f64::NAN);
-        let bah_recovery_factor = safe_div(bah_total_return, bah_max_drawdown.abs(), f64::NAN);
-        let sharpe = calc_sharpe(&returns, rf_per_period, sqrt_time_unit);
-        let bah_sharpe = calc_sharpe(&bah_returns, rf_per_period, sqrt_time_unit);
-        let sortino = calc_sortino(&returns, rf_per_period, sqrt_time_unit);
-        let bah_sortino = calc_sortino(&bah_returns, rf_per_period, sqrt_time_unit);
-        let calmar = safe_div(annualized_return, max_drawdown.abs(), f64::NAN);
-        let bah_calmar = safe_div(bah_annualized_return, bah_max_drawdown.abs(), f64::NAN);
         let information_ratio = information_ratio(&returns, &bah_returns);
         let beta = beta(&returns, &bah_returns);
         let alpha = alpha(

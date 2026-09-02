@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '../routing'
 
@@ -8,6 +9,13 @@ import { useCopy } from '../i18n'
 import { useAppStore } from '../store'
 import type { Language } from '../i18n'
 import { badgeLabel, moduleLabel } from '../uiVocabulary'
+import {
+  COMMAND_CENTER_PAGE_SIZES,
+  PAGE_ELLIPSIS,
+  pageNavigationItems,
+  paginateRows,
+  type CommandCenterPageSize,
+} from './commandCenterPagination'
 
 const zhLabelReplacements: Array<[RegExp, string]> = [
   [/\bPredictor Analysis\b/g, '因子分析'],
@@ -50,12 +58,23 @@ function formatModuleName(value: string, t: ReturnType<typeof useCopy>, language
 export function CommandCenterPage() {
   const language = useAppStore((state) => state.language)
   const t = useCopy(language)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<CommandCenterPageSize>(10)
   const { data, isLoading, error } = useQuery({
     queryKey: ['command-center'],
     queryFn: api.commandCenter,
     staleTime: 1000,
     refetchInterval: 2000,
   })
+
+  const successfulRuns = Array.isArray(data?.successful_runs)
+    ? data.successful_runs
+    : []
+  const pagination = paginateRows(successfulRuns, page, pageSize)
+
+  useEffect(() => {
+    setPage((current) => Math.min(Math.max(current, 1), pagination.totalPages))
+  }, [pagination.totalPages])
 
   if (isLoading) {
     return <div className="page-loading">{t('commandCenter.loading')}</div>
@@ -65,9 +84,6 @@ export function CommandCenterPage() {
   }
 
   const activeBatches = Array.isArray(data.active_batches) ? data.active_batches : []
-  const successfulRuns = Array.isArray(data.successful_runs)
-    ? data.successful_runs
-    : []
   const completedByModule = data.resource_snapshot.completed_by_module || {}
   const failedByModule = data.resource_snapshot.failed_by_module || {}
   const moduleCount = (source: Record<string, number>, key: string) => Number(source[key] || 0)
@@ -164,7 +180,7 @@ export function CommandCenterPage() {
               </tr>
             </thead>
             <tbody>
-              {successfulRuns.map((run: any) => (
+              {pagination.pageRows.map((run: any) => (
                 <tr key={run.run_id}>
                   <td>{formatModuleName(String(run.module || run.module_display || ''), t, language)}</td>
                   <td>
@@ -212,6 +228,60 @@ export function CommandCenterPage() {
               ))}
             </tbody>
           </table>
+        </div>
+        <div className="pagination-row command-center-pagination">
+          <label className="pagination-page-size">
+            <span id="command-center-page-size-label">{t('commandCenter.pageSize')}</span>
+            <select
+              className="text-input text-input-compact"
+              aria-labelledby="command-center-page-size-label"
+              value={String(pageSize)}
+              onChange={(event) => {
+                setPageSize(Number(event.target.value) as CommandCenterPageSize)
+                setPage(1)
+              }}
+            >
+              {COMMAND_CENTER_PAGE_SIZES.map((size) => (
+                <option key={size} value={size}>{language === 'zh-Hant' ? `每頁 ${size} 筆` : `${size} / page`}</option>
+              ))}
+            </select>
+          </label>
+          <nav className="pagination-pages" aria-label={t('commandCenter.pagination')}>
+            <button
+              className="ghost-button"
+              disabled={pagination.currentPage <= 1}
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+            >
+              {t('common.previous')}
+            </button>
+            <span className="pagination-page-list">
+              {pageNavigationItems(pagination.totalPages, pagination.currentPage).map((pageItem, index) => (
+                pageItem === PAGE_ELLIPSIS ? (
+                  <span key={`ellipsis-${index}`} className="pagination-ellipsis" aria-hidden="true">…</span>
+                ) : (
+                  <button
+                    key={pageItem}
+                    className="ghost-button pagination-page-button"
+                    aria-current={pageItem === pagination.currentPage ? 'page' : undefined}
+                    aria-label={`${t('commandCenter.page')} ${pageItem}${language === 'zh-Hant' ? ' 頁' : ''}`}
+                    onClick={() => setPage(pageItem)}
+                  >
+                    {pageItem}
+                  </button>
+                )
+              ))}
+            </span>
+            <button
+              className="ghost-button"
+              disabled={pagination.currentPage >= pagination.totalPages}
+              onClick={() => setPage((current) => Math.min(pagination.totalPages, current + 1))}
+            >
+              {t('common.next')}
+            </button>
+            <span className="muted pagination-page-summary" aria-live="polite">
+              {pagination.currentPage} / {pagination.totalPages}
+            </span>
+          </nav>
         </div>
       </SectionCard>
     </div>

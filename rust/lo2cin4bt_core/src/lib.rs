@@ -13,6 +13,8 @@ pub mod binance_market_data_ingress;
 pub mod candidate_identity;
 pub mod coinbase_market_data_ingress;
 pub mod computed_fields;
+pub mod composition;
+pub mod composition_files;
 pub mod config;
 pub mod csv_market_data_ingress;
 pub mod daily_rank;
@@ -37,6 +39,8 @@ pub mod selection;
 mod session_progress;
 pub mod signal_timeline;
 pub mod simulation;
+pub mod statistics;
+pub mod trade_ledger;
 pub mod timeline;
 
 pub use accounting::{
@@ -52,13 +56,13 @@ pub use binance_market_data_ingress::{
     decode_binance_kline_page, interval_seconds, plan_binance_kline_windows,
     raise_for_status as raise_binance_http_status, run_binance_market_data_ingress,
     run_binance_market_data_ingress_multi, run_binance_market_data_ingress_with_observer,
-    BinanceCancellation, BinanceHttpError, BinanceHttpResponse, BinanceIngressError,
-    BinanceIngressProgress, BinanceKline, BinanceKlineError, BinanceKlineTransport,
-    BinanceKlineWindow, BinanceMarketDataIngressInput, BinanceMarketDataIngressResult,
-    BinanceMultiMarketDataIngressInput, BinanceMultiMarketDataIngressResult,
-    BinanceReqwestTransport, BINANCE_BATCH_ROWS, BINANCE_CONNECTOR_ID, BINANCE_INGRESS_CONTRACT,
-    BINANCE_INGRESS_SCHEMA, BINANCE_KLINE_FIELDS, BINANCE_MAX_ATTEMPTS, BINANCE_MAX_LIVE_BYTES,
-    BINANCE_PROVIDER_ID, MAX_KLINES_PER_REQUEST,
+    run_binance_market_data_reference_ingress, BinanceCancellation, BinanceHttpError,
+    BinanceHttpResponse, BinanceIngressError, BinanceIngressProgress, BinanceKline,
+    BinanceKlineError, BinanceKlineTransport, BinanceKlineWindow, BinanceMarketDataIngressInput,
+    BinanceMarketDataIngressResult, BinanceMultiMarketDataIngressInput,
+    BinanceMultiMarketDataIngressResult, BinanceReqwestTransport, BINANCE_BATCH_ROWS,
+    BINANCE_CONNECTOR_ID, BINANCE_INGRESS_CONTRACT, BINANCE_INGRESS_SCHEMA, BINANCE_KLINE_FIELDS,
+    BINANCE_MAX_ATTEMPTS, BINANCE_MAX_LIVE_BYTES, BINANCE_PROVIDER_ID, MAX_KLINES_PER_REQUEST,
 };
 pub use candidate_identity::{
     canonical_parameter_suffix, parse_candidate_id, validate_base_strategy_id,
@@ -67,10 +71,10 @@ pub use candidate_identity::{
 pub use coinbase_market_data_ingress::{
     decode_coinbase_candle_page, plan_coinbase_candle_windows, raise_for_status,
     run_coinbase_market_data_ingress, run_coinbase_market_data_ingress_multi,
-    run_coinbase_market_data_ingress_with_observer, CoinbaseCancellation, CoinbaseCandle,
-    CoinbaseCandleError, CoinbaseCandleTransport, CoinbaseCandleWindow, CoinbaseHttpError,
-    CoinbaseHttpResponse, CoinbaseIngressError, CoinbaseIngressProgress,
-    CoinbaseMarketDataIngressInput, CoinbaseMarketDataIngressResult,
+    run_coinbase_market_data_ingress_with_observer, run_coinbase_market_data_reference_ingress,
+    CoinbaseCancellation, CoinbaseCandle, CoinbaseCandleError, CoinbaseCandleTransport,
+    CoinbaseCandleWindow, CoinbaseHttpError, CoinbaseHttpResponse, CoinbaseIngressError,
+    CoinbaseIngressProgress, CoinbaseMarketDataIngressInput, CoinbaseMarketDataIngressResult,
     CoinbaseMultiMarketDataIngressInput, CoinbaseMultiMarketDataIngressResult,
     CoinbaseReqwestTransport, COINBASE_BATCH_ROWS, COINBASE_CANDLE_FIELDS, COINBASE_CONNECTOR_ID,
     COINBASE_GRANULARITIES_SECONDS, COINBASE_INGRESS_CONTRACT, COINBASE_INGRESS_SCHEMA,
@@ -120,12 +124,14 @@ pub use engine_request::{
     EXTERNAL_FEATURE_TIME_CONTRACT_ID, EXTERNAL_FEATURE_TIME_SCHEMA_VERSION,
 };
 pub use engine_runtime::{
-    execute_engine_request_batch_v3, execute_engine_request_v3, EngineRequestBatchExecutionV3Input,
-    EngineRequestExecutionV3Input, EngineRuntimeError,
+    execute_engine_request_batch_v3, execute_engine_request_batch_v3_with_callbacks,
+    execute_engine_request_v3, EngineRequestBatchExecutionV3Input, EngineRequestExecutionV3Input,
+    EngineRuntimeError,
 };
 pub use engine_service::{
     handle_engine_service_request, handle_measured_engine_service_request,
-    handle_measured_engine_service_request_with_cancellation, serialized_json_size,
+    handle_measured_engine_service_request_with_cancellation,
+    handle_measured_engine_service_request_with_cancellation_and_progress, serialized_json_size,
     EngineOperation, EngineResourceBudget, EngineServiceCommand, EngineServiceError,
     EngineServiceRequest, EngineServiceResponse, EngineServiceStatus, MeasuredEngineServiceRequest,
     ENGINE_SERVICE_MAX_PAYLOAD_BYTES, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES,
@@ -144,7 +150,7 @@ pub use market_data_kernel::{
     MARKET_DATA_BUNDLE_V3_CONTRACT_ID, MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
 };
 pub use metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsBatchSummary};
-pub use metrics_parquet::{run_metrics_parquet, MetricsParquetInput};
+pub use metrics_parquet::{preflight_metrics_parquet, run_metrics_parquet, MetricsParquetInput};
 pub use parquet_market_data_ingress::{
     run_parquet_market_data_ingress, run_parquet_market_data_ingress_with_checkpoint,
     run_parquet_market_data_ingress_with_observer, ParquetMarketDataIngressError,
@@ -172,7 +178,8 @@ pub use risk::{
 pub use selection::{run_rank_selection, RankSelectionInput, RankSelectionSummary};
 pub use signal_timeline::{
     run_calendar_overlay_batch, run_reset_timer_batch,
-    run_single_asset_calendar_same_session_batch, run_single_asset_next_open_signal_batch,
+    run_single_asset_calendar_same_session_batch,
+    run_single_asset_next_open_position_decision_batch, run_single_asset_next_open_signal_batch,
     run_single_asset_next_open_signal_timeline, run_single_asset_position_decision_batch,
     CalendarOverlayBatchInput, CalendarSameSessionBatchInput, CalendarSameSessionCandidateInput,
     ResetTimerBatchInput, ResetTimerCandidateInput, SingleAssetNextOpenSignalInput,

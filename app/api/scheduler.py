@@ -4,13 +4,14 @@ import json
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.runtime.registry import AppRegistry
 from app.runtime.module_identity import VALIDATION_WORKFLOW_CANONICAL
 from app.runtime.runtime import AppRuntimeService
+from app.runtime.run_progress import ProgressTracker
 
 from .labels import load_app_config_metadata
 from .payloads import AppPayloadService
@@ -28,7 +29,15 @@ _CANCEL_GRACE_SECONDS = max(
     1,
     int(str(os.getenv("LO2CIN4BT_APP_CANCEL_GRACE_SECONDS", "5")).strip() or "5"),
 )
+_MAX_RETAINED_TERMINAL_BATCHES = max(
+    1,
+    int(
+        str(os.getenv("LO2CIN4BT_APP_RETAINED_TERMINAL_BATCHES", "50")).strip()
+        or "50"
+    ),
+)
 CONFIG_ROOTS = {
+    "composition": ("workspace", "compositions"),
     "autorunner": ("workspace", "runs"),
     "wfa": ("workspace", "wfa"),
     "statanalyser": ("workspace", "statanalyser"),
@@ -56,10 +65,9 @@ class AppBatchScheduler:
         self.registry = registry
         self.payloads = payloads
         self.server_session_id = str(server_session_id)
-        self.capacity = min(
-            4,
-            max(_MIN_SCHEDULER_CAPACITY, (os.cpu_count() or 4) // 2),
-        )
+        # One process-wide execution lane prevents CPU contention and keeps
+        # per-job progress deterministic across backtest, WFA, and statistics.
+        self.capacity = 1
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
         self._active_weight = 0
@@ -76,7 +84,13 @@ class AppBatchScheduler:
             job_module, resolved_config_path = self._resolve_job_config(
                 module, config_path
             )
-            metadata = load_app_config_metadata(str(resolved_config_path), job_module)
+            if job_module == "composition":
+                from app.runtime.composition_service import read_composition_job
+
+                composition = read_composition_job(resolved_config_path)
+                metadata = {"display_label": composition["name"], "badges": []}
+            else:
+                metadata = load_app_config_metadata(str(resolved_config_path), job_module)
             weight = self._job_weight(job_module, resolved_config_path)
             jobs.append(
                 {
@@ -99,6 +113,7 @@ class AppBatchScheduler:
                     "stage_durations": {},
                     "completed_at": None,
                     "logs": [],
+                    "log_events": [],
                     "error": None,
                     "cancel_requested": False,
                     "cancel_requested_at": None,
@@ -131,7 +146,7 @@ class AppBatchScheduler:
 
     def list_active_batches(self) -> List[Dict[str, Any]]:
         with self._lock:
-            self._force_finalize_stale_cancellations_locked()
+            self._report_stale_cancellations_locked()
             rows = [
                 self._public_batch(batch, include_events=False)
                 for batch in self._batches.values()
@@ -142,7 +157,7 @@ class AppBatchScheduler:
 
     def get_batch(self, batch_id: str) -> Dict[str, Any]:
         with self._lock:
-            self._force_finalize_stale_cancellations_locked()
+            self._report_stale_cancellations_locked()
             batch = self._batches.get(batch_id)
             if batch is None:
                 raise KeyError(batch_id)
@@ -175,9 +190,9 @@ class AppBatchScheduler:
                     job["updated_at"] = now
                     job["completed_at"] = now
                     self._record_cancellation_proof(job)
-                    job["logs"] = (
-                        job.get("logs", []) + ["[canceled] Canceled before execution"]
-                    )[-250:]
+                    self._append_job_log(
+                        job, "canceled", "Canceled before execution"
+                    )
                     canceled_jobs += 1
                 elif status == "running":
                     job["cancel_requested"] = True
@@ -186,10 +201,9 @@ class AppBatchScheduler:
                         "Cancel requested; stopping at the next safe checkpoint"
                     )
                     job["updated_at"] = now
-                    job["logs"] = (
-                        job.get("logs", [])
-                        + ["[cancel_requested] Stop requested by user"]
-                    )[-250:]
+                    self._append_job_log(
+                        job, "cancel_requested", "Stop requested by user"
+                    )
                     cancel_requested_jobs += 1
 
             self._pending = [
@@ -237,12 +251,16 @@ class AppBatchScheduler:
                 now = self._now_iso()
                 job["status"] = "running"
                 job["stage"] = "starting"
-                job["stage_message"] = (
-                    f"Starting with scheduler weight {job['weight']}/{self.capacity}"
-                )
+                job["stage_message"] = "Starting in the global sequential lane"
                 job["started_at"] = now
                 job["updated_at"] = now
                 job["stage_started_at"] = now
+                job["process"] = {"exit_observed": False}
+                job["resources"] = {
+                    "network_active": True,
+                    "capacity_held": True,
+                    "unsealed_temp_artifacts": None,
+                }
                 self._batches[next_ref["batch_id"]]["status"] = "running"
                 self._batches[next_ref["batch_id"]]["updated_at"] = now
                 self._append_event(
@@ -294,14 +312,28 @@ class AppBatchScheduler:
                 live_job["stage"] = stage
                 live_job["stage_message"] = message
                 live_job["updated_at"] = now
-                live_job["logs"] = (
-                    live_job.get("logs", []) + [f"[{stage}] {message}"]
-                )[-250:]
+                self._append_job_log(live_job, stage, message)
                 self._append_event(
                     batch_id,
                     "job_log",
                     {"job_id": job_id, "stage": stage, "message": message},
                 )
+
+        def publish_progress(stage: str, message: str, event: Dict[str, Any]) -> None:
+            """Store one bounded structured event beside the legacy live fields."""
+
+            with self._lock:
+                live_job = self._locate_job(batch_id, job_id)
+                if live_job is None:
+                    return
+                live_job["progress"] = dict(event)
+                live_job["updated_at"] = self._now_iso()
+
+        # Keep the existing two-argument callback contract for runtime modules;
+        # newer stages can opt into the versioned structured channel.
+        emit.progress = publish_progress  # type: ignore[attr-defined]
+        progress_tracker = ProgressTracker()
+        emit.progress_tracker = progress_tracker  # type: ignore[attr-defined]
 
         try:
             threading.Thread(target=heartbeat, daemon=True).start()
@@ -317,6 +349,11 @@ class AppBatchScheduler:
             elif module == "wfa":
                 result = self.runtime.run_wfa_config(config_path, emit)
                 payload_module = VALIDATION_WORKFLOW_CANONICAL
+            elif module == "composition":
+                result = self.runtime.run_composition_config(config_path, emit)
+                # A composition is not an engine backtest. Its dedicated reader
+                # must not generate pretend OHLC/benchmark backtest projections.
+                payload_module = None
             else:
                 result = self.runtime.run_statanalyser_config(config_path, emit)
                 payload_module = "statanalyser"
@@ -330,8 +367,17 @@ class AppBatchScheduler:
                         "Canceled by user request",
                         run_id=str(run_id or ""),
                     )
-            if run_id and status in {"completed", "partial"}:
-                self.payloads.ensure_run_payloads(run_id, module=payload_module)
+            if run_id and status in {"completed", "partial"} and payload_module is not None:
+                def report_payload_step(event: Dict[str, Any]) -> None:
+                    message = str(event.get("message") or "Post-processing")
+                    emit("postprocessing", message)
+                    publish_progress("postprocessing", message, event)
+
+                self.payloads.ensure_run_payloads(
+                    run_id,
+                    module=payload_module,
+                    on_step=report_payload_step,
+                )
             registry_entry = self.registry.load_registry_entry(run_id) if run_id else {}
             with self._lock:
                 live_job = self._locate_job(batch_id, job_id)
@@ -340,11 +386,30 @@ class AppBatchScheduler:
                     self._record_stage_duration(live_job, now)
                     live_job["status"] = status
                     live_job["stage"] = registry_entry.get("status", status)
-                    live_job["stage_message"] = f"Finished with status {status}"
+                    terminal_message = self._terminal_status_message(status, failure)
+                    live_job["stage_message"] = terminal_message
+                    if status in {"failed", "partial"} and isinstance(
+                        live_job.get("progress"), dict
+                    ):
+                        progress_event = dict(live_job["progress"])
+                        if progress_tracker.last_successful_substep:
+                            progress_event["last_successful_substep"] = (
+                                progress_tracker.last_successful_substep
+                            )
+                        live_job["progress"] = {
+                            **progress_event,
+                            "status": "failed",
+                            "failure_substep": progress_event.get("failure_substep")
+                            or progress_event.get("substep"),
+                            "message": str(
+                                failure.get("message")
+                                if isinstance(failure, dict)
+                                else live_job.get("stage_message")
+                            ),
+                        }
                     live_job["run_id"] = run_id
                     live_job["updated_at"] = now
                     live_job["completed_at"] = now
-                    self._record_cancellation_proof(live_job)
                     live_job["result_refs"] = {
                         "module": module,
                         "run_id": run_id,
@@ -352,9 +417,11 @@ class AppBatchScheduler:
                     }
                     if isinstance(failure, dict):
                         live_job["failure"] = failure
-                        live_job["error"] = (
-                            f"{failure.get('error_code', 'run_failure')}: "
-                            f"{failure.get('message', 'run failed')}"
+                        live_job["error"] = terminal_message
+                        self._append_job_log(
+                            live_job,
+                            str(failure.get("stage") or "failed"),
+                            terminal_message,
                         )
                     self._append_event(
                         batch_id,
@@ -390,12 +457,15 @@ class AppBatchScheduler:
                     live_job["error"] = None
                     live_job["updated_at"] = now
                     live_job["completed_at"] = now
-                    log_lines = live_job.get("logs", []) + [
-                        f"[canceled] {cancellation_message}"
-                    ]
+                    self._append_job_log(
+                        live_job, "canceled", cancellation_message
+                    )
                     if cleanup_log:
-                        log_lines.append(cleanup_log)
-                    live_job["logs"] = log_lines[-250:]
+                        self._append_job_log(
+                            live_job,
+                            "canceled",
+                            cleanup_log.removeprefix("[canceled] "),
+                        )
                     self._append_event(
                         batch_id,
                         "job_canceled",
@@ -410,12 +480,23 @@ class AppBatchScheduler:
                     live_job["status"] = "failed"
                     live_job["stage"] = "failed"
                     live_job["stage_message"] = str(exc)
+                    if isinstance(live_job.get("progress"), dict):
+                        progress_event = dict(live_job["progress"])
+                        if progress_tracker.last_successful_substep:
+                            progress_event["last_successful_substep"] = (
+                                progress_tracker.last_successful_substep
+                            )
+                        live_job["progress"] = {
+                            **progress_event,
+                            "status": "failed",
+                            "failure_substep": progress_event.get("failure_substep")
+                            or progress_event.get("substep"),
+                            "message": str(exc),
+                        }
                     live_job["error"] = str(exc)
                     live_job["updated_at"] = now
                     live_job["completed_at"] = now
-                    live_job["logs"] = (live_job.get("logs", []) + [f"[failed] {exc}"])[
-                        -250:
-                    ]
+                    self._append_job_log(live_job, "failed", str(exc))
                     self._append_event(
                         batch_id,
                         "job_failed",
@@ -424,8 +505,12 @@ class AppBatchScheduler:
         finally:
             heartbeat_stop.set()
             with self._condition:
+                live_job = self._locate_job(batch_id, job_id)
+                if live_job is not None:
+                    self._record_resource_release(live_job)
                 self._active_weight = max(0, self._active_weight - int(job["weight"]))
                 self._refresh_batch_status(batch_id)
+                self._prune_terminal_batches_locked()
                 self._condition.notify_all()
 
     def _refresh_batch_status(self, batch_id: str) -> None:
@@ -462,12 +547,13 @@ class AppBatchScheduler:
         batch["updated_at"] = batch["completed_at"]
         self._append_event(batch_id, "batch_status", {"status": batch["status"]})
 
-    def _force_finalize_stale_cancellations_locked(self) -> None:
+    def _report_stale_cancellations_locked(self) -> None:
+        """Report a delayed cancellation without pretending the worker exited."""
+
         now = self._now_iso()
         now_ts = self._parse_iso_timestamp(now)
         if now_ts is None:
             return
-        dirty_batches: set[str] = set()
         for batch_id, batch in self._batches.items():
             for job in batch.get("jobs", []):
                 if str(job.get("status") or "") != "running":
@@ -481,43 +567,26 @@ class AppBatchScheduler:
                     continue
                 if (now_ts - requested_at).total_seconds() < _CANCEL_GRACE_SECONDS:
                     continue
-                cleanup_run_id = str(job.get("run_id") or "")
-                cleanup_log = ""
-                if cleanup_run_id:
-                    removed_paths = self.registry.delete_run_artifacts(cleanup_run_id)
-                    job["run_id"] = None
-                    if removed_paths:
-                        cleanup_log = (
-                            f"[canceled] Removed {len(removed_paths)} partial run artifact path(s) "
-                            f"for {cleanup_run_id}"
-                        )
-                self._record_stage_duration(job, now)
-                job["status"] = "canceled"
-                job["stage"] = "canceled"
+                if job.get("cancel_stalled_reported"):
+                    continue
+                job["cancel_stalled_reported"] = True
                 job["stage_message"] = (
-                    f"Canceled after stop request timeout ({_CANCEL_GRACE_SECONDS}s)"
+                    "Stop requested; waiting for the active worker to exit safely"
                 )
-                job["error"] = None
                 job["updated_at"] = now
-                job["completed_at"] = now
-                self._record_cancellation_proof(job)
-                log_lines = job.get("logs", []) + [
-                    f"[canceled] Forced cancel after stop request timeout ({_CANCEL_GRACE_SECONDS}s)"
-                ]
-                if cleanup_log:
-                    log_lines.append(cleanup_log)
-                job["logs"] = log_lines[-250:]
+                self._append_job_log(
+                    job,
+                    "cancel_requested",
+                    "Worker has not exited yet; resources remain reserved",
+                )
                 self._append_event(
                     batch_id,
-                    "job_canceled",
+                    "job_cancel_waiting",
                     {
                         "job_id": job["job_id"],
                         "message": job["stage_message"],
                     },
                 )
-                dirty_batches.add(batch_id)
-        for batch_id in dirty_batches:
-            self._refresh_batch_status(batch_id)
 
     def _cancellation_message(
         self,
@@ -537,43 +606,13 @@ class AppBatchScheduler:
         return f"Canceled after stop request timeout ({_CANCEL_GRACE_SECONDS}s)"
 
     def _next_schedulable_job_ref(self) -> Optional[Dict[str, str]]:
-        aged_heavy: List[tuple[float, Dict[str, str], Dict[str, Any]]] = []
+        if self._active_weight:
+            return None
         for ref in self._pending:
             job = self._locate_job(ref["batch_id"], ref["job_id"])
-            if job is None or not self._is_heavy_job(job):
-                continue
-            queued_value = job.get("queued_monotonic")
-            queued_monotonic = (
-                float(queued_value)
-                if isinstance(queued_value, (int, float))
-                else time.monotonic()
-            )
-            wait_seconds = max(
-                0.0,
-                time.monotonic() - queued_monotonic,
-            )
-            if wait_seconds >= _HEAVY_JOB_RESERVATION_SECONDS:
-                aged_heavy.append((queued_monotonic, ref, job))
-        if aged_heavy:
-            _, reserved_ref, reserved_job = min(aged_heavy, key=lambda item: item[0])
-            if self._active_weight + int(reserved_job["weight"]) <= self.capacity:
-                return reserved_ref
-            # Stop admitting new light jobs until the reserved heavy job fits.
-            return None
-
-        schedulable: List[tuple[tuple[Any, ...], Dict[str, str]]] = []
-        for index, ref in enumerate(self._pending):
-            job = self._locate_job(ref["batch_id"], ref["job_id"])
-            if job is None:
-                continue
-            if self._active_weight + int(job["weight"]) <= self.capacity:
-                schedulable.append(
-                    (self._job_dispatch_priority(job, pending_index=index), ref)
-                )
-        if not schedulable:
-            return None
-        schedulable.sort(key=lambda item: item[0])
-        return schedulable[0][1]
+            if job is not None and job.get("status") == "queued":
+                return ref
+        return None
 
     def _locate_job(self, batch_id: str, job_id: str) -> Optional[Dict[str, Any]]:
         batch = self._batches.get(batch_id)
@@ -603,9 +642,6 @@ class AppBatchScheduler:
     def _public_batch(
         self, batch: Dict[str, Any], *, include_events: bool
     ) -> Dict[str, Any]:
-        for job in batch["jobs"]:
-            if str(job.get("status") or "") == "canceled":
-                self._record_cancellation_proof(job)
         payload = {
             "server_session_id": self.server_session_id,
             "batch_id": batch["batch_id"],
@@ -633,11 +669,14 @@ class AppBatchScheduler:
                     "stage_durations": dict(job.get("stage_durations", {})),
                     "completed_at": job.get("completed_at"),
                     "error": job["error"],
+                    "failure": dict(job.get("failure") or {}),
                     "cancel_requested": bool(job.get("cancel_requested")),
                     "cancel_requested_at": job.get("cancel_requested_at"),
                     "process": dict(job.get("process") or {}),
                     "resources": dict(job.get("resources") or {}),
                     "logs": list(job.get("logs", [])),
+                    "log_events": list(job.get("log_events", [])),
+                    "progress": dict(job.get("progress") or {}),
                     "result_refs": dict(job.get("result_refs", {})),
                 }
                 for job in batch["jobs"]
@@ -648,8 +687,8 @@ class AppBatchScheduler:
         return payload
 
     @staticmethod
-    def _record_cancellation_proof(job: Dict[str, Any]) -> None:
-        """Close a canceled job only after scheduler-visible cleanup evidence."""
+    def _record_resource_release(job: Dict[str, Any]) -> None:
+        """Record cleanup only after the runtime call returned to its worker."""
 
         job["process"] = {"exit_observed": True}
         job["resources"] = {
@@ -657,6 +696,35 @@ class AppBatchScheduler:
             "capacity_held": False,
             "unsealed_temp_artifacts": 0,
         }
+
+    @staticmethod
+    def _record_cancellation_proof(job: Dict[str, Any]) -> None:
+        """Record proof that a canceled queued job owns no live resources."""
+
+        AppBatchScheduler._record_resource_release(job)
+
+    def _prune_terminal_batches_locked(self) -> None:
+        """Bound in-memory UI history; durable run history remains in the registry."""
+
+        terminal = [
+            batch
+            for batch in self._batches.values()
+            if batch.get("status") not in {"queued", "running"}
+            and all(
+                bool((job.get("process") or {}).get("exit_observed"))
+                for job in batch.get("jobs", [])
+            )
+        ]
+        excess = len(terminal) - _MAX_RETAINED_TERMINAL_BATCHES
+        if excess <= 0:
+            return
+        terminal.sort(
+            key=lambda item: str(
+                item.get("completed_at") or item.get("updated_at") or ""
+            )
+        )
+        for batch in terminal[:excess]:
+            self._batches.pop(str(batch.get("batch_id") or ""), None)
 
     def _resolve_job_config(self, module: str, config_path: str) -> tuple[str, Path]:
         raw_path = Path(str(config_path or "").strip())
@@ -690,29 +758,8 @@ class AppBatchScheduler:
         return job_module, resolved
 
     def _job_weight(self, job_module: str, config_path: Path) -> int:
-        base_weight = int(JOB_WEIGHTS[job_module])
-        config = self._load_json_config(config_path)
-        if job_module == "wfa":
-            candidate_count = self._wfa_candidate_count(config, config_path)
-            if candidate_count >= _LARGE_MATRIX_VARIANT_THRESHOLD:
-                return max(base_weight, self.capacity - 1)
-            return base_weight
-        if job_module != "autorunner":
-            return base_weight
-        raw_platform = config.get("platform")
-        platform: Dict[str, Any] = (
-            raw_platform if isinstance(raw_platform, dict) else {}
-        )
-        workflow_id = str(platform.get("workflow_id") or "").strip().lower()
-        raw_domains = config.get("parameter_domains")
-        domains: Dict[str, Any] = raw_domains if isinstance(raw_domains, dict) else {}
-        variant_count = self._parameter_variant_count(domains)
-        if (
-            workflow_id == "parameter_matrix"
-            and variant_count >= _LARGE_MATRIX_VARIANT_THRESHOLD
-        ):
-            return max(base_weight, self.capacity - 1)
-        return base_weight
+        del job_module, config_path
+        return 1
 
     def _job_dispatch_priority(
         self, job: Dict[str, Any], *, pending_index: int
@@ -729,15 +776,8 @@ class AppBatchScheduler:
         return int(job.get("weight") or 1) > int(JOB_WEIGHTS.get(module, 1))
 
     def _queue_message(self, job_module: str, weight: int) -> str:
-        if weight == self.capacity - 1:
-            return (
-                "Queued: capacity-intensive job uses most worker capacity "
-                f"(scheduler weight {weight}/{self.capacity}) while leaving one lane available."
-            )
-        return (
-            f"Queued: waiting for worker capacity "
-            f"(scheduler weight {weight}/{self.capacity})."
-        )
+        del job_module, weight
+        return "Queued: waiting for the previous job to reach a terminal state."
 
     @staticmethod
     def _load_json_config(config_path: Path) -> Dict[str, Any]:
@@ -904,6 +944,50 @@ class AppBatchScheduler:
     @staticmethod
     def _now_iso() -> str:
         return datetime.now().astimezone().isoformat(timespec="seconds")
+
+    @staticmethod
+    def _now_utc_iso() -> str:
+        return datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
+            "+00:00", "Z"
+        )
+
+    @classmethod
+    def _append_job_log(
+        cls,
+        job: Dict[str, Any],
+        stage: str,
+        message: str,
+        *,
+        timestamp: Optional[str] = None,
+    ) -> None:
+        """Append compatible text plus one bounded authoritative UTC event."""
+
+        stage_text = str(stage or "unknown")
+        message_text = str(message or "")
+        text = f"[{stage_text}] {message_text}"
+        job["logs"] = (list(job.get("logs") or []) + [text])[-250:]
+        job["log_events"] = (
+            list(job.get("log_events") or [])
+            + [
+                {
+                    "schema_version": "run_log_event.v1",
+                    "timestamp_utc": timestamp or cls._now_utc_iso(),
+                    "stage": stage_text,
+                    "message": message_text,
+                    "text": text,
+                }
+            ]
+        )[-250:]
+
+    @staticmethod
+    def _terminal_status_message(status: str, failure: Any) -> str:
+        """Never replace an emitted failure message with generic terminal text."""
+
+        if isinstance(failure, dict):
+            exact_message = str(failure.get("message") or "").strip()
+            if exact_message:
+                return exact_message
+        return f"Finished with status {status}"
 
     @staticmethod
     def _parse_iso_timestamp(raw: str) -> Optional[datetime]:

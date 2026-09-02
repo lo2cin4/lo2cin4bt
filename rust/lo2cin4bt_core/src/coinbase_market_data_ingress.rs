@@ -1,3 +1,8 @@
+#![expect(
+    clippy::result_large_err,
+    reason = "CoinbaseIngressError is a public compatibility contract; boxing its named HttpResponse fields would be a breaking API change"
+)]
+
 //! Coinbase Exchange candle paging and payload normalization.
 //!
 //! This module is the provider-specific edge of the future Rust market-data
@@ -5,7 +10,7 @@
 //! candles.  The shared Rust kernel remains responsible for canonical Arrow
 //! validation, identity, hashing and sealing.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
 use parquet::file::metadata::KeyValue;
@@ -20,9 +25,9 @@ use tempfile::Builder as TempDirBuilder;
 use thiserror::Error;
 
 use crate::file_market_data_ingress::{
-    execution_logical_fields, execution_record_batch, execution_schema, CanonicalExecutionRow,
-    FileIngressLiveByteLedger, FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS,
-    FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
+    execution_logical_fields, execution_record_batch, execution_schema, reference_record_batch,
+    reference_schema, CanonicalExecutionRow, CanonicalReferenceRow, FileIngressLiveByteLedger,
+    FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS, FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
 };
 use crate::market_data_kernel::LogicalRecordBatchHasher;
 
@@ -31,6 +36,7 @@ pub const COINBASE_MAX_ATTEMPTS: usize = 3;
 pub const COINBASE_BATCH_ROWS: usize = FILE_INGRESS_MAX_BATCH_ROWS;
 pub const COINBASE_MAX_LIVE_BYTES: usize = FILE_INGRESS_MAX_DECODED_BATCH_BYTES;
 const COINBASE_ENDPOINT: &str = "https://api.exchange.coinbase.com/products";
+pub const COINBASE_USER_AGENT: &str = "lo2cin4bt/2.3.0 (local-research)";
 pub const COINBASE_CANDLE_FIELDS: [&str; 6] =
     ["timestamp", "low", "high", "open", "close", "volume"];
 pub const COINBASE_GRANULARITIES_SECONDS: [i64; 6] = [60, 300, 900, 3600, 21600, 86400];
@@ -79,6 +85,16 @@ pub enum CoinbaseIngressError {
     InvalidRequest(String),
     #[error("coinbase HTTP request failed: {0}")]
     Http(#[from] CoinbaseHttpError),
+    #[error("coinbase HTTP request failed: {category}; status={status}; product_id={product_id}; window_start={window_start}; window_end={window_end}; attempts={attempts}; body={body_preview}")]
+    HttpResponse {
+        category: String,
+        status: u16,
+        product_id: String,
+        window_start: String,
+        window_end: String,
+        attempts: usize,
+        body_preview: String,
+    },
     #[error("coinbase candle payload failed validation: {0}")]
     Candle(#[from] CoinbaseCandleError),
     #[error("coinbase candle interval is missing at {0}")]
@@ -144,6 +160,7 @@ pub struct CoinbaseReqwestTransport {
 impl CoinbaseReqwestTransport {
     pub fn new() -> Result<Self, CoinbaseHttpError> {
         let client = reqwest::blocking::Client::builder()
+            .user_agent(COINBASE_USER_AGENT)
             .build()
             .map_err(|error| CoinbaseHttpError::Network(error.to_string()))?;
         Ok(Self { client })
@@ -367,6 +384,71 @@ where
     result.ingress_path = Some(output.to_string_lossy().into_owned());
     result.atomic_publish = true;
     result.validation_state = "rust_validated_and_sealed".to_string();
+    Ok(result)
+}
+
+/// Seal an independently configured Coinbase benchmark/reference stream with
+/// the shared scalar reference Arrow schema while retaining the one certified
+/// Coinbase network connector.
+pub fn run_coinbase_market_data_reference_ingress<T, O>(
+    input: CoinbaseMarketDataIngressInput,
+    feature_id: String,
+    transport: &mut T,
+    observer: O,
+    output_path: impl AsRef<Path>,
+) -> Result<CoinbaseMarketDataIngressResult, CoinbaseIngressError>
+where
+    T: CoinbaseCandleTransport,
+    O: FnMut(&CoinbaseIngressProgress) -> bool,
+{
+    let output = output_path.as_ref().to_path_buf();
+    if output.exists() {
+        return Err(CoinbaseIngressError::TargetExists);
+    }
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    let scratch = TempDirBuilder::new()
+        .prefix(".coinbase-rust-reference-ingress-")
+        .tempdir_in(parent)
+        .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    let staged = scratch.path().join("coinbase-reference.parquet");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    let mut writer = ArrowWriter::try_new(file, reference_schema(), None)
+        .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    let canonical_input = input.clone();
+    let mut result =
+        run_coinbase_market_data_ingress_with_observer(input, transport, observer, |batch| {
+            let rows = canonical_execution_rows(&canonical_input, &batch)
+                .map_err(|error| error.to_string())?;
+            let reference_rows = rows
+                .iter()
+                .map(|row| CanonicalReferenceRow {
+                    feature_id: feature_id.clone(),
+                    symbol: row.symbol.clone(),
+                    value: row.close,
+                    event_ns: row.event_ns,
+                    available_ns: row.available_ns,
+                    source_session_label: row.session_label.clone(),
+                    source_row_id: row.source_row_id.clone(),
+                })
+                .collect::<Vec<_>>();
+            let record_batch = reference_record_batch(&reference_rows)?;
+            writer
+                .write(&record_batch)
+                .map_err(|error| error.to_string())
+        })?;
+    writer
+        .close()
+        .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    fs::rename(&staged, &output)
+        .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    result.ingress_path = Some(output.to_string_lossy().into_owned());
+    result.atomic_publish = true;
+    result.validation_state = "rust_validated_and_sealed_reference".to_string();
     Ok(result)
 }
 
@@ -765,13 +847,17 @@ fn canonical_execution_rows(
         .ok_or_else(|| "granularity nanosecond overflow".to_string())?;
     rows.iter()
         .map(|row| {
-            let event_ns = row
+            let candle_start_ns = row
                 .timestamp
                 .timestamp_nanos_opt()
                 .ok_or_else(|| "candle timestamp is outside nanosecond range".to_string())?;
-            let available_ns = event_ns
+            // Coinbase candle timestamps identify the interval start.  The
+            // public bar contract is bar_close, so the canonical event and
+            // availability timestamps must be the completed candle close.
+            let event_ns = candle_start_ns
                 .checked_add(duration_ns)
                 .ok_or_else(|| "available timestamp overflow".to_string())?;
+            let available_ns = event_ns;
             let session_label = row.timestamp.date_naive().to_string();
             Ok(CanonicalExecutionRow {
                 source_row_id: format!(
@@ -883,7 +969,17 @@ fn fetch_page_with_retry<T: CoinbaseCandleTransport>(
                 }
                 continue;
             }
-            Err(error) => return Err(CoinbaseIngressError::Http(error)),
+            Err(error) => {
+                return Err(CoinbaseIngressError::HttpResponse {
+                    category: error.to_string(),
+                    status: response.status,
+                    product_id: product_id.to_string(),
+                    window_start: window.start.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    window_end: window.end.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    attempts: attempt,
+                    body_preview: compact_http_body(&response.body),
+                });
+            }
         }
     }
     let _ = attempt_ledger;
@@ -899,6 +995,19 @@ fn is_retryable_http_error(error: &CoinbaseHttpError) -> bool {
             | CoinbaseHttpError::ServerError
             | CoinbaseHttpError::Network(_)
     )
+}
+
+fn compact_http_body(body: &str) -> String {
+    let normalized = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut preview = normalized.chars().take(512).collect::<String>();
+    if normalized.chars().count() > 512 {
+        preview.push_str("...");
+    }
+    if preview.is_empty() {
+        "<empty>".to_string()
+    } else {
+        preview
+    }
 }
 
 /// Plan fixed half-open windows.  Coinbase accepts at most 300 candles per

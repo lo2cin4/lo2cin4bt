@@ -21,6 +21,73 @@ fn local_file_event_matches_session(
         .is_some_and(|timestamp| timestamp.format("%Y-%m-%d").to_string() == session_label)
 }
 
+fn provider_session_close_reference_evidence_is_valid(
+    expected_symbol: &str,
+    observed_symbol: &str,
+    event_ns: i64,
+    available_ns: i64,
+    source_close: i64,
+    lag_ns: i64,
+) -> bool {
+    observed_symbol == expected_symbol
+        && event_ns == source_close
+        && available_ns.checked_sub(event_ns) == Some(lag_ns)
+}
+
+struct ProviderBarCloseEvidence<'a> {
+    expected_symbol: &'a str,
+    observed_symbol: &'a str,
+    event_ns: i64,
+    available_ns: i64,
+    source_open: i64,
+    source_close: i64,
+    bar_spec: &'a BarSpec,
+    lag_ns: i64,
+}
+
+fn provider_bar_close_reference_evidence_is_valid(evidence: ProviderBarCloseEvidence<'_>) -> bool {
+    evidence.observed_symbol == evidence.expected_symbol
+        && provider_bar_event_is_aligned(
+            evidence.event_ns,
+            evidence.source_open,
+            evidence.source_close,
+            evidence.bar_spec,
+        )
+        && evidence.available_ns.checked_sub(evidence.event_ns) == Some(evidence.lag_ns)
+}
+
+fn provider_bar_event_is_aligned(
+    event_ns: i64,
+    source_open: i64,
+    source_close: i64,
+    bar_spec: &BarSpec,
+) -> bool {
+    if event_ns < source_open || event_ns > source_close {
+        return false;
+    }
+    match bar_spec.unit.as_str() {
+        "minute" | "hour" => {
+            let unit_seconds = if bar_spec.unit == "minute" {
+                60_i64
+            } else {
+                3_600_i64
+            };
+            let interval_ns = unit_seconds
+                .checked_mul(bar_spec.step as i64)
+                .and_then(|value| value.checked_mul(1_000_000_000));
+            interval_ns.is_some_and(|interval| {
+                let elapsed = event_ns - source_open;
+                (elapsed >= interval && elapsed % interval == 0)
+                    || (event_ns == source_close
+                        && bar_spec.partial_final_bar_policy == "emit"
+                        && elapsed % interval > 0
+                        && elapsed % interval < interval)
+            })
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn eligibility_mapping_schema(spec: &TableSpec) -> Result<Arc<Schema>, String> {
     let fields = spec
         .ordered_fields
@@ -237,11 +304,30 @@ pub(super) fn derive_eligibility_mapping(
                             ..
                         },
                         AvailabilityIdentity::ProviderSessionClosePlusAssumedLag { .. },
-                    ) => {
-                        symbol == *expected_symbol
-                            && event_ns == source_close
-                            && available_ns.checked_sub(event_ns) == Some(lag_ns)
-                    }
+                    ) => provider_session_close_reference_evidence_is_valid(
+                        expected_symbol,
+                        &symbol,
+                        event_ns,
+                        available_ns,
+                        source_close,
+                        lag_ns,
+                    ),
+                    (
+                        ReferenceSource::ProviderBars {
+                            symbol: expected_symbol,
+                            ..
+                        },
+                        AvailabilityIdentity::ProviderBarClosePlusAssumedLag { .. },
+                    ) => provider_bar_close_reference_evidence_is_valid(ProviderBarCloseEvidence {
+                        expected_symbol,
+                        observed_symbol: &symbol,
+                        event_ns,
+                        available_ns,
+                        source_open,
+                        source_close,
+                        bar_spec: &stream.bar_spec,
+                        lag_ns,
+                    }),
                     (
                         ReferenceSource::LocalFile { .. },
                         AvailabilityIdentity::ExplicitColumn { .. },
@@ -440,11 +526,30 @@ pub(super) fn validate_recomputed_eligibility(
                             ..
                         },
                         AvailabilityIdentity::ProviderSessionClosePlusAssumedLag { .. },
-                    ) => {
-                        symbol == *expected_symbol
-                            && event_ns == source_close
-                            && available_ns.checked_sub(event_ns) == Some(lag_ns)
-                    }
+                    ) => provider_session_close_reference_evidence_is_valid(
+                        expected_symbol,
+                        &symbol,
+                        event_ns,
+                        available_ns,
+                        source_close,
+                        lag_ns,
+                    ),
+                    (
+                        ReferenceSource::ProviderBars {
+                            symbol: expected_symbol,
+                            ..
+                        },
+                        AvailabilityIdentity::ProviderBarClosePlusAssumedLag { .. },
+                    ) => provider_bar_close_reference_evidence_is_valid(ProviderBarCloseEvidence {
+                        expected_symbol,
+                        observed_symbol: &symbol,
+                        event_ns,
+                        available_ns,
+                        source_open,
+                        source_close,
+                        bar_spec: &stream.bar_spec,
+                        lag_ns,
+                    }),
                     (
                         ReferenceSource::LocalFile { .. },
                         AvailabilityIdentity::ExplicitColumn { .. },
@@ -589,4 +694,104 @@ pub(crate) fn reference_is_fresh(
         return Err("reference_freshness_age_negative".to_string());
     }
     Ok(age <= max_age_ns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        provider_bar_close_reference_evidence_is_valid,
+        provider_session_close_reference_evidence_is_valid, BarSpec, ProviderBarCloseEvidence,
+    };
+
+    fn intraday_spec() -> BarSpec {
+        BarSpec {
+            aggregation: "time".to_string(),
+            step: 1,
+            unit: "minute".to_string(),
+            price_type: "last".to_string(),
+            partial_final_bar_policy: "omit".to_string(),
+        }
+    }
+
+    fn evidence<'a>(
+        spec: &'a BarSpec,
+        observed_symbol: &'a str,
+        event_ns: i64,
+        available_ns: i64,
+    ) -> ProviderBarCloseEvidence<'a> {
+        ProviderBarCloseEvidence {
+            expected_symbol: "BTCUSDT",
+            observed_symbol,
+            event_ns,
+            available_ns,
+            source_open: 0,
+            source_close: 86_400_000_000_000,
+            bar_spec: spec,
+            lag_ns: 1_000_000_000,
+        }
+    }
+
+    #[test]
+    fn provider_reference_intraday_same_symbol_uses_each_bar_close() {
+        let spec = intraday_spec();
+        assert!(provider_bar_close_reference_evidence_is_valid(evidence(
+            &spec,
+            "BTCUSDT",
+            60_000_000_000,
+            61_000_000_000,
+        )));
+    }
+
+    #[test]
+    fn provider_reference_daily_still_requires_session_close() {
+        assert!(provider_session_close_reference_evidence_is_valid(
+            "SPY",
+            "SPY",
+            86_400_000_000_000,
+            86_401_000_000_000,
+            86_400_000_000_000,
+            1_000_000_000,
+        ));
+        assert!(!provider_session_close_reference_evidence_is_valid(
+            "SPY",
+            "SPY",
+            60_000_000_000,
+            61_000_000_000,
+            86_400_000_000_000,
+            1_000_000_000,
+        ));
+    }
+
+    #[test]
+    fn provider_reference_intraday_rejects_wrong_symbol() {
+        let spec = intraday_spec();
+        assert!(!provider_bar_close_reference_evidence_is_valid(evidence(
+            &spec,
+            "ETHUSDT",
+            60_000_000_000,
+            61_000_000_000,
+        )));
+    }
+
+    #[test]
+    fn provider_reference_intraday_rejects_wrong_lag() {
+        let spec = intraday_spec();
+        assert!(!provider_bar_close_reference_evidence_is_valid(evidence(
+            &spec,
+            "BTCUSDT",
+            60_000_000_000,
+            62_000_000_000,
+        )));
+    }
+
+    #[test]
+    fn provider_reference_intraday_rejects_unaligned_bar_close() {
+        let spec = intraday_spec();
+        assert!(!provider_bar_close_reference_evidence_is_valid(evidence(
+            &spec,
+            "BTCUSDT",
+            30_000_000_000,
+            31_000_000_000,
+        )));
+    }
 }

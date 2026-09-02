@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -16,6 +17,61 @@ from app.runtime.registry import AppRegistry
 SHARED_SERIES_SCHEMA_VERSION = "chart_shared_series.v1"
 SHARED_SERIES_CONTRACT_ID = "lo2cin4bt.chart_shared_series.v1"
 SHARED_SERIES_REF_SCHEMA_VERSION = "chart_shared_series_ref.v1"
+METRICS_RESPONSE_BUDGET_SCHEMA_VERSION = "metrics_response_budget.v1"
+MAX_METRICS_SERIES_PER_REQUEST = 8
+DEFAULT_METRICS_SERIES_POINT_LIMIT = 2000
+BACKTEST_DETAIL_CURVE_FIELDS = frozenset(
+    {
+        "ohlc",
+        "equity_series",
+        "execution_equity_series",
+        "drawdown_series",
+        "benchmark_series",
+    }
+)
+BACKTEST_DETAIL_ROW_FIELDS = frozenset(
+    {
+        "trade_rows",
+        "closed_trade_rows",
+        "holding_rows",
+        "rebalance_rows",
+        "allocation_change_rows",
+        "risk_gate_rows",
+        "signal_rows",
+        "audit_rows",
+        "bar_time_audit_rows",
+        "monthly_return_rows",
+        "yearly_return_rows",
+        "turnover_distribution",
+        "asset_contribution_rows",
+    }
+)
+BACKTEST_DETAIL_SECTION_FIELDS = BACKTEST_DETAIL_CURVE_FIELDS | BACKTEST_DETAIL_ROW_FIELDS
+BACKTEST_DETAIL_INITIAL_SECTIONS = frozenset(
+    {
+        "ohlc",
+        "equity_series",
+        "execution_equity_series",
+        "drawdown_series",
+        "benchmark_series",
+        "trade_rows",
+        "closed_trade_rows",
+        "holding_rows",
+        "rebalance_rows",
+        "allocation_change_rows",
+        "risk_gate_rows",
+        "signal_rows",
+        "audit_rows",
+        "bar_time_audit_rows",
+        "monthly_return_rows",
+        "yearly_return_rows",
+        "turnover_distribution",
+        "asset_contribution_rows",
+    }
+)
+BACKTEST_DETAIL_CURVE_POINT_LIMIT = 2000
+BACKTEST_DETAIL_PAGE_SIZE = 50
+BACKTEST_DETAIL_STORAGE_PAGE_SIZE = 500
 _CONTENT_HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -38,8 +94,25 @@ class SharedChartSeriesStore:
         }
         path = self._path(run_id, content_hash)
         if path.is_file():
-            self.load(run_id, ref, expected_kind=normalized_kind)
-            return ref
+            existing = self.read_json(path)
+            if existing.get("kind") == normalized_kind:
+                self._load_envelope(
+                    run_id, ref, expected_kind=normalized_kind, verify_package=False
+                )
+                return ref
+            # The legacy key was value-only.  Keep it stable, but salt a
+            # same-value/different-kind entry so section references remain
+            # independently verifiable.
+            content_hash = hashlib.sha256(
+                value_bytes + b"\0" + normalized_kind.encode("utf-8")
+            ).hexdigest()
+            ref["series_id"] = content_hash
+            path = self._path(run_id, content_hash)
+            if path.is_file():
+                self._load_envelope(
+                    run_id, ref, expected_kind=normalized_kind, verify_package=False
+                )
+                return ref
         envelope = {
             "schema_version": SHARED_SERIES_SCHEMA_VERSION,
             "contract_id": SHARED_SERIES_CONTRACT_ID,
@@ -58,6 +131,18 @@ class SharedChartSeriesStore:
         *,
         expected_kind: str | None = None,
     ) -> Any:
+        return self._load_envelope(
+            run_id, ref, expected_kind=expected_kind, verify_package=True
+        )
+
+    def _load_envelope(
+        self,
+        run_id: str,
+        ref: Dict[str, Any],
+        *,
+        expected_kind: str | None,
+        verify_package: bool,
+    ) -> Any:
         if (
             not isinstance(ref, dict)
             or ref.get("schema_version") != SHARED_SERIES_REF_SCHEMA_VERSION
@@ -69,7 +154,10 @@ class SharedChartSeriesStore:
             raise ValueError("shared series content hash is invalid")
         if expected_kind is not None and kind != expected_kind:
             raise ValueError("shared series kind does not match its field")
-        envelope = self.read_json(self._path(run_id, series_id))
+        path = self._path(run_id, series_id)
+        if verify_package:
+            self.registry.result_packages.verify_artifact_path(run_id, path)
+        envelope = self.read_json(path)
         if (
             envelope.get("schema_version") != SHARED_SERIES_SCHEMA_VERSION
             or envelope.get("contract_id") != SHARED_SERIES_CONTRACT_ID
@@ -78,10 +166,12 @@ class SharedChartSeriesStore:
             or envelope.get("kind") != kind
         ):
             raise ValueError("shared series envelope is invalid")
-        if (
-            hashlib.sha256(self._canonical_bytes(envelope.get("value"))).hexdigest()
-            != series_id
-        ):
+        value_bytes = self._canonical_bytes(envelope.get("value"))
+        valid_hashes = {
+            hashlib.sha256(value_bytes).hexdigest(),
+            hashlib.sha256(value_bytes + b"\0" + kind.encode("utf-8")).hexdigest(),
+        }
+        if series_id not in valid_hashes:
             raise ValueError("shared series content hash does not match its value")
         return envelope.get("value")
 
@@ -133,34 +223,197 @@ class SharedChartSeriesStore:
         )
         return payload
 
+    def materialize_metrics_overview_summary(
+        self, run_id: str, index: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Return the ranking payload without materializing any curve."""
+
+        self._validate_index(
+            run_id,
+            index,
+            schema_version="metrics_overview_index.v1",
+            contract_id="lo2cin4bt.metrics_overview_index.v1",
+        )
+        payload = dict(index["payload"])
+        payload["series"] = [self._series_metadata(item) for item in index["series"]]
+        payload["benchmark_series"] = self._series_metadata(
+            index.get("benchmark_series")
+        )
+        payload["data_delivery"] = {
+            "schema_version": METRICS_RESPONSE_BUDGET_SCHEMA_VERSION,
+            "mode": "summary",
+            "full_series_included": False,
+            "series_count": len(index["series"]),
+            "series_endpoint": f"/api/app/metrics/{run_id}/series",
+        }
+        return payload
+
+    def materialize_metrics_overview_header(
+        self, run_id: str, index: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Validate an overview index and return only run-selector metadata."""
+
+        self._validate_index(
+            run_id,
+            index,
+            schema_version="metrics_overview_index.v1",
+            contract_id="lo2cin4bt.metrics_overview_index.v1",
+        )
+        payload = index["payload"]
+        return {
+            key: copy.deepcopy(payload[key])
+            for key in (
+                "schema_version",
+                "contract_id",
+                "run_id",
+                "result_type",
+                "artifact_type",
+                "strategy_summary",
+                "time_context",
+                "annualization",
+                "generated_at",
+            )
+            if key in payload
+        }
+
+    def materialize_metrics_series(
+        self,
+        run_id: str,
+        index: Dict[str, Any],
+        *,
+        candidate_ids: list[str] | None = None,
+        include_benchmark: bool = True,
+        point_limit: int = DEFAULT_METRICS_SERIES_POINT_LIMIT,
+    ) -> Dict[str, Any]:
+        """Materialize only an explicitly requested, bounded set of curves."""
+
+        self._validate_index(
+            run_id,
+            index,
+            schema_version="metrics_overview_index.v1",
+            contract_id="lo2cin4bt.metrics_overview_index.v1",
+        )
+        if point_limit < 1 or point_limit > 10000:
+            raise ValueError("metrics series point_limit must be between 1 and 10000")
+        requested = [str(value) for value in (candidate_ids or []) if str(value)]
+        if len(requested) > MAX_METRICS_SERIES_PER_REQUEST:
+            raise ValueError(
+                f"metrics series request exceeds {MAX_METRICS_SERIES_PER_REQUEST} candidates"
+            )
+        by_id = {
+            str(item.get("backtest_id") or item.get("series_id") or ""): item
+            for item in index["series"]
+            if isinstance(item, dict)
+        }
+        unknown = [value for value in requested if value not in by_id]
+        if unknown:
+            raise ValueError("metrics series request contains an unknown candidate")
+        selected = [by_id[value] for value in requested]
+        series = [self._bounded_series(run_id, item, point_limit) for item in selected]
+        benchmark = None
+        if include_benchmark and index.get("benchmark_series") is not None:
+            benchmark = self._bounded_series(
+                run_id, index["benchmark_series"], point_limit
+            )
+        return {
+            "schema_version": "metrics_series_payload.v1",
+            "contract_id": "lo2cin4bt.metrics_series_payload.v1",
+            "run_id": str(run_id),
+            "series": series,
+            "benchmark_series": benchmark,
+            "data_delivery": {
+                "schema_version": METRICS_RESPONSE_BUDGET_SCHEMA_VERSION,
+                "mode": "selected_series",
+                "candidate_count": len(series),
+                "point_limit": point_limit,
+                "full_series_included": False,
+                "raw_data_available": True,
+            },
+        }
+
     def compact_backtest_detail(
         self, run_id: str, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         compact_payload = dict(payload)
         refs: Dict[str, Dict[str, str]] = {}
-        for field in ("ohlc_by_asset", "benchmark_series"):
+        # Keep the raw OHLC map as a legacy shared series.  Benchmark data is a
+        # bounded/pageable v2 section so the initial view does not need to read it
+        # wholesale from a shared-series payload.
+        for field in ("ohlc_by_asset",):
             if field in compact_payload:
                 refs[field] = self.put(
                     run_id, f"backtest_detail.{field}", compact_payload.pop(field)
                 )
+        section_refs: Dict[str, Dict[str, Any]] = {}
+        for field in BACKTEST_DETAIL_SECTION_FIELDS:
+            value = compact_payload.pop(field, None)
+            if not isinstance(value, list):
+                if value is not None:
+                    compact_payload[field] = value
+                continue
+            page_refs = {
+                str(page): self.put(
+                    run_id,
+                    f"backtest_detail.section.{field}.page.{page}",
+                    value[start : start + BACKTEST_DETAIL_STORAGE_PAGE_SIZE],
+                )
+                for page, start in enumerate(
+                    range(0, len(value), BACKTEST_DETAIL_STORAGE_PAGE_SIZE),
+                    start=1,
+                )
+            }
+            descriptor: Dict[str, Any] = {
+                "schema_version": "backtest_detail_section_ref.v2",
+                "row_count": len(value),
+                "page_size": BACKTEST_DETAIL_STORAGE_PAGE_SIZE,
+                "page_refs": page_refs,
+            }
+            if field in BACKTEST_DETAIL_CURVE_FIELDS:
+                sample_kind = f"backtest_detail.section.{field}.sample"
+                if len(value) <= BACKTEST_DETAIL_STORAGE_PAGE_SIZE and page_refs:
+                    descriptor["sample_ref"] = page_refs["1"]
+                    descriptor["sample_kind"] = (
+                        f"backtest_detail.section.{field}.page.1"
+                    )
+                else:
+                    descriptor["sample_ref"] = self.put(
+                        run_id,
+                        sample_kind,
+                        self._uniform_sample(value, BACKTEST_DETAIL_CURVE_POINT_LIMIT),
+                    )
+                    descriptor["sample_kind"] = sample_kind
+            section_refs[field] = descriptor
         return {
-            "schema_version": "backtest_detail_index.v1",
-            "contract_id": "lo2cin4bt.backtest_detail_index.v1",
+            "schema_version": "backtest_detail_index.v2",
+            "contract_id": "lo2cin4bt.backtest_detail_index.v2",
             "run_id": str(run_id),
             "backtest_id": str(payload.get("backtest_id") or ""),
             "payload": compact_payload,
             "shared_series_refs": refs,
+            "section_refs": section_refs,
         }
 
     def materialize_backtest_detail(
         self, run_id: str, index: Dict[str, Any]
     ) -> Dict[str, Any]:
-        self._validate_index(
-            run_id,
-            index,
-            schema_version="backtest_detail_index.v1",
-            contract_id="lo2cin4bt.backtest_detail_index.v1",
-        )
+        schema_version = str(index.get("schema_version") or "")
+        contract_id = str(index.get("contract_id") or "")
+        if schema_version == "backtest_detail_index.v1":
+            self._validate_index(
+                run_id,
+                index,
+                schema_version=schema_version,
+                contract_id=contract_id,
+            )
+        elif schema_version == "backtest_detail_index.v2":
+            self._validate_index(
+                run_id,
+                index,
+                schema_version=schema_version,
+                contract_id="lo2cin4bt.backtest_detail_index.v2",
+            )
+        else:
+            raise ValueError("backtest detail index schema is unsupported")
         payload = dict(index["payload"])
         refs = index.get("shared_series_refs")
         if not isinstance(refs, dict):
@@ -173,7 +426,181 @@ class SharedChartSeriesStore:
                 ref,
                 expected_kind=f"backtest_detail.{field}",
             )
+        if schema_version == "backtest_detail_index.v2":
+            for field, descriptor in self._detail_section_refs(index).items():
+                payload[field] = self._materialize_detail_section_all(
+                    run_id,
+                    field,
+                    descriptor,
+                )
         return payload
+
+    def materialize_backtest_detail_initial(
+        self, run_id: str, index: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Read only the summary plus bounded initial detail sections."""
+
+        self._validate_index(
+            run_id,
+            index,
+            schema_version="backtest_detail_index.v2",
+            contract_id="lo2cin4bt.backtest_detail_index.v2",
+        )
+        payload = dict(index["payload"])
+        refs = self._detail_section_refs(index)
+        for field, descriptor in refs.items():
+            if field not in BACKTEST_DETAIL_INITIAL_SECTIONS:
+                continue
+            if field in BACKTEST_DETAIL_CURVE_FIELDS:
+                sample_ref = descriptor.get("sample_ref")
+                if not isinstance(sample_ref, dict):
+                    raise ValueError(f"backtest detail curve sample is missing: {field}")
+                payload[field] = self.load(
+                    run_id,
+                    sample_ref,
+                    expected_kind=str(
+                        descriptor.get("sample_kind")
+                        or f"backtest_detail.section.{field}.sample"
+                    ),
+                )
+            else:
+                payload[field] = self._materialize_detail_section_page(
+                    run_id, field, descriptor, page=1
+                )[:BACKTEST_DETAIL_PAGE_SIZE]
+        payload["data_delivery"] = self._detail_delivery_metadata(index, mode="initial")
+        return payload
+
+    def materialize_backtest_detail_section_page(
+        self,
+        run_id: str,
+        index: Dict[str, Any],
+        section: str,
+        *,
+        page: int,
+        page_size: int,
+    ) -> Dict[str, Any]:
+        """Read one content-addressed detail section and return one page."""
+
+        self._validate_index(
+            run_id,
+            index,
+            schema_version="backtest_detail_index.v2",
+            contract_id="lo2cin4bt.backtest_detail_index.v2",
+        )
+        descriptor = self._detail_section_refs(index).get(section)
+        if descriptor is None:
+            raise ValueError(f"backtest detail section is unavailable: {section}")
+        row_count = int(descriptor.get("row_count") or 0)
+        storage_page_size = int(descriptor.get("page_size") or 0)
+        if storage_page_size <= 0 or storage_page_size > BACKTEST_DETAIL_STORAGE_PAGE_SIZE:
+            raise ValueError(f"backtest detail section page size is invalid: {section}")
+        start = (page - 1) * page_size
+        end = start + page_size
+        rows: list[Any] = []
+        bounded_end = min(end, row_count)
+        if start < bounded_end:
+            first_storage_page = start // storage_page_size + 1
+            last_storage_page = (bounded_end - 1) // storage_page_size + 1
+            for storage_page in range(first_storage_page, last_storage_page + 1):
+                value = self._materialize_detail_section_page(
+                    run_id, section, descriptor, page=storage_page
+                )
+                storage_start = (storage_page - 1) * storage_page_size
+                local_start = max(start - storage_start, 0)
+                local_end = min(bounded_end - storage_start, len(value))
+                rows.extend(value[local_start:local_end])
+        return {
+            "rows": rows,
+            "total_rows": row_count,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": max(1, (row_count + page_size - 1) // page_size),
+            "has_next": end < row_count,
+        }
+
+    @staticmethod
+    def _detail_section_refs(index: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        refs = index.get("section_refs")
+        if not isinstance(refs, dict):
+            raise ValueError("backtest detail section references are missing")
+        result: Dict[str, Dict[str, Any]] = {}
+        for field, descriptor in refs.items():
+            if field not in BACKTEST_DETAIL_SECTION_FIELDS or not isinstance(descriptor, dict):
+                raise ValueError(f"backtest detail section reference is invalid: {field}")
+            if descriptor.get("schema_version") != "backtest_detail_section_ref.v2":
+                raise ValueError(f"backtest detail section reference is legacy: {field}")
+            if not isinstance(descriptor.get("page_refs"), dict):
+                raise ValueError(f"backtest detail section pages are missing: {field}")
+            result[str(field)] = descriptor
+        return result
+
+    def _materialize_detail_section_page(
+        self,
+        run_id: str,
+        field: str,
+        descriptor: Dict[str, Any],
+        *,
+        page: int,
+    ) -> list[Any]:
+        page_refs = descriptor.get("page_refs")
+        if not isinstance(page_refs, dict):
+            raise ValueError(f"backtest detail section pages are missing: {field}")
+        ref = page_refs.get(str(page))
+        if ref is None:
+            return []
+        value = self.load(
+            run_id,
+            ref,
+            expected_kind=f"backtest_detail.section.{field}.page.{page}",
+        )
+        if not isinstance(value, list):
+            raise ValueError(f"backtest detail section page is not a list: {field}")
+        return value
+
+    def _materialize_detail_section_all(
+        self, run_id: str, field: str, descriptor: Dict[str, Any]
+    ) -> list[Any]:
+        page_refs = descriptor.get("page_refs")
+        if not isinstance(page_refs, dict):
+            raise ValueError(f"backtest detail section pages are missing: {field}")
+        values: list[Any] = []
+        for page in sorted(page_refs, key=lambda value: int(value)):
+            values.extend(
+                self._materialize_detail_section_page(
+                    run_id, field, descriptor, page=int(page)
+                )
+            )
+        return values
+
+    @staticmethod
+    def _detail_delivery_metadata(index: Dict[str, Any], *, mode: str) -> Dict[str, Any]:
+        refs = index.get("section_refs") if isinstance(index.get("section_refs"), dict) else {}
+        sections = {
+            field: {
+                "total_rows": int(descriptor.get("row_count") or 0),
+                "mode": "downsampled" if field in BACKTEST_DETAIL_CURVE_FIELDS else "page",
+                "page_size": BACKTEST_DETAIL_PAGE_SIZE,
+                "raw_data_available": True,
+            }
+            for field, descriptor in refs.items()
+            if isinstance(descriptor, dict)
+        }
+        return {
+            "schema_version": METRICS_RESPONSE_BUDGET_SCHEMA_VERSION,
+            "mode": mode,
+            "curve_point_limit": BACKTEST_DETAIL_CURVE_POINT_LIMIT,
+            "row_page_size": BACKTEST_DETAIL_PAGE_SIZE,
+            "sections": sections,
+            "raw_data_available": True,
+            "section_endpoint": "/sections/{section}",
+            "raw_download": "export.csv",
+        }
+
+    @staticmethod
+    def _uniform_sample(values: list[Any], limit: int) -> list[Any]:
+        if len(values) <= limit:
+            return list(values)
+        return [values[round(index * (len(values) - 1) / (limit - 1))] for index in range(limit)]
 
     def _compact_series_payload(
         self,
@@ -254,6 +681,43 @@ class SharedChartSeriesStore:
         materialized = {key: value for key, value in item.items() if key != "data_ref"}
         materialized.update(data)
         return materialized
+
+    @staticmethod
+    def _series_metadata(item: Any) -> Any:
+        if item is None:
+            return None
+        if not isinstance(item, dict):
+            raise ValueError("chart series index item is invalid")
+        metadata = {
+            key: value
+            for key, value in item.items()
+            if key not in {"data_ref", "x", "y"}
+        }
+        metadata.setdefault("backtest_id", metadata.get("series_id"))
+        return metadata
+
+    def _bounded_series(
+        self, run_id: str, item: Dict[str, Any], point_limit: int
+    ) -> Dict[str, Any]:
+        materialized = self._materialize_one_series(run_id, item)
+        x_values = materialized.get("x", [])
+        y_values = materialized.get("y", [])
+        if len(x_values) <= point_limit:
+            return materialized
+        indices = [
+            round(index * (len(x_values) - 1) / (point_limit - 1))
+            for index in range(point_limit)
+        ]
+        return {
+            **{key: value for key, value in materialized.items() if key not in {"x", "y"}},
+            "x": [x_values[index] for index in indices],
+            "y": [y_values[index] for index in indices],
+            "sampling": {
+                "mode": "uniform_with_terminal_point",
+                "original_points": len(x_values),
+                "returned_points": len(indices),
+            },
+        }
 
     @staticmethod
     def _validate_index(

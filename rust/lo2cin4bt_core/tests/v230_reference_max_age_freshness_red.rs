@@ -178,6 +178,7 @@ fn execute_freshness_request(manifest: &MarketDataBundleV3, root: &Path) -> Valu
 fn set_max_age(identity: &mut AvailabilityIdentity, value: &str) {
     match identity {
         AvailabilityIdentity::ProviderSessionClosePlusAssumedLag { max_age, .. }
+        | AvailabilityIdentity::ProviderBarClosePlusAssumedLag { max_age, .. }
         | AvailabilityIdentity::ExplicitColumn { max_age, .. } => {
             *max_age = value.to_string();
         }

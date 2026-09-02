@@ -47,6 +47,7 @@ pub struct ResultTableView<'a> {
     pub rebalance_trades: &'a [BTreeMap<String, Value>],
     pub risk_gate_events: &'a [BTreeMap<String, Value>],
     pub settlements: &'a [BTreeMap<String, Value>],
+    pub asset_ledger: Option<crate::trade_ledger::LedgerTableView<'a>>,
 }
 
 pub struct BarTimeValidationContext<'a> {
@@ -780,12 +781,76 @@ pub fn validate_result_tables(
     if !view.execution_equity_curve.is_empty() {
         tables.insert("execution_equity_curve", view.execution_equity_curve);
     }
+    if let Some(ledger) = view.asset_ledger {
+        crate::trade_ledger::validate_ledger_tables(ledger)
+            .map_err(|e| ResultValidationError(e.to_string()))?;
+        let end = view
+            .equity_curve
+            .last()
+            .and_then(|r| r.get("Equity_value"))
+            .and_then(Value::as_f64);
+        let ledger_end = ledger.summary[0].get("End_equity").and_then(Value::as_f64);
+        if end
+            .zip(ledger_end)
+            .is_none_or(|(a, b)| (a - b).abs() > 1e-9 * a.abs().max(1.0))
+        {
+            return Err(ResultValidationError("ledger final equity mismatch".into()));
+        }
+        tables.insert("asset_trade_ledger", ledger.cycles);
+        for column in ["Trade_cost", "Borrow_cost"] {
+            let mut total = 0.0;
+            for row in view.equity_curve {
+                total += row
+                    .get(column)
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| {
+                        ResultValidationError(format!("ledger requires equity {column}"))
+                    })?;
+            }
+            let actual = ledger.summary[0]
+                .get(column)
+                .and_then(Value::as_f64)
+                .unwrap_or(f64::NAN);
+            if !actual.is_finite() || (total - actual).abs() > 1e-9 * total.abs().max(1.0) {
+                return Err(ResultValidationError(format!(
+                    "ledger {column} does not match equity"
+                )));
+            }
+        }
+        tables.insert("asset_fill_ledger", ledger.fills);
+        tables.insert("asset_ledger_summary", ledger.summary);
+        if let Some(pnl) = ledger.pnl {
+            if ledger.summary[0]
+                .get("Pnl_contract")
+                .is_some_and(|v| !v.is_null())
+            {
+                let curve = if view.execution_equity_curve.is_empty() {
+                    view.equity_curve
+                } else {
+                    view.execution_equity_curve
+                };
+                crate::trade_ledger::validate_valuation_pnl(ledger, curve)
+                    .map_err(|e| ResultValidationError(e.to_string()))?;
+                tables.insert("asset_pnl_ledger", pnl);
+            }
+        }
+    }
     let table_row_counts = tables
         .iter()
         .map(|(name, rows)| ((*name).to_string(), rows.len()))
         .collect::<BTreeMap<_, _>>();
     let mut checks = Vec::new();
     let mut errors = Vec::new();
+    if view.asset_ledger.is_some() {
+        record_check(
+            &mut checks,
+            &mut errors,
+            "asset_trade_ledger_reconciliation",
+            true,
+            "asset positions, filled orders, costs and net P&L reconcile".into(),
+        );
+    }
 
     record_check(
         &mut checks,
@@ -1482,6 +1547,7 @@ mod tests {
             rebalance_trades: &empty,
             risk_gate_events: &empty,
             settlements: &empty,
+            asset_ledger: None,
         })
         .unwrap();
 
@@ -1516,6 +1582,7 @@ mod tests {
             rebalance_trades: &empty,
             risk_gate_events: &empty,
             settlements: &empty,
+            asset_ledger: None,
         })
         .unwrap_err();
 

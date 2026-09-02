@@ -85,10 +85,17 @@ def test_metrics_runner_only_reads_validated_canonical_bundle(tmp_path: Path) ->
     )
     metadata = tmp_path / "canonical_metadata.json"
     metadata.write_text(json.dumps(bundle), encoding="utf-8")
+    empty_metadata = tmp_path / "engine_canonical_metadata.json"
+    empty_metadata.write_text(
+        json.dumps({**bundle, "bundle_paths": {}}), encoding="utf-8"
+    )
     runner = MetricsRunnerAutorunner()
 
     loaded = runner._load_validated_canonical_bundle(
-        {"exported_files": [str(metadata)]}
+        {
+            "validated_canonical_bundle_path": str(metadata),
+            "exported_files": [str(empty_metadata), str(metadata)],
+        }
     )
     assert loaded["bundle_paths"]["equity_curve"] == str(metric)
 
@@ -99,9 +106,21 @@ def test_metrics_runner_rejects_bare_parquet_without_canonical_bundle(
     metric = tmp_path / "equity_curve.parquet"
     pd.DataFrame({"Equity_value": [100.0]}).to_parquet(metric)
 
-    with pytest.raises(ValueError, match="validated canonical_result_bundle"):
+    with pytest.raises(ValueError, match="validated_canonical_bundle_path"):
         MetricsRunnerAutorunner()._load_validated_canonical_bundle(
             {"exported_files": [str(metric)]}
+        )
+
+
+def test_metrics_runner_does_not_scan_exported_files_for_first_canonical_bundle(
+    tmp_path: Path,
+) -> None:
+    empty_metadata = tmp_path / "engine_canonical_metadata.json"
+    empty_metadata.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="validated_canonical_bundle_path"):
+        MetricsRunnerAutorunner()._load_validated_canonical_bundle(
+            {"exported_files": [str(empty_metadata)]}
         )
 
 
@@ -134,4 +153,46 @@ def test_metrics_runner_resolves_auxiliary_benchmark_table(tmp_path: Path) -> No
     )
 
     assert path == str(benchmark_path)
+    assert symbol == "SPY"
+
+
+def test_metrics_runner_resolves_sealed_reference_benchmark_table(
+    tmp_path: Path,
+) -> None:
+    reference_path = tmp_path / "reference_rows_benchmark_spy.parquet"
+    pd.DataFrame(
+        {
+            "feature_id": ["benchmark_spy"],
+            "symbol": ["SPY"],
+            "event_timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+            "value": [101.0],
+        }
+    ).to_parquet(reference_path)
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "execution_stream": {"symbols": ["VOO"], "provider_id": "yfinance"},
+                "reference_streams": [
+                    {
+                        "feature_id": "benchmark_spy",
+                        "source": {"provider_id": "yfinance", "symbol": "SPY"},
+                    }
+                ],
+                "tables": {
+                    "reference_rows": {"benchmark_spy": {"path": reference_path.name}}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    path, symbol = MetricsRunnerAutorunner._benchmark_context(
+        {
+            "market_data_bundle_manifest": str(manifest_path),
+            "benchmark_symbol": "SPY",
+        }
+    )
+
+    assert path == str(reference_path)
     assert symbol == "SPY"

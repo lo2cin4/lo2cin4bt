@@ -6,6 +6,7 @@ use lo2cin4bt_core::coinbase_market_data_ingress::{
     CoinbaseCandleError, CoinbaseCandleTransport, CoinbaseHttpError, CoinbaseHttpResponse,
     CoinbaseIngressError, CoinbaseIngressProgress, CoinbaseMarketDataIngressInput,
     CoinbaseMultiMarketDataIngressInput, COINBASE_INGRESS_CONTRACT, COINBASE_MAX_LIVE_BYTES,
+    COINBASE_USER_AGENT,
 };
 use std::collections::VecDeque;
 use tempfile::tempdir;
@@ -65,6 +66,37 @@ fn coinbase_http_statuses_are_typed_without_endpoint_fallback() {
     assert_eq!(raise_for_status(404), Err(CoinbaseHttpError::NotFound));
     assert_eq!(raise_for_status(500), Err(CoinbaseHttpError::ServerError));
     assert!(raise_for_status(200).is_ok());
+}
+
+#[test]
+fn coinbase_transport_declares_required_user_agent() {
+    assert_eq!(COINBASE_USER_AGENT, "lo2cin4bt/2.3.0 (local-research)");
+}
+
+#[test]
+fn coinbase_nonretryable_http_failure_keeps_page_evidence() {
+    let mut transport = FakeTransport {
+        responses: VecDeque::from([Ok(CoinbaseHttpResponse {
+            status: 400,
+            body: r#"{"message":"invalid request"}"#.to_string(),
+            retry_after_seconds: None,
+        })]),
+        calls: 0,
+    };
+    let error = run_coinbase_market_data_ingress_with_observer(
+        ingress_input(start(), start() + Duration::minutes(2)),
+        &mut transport,
+        |_| false,
+        |_| Ok(()),
+    )
+    .expect_err("a 400 response must fail closed");
+    let message = error.to_string();
+
+    assert!(message.contains("coinbase_http_bad_request"));
+    assert!(message.contains("status=400"));
+    assert!(message.contains("product_id=BTC-USD"));
+    assert!(message.contains("window_start=2024-01-01T00:00:00Z"));
+    assert!(message.contains("invalid request"));
 }
 
 struct FakeTransport {

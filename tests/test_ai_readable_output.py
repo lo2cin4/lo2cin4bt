@@ -2,21 +2,20 @@ import json
 from pathlib import Path
 
 import pandas as pd
-from jsonschema import Draft202012Validator
+import pytest
 
 from app.api.payloads import AppPayloadService
 from app.api.shared_chart_series import SharedChartSeriesStore
 from app.runtime.registry import AppRegistry
+from app.runtime.result_package import ResultPackageError
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_ai_readable_output_materializes_shared_metrics_series(tmp_path: Path) -> None:
+def test_ai_readable_output_keeps_shared_metrics_series_indexed(tmp_path: Path) -> None:
     registry = AppRegistry(tmp_path)
     service = AppPayloadService(tmp_path, registry)
     run_id = "run-ai-shared"
     paths = registry.build_run_paths(run_id)
+    points = 2_000
     overview = {
         "schema_version": "1.28",
         "contract_id": "lo2cin4bt-app-metrics-overview-payload-v1",
@@ -25,8 +24,8 @@ def test_ai_readable_output_materializes_shared_metrics_series(tmp_path: Path) -
             {
                 "backtest_id": "candidate-a",
                 "label": "Candidate A",
-                "x": ["2026-01-01"],
-                "y": [101.0],
+                "x": [f"2026-01-{(index % 28) + 1:02d}" for index in range(points)],
+                "y": [101.0 + index for index in range(points)],
             }
         ],
         "benchmark_series": None,
@@ -36,13 +35,78 @@ def test_ai_readable_output_materializes_shared_metrics_series(tmp_path: Path) -
         paths["chart_payload_dir"] / "metrics_overview_payload.json",
         store.compact_metrics_overview(run_id, overview),
     )
+    chart_artifacts = []
+    for path in paths["chart_payload_dir"].rglob("*.json"):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        chart_artifacts.append(
+            {
+                "artifact_type": "metrics_overview_json",
+                "path": path,
+                "schema_version": str(payload.get("schema_version") or "json.v1"),
+                "row_count": 1,
+            }
+        )
+    registry.publish_result_package(
+        run_id=run_id,
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "candidate-a"}],
+        artifacts=chart_artifacts,
+    )
 
     output_path = service.ensure_ai_readable_output(run_id, module="autorunner")
     output = json.loads(output_path.read_text(encoding="utf-8"))
 
     embedded = output["source_payloads"]["metrics_overview_payload"]
     assert embedded["schema_version"] == "1.28"
-    assert embedded["series"][0]["y"] == [101.0]
+    assert embedded["series"][0]["backtest_id"] == "candidate-a"
+    assert "x" not in embedded["series"][0]
+    assert "y" not in embedded["series"][0]
+    assert embedded["data_delivery"] == {
+        "schema_version": "metrics_response_budget.v1",
+        "mode": "summary",
+        "full_series_included": False,
+        "series_count": 1,
+        "series_endpoint": f"/api/app/metrics/{run_id}/series",
+    }
+    assert output_path.stat().st_size < 100_000
+
+
+def test_ai_readable_output_does_not_embed_nested_shared_series_json(
+    tmp_path: Path,
+) -> None:
+    registry = AppRegistry(tmp_path)
+    service = AppPayloadService(tmp_path, registry)
+    run_id = "run-ai-nested-shared"
+    paths = registry.build_run_paths(run_id)
+    nested = paths["chart_payload_dir"] / "shared_series" / "curve.json"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_text(json.dumps({"schema_version": "chart_shared_series.v1", "y": list(range(20_000))}), encoding="utf-8")
+    top_level = paths["chart_payload_dir"] / "metrics_overview_payload.json"
+    top_level.write_text(json.dumps({"schema_version": "9.9", "rows": [{"sharpe": 1.2}]}), encoding="utf-8")
+    registry.publish_result_package(
+        run_id=run_id,
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "candidate-a"}],
+        artifacts=[
+            {"artifact_type": "chart_shared_series_json", "path": nested, "schema_version": "chart_shared_series.v1", "row_count": 1},
+            {"artifact_type": "metrics_overview_json", "path": top_level, "schema_version": "9.9", "row_count": 1},
+        ],
+    )
+    verified_paths = []
+    original_verify = registry.verified_artifact_path
+
+    def track_verify(selected_run_id, item):
+        verified_paths.append(Path(str(item.get("path") or "")))
+        return original_verify(selected_run_id, item)
+
+    registry.verified_artifact_path = track_verify
+
+    output_path = service.ensure_ai_readable_output(run_id, module="autorunner")
+    output = json.loads(output_path.read_text(encoding="utf-8"))
+
+    assert set(output["source_payloads"]) == {"metrics_overview_payload"}
+    assert nested not in verified_paths
+    assert output_path.stat().st_size < 100_000
 
 
 def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(
@@ -83,7 +147,7 @@ def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(
     }
     chart_path = paths["chart_payload_dir"] / "metrics_overview_payload.json"
     chart_path.write_text(json.dumps(chart_payload), encoding="utf-8")
-    registry.write_snapshot_file(
+    lineage_path = registry.write_snapshot_file(
         run_id,
         "data_lineage_manifest.json",
         {
@@ -101,26 +165,30 @@ def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(
             "future_artifact_score": [1.1, 1.4],
         }
     ).to_parquet(table_path, index=False)
-    registry.write_artifact_manifest(
-        run_id,
-        {
-            "schema_version": "1.0",
-            "contract_id": "lo2cin4bt-app-artifact-manifest-v1",
-            "run_id": run_id,
-            "artifacts": [
-                {
-                    "artifact_type": "metricstracker_parquet",
-                    "path": str(table_path),
-                    "required_by_pages": ["metrics_explorer"],
-                    "status": "ready",
-                    "generated_at": "2026-05-15T00:00:00+08:00",
-                    "content_contract": "test",
-                    "source_stage": "metricstracker",
-                    "optional": False,
-                    "notes": None,
-                }
-            ],
-        },
+    registry.publish_result_package(
+        run_id=run_id,
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "a"}, {"candidate_id": "b"}],
+        artifacts=[
+            {
+                "artifact_type": "metricstracker_parquet",
+                "path": table_path,
+                "schema_version": "metricstracker_parquet.v1",
+                "row_count": 2,
+            },
+            {
+                "artifact_type": "metrics_overview_json",
+                "path": chart_path,
+                "schema_version": "9.9",
+                "row_count": 1,
+            },
+            {
+                "artifact_type": "data_lineage_manifest_json",
+                "path": lineage_path,
+                "schema_version": "1.0",
+                "row_count": 1,
+            },
+        ],
     )
 
     output_path = service.ensure_ai_readable_output(run_id, module="autorunner")
@@ -156,18 +224,12 @@ def test_ai_readable_output_auto_embeds_payload_metrics_and_artifact_columns(
         for item in manifest["artifacts"]
         if item.get("artifact_type") == "ai_readable_output_json"
     )
-    assert "required_by_pages" in ai_artifact
-    assert "generated_at" in ai_artifact
-    assert "description" not in ai_artifact
-    schema = json.loads(
-        (
-            REPO_ROOT / "app" / "contracts" / "artifact-manifest-v1.schema.json"
-        ).read_text(encoding="utf-8")
-    )
-    Draft202012Validator(schema).validate(manifest)
+    assert ai_artifact["schema_version"] == "1.0"
+    assert ai_artifact["content_hash"].startswith("sha256:")
+    assert ai_artifact["size_bytes"] > 0
     registry_entry = registry.load_registry_entry(run_id)
-    assert registry_entry["artifacts_total"] == 2
-    assert registry_entry["artifacts_ready"] == 2
+    assert registry_entry["artifacts_total"] == len(manifest["artifacts"])
+    assert registry_entry["artifacts_ready"] == len(manifest["artifacts"])
 
 
 def test_latest_runs_summary_keeps_lineage_registry_fields(tmp_path: Path) -> None:
@@ -216,7 +278,6 @@ def test_ai_readable_output_does_not_profile_manifest_paths_outside_repo(
     tmp_path: Path,
 ) -> None:
     registry = AppRegistry(tmp_path)
-    service = AppPayloadService(tmp_path, registry)
     run_id = "20260515_malicious_manifest"
     outside = tmp_path.parent / "outside_payload.csv"
     outside.write_text("secret\n1\n", encoding="utf-8")
@@ -237,30 +298,17 @@ def test_ai_readable_output_does_not_profile_manifest_paths_outside_repo(
     registry.write_stage_status(
         run_id, {"schema_version": "1.0", "status": "completed", "stages": []}
     )
-    registry.write_artifact_manifest(
-        run_id,
-        {
-            "schema_version": "1.0",
-            "contract_id": "lo2cin4bt-app-artifact-manifest-v1",
-            "run_id": run_id,
-            "artifacts": [
+    with pytest.raises(ResultPackageError, match="artifact_path_escape"):
+        registry.publish_result_package(
+            run_id=run_id,
+            workflow="single_backtest",
+            candidates=[{"candidate_id": "candidate-a"}],
+            artifacts=[
                 {
                     "artifact_type": "metricstracker_parquet",
-                    "path": str(outside),
-                    "required_by_pages": ["metrics_explorer"],
-                    "status": "ready",
-                    "generated_at": "2026-05-15T00:00:00+08:00",
-                    "content_contract": "test",
-                    "source_stage": "metricstracker",
-                    "optional": False,
-                    "notes": None,
+                    "path": outside,
+                    "schema_version": "metricstracker_parquet.v1",
+                    "row_count": 1,
                 }
             ],
-        },
-    )
-
-    output_path = service.ensure_ai_readable_output(run_id, module="autorunner")
-    payload = json.loads(output_path.read_text(encoding="utf-8"))
-
-    assert payload["artifact_index"][0]["exists"] is False
-    assert payload["artifact_table_profiles"] == []
+        )

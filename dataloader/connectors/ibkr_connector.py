@@ -15,6 +15,7 @@ from dataloader.connectors.arrow_ingress import (
     normalize_provider_event_key,
     new_arrow_builder,
     new_ipc_writer,
+    reference_availability_evidence,
     run_python_arrow_ingress,
 )
 from runtime_contracts.provider_authority import MarketDataContractError
@@ -79,7 +80,7 @@ def _bar_rows(
                     "symbol": symbol,
                     "native_event_key": event_key,
                     "value": float(getattr(bar, "close")),
-                    "availability_evidence": "source_session_close",
+                    "availability_evidence": reference_availability_evidence(request),
                     "native_row_ordinal": ordinal,
                 }
             )

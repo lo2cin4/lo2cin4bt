@@ -38,7 +38,7 @@ class _WfaPayloadMixin:
             raise FileNotFoundError(
                 "wfa dashboard requires selected-optimum WFA parquet"
             )
-        wfa_metadata = self._wfa_sidecar_metadata(wfa_path)
+        wfa_metadata = self._wfa_sidecar_metadata(run_id, wfa_path)
         df = pd.read_parquet(wfa_path)
         if df.empty:
             raise FileNotFoundError("wfa parquet is empty")
@@ -55,13 +55,10 @@ class _WfaPayloadMixin:
             raise ValueError("WFA artifact contains no selected_optimum rows")
         diagnostic_artifacts = [
             str(path)
-            for path in sorted(wfa_path.parent.glob("*candidate_diagnostics*.parquet"))
+            for path in self._artifact_paths(
+                run_id, "wfa_candidate_diagnostics_parquet"
+            )
         ]
-        diagnostic_artifacts.extend(
-            str(path)
-            for path in sorted(wfa_path.parent.glob("*candidate-diagnostics*.parquet"))
-            if str(path) not in diagnostic_artifacts
-        )
         metric_priority = [
             "oos_sharpe",
             "oos_calmar",
@@ -627,17 +624,17 @@ class _WfaPayloadMixin:
             "asset_summary": summary_rows,
         }
 
-    def _wfa_sidecar_metadata(self, wfa_path: Path) -> Dict[str, Any]:
+    def _wfa_sidecar_metadata(
+        self, run_id: str, wfa_path: Path
+    ) -> Dict[str, Any]:
         stem = wfa_path.stem
-        candidates = [wfa_path.with_name(f"{stem}_metadata.json")]
+        preferred_names = {f"{stem}_metadata.json"}
         if stem.endswith("_selected_optimum"):
-            candidates.insert(
-                0,
-                wfa_path.with_name(
-                    f"{stem[: -len('_selected_optimum')]}_metadata.json"
-                ),
+            preferred_names.add(
+                f"{stem[: -len('_selected_optimum')]}_metadata.json"
             )
-        candidates.extend(sorted(wfa_path.parent.glob("*metadata*.json")))
+        candidates = list(self._artifact_paths(run_id, "audit_sidecar"))
+        candidates.sort(key=lambda path: (path.name not in preferred_names, path.name))
         for candidate in candidates:
             loaded = self._load_json(candidate, {})
             if (

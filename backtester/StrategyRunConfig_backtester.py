@@ -90,6 +90,12 @@ RISK_GATE_ACTION_IDS = {
     "reduce_exposure",
 }
 
+SIMULTANEOUS_SIGNAL_POLICY_IDS = {
+    "reject",
+    "entry_priority",
+    "exit_priority",
+}
+
 LEGACY_DATA_TIME_FIELDS = {
     "frequency",
     "interval",
@@ -566,6 +572,7 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     _validate_strategy_profile(out)
     _validate_position_decision_contract(out)
     _validate_timeline_target_action_contract(out)
+    _validate_simultaneous_signal_policy(out)
     try:
         validate_strategy_run_support(out)
     except StrategyBuildingBlockSupportError as exc:
@@ -612,6 +619,25 @@ def _validate_timeline_target_action_contract(config: Mapping[str, Any]) -> None
                 "pre-session dependency proof.",
                 error_code="pre_session_dependency_proof_invalid",
             )
+
+
+def _validate_simultaneous_signal_policy(config: Mapping[str, Any]) -> None:
+    """Validate optional same-bar entry/exit resolution without changing defaults."""
+
+    fill_model = _dict(config.get("fill_model"))
+    position_policy = _dict(fill_model.get("position_policy"))
+    raw_policy = position_policy.get("simultaneous_signal_policy")
+    if raw_policy in (None, ""):
+        return
+    policy = str(raw_policy).strip().lower()
+    if policy not in SIMULTANEOUS_SIGNAL_POLICY_IDS:
+        allowed = ", ".join(sorted(SIMULTANEOUS_SIGNAL_POLICY_IDS))
+        raise StrategyRunConfigError(
+            "fill_model.position_policy.simultaneous_signal_policy must be one of: "
+            f"{allowed}",
+            error_code="simultaneous_signal_policy_invalid",
+        )
+    position_policy["simultaneous_signal_policy"] = policy
 
 
 def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
@@ -700,7 +726,7 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
         )
 
     actions = list(_dict(config.get("fill_model")).get("actions") or [])
-    expected_actions = [
+    same_session_actions = [
         {
             "signal": "position_decision",
             "offset_bars": 0,
@@ -714,10 +740,18 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
             "action": "flatten",
         },
     ]
-    if actions != expected_actions:
+    next_open_actions = [
+        {
+            "signal": "position_decision",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "apply_position_decision",
+        }
+    ]
+    if actions not in (same_session_actions, next_open_actions):
         raise StrategyRunConfigError(
-            "position_decision requires one official-open apply_position_decision "
-            "action followed by one official-close flatten action"
+            "position_decision requires either same-session open/close actions "
+            "or one next-open apply_position_decision action"
         )
 
 

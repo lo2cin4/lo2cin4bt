@@ -142,11 +142,15 @@ pub(super) fn execute_fixed_allocation(
     }
     let mut config = accounting_config(request)?;
     attach_accounting_session_labels(&mut config, bundle, &frame)?;
+    let artifact_candidate_id = input
+        .artifact_output_dir
+        .as_ref()
+        .map(|_| request.strategy.strategy_id.clone());
     let summary = run_accounting(AccountingInput {
         config,
         checkpoints,
         artifact_output_dir: input.artifact_output_dir,
-        artifact_run_id: input.artifact_run_id,
+        artifact_run_id: artifact_candidate_id,
     })
     .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
     serde_json::to_value(summary).map_err(|error| EngineRuntimeError::Accounting(error.to_string()))

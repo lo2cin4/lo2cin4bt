@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from app.api.shared_chart_series import SharedChartSeriesStore
+from app.runtime.result_package import ResultPackageError
 from .payload_support import (
     AI_READABLE_OUTPUT_SCHEMA_VERSION,
     AI_REVIEW_ARTIFACT_PROFILE_LIMIT_PER_TYPE,
@@ -24,7 +25,7 @@ class _AiReadableMixin:
         run_id: str,
         *,
         module: Optional[str] = None,
-        force: bool = True,
+        force: bool = False,
     ) -> Path:
         path = self.registry.build_run_paths(run_id)["ai_readable_output"]
         if path.exists() and not force:
@@ -43,15 +44,22 @@ class _AiReadableMixin:
         paths = self.registry.build_run_paths(run_id)
         registry_entry = self.registry.load_registry_entry(run_id)
         stage_status = self.registry.load_stage_status(run_id)
-        artifact_manifest = self.registry.load_artifact_manifest(run_id)
+        try:
+            artifact_manifest = self.registry.load_artifact_manifest(run_id)
+        except ResultPackageError as exc:
+            if exc.is_preverification_absence:
+                raise FileNotFoundError(
+                    f"Committed result package is unavailable for run {run_id}"
+                ) from exc
+            raise
         source_payloads, payload_index = self._load_ai_payload_directory(
-            paths["chart_payload_dir"]
+            run_id, paths["chart_payload_dir"], artifact_manifest
         )
         snapshot_payloads, snapshot_index = self._load_ai_snapshot_payloads(
-            paths["snapshot_dir"]
+            run_id, paths["snapshot_dir"], artifact_manifest
         )
         artifact_index, artifact_summary, table_profiles, json_profiles = (
-            self._build_ai_artifact_profiles(artifact_manifest)
+            self._build_ai_artifact_profiles(run_id, artifact_manifest)
         )
         metric_field_catalog = self._build_ai_metric_field_catalog(
             {
@@ -69,8 +77,8 @@ class _AiReadableMixin:
             "module": resolved_module,
             "generated_at": self._now_iso(),
             "auto_inclusion_policy": {
-                "chart_payloads": "Every JSON file under this run's chart_payloads directory is embedded under source_payloads.",
-                "snapshots": "Every direct JSON snapshot for this run is embedded under snapshot_payloads.",
+                "chart_payloads": "Only direct committed chart payloads are embedded; indexed curves remain references and are fetched on demand.",
+                "snapshots": "Only direct committed JSON snapshots for this run are embedded under snapshot_payloads.",
                 "artifacts": "The full artifact manifest is included, and ready table artifacts are schema-profiled by artifact type.",
                 "future_metrics": (
                     "New performance scores are automatically present when they appear "
@@ -100,7 +108,7 @@ class _AiReadableMixin:
             },
             "source_paths": {
                 "run_registry": str(paths["run_registry"]),
-                "artifact_manifest": str(paths["artifact_manifest"]),
+                "artifact_manifest": str(paths["result_package"]),
                 "stage_status": str(paths["stage_status"]),
                 "run_snapshots": str(paths["snapshot_dir"]),
                 "chart_payloads": str(paths["chart_payload_dir"]),
@@ -121,46 +129,77 @@ class _AiReadableMixin:
         }
 
     def _load_ai_payload_directory(
-        self, directory: Path
+        self, run_id: str, directory: Path, artifact_manifest: Dict[str, Any]
     ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
         payloads: Dict[str, Any] = {}
         index: List[Dict[str, Any]] = []
-        if not directory.exists():
-            return payloads, index
-        for path in sorted(directory.glob("*.json")):
+        for path in self._committed_json_paths(run_id, directory, artifact_manifest):
             loaded = self._load_json(path, {})
-            loaded = self._materialize_chart_storage(directory.name, loaded)
+            loaded = self._bounded_chart_payload(directory.name, loaded)
             key = path.stem
             payloads[key] = loaded
             index.append(self._json_payload_index_row(path, loaded))
         return payloads, index
 
-    def _materialize_chart_storage(self, run_id: str, loaded: Any) -> Any:
+    def _bounded_chart_payload(self, run_id: str, loaded: Any) -> Any:
         if not isinstance(loaded, dict):
             return loaded
         store = SharedChartSeriesStore(self.registry)
         schema_version = loaded.get("schema_version")
-        if schema_version == "plot_bundle_index.v1":
-            return store.materialize_plot_bundle(run_id, loaded)
         if schema_version == "metrics_overview_index.v1":
-            return store.materialize_metrics_overview(run_id, loaded)
-        if schema_version == "backtest_detail_index.v1":
-            return store.materialize_backtest_detail(run_id, loaded)
+            return store.materialize_metrics_overview_summary(run_id, loaded)
+        if schema_version in {
+            "plot_bundle_index.v1",
+            "backtest_detail_index.v1",
+            "backtest_detail_index.v2",
+        }:
+            return loaded
         return loaded
 
     def _load_ai_snapshot_payloads(
-        self, snapshot_dir: Path
+        self, run_id: str, snapshot_dir: Path, artifact_manifest: Dict[str, Any]
     ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
         payloads: Dict[str, Any] = {}
         index: List[Dict[str, Any]] = []
-        if not snapshot_dir.exists():
-            return payloads, index
-        for path in sorted(snapshot_dir.glob("*.json")):
+        for path in self._committed_json_paths(run_id, snapshot_dir, artifact_manifest):
             loaded = self._load_json(path, {})
             key = path.stem
             payloads[key] = loaded
             index.append(self._json_payload_index_row(path, loaded))
         return payloads, index
+
+    def _committed_json_paths(
+        self,
+        run_id: str,
+        directory: Path,
+        artifact_manifest: Dict[str, Any],
+    ) -> List[Path]:
+        directory_root = directory.resolve()
+        paths: List[Path] = []
+        for item in artifact_manifest.get("artifacts", []):
+            if not isinstance(item, dict):
+                continue
+            path = Path(str(item.get("path") or ""))
+            if path.suffix.lower() != ".json":
+                continue
+            try:
+                candidate = path.resolve()
+            except OSError:
+                continue
+            if candidate.parent != directory_root:
+                continue
+            try:
+                verified = self.registry.verified_artifact_path(run_id, item)
+            except ResultPackageError as exc:
+                if exc.is_preverification_absence:
+                    raise FileNotFoundError(
+                        f"Committed result package is unavailable for run {run_id}"
+                    ) from exc
+                raise
+            except (OSError, ValueError):
+                continue
+            paths.append(verified)
+        return sorted(set(paths))
 
     def _json_payload_index_row(self, path: Path, loaded: Any) -> Dict[str, Any]:
         top_level_keys = sorted(loaded.keys()) if isinstance(loaded, dict) else []
@@ -179,6 +218,7 @@ class _AiReadableMixin:
 
     def _build_ai_artifact_profiles(
         self,
+        run_id: str,
         artifact_manifest: Dict[str, Any],
     ) -> tuple[
         List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]
@@ -202,14 +242,14 @@ class _AiReadableMixin:
             artifact_type = str(item.get("artifact_type", "") or "unknown")
             status = str(item.get("status", "") or "")
             path_text = str(item.get("path", "") or "")
-            path = self._safe_manifest_artifact_path(path_text)
-            exists = bool(path is not None)
+            path = Path(path_text) if path_text else None
+            exists = status == "ready" and path is not None
             suffix = (
                 path.suffix.lower()
                 if path is not None
                 else (Path(path_text).suffix.lower() if path_text else "")
             )
-            size_bytes = self._file_size(path) if path is not None else None
+            size_bytes = item.get("size_bytes")
             artifact_index.append(
                 {
                     "artifact_type": artifact_type,
@@ -247,6 +287,18 @@ class _AiReadableMixin:
             if sampled >= AI_REVIEW_ARTIFACT_PROFILE_LIMIT_PER_TYPE:
                 continue
             if path is None:
+                continue
+            if "shared_series" in path.parts:
+                continue
+            try:
+                path = self.registry.verified_artifact_path(run_id, item)
+            except ResultPackageError as exc:
+                if exc.is_preverification_absence:
+                    raise FileNotFoundError(
+                        f"Committed result package is unavailable for run {run_id}"
+                    ) from exc
+                raise
+            except (OSError, ValueError):
                 continue
             if suffix in {".parquet", ".csv"}:
                 table_profiles.append(self._profile_table_artifact(path, item))
@@ -367,44 +419,23 @@ class _AiReadableMixin:
                 fields[prefix] = value
 
     def _register_ai_readable_output_artifact(self, run_id: str, path: Path) -> None:
-        manifest = self.registry.load_artifact_manifest(run_id)
-        if not isinstance(manifest, dict):
-            manifest = {"schema_version": "1.0", "artifacts": []}
-        artifacts = manifest.get("artifacts", [])
-        if not isinstance(artifacts, list):
-            artifacts = []
-        artifacts = [
-            item
-            for item in artifacts
-            if not (
-                isinstance(item, dict)
-                and item.get("artifact_type") == "ai_readable_output_json"
-            )
-        ]
-        artifacts.append(
-            {
-                "artifact_type": "ai_readable_output_json",
-                "path": str(path),
-                "required_by_pages": ["results_library"],
-                "status": "ready",
-                "generated_at": self._now_iso(),
-                "content_contract": "lo2cin4bt-app-ai-readable-output-v1",
-                "source_stage": "app_export",
-                "optional": True,
-                "notes": "AI-readable aggregate pack assembled from app payloads, snapshots, and artifact profiles.",
-            }
+        package = self.registry.append_result_package_artifacts(
+            run_id=run_id,
+            artifacts=[
+                {
+                    "artifact_type": "ai_readable_output_json",
+                    "path": path,
+                    "schema_version": AI_READABLE_OUTPUT_SCHEMA_VERSION,
+                    "row_count": 1,
+                }
+            ],
+            replace_artifact_types={"ai_readable_output_json"},
         )
-        manifest["artifacts"] = artifacts
-        self.registry.write_artifact_manifest(run_id, manifest)
 
         registry_entry = self.registry.load_registry_entry(run_id)
         if isinstance(registry_entry, dict) and registry_entry:
-            registry_entry["artifacts_total"] = len(artifacts)
-            registry_entry["artifacts_ready"] = sum(
-                1
-                for item in artifacts
-                if isinstance(item, dict) and item.get("status") == "ready"
-            )
+            registry_entry["artifacts_total"] = len(package["artifacts"])
+            registry_entry["artifacts_ready"] = len(package["artifacts"])
             self.registry.write_registry_entry(registry_entry)
 
     def _build_pcp_dimensions(

@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from referencing import Registry, Resource
 
 
@@ -99,6 +99,89 @@ def test_strategy_run_rejects_nested_risk_gates_compatibility_shape() -> None:
 
     with pytest.raises(mod.StrategyRunConfigError, match="risk.gates"):
         mod.normalize_strategy_run_config(config)
+
+
+def test_position_decision_accepts_next_open_signed_target_actions() -> None:
+    mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
+    config = {
+        "schema_version": "strategy_run",
+        "platform": {
+            "strategy_mode_id": "multi_asset_portfolio",
+            "strategy_profile_id": "selection_timing_portfolio",
+            "workflow_id": "single_backtest",
+            "display_label": "BTCUSDT | Daily Price SMA Direction | Binance",
+        },
+        "data": {
+            **_typed_daily_data("binance"),
+            "start_date": "2024-01-01T00:00:00Z",
+            "end_date": "2024-02-01T00:00:00Z",
+            "benchmark": {"provider": "binance", "symbol": "BTCUSDT"},
+        },
+        "universe": {"symbols": ["BTCUSDT"], "universe_policy": "single_crypto_pair"},
+        "computed_fields": [
+            {
+                "name": "price_minus_sma",
+                "op": "math.subtract",
+                "source": "close",
+                "right_source": "sma",
+            },
+            {"name": "sma", "op": "indicator.sma", "source": "close", "period": 10},
+        ],
+        "signals": {
+            "position_decision": {
+                "kind": "long_short_flat",
+                "field": "price_minus_sma",
+                "positive": "long",
+                "negative": "short",
+                "zero": "flat",
+                "missing": "no_action",
+            }
+        },
+        "allocation": {
+            "method": "position_state",
+            "long_weight": 1.0,
+            "short_weight": -1.0,
+            "flat_weight": 0.0,
+            "target_weight": 1.0,
+            "cash_policy": "keep_unallocated_cash",
+        },
+        "fill_model": {
+            "timing": "timeline",
+            "actions": [
+                {
+                    "signal": "position_decision",
+                    "offset_bars": 1,
+                    "price": "open",
+                    "action": "apply_position_decision",
+                }
+            ],
+        },
+        "risk": {
+            "max_positions": 1,
+            "max_gross_exposure": 1.0,
+            "long_short": "long_short",
+            "allow_short": True,
+        },
+        "parameter_domains": {},
+        "metricstracker": {
+            "enable_metrics_analysis": True,
+            "time_unit": 365,
+            "risk_free_rate": 0.04,
+        },
+        "outputs": {"equity_curve": True, "trade_summary": True},
+        "metadata": {"strategy_id": "btc_daily_price_sma_direction_next_open_test"},
+    }
+
+    normalized = mod.normalize_strategy_run_config(config)
+
+    assert normalized["fill_model"]["actions"] == [
+        {
+            "signal": "position_decision",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "apply_position_decision",
+        }
+    ]
 
 
 @pytest.mark.parametrize("action", ["pause_trading", "paper_stop_until_recovery"])
@@ -648,9 +731,19 @@ def test_adjusted_momentum_research_config_uses_generic_computed_field_chain():
     bar_time_schema = _load(
         "backtester/contracts/runtime/bar-time-contract-v1.schema.json"
     )
-    registry = Registry().with_resource(
-        bar_time_schema["$id"],
-        Resource.from_contents(bar_time_schema),
+    external_feature_schema = _load(
+        "backtester/contracts/runtime/external-feature-time-v1.schema.json"
+    )
+    registry = (
+        Registry()
+        .with_resource(
+            bar_time_schema["$id"],
+            Resource.from_contents(bar_time_schema),
+        )
+        .with_resource(
+            external_feature_schema["$id"],
+            Resource.from_contents(external_feature_schema),
+        )
     )
     config = _load(ADJUSTED_LONG_SHORT_TEST)
 
@@ -847,6 +940,112 @@ def test_market_data_spec_preserves_external_features():
     assert spec["provider"] == "yfinance"
     assert spec["symbols"] == ["SPY", "GLD"]
     assert spec["external_features"][0]["feature_id"] == "market_breadth"
+
+
+def test_external_benchmark_is_compiled_as_independent_reference_stream():
+    from backtester.EngineRequest_backtester import build_engine_request
+
+    config = _load(VOO_GLD_ROTATION_EXAMPLE)
+    request = build_engine_request(config)
+    requirements = request["data_requirements"]
+
+    assert requirements["symbols"] == ["VOO", "GLD"]
+    assert requirements["benchmark"] == {
+        "provider": "yfinance",
+        "symbol": "SPY",
+        "label": "SPY benchmark",
+    }
+    references = requirements["external_features"]
+    assert len(references) == 1
+    reference = references[0]
+    assert reference["feature_id"] == "benchmark_spy"
+    assert reference["source"] == {
+        "kind": "provider_bars",
+        "provider_id": "yfinance",
+        "symbol": "SPY",
+        "window": {
+            "start": "2011-01-01T00:00:00Z",
+            "end_exclusive": "2026-08-01T00:00:00Z",
+        },
+    }
+
+
+def test_execution_symbol_benchmark_is_an_independent_reference_stream():
+    from backtester.EngineRequest_backtester import build_engine_request
+
+    config = _load(PAIR_SPREAD_EXAMPLE)
+    request = build_engine_request(config)
+
+    assert request["data_requirements"]["symbols"] == ["SPY", "QQQ"]
+    references = request["data_requirements"]["external_features"]
+    assert len(references) == 1
+    assert references[0]["feature_id"] == "benchmark_spy"
+    assert references[0]["source"] == {
+        "kind": "provider_bars",
+        "provider_id": "yfinance",
+        "symbol": "SPY",
+        "window": {
+            "start": "2015-01-01T00:00:00Z",
+            "end_exclusive": "2026-08-01T00:00:00Z",
+        },
+    }
+
+
+def test_intraday_benchmark_compiler_declares_bar_close_identity_and_step_age():
+    from backtester.EngineRequest_backtester import _external_benchmark_reference_feature
+
+    data = _typed_daily_data(
+        "binance",
+        start_date="2024-01-01T00:00:00Z",
+        end_date="2024-02-01T00:00:00Z",
+        benchmark={"provider": "binance", "symbol": "BTCUSDT"},
+    )
+    data["bar_time"]["streams"][0]["bar_spec"]["unit"] = "minute"
+    reference = _external_benchmark_reference_feature(
+        data,
+        bar_time=data["bar_time"],
+        external_features=[],
+    )
+
+    assert reference is not None
+    assert reference["availability"]["model"] == (
+        "provider_bar_close_plus_assumed_lag"
+    )
+    assert reference["availability"]["identity_component"] == "benchmark_bar_close"
+    assert reference["availability"]["max_age"] == "PT1M"
+    assert reference["availability"]["display_value"] == (
+        "BTCUSDT benchmark source-bar close"
+    )
+
+    request = __import__(
+        "backtester.EngineRequest_backtester", fromlist=["build_engine_request"]
+    ).build_engine_request(_load(BTCUSDT_1M_SMA_EXAMPLE))
+    engine_reference = request["data_requirements"]["external_features"][0]
+    assert engine_reference["availability"]["model"] == (
+        "provider_bar_close_plus_assumed_lag"
+    )
+    assert engine_reference["availability"]["max_age"] == "PT1M"
+
+
+def test_daily_benchmark_compiler_keeps_session_close_identity():
+    from backtester.EngineRequest_backtester import _external_benchmark_reference_feature
+
+    data = _typed_daily_data(
+        "yfinance",
+        benchmark={"provider": "yfinance", "symbol": "SPY"},
+    )
+    reference = _external_benchmark_reference_feature(
+        data,
+        bar_time=data["bar_time"],
+        external_features=[],
+    )
+
+    assert reference is not None
+    assert reference["availability"]["model"] == (
+        "provider_session_close_plus_assumed_lag"
+    )
+    assert reference["availability"]["identity_component"] == "benchmark_session_close"
+    assert reference["availability"]["max_age"] == "P1D"
 
 
 def test_external_breadth_timer_example_uses_raw_external_feature_file():
@@ -2064,3 +2263,80 @@ def test_wfa_loader_rejects_referenced_subdaily_strategy_run(tmp_path):
     wfa_path.write_text(json.dumps(wfa_config), encoding="utf-8")
 
     assert loader_mod.ConfigLoader().load_config(str(wfa_path)) is None
+
+
+def test_btc_daily_n_m_matrix_declares_and_maps_simultaneous_signal_policy():
+    config_mod = __import__(
+        "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
+    )
+    request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
+    path = (
+        _REPO_ROOT
+        / "workspace"
+        / "runs"
+        / ("strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json")
+    )
+    normalized = config_mod.normalize_strategy_run_config(
+        _load(str(path.relative_to(_REPO_ROOT))), source_path=path
+    )
+    assert (
+        normalized["fill_model"]["position_policy"]["simultaneous_signal_policy"]
+        == "exit_priority"
+    )
+    combinations = config_mod.expand_parameter_combinations(
+        normalized["parameter_domains"]
+    )
+    assert combinations == [
+        {"n_equals_m": value} for value in range(10, 201, 10)
+    ]
+    assert [
+        item["period"] for item in normalized["computed_fields"]
+    ] == [
+        {"param_ref": "n_equals_m"},
+        {"param_ref": "n_equals_m"},
+    ]
+
+    request = request_mod.build_engine_request(
+        normalized,
+        run_scope="matrix_batch",
+        resolved_parameters={"n_equals_m": 10},
+    )
+    assert request["workflow"]["combo_guard"]["estimated_total_combos"] == 20
+    assert request["workflow"]["resolved_parameters"] == {"n_equals_m": 10}
+    assert (
+        request["simulation"]["fill_model"]["position_policy"][
+            "simultaneous_signal_policy"
+        ]
+        == "exit_priority"
+    )
+
+
+def test_simultaneous_signal_policy_rejects_unknown_value():
+    config_mod = __import__(
+        "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
+    )
+    config = _load(
+        "workspace/runs/strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json"
+    )
+    config["fill_model"]["position_policy"]["simultaneous_signal_policy"] = "invalid"
+
+    with pytest.raises(
+        config_mod.StrategyRunConfigError, match="simultaneous_signal_policy"
+    ):
+        config_mod.normalize_strategy_run_config(config)
+
+
+def test_unspecified_simultaneous_signal_policy_is_not_materialized():
+    config_mod = __import__(
+        "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
+    )
+    config = _load(
+        "workspace/runs/strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json"
+    )
+    del config["fill_model"]["position_policy"]["simultaneous_signal_policy"]
+
+    normalized = config_mod.normalize_strategy_run_config(config)
+
+    assert (
+        "simultaneous_signal_policy" not in normalized["fill_model"]["position_policy"]
+    )

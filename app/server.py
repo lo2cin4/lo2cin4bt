@@ -12,7 +12,7 @@ from threading import Timer
 from typing import Sequence
 from urllib.parse import urlsplit
 
-import uvicorn
+from app.runtime_environment import RuntimeEnvironmentError, assert_runtime_environment
 
 
 APP_HOST = "127.0.0.1"
@@ -96,6 +96,8 @@ def ui_helpers():
 
 
 def run_server(root: Path, *, host: str, port: int, no_browser: bool) -> None:
+    assert_runtime_environment(root)
+    uvicorn = importlib.import_module("uvicorn")
     create_app = importlib.import_module("app.api").create_app
     app = create_app(root)
     if AUTO_OPEN_BROWSER and not no_browser:
@@ -136,6 +138,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         run_server(root, host=host, port=port, no_browser=no_browser)
         logger.info("lo2cin4bt unified app stopped cleanly")
+    except RuntimeEnvironmentError as exc:
+        logger.error("Runtime environment rejected: %s", exc)
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from exc
     except ImportError as exc:
         if show_console:
             _, show_error, _, _ = ui_helpers()

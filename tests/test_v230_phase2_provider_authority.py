@@ -410,9 +410,21 @@ def test_external_provider_window_is_required_by_both_public_schemas_only() -> N
     bar_time_schema = json.loads(
         (RUNTIME_ROOT / "bar-time-contract-v1.schema.json").read_text(encoding="utf-8")
     )
-    registry = Registry().with_resource(
-        bar_time_schema["$id"],
-        Resource.from_contents(bar_time_schema),
+    external_feature_schema = json.loads(
+        (RUNTIME_ROOT / "external-feature-time-v1.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    registry = (
+        Registry()
+        .with_resource(
+            bar_time_schema["$id"],
+            Resource.from_contents(bar_time_schema),
+        )
+        .with_resource(
+            external_feature_schema["$id"],
+            Resource.from_contents(external_feature_schema),
+        )
     )
     engine_validator = Draft202012Validator(engine_schema, registry=registry)
     engine_validator.validate(request)

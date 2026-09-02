@@ -17,6 +17,7 @@ from app.api.payload_json import (
     to_iso,
     write_json,
 )
+from app.runtime.result_package import ResultPackageError
 from .payload_support import (
     METRIC_KEY_MAP,
 )
@@ -524,7 +525,12 @@ class _TabularMixin:
         raise ValueError("WFA payload field must be a JSON object")
 
     def _artifact_path(self, run_id: str, artifact_type: str) -> Optional[Path]:
-        manifest = self.registry.load_artifact_manifest(run_id)
+        try:
+            manifest = self.registry.load_artifact_manifest(run_id)
+        except ResultPackageError as exc:
+            if exc.is_preverification_absence:
+                return None
+            raise
         candidates: List[Path] = []
         snapshot_root = self.registry.resolve_run_paths(run_id)[
             "snapshot_dir"
@@ -534,9 +540,13 @@ class _TabularMixin:
         ):
             if artifact.get("artifact_type") != artifact_type:
                 continue
-            path = self._safe_manifest_artifact_path(str(artifact.get("path", "")))
-            if path is not None:
-                candidates.append(path)
+            try:
+                candidates.append(self.registry.verified_artifact_path(run_id, artifact))
+            except ResultPackageError as exc:
+                if not exc.is_preverification_absence:
+                    raise
+            except ValueError:
+                continue
         if not candidates:
             return None
         candidates.sort(
@@ -551,7 +561,12 @@ class _TabularMixin:
         return candidates[0]
 
     def _artifact_paths(self, run_id: str, artifact_type: str) -> List[Path]:
-        manifest = self.registry.load_artifact_manifest(run_id)
+        try:
+            manifest = self.registry.load_artifact_manifest(run_id)
+        except ResultPackageError as exc:
+            if exc.is_preverification_absence:
+                return []
+            raise
         candidates: List[Path] = []
         snapshot_root = self.registry.resolve_run_paths(run_id)[
             "snapshot_dir"
@@ -561,9 +576,13 @@ class _TabularMixin:
         ):
             if artifact.get("artifact_type") != artifact_type:
                 continue
-            path = self._safe_manifest_artifact_path(str(artifact.get("path", "")))
-            if path is not None:
-                candidates.append(path)
+            try:
+                candidates.append(self.registry.verified_artifact_path(run_id, artifact))
+            except ResultPackageError as exc:
+                if not exc.is_preverification_absence:
+                    raise
+            except ValueError:
+                continue
         candidates.sort(
             key=lambda value: (
                 0 if snapshot_root in value.resolve().parents else 1,

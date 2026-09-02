@@ -27,21 +27,26 @@ class WalkForwardEngine:
         logger: Optional[logging.Logger] = None,
         *,
         market_data_bundle_root: Optional[Path] = None,
+        artifact_output_dir: Optional[Path] = None,
     ):
         self.config_data = config_data
         self.logger = logger or logging.getLogger(
             "lo2cin4bt.validation_workflow.engine"
         )
         self.market_data_bundle_root = market_data_bundle_root
+        self.artifact_output_dir = artifact_output_dir
         self.wfa_config = deepcopy(getattr(config_data, "wfa_config", {}) or {})
         self.results: List[Dict[str, Any]] = []
+        self.failure_message: Optional[str] = None
 
     def run(self) -> Optional[Dict[str, Any]]:
+        self.failure_message = None
         try:
             payload = self._run_canonical_workflow()
             self.results = [payload]
             return payload
         except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            self.failure_message = f"Validation workflow failed: {exc}"
             show_error("VALIDATION_WORKFLOW", f"Validation workflow failed: {exc}")
             self.logger.exception("Validation workflow failed")
             return None
@@ -82,13 +87,19 @@ class WalkForwardEngine:
             config_file_path=strategy_config_file_path or None,
         )
         workflow_config = self._canonical_workflow_config()
+        output_dir = self._output_dir(workflow_config_file_path)
+        candidate_artifact_dir = (
+            Path(self.artifact_output_dir).resolve()
+            if self.artifact_output_dir is not None
+            else (output_dir / "candidate_details").resolve()
+        )
         result = UnifiedPortfolioWFARunner(
             market_data_bundle=market_data_bundle,
             strategy_config=strategy_run_config,
             wfa_config=workflow_config,
+            artifact_output_dir=candidate_artifact_dir,
         ).run()
 
-        output_dir = self._output_dir(workflow_config_file_path)
         metadata = (
             strategy_run_config.get("metadata", {})
             if isinstance(strategy_run_config.get("metadata"), dict)

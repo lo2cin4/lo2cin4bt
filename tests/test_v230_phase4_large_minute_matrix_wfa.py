@@ -84,7 +84,7 @@ def test_phase4_strategy_executes_the_exact_contract_domain() -> None:
 
 
 @pytest.mark.golden
-def test_phase4_matrix_first_pass_is_compact_and_only_top10_is_replayed(
+def test_phase4_unmanaged_matrix_preserves_every_full_candidate(
     monkeypatch,
 ) -> None:
     strategy = normalize_strategy_run_config(_strategy())
@@ -119,6 +119,7 @@ def test_phase4_matrix_first_pass_is_compact_and_only_top10_is_replayed(
                 "final_equity": 100.0 + index,
                 "total_return": index / 1000.0,
                 "cagr": index / 1000.0,
+                "result_materialization": result_materialization,
             }
             for index, (candidate_id, item) in enumerate(zip(ids, chunk))
         ]
@@ -149,16 +150,16 @@ def test_phase4_matrix_first_pass_is_compact_and_only_top10_is_replayed(
     )
 
     assert len(variants) == 620
-    assert len(calls) == 63
-    assert all(mode == "summary_only" for mode, _ in calls[:-1])
-    assert [len(ids) for _, ids in calls[:-1]] == [10] * 62
-    assert calls[-1][0] == "full"
-    assert len(calls[-1][1]) == 10
-    assert len(retained) == 10
+    assert len(calls) == 1
+    assert calls[0][0] == "full"
+    assert len(calls[0][1]) == 620
+    assert len(retained) == 620
     assert exported == []
     assert summary["variant_count"] == 620
     assert summary["row_count"] == 620
-    assert summary["retained_result_count"] == 10
-    assert summary["compact_result_count"] == 610
-    assert sum(row["result_materialization"] == "full" for row in summary["rows"]) == 10
-    assert {result.strategy_id for result in retained} == set(calls[-1][1])
+    assert summary["retained_result_count"] == 620
+    assert summary["compact_result_count"] == 0
+    assert all(
+        row["result_materialization"] == "full" for row in summary["rows"]
+    )
+    assert {result.strategy_id for result in retained} == set(calls[0][1])

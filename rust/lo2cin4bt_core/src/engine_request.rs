@@ -197,6 +197,7 @@ impl EngineRequestV2 {
         )?;
         validate_position_decision_contract(self)?;
         validate_timeline_target_actions(self)?;
+        validate_simultaneous_signal_policy(self)?;
         validate_allocation_route(self)?;
 
         if self.workflow.run_scope == RunScopeId::MatrixBatch {
@@ -874,7 +875,8 @@ impl ExternalFeatureTimeV1 {
         )?;
         self.source.validate(&self.feature_id)?;
         self.bar_spec.validate(&self.feature_id)?;
-        self.availability.validate(&self.source, &self.feature_id)?;
+        self.availability
+            .validate(&self.source, &self.feature_id, &self.bar_spec)?;
         self.alignment
             .validate(&self.feature_id, binding, session_model)?;
         self.validator_replay.validate(&self.feature_id)
@@ -1009,6 +1011,16 @@ pub enum ExternalFeatureAvailabilityV1 {
         available_time_field: String,
         max_age: String,
     },
+    #[serde(rename = "provider_bar_close_plus_assumed_lag")]
+    ProviderBarClosePlusAssumedLag {
+        lag: String,
+        lag_semantics: String,
+        identity_component: String,
+        display_value: String,
+        event_time_field: String,
+        available_time_field: String,
+        max_age: String,
+    },
     #[serde(rename = "explicit_column")]
     ExplicitColumn {
         lag: String,
@@ -1026,9 +1038,16 @@ impl ExternalFeatureAvailabilityV1 {
         &self,
         source: &ExternalFeatureSourceV1,
         feature_id: &str,
+        bar_spec: &ExternalFeatureBarSpecV1,
     ) -> Result<(), ConfigError> {
         let common_valid = match self {
             Self::ProviderSessionClosePlusAssumedLag {
+                display_value,
+                event_time_field,
+                available_time_field,
+                ..
+            }
+            | Self::ProviderBarClosePlusAssumedLag {
                 display_value,
                 event_time_field,
                 available_time_field,
@@ -1060,6 +1079,19 @@ impl ExternalFeatureAvailabilityV1 {
                     && valid_stream_id(identity_component)
             }
             (
+                ExternalFeatureSourceV1::ProviderBars { .. },
+                Self::ProviderBarClosePlusAssumedLag {
+                    lag,
+                    lag_semantics,
+                    identity_component,
+                    ..
+                },
+            ) => {
+                valid_pt_seconds(lag)
+                    && lag_semantics == "fixture_assumption_not_historical_provider_fact"
+                    && valid_stream_id(identity_component)
+            }
+            (
                 ExternalFeatureSourceV1::LocalFile { .. },
                 Self::ExplicitColumn {
                     lag,
@@ -1074,14 +1106,24 @@ impl ExternalFeatureAvailabilityV1 {
             }
             _ => false,
         };
+        let bar_model_valid = match self {
+            Self::ProviderBarClosePlusAssumedLag { .. } => {
+                matches!(bar_spec.unit.as_str(), "minute" | "hour")
+            }
+            Self::ProviderSessionClosePlusAssumedLag { .. } => {
+                !matches!(bar_spec.unit.as_str(), "minute" | "hour")
+            }
+            Self::ExplicitColumn { .. } => true,
+        };
         ensure(
-            common_valid && compatible,
+            common_valid && compatible && bar_model_valid,
             format!(
                 "EngineRequest external feature identity {feature_id} source/availability is invalid"
             ),
         )?;
         let max_age = match self {
             Self::ProviderSessionClosePlusAssumedLag { max_age, .. }
+            | Self::ProviderBarClosePlusAssumedLag { max_age, .. }
             | Self::ExplicitColumn { max_age, .. } => max_age,
         };
         parse_external_feature_max_age_ns_typed(max_age)
@@ -1424,6 +1466,26 @@ fn validate_timeline_target_actions(request: &EngineRequestV2) -> Result<(), Con
     Ok(())
 }
 
+fn validate_simultaneous_signal_policy(request: &EngineRequestV2) -> Result<(), ConfigError> {
+    let Some(policy) = request
+        .simulation
+        .fill_model
+        .get("position_policy")
+        .and_then(|value| value.get("simultaneous_signal_policy"))
+    else {
+        return Ok(());
+    };
+    let policy = policy.as_str().ok_or_else(|| {
+        ConfigError::InvalidEngineRequest(
+            "fill_model.position_policy.simultaneous_signal_policy must be a string".to_string(),
+        )
+    })?;
+    ensure(
+        matches!(policy, "reject" | "entry_priority" | "exit_priority"),
+        "fill_model.position_policy.simultaneous_signal_policy is unsupported",
+    )
+}
+
 fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), ConfigError> {
     let decision_plan = &request.strategy.decision_plan;
     let Some(position) = decision_plan.signals.get("position_decision") else {
@@ -1506,14 +1568,33 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
         flat_weight == Some(0.0),
         "allocation.flat_weight must be zero",
     )?;
+    let actions = request
+        .simulation
+        .fill_model
+        .get("actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ConfigError::InvalidEngineRequest(
+                "position_decision requires explicit fill_model.actions".to_string(),
+            )
+        })?;
+    let same_session_actions = actions.len() == 2
+        && actions[0].get("signal").and_then(Value::as_str) == Some("position_decision")
+        && actions[0].get("action").and_then(Value::as_str) == Some("apply_position_decision")
+        && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(0)
+        && actions[0].get("price").and_then(Value::as_str) == Some("open")
+        && actions[1].get("signal").and_then(Value::as_str) == Some("position_decision")
+        && actions[1].get("action").and_then(Value::as_str) == Some("flatten")
+        && actions[1].get("offset_bars").and_then(Value::as_u64) == Some(0)
+        && actions[1].get("price").and_then(Value::as_str) == Some("close");
+    let next_open_actions = actions.len() == 1
+        && actions[0].get("signal").and_then(Value::as_str) == Some("position_decision")
+        && actions[0].get("action").and_then(Value::as_str) == Some("apply_position_decision")
+        && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(1)
+        && actions[0].get("price").and_then(Value::as_str) == Some("open");
     ensure(
-        decision_plan
-            .required_actions
-            .contains(&TimelineActionId::ApplyPositionDecision)
-            && decision_plan
-                .required_actions
-                .contains(&TimelineActionId::Flatten),
-        "position_decision requires apply_position_decision and flatten actions",
+        same_session_actions || next_open_actions,
+        "position_decision requires same-session open/close actions or one next-open apply_position_decision action",
     )?;
     Ok(())
 }
@@ -2413,6 +2494,37 @@ mod tests {
         value["strategy"]["stream_binding"] = serde_json::json!({
             "execution_stream_id": "execution_1m",
             "decision_stream_id": "decision_5m"
+        });
+        for feature in value["data_requirements"]["external_features"]
+            .as_array_mut()
+            .unwrap()
+        {
+            feature["alignment"]["destination_execution_stream_id"] =
+                serde_json::json!("execution_1m");
+        }
+        value["request_hash"] = serde_json::json!("");
+        let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+        request.request_hash = request.computed_hash().unwrap();
+
+        request.validate().unwrap();
+    }
+
+    #[test]
+    fn engine_request_v2_accepts_explicit_intraday_bar_close_benchmark_identity() {
+        let mut value = request_v2_value();
+        value["data_requirements"]["bar_time"]["streams"][0]["bar_spec"]["unit"] =
+            serde_json::json!("minute");
+        let feature = &mut value["data_requirements"]["external_features"][0];
+        feature["bar_spec"]["unit"] = serde_json::json!("minute");
+        feature["availability"] = serde_json::json!({
+            "model": "provider_bar_close_plus_assumed_lag",
+            "lag": "PT0S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "benchmark_bar_close",
+            "display_value": "SPY benchmark source-bar close",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "PT1M"
         });
         value["request_hash"] = serde_json::json!("");
         let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();

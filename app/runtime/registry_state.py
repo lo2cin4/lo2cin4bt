@@ -335,18 +335,22 @@ class _RegistryStateMixin:
         message: str,
         failure: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        effective_failure = failure or {
+            "schema_version": "run_failure.v1",
+            "error_code": f"{stage_name}_failure",
+            "stage": stage_name,
+            "message": message,
+        }
         self._mark_stage(stage_status, stage_name, "failed", message)
-        if failure:
-            stage_status["failure"] = failure
-            for item in stage_status["stages"]:
-                if item["stage"] == stage_name:
-                    item["failure"] = failure
+        stage_status["failure"] = effective_failure
+        for item in stage_status["stages"]:
+            if item["stage"] == stage_name:
+                item["failure"] = effective_failure
         registry_payload["status"] = "failed"
         registry_payload["completed_at"] = self._now_iso()
         registry_payload["error_count"] = 1
         registry_payload["errors"] = [message]
-        if failure:
-            registry_payload["failure"] = failure
+        registry_payload["failure"] = effective_failure
         registry_payload["lineage_status"] = "unknown"
         try:
             self._write_unknown_data_lineage_manifest(
@@ -365,9 +369,11 @@ class _RegistryStateMixin:
                 )
         self.registry.write_stage_status(run_id, stage_status)
         self.registry.write_registry_entry(registry_payload)
-        result: Dict[str, Any] = {"run_id": run_id, "status": "failed"}
-        if failure:
-            result["failure"] = failure
+        result: Dict[str, Any] = {
+            "run_id": run_id,
+            "status": "failed",
+            "failure": effective_failure,
+        }
         return result
 
     @staticmethod

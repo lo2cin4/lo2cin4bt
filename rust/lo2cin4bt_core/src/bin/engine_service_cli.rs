@@ -1,6 +1,6 @@
 use lo2cin4bt_core::{
     handle_measured_engine_service_request,
-    handle_measured_engine_service_request_with_cancellation, EngineOperation,
+    handle_measured_engine_service_request_with_cancellation_and_progress, EngineOperation,
     EngineServiceCommand, EngineServiceError, EngineServiceRequest, EngineServiceResponse,
     EngineServiceStatus, MeasuredEngineServiceRequest, ENGINE_SERVICE_MAX_PAYLOAD_BYTES,
     ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES, ENGINE_SERVICE_PROTOCOL_VERSION,
@@ -10,9 +10,17 @@ use std::io::{self, BufRead, Stdout, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const ENGINE_SERVICE_MAX_ACTIVE_OPERATIONS: usize = 64;
 const ENGINE_SERVICE_MAX_IN_FLIGHT_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
+
+fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Default)]
 struct ServerResources {
@@ -269,6 +277,7 @@ fn run_server() -> Result<(), String> {
                 let worker_stdout = Arc::clone(&stdout);
                 let request_id = measured.request().request_id.clone();
                 let operation = measured.request().operation;
+                let deadline_unix_ms = measured.request().deadline_unix_ms;
                 let cancellation_resources = Arc::clone(&resources);
                 let cancellation_request_id = request_id.clone();
                 thread::Builder::new()
@@ -276,7 +285,7 @@ fn run_server() -> Result<(), String> {
                     .spawn(move || {
                         let mut reservation = reservation;
                         let response = match catch_unwind(AssertUnwindSafe(|| {
-                            handle_measured_engine_service_request_with_cancellation(
+                            handle_measured_engine_service_request_with_cancellation_and_progress(
                                 measured,
                                 || {
                                     cancellation_resources
@@ -285,6 +294,9 @@ fn run_server() -> Result<(), String> {
                                         .active
                                         .get(&cancellation_request_id)
                                         .is_some_and(|record| record.cancel_requested)
+                                },
+                                |progress| {
+                                    let _ = write_response(&worker_stdout, &progress);
                                 },
                             )
                         })) {
@@ -297,12 +309,22 @@ fn run_server() -> Result<(), String> {
                             ),
                         };
                         let was_canceled = reservation.terminal_finish();
-                        let final_response = if was_canceled {
+                        let deadline_expired =
+                            deadline_unix_ms.is_some_and(|deadline| current_unix_ms() > deadline);
+                        let final_response = if was_canceled || deadline_expired {
                             failure_for_identity(
                                 &request_id,
                                 operation,
-                                "canceled",
-                                "request canceled by control command".to_string(),
+                                if deadline_expired {
+                                    "deadline_exceeded"
+                                } else {
+                                    "canceled"
+                                },
+                                if deadline_expired {
+                                    "request deadline elapsed during execution".to_string()
+                                } else {
+                                    "request canceled by control command".to_string()
+                                },
                             )
                         } else {
                             response
@@ -426,15 +448,33 @@ fn write_response(
     stdout: &Arc<Mutex<Stdout>>,
     response: &EngineServiceResponse,
 ) -> Result<(), String> {
+    let timing_enabled = std::env::var_os("LO2CIN4BT_ENGINE_PHASE_TIMINGS").is_some();
+    let serialization_started = Instant::now();
     let encoded = serde_json::to_string(response)
         .map_err(|exc| format!("unable to serialize engine response: {exc}"))?;
+    let serialization_ms = serialization_started.elapsed().as_millis();
+    let write_started = Instant::now();
     let mut writer = stdout
         .lock()
         .map_err(|_| "engine stdout lock poisoned".to_string())?;
     writeln!(writer, "{encoded}").map_err(|exc| format!("unable to write stdout: {exc}"))?;
     writer
         .flush()
-        .map_err(|exc| format!("unable to flush stdout: {exc}"))
+        .map_err(|exc| format!("unable to flush stdout: {exc}"))?;
+    if timing_enabled && response.status == EngineServiceStatus::Ok {
+        eprintln!(
+            "{{\"event\":\"engine_phase_timing\",\"request_id\":{:?},\"phase\":\"response_serialization\",\"phase_elapsed_ms\":{},\"bytes\":{}}}",
+            response.request_id,
+            serialization_ms,
+            encoded.len()
+        );
+        eprintln!(
+            "{{\"event\":\"engine_phase_timing\",\"request_id\":{:?},\"phase\":\"response_write_transport\",\"phase_elapsed_ms\":{}}}",
+            response.request_id,
+            write_started.elapsed().as_millis()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -715,7 +755,7 @@ mod tests {
         let worker_index = source.find(".spawn(move ||").unwrap();
         let handler_index = worker_index
             + source[worker_index..]
-                .find("handle_measured_engine_service_request_with_cancellation(")
+                .find("handle_measured_engine_service_request_with_cancellation_and_progress(")
                 .unwrap();
         let finish_index = worker_index
             + source[worker_index..]

@@ -32,6 +32,58 @@ backtest path.
 
 ## Language Boundaries
 
+### Strategy composition development boundary
+
+The new `rust/lo2cin4bt_core/src/composition/` module is an in-memory research
+core under development, not a shipped second backtest route. Initial allocation
+and periodic NAV-sleeve rebalancing are both implemented in the core. Ordinary
+backtests and composition share `metrics::nav_performance`; composition does not
+invent benchmark curves or market OHLC. `composition_files` now connects verified
+committed sources to the existing service, complete Parquet publication and the
+existing single FIFO lane. Per-valuation asset P&L now supports actual sleeve-unit
+trade attribution, separate boundary/open-cycle reconciliation and capital-weighted
+profit factor. These amounts are unconverted research-index units, not FX-converted
+cash. The development app now exposes `/compositions` and the dedicated
+`/api/app/compositions` adapter. It queues through the same FIFO, never an HTTP
+calculation loop or a new worker pool. `composition_queries.py` verifies saved
+artifacts and serves bounded views; it does not calculate financial values.
+
+Before enabling it, verify full source identities, time availability, closed
+asset trades and actual holdings. Portfolio NAV intervals are not asset trades.
+The shared registry's `ResultDependencies` guard protects reserved/retained
+sources from deletion; composition execution must reserve sources before reading
+and retain those references only after a successful committed publication.
+See the composition module README for the explicit research and resource limits.
+The file boundary contract, supported daily/intraday clocks, cancellation and
+publication state machine are specified in `composition_files/README.md`.
+Do not bypass admission for old sources missing actual holdings or asset ledgers;
+do not force an intraday result through a sampled daily equity table.
+
+### 共用資產交易帳本
+
+`trade_ledger` 由共用會計核心提供資產由開倉至平倉的完整同向持倉週期。
+實際模擬成交、盈虧、交易費與借貸費共用一份核對規則；不把 NAV 區段當成交，
+不虛構股數或價格。完整規格在 `rust/lo2cin4bt_core/src/trade_ledger/README.md`。
+新結果多四份共用 Parquet：`asset_trade_ledger`、`asset_fill_ledger`、
+`asset_ledger_summary`、`asset_pnl_ledger`，每列保留候選身份，並納入強制 Rust 結果驗證及雜湊。
+原有三個角色不可只交付其中一部分；聲明逐估值 P&L 能力時第四表亦不可遺失。
+零交易仍需一列已核對摘要。舊結果未提供此組表
+表示證據缺失，不是零交易。組合轉接必須先核對全部四表及正式事件時間。
+開發版組合頁已接通，但不代表所有舊檔都符合新來源契約，亦不是 GitHub 發布驗收。
+
+組合來源搜尋列出全部正式候選，不使用總覽前 20 名或最近 100 筆快取作限制。
+重複執行的讀取端目錄以正規化 `strategy_run` 正式執行內容雜湊辨認同一設定系列；明確排除
+顯示標題、建立日期及文件備註等非計算欄位，預設投影最新
+已提交結果並可展開歷史；不可用顯示標題或設定檔名作身份。設定快照缺失、損壞或與結果流程
+不一致時必須保持該 `run_id` 獨立，不可猜測合併。歷史結果與已保存組合仍綁定精確
+`run_id`／`candidate_id`，版本投影不得改寫、刪除或重新指向來源。
+選取及提交先驗證身份／能力，執行再次核對完整來源資料；不得為了讓舊檔通過而省略證據。
+九份完整結果表按 10/20/50 列分頁及提供 Parquet 下載。圖表選取完整時間組，
+最多 1500 個 NAV 點、6000 個策略點及6000 個滾動配對點；首尾保留，統計使用全量。
+離頁取消查詢並移除圖表／query cache。不得恢復巨大 JSON 曲線傳輸、外部 CDN 或第二套圖表框架。
+實作及測試入口見 `composition_files/README.md` 和 `references/frontend-pages.md`。
+尚未提供任意組合基準／正式 FX、巢狀組合或全套舊回測指標與圖表的等價承諾。
+
 Rust owns result-changing calculations:
 
 - indicators and computed fields supported by the op registry
@@ -118,14 +170,76 @@ The public output root is `outputs/app/`:
 
 Rust producers return full canonical bundles. Repeated chart series are stored
 once as SHA-256-addressed objects; small payload indexes reference those shared
-series. API and AI consumers materialize and validate the full public contract.
-Storage indexes must never create a strategy-specific compute path.
+series. Interactive API consumers materialize only the explicitly requested,
+bounded candidate series. The automatic AI review artifact is a metadata and
+summary index: it must not recursively embed `shared_series`, materialize every
+curve, or duplicate the canonical detail tables. Exact detail remains available
+through committed candidate references and is verified when selected. Storage
+indexes must never create a strategy-specific compute path.
+
+Automatic post-processing reports metrics overview, parameter/WFA payload,
+bounded AI review index and result-package publication as explicit timed steps.
+Adding a new post-processing payload must keep its default output bounded and
+must provide an on-demand route for unbounded candidate or bar-level detail.
+
+Result-package append is incremental. Retained committed artifact records keep
+their existing size, row count and content hash without reopening the files.
+Only explicitly appended or replaced closed files are path-checked, measured,
+row-counted and hashed before an atomic manifest switch. A replacement type is
+invalid unless the same append supplies a new artifact of that type. Readers
+still verify the selected artifact against the retained committed record, so a
+later append cannot silently bless an older file that was modified on disk.
+
+Candidate detail is persisted as one shared Parquet file per canonical result
+table for a run, not one file per candidate. Rust processes candidates in a
+stable identity order and appends only the current candidate's rows, so the
+published files are deterministic without retaining every candidate's bar-level
+detail in memory. Every row carries `Backtest_id`; the locator records each
+candidate's row count and points all candidates to the same declared table
+paths. The reader must filter by `Backtest_id` and continue to accept older
+multi-part locators. The first non-empty candidate fixes any run-specific
+extension columns (for example per-asset contribution columns); later schema
+drift fails before publication. Writers close all staged Parquet files before
+the atomic directory switch, and cancellation removes the unpublished stage.
 
 ## Frontend Boundary
 
 There is one supported frontend: the React app under `plotter/web`, built by
 Vite and served by the Python app server at `http://127.0.0.1:2424/`. Vite is a
 build tool, not a second product frontend or the production server port.
+
+### Saved result detail projection
+
+- Fixed and matrix candidates consume the same formal candidate table roles.
+  `app/runtime/detail_sources.py` reads `candidate_detail_index.v1`, checks
+  candidate identity, index hash, managed paths and selected row counts, and
+  verifies committed artifacts when reading saved runs. File names and strategy
+  profiles must not decide whether holdings, events or contributions exist.
+- Python performs verified I/O and lossless alignment only. Rust receives the
+  complete execution series plus separately indexed session-close asset weights
+  and contributions. Do not sample before calculating metrics, broadcast daily
+  asset data onto minute rows, fill absent values with zero, or drop unmatched rows.
+- Rust computes session-based metrics using typed `Session_label` values.
+  Calendar drawdown days and underwater execution periods are distinct fields.
+  Interval outcome statistics explicitly declare their basis; portfolio NAV
+  intervals are not closed asset trades.
+- Before publication, consumed source table counts and contribution assets must
+  match projected outputs. A missing/non-finite source, duplicate role, lossy
+  alignment or truncated curve fails explicitly instead of producing empty panels.
+- Full event tables remain pageable. The allocation chart has a separate bounded
+  projection spanning the entire source history and selecting complete timestamp
+  groups; the chart must not use only the currently visible table page.
+- Portfolio views carry `projection_revision = indexed_detail.v1`. An older
+  derived view is regenerated on demand from verified saved artifacts, without
+  rerunning a strategy. Publication uses a versioned file and candidate-scoped
+  atomic manifest replacement; original data and other candidates remain intact.
+  In-process locks serialize this local-server mutation, not distributed writers.
+- New blocks/output roles need round-trip and missing-data regression evidence:
+  `tests/test_indexed_detail_projection.py`, Rust `detail::tests`, and
+  `plotter/web/e2e/live-result-acceptance.spec.ts`. The opt-in read-only
+  `tests/test_saved_indexed_detail_acceptance.py` checks a saved minute result
+  against independent Parquet arithmetic. Default CI uses synthetic fixtures;
+  saved local runs are additional acceptance evidence, not CI dependencies.
 
 ## Forbidden New Design
 
@@ -136,3 +250,31 @@ build tool, not a second product frontend or the production server port.
 - no direct consumer dependency on old module-specific output folders
 - no silent fallback when canonical result, validator, metric, or PlotBundle
   contracts are missing
+## Execution capability admission
+
+`backtester/contracts/runtime/execution-capability-authority-v1.json` is the machine-readable,
+fail-closed admission and artifact-contract authority. Every app, DataLoader, autorunner and shared
+runner entry reuses
+`backtester.ExecutionCapabilityPreflight_backtester.preflight_execution_capability` before market
+data/network access or Rust submission. A config is not runnable until this gate passes.
+
+The Python gate validates declarations only. It does not calculate strategy results and does not
+classify runtime routes. `rust/lo2cin4bt_core/src/runtime_route.rs::classify_runtime_route` remains
+the sole actual route authority. Full and summary materialization both require the same
+`candidate_detail_index.v1`, exactly one index per run; per-candidate JSON path arrays are forbidden.
+
+New active profiles, workflows, Strategy Building Block usage sites, actions or materializations
+must add the central declaration, canonical detail artifact contract, reader and writer evidence,
+and focused acceptance tests. Until all are present, preflight returns a stable error code and
+human-readable details before the dataloader is called.
+
+Registry support is necessary but not sufficient: every executable canonical `op` + `usage_site`
+pair must also appear in `operation_usage_capabilities`. Likewise, each admitted
+profile/workflow/materialization tuple must match exactly one `output_capabilities` entry binding
+the producer, canonical index writer/reader, and focused round-trip test. These are admission and
+artifact-evidence declarations, not route classification.
+
+For the authority's allowed runtime sites, a focused parity test requires the declared pair set to
+equal the complete current `build_registry()` supported set (currently 71 pairs), with no
+duplicates. A future registry addition therefore fails CI and remains rejected by runtime
+preflight until its explicit authority declaration and evidence are added.

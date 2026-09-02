@@ -1,0 +1,205 @@
+{
+  "schema_version": "execution_capability_authority.v1",
+  "authority_id": "lo2cin4bt.execution_capability.v1",
+  "purpose": "Fail-closed admission and artifact-contract authority before data loading, network I/O, and Rust submission. This file does not classify runtime routes or calculate strategy results.",
+  "route_authority": {
+    "owner": "rust_only",
+    "path": "rust/lo2cin4bt_core/src/runtime_route.rs",
+    "symbol": "classify_runtime_route"
+  },
+  "building_block_authority": {
+    "path": "backtester/ops/registry.py",
+    "factory": "build_registry",
+    "allowed_usage_sites": [
+      "multi_asset.condition",
+      "multi_asset.indicators",
+      "multi_asset.rebalance_trigger"
+    ]
+  },
+  "timeline_action_authority": {
+    "path": "backtester/ops/support_checker.py",
+    "symbol": "SUPPORTED_TIMELINE_ACTIONS"
+  },
+  "profiles": {
+    "selection_timing_portfolio": {
+      "status": "active",
+      "allowed_actions": ["apply_position_decision", "enter", "exit", "flatten"],
+      "materializations": ["full", "summary_only"]
+    },
+    "allocation_portfolio": {
+      "status": "active",
+      "allowed_actions": ["set_target_weights"],
+      "materializations": ["full"]
+    },
+    "rotation_portfolio": {
+      "status": "active",
+      "allowed_actions": [],
+      "materializations": ["full"]
+    },
+    "calendar_event_portfolio": {
+      "status": "active",
+      "allowed_actions": ["enter", "exit", "set_target_weights"],
+      "materializations": ["full"]
+    },
+    "pair_spread_portfolio": {
+      "status": "active",
+      "allowed_actions": ["flatten", "set_target_weights"],
+      "materializations": ["full"]
+    },
+    "multi_leg_event_portfolio": {
+      "status": "active",
+      "allowed_actions": ["set_target_weights"],
+      "materializations": ["full"]
+    }
+  },
+  "workflows": {
+    "single_backtest": {"status": "active"},
+    "parameter_matrix": {"status": "active"},
+    "walk_forward_analysis": {"status": "active"},
+    "rolling_validation": {"status": "active"},
+    "statanalyser": {"status": "active"}
+  },
+  "summary_only_contract": {
+    "profile_id": "selection_timing_portfolio",
+    "workflow_ids": ["parameter_matrix"],
+    "minimum_candidate_count": 2,
+    "symbol_count": 1,
+    "allocation_method": "position_state",
+    "required_signal_nodes": ["entry", "exit"],
+    "requires_direct_artifacts": true
+  },
+  "operation_usage_capabilities": {
+    "registry_evidence": {"path": "backtester/ops/registry.py", "symbol": "build_registry"},
+    "acceptance_tests": [{"path": "tests/test_execution_capability_preflight.py", "test": "test_operation_usage_authority_exactly_matches_current_registry_support"}],
+    "pairs_by_usage_site": {
+      "multi_asset.condition": [
+        "and",
+        "calendar.event_date",
+        "calendar.every_session",
+        "calendar.first_session",
+        "calendar.last_weekday_of_month",
+        "calendar.month_end",
+        "calendar.month_in",
+        "calendar.month_start",
+        "calendar.nth_weekday_of_month",
+        "calendar.quarter_end",
+        "calendar.quarter_start",
+        "calendar.session_offset_from_month_end",
+        "calendar.weekday_eq",
+        "calendar.year_end",
+        "calendar.year_start",
+        "cross_down",
+        "cross_up",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne",
+        "not",
+        "or",
+        "session.same_session_close"
+      ],
+      "multi_asset.indicators": [
+        "cross_section.percentile",
+        "cross_section.rank",
+        "cross_section.winsorize",
+        "cross_section.zscore",
+        "indicator.atr",
+        "indicator.bollinger",
+        "indicator.calendar_return",
+        "indicator.ema",
+        "indicator.macd",
+        "indicator.momentum",
+        "indicator.percentile",
+        "indicator.rsi",
+        "indicator.sma",
+        "indicator.volatility",
+        "indicator.zscore",
+        "math.abs",
+        "math.add",
+        "math.clip",
+        "math.divide",
+        "math.multiply",
+        "math.negate",
+        "math.subtract",
+        "rolling.correlation",
+        "rolling.max",
+        "rolling.median",
+        "rolling.min",
+        "rolling.sum",
+        "transform.fill_missing",
+        "transform.lag",
+        "transform.where"
+      ],
+      "multi_asset.rebalance_trigger": [
+        "calendar.event_date",
+        "calendar.every_session",
+        "calendar.first_session",
+        "calendar.last_weekday_of_month",
+        "calendar.month_end",
+        "calendar.month_in",
+        "calendar.month_start",
+        "calendar.nth_weekday_of_month",
+        "calendar.quarter_end",
+        "calendar.quarter_start",
+        "calendar.session_offset_from_month_end",
+        "calendar.weekday_eq",
+        "calendar.year_end",
+        "calendar.year_start",
+        "target.change"
+      ]
+    }
+  },
+  "candidate_detail_contract": {
+    "contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+    "index_schema": "candidate_detail_index.v1",
+    "shared_metadata_schema": "shared_matrix_artifact_metadata.v2",
+    "required_for_materializations": ["full", "summary_only"],
+    "cardinality": "one_index_per_run",
+    "path_array_policy": "forbidden",
+    "required_table_alternatives": {
+      "canonical_equity_curve": ["execution_equity_curve", "equity_curve"]
+    },
+    "reader_evidence": [
+      {"path": "runtime_contracts/candidate_detail_locator.py", "symbol": "load_candidate_detail_index"}
+    ],
+    "writer_evidence": [
+      {"path": "runtime_contracts/candidate_detail_locator.py", "symbol": "write_candidate_detail_index"}
+    ],
+    "acceptance_tests": [
+      {"path": "tests/test_execution_capability_preflight.py", "test": "test_full_and_summary_share_one_o1_candidate_detail_index_contract"},
+      {"path": "tests/test_matrix_workload_planner.py", "test": "test_shared_candidate_index_metadata_stays_constant_and_discovers_all_candidates"}
+    ]
+  },
+  "output_capabilities": [
+    {
+      "capability_id": "canonical_full_candidate_detail.v1",
+      "profile_ids": ["selection_timing_portfolio", "allocation_portfolio", "rotation_portfolio", "calendar_event_portfolio", "pair_spread_portfolio", "multi_leg_event_portfolio"],
+      "workflow_ids": ["single_backtest", "parameter_matrix", "walk_forward_analysis", "rolling_validation", "statanalyser"],
+      "materialization": "full",
+      "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+      "producer_evidence": [{"path": "backtester/UnifiedBacktestRunner_backtester.py", "symbol": "_capture_shared_artifact_metadata"}],
+      "reader_evidence": [{"path": "runtime_contracts/candidate_detail_locator.py", "symbol": "load_candidate_detail_index"}],
+      "writer_evidence": [{"path": "runtime_contracts/candidate_detail_locator.py", "symbol": "write_candidate_detail_index"}],
+      "acceptance_tests": [{"path": "tests/test_execution_capability_preflight.py", "test": "test_admitted_archetype_output_combination_round_trips_canonical_index"}]
+    },
+    {
+      "capability_id": "selection_parameter_matrix_summary_candidate_detail.v1",
+      "profile_ids": ["selection_timing_portfolio"],
+      "workflow_ids": ["parameter_matrix"],
+      "materialization": "summary_only",
+      "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+      "producer_evidence": [{"path": "backtester/UnifiedBacktestRunner_backtester.py", "symbol": "_capture_shared_artifact_metadata"}],
+      "reader_evidence": [{"path": "runtime_contracts/candidate_detail_locator.py", "symbol": "load_candidate_detail_index"}],
+      "writer_evidence": [{"path": "runtime_contracts/candidate_detail_locator.py", "symbol": "write_candidate_detail_index"}],
+      "acceptance_tests": [{"path": "tests/test_execution_capability_preflight.py", "test": "test_admitted_archetype_output_combination_round_trips_canonical_index"}]
+    }
+  ],
+  "acceptance_archetypes": [
+    "single_asset_selection",
+    "pair_spread",
+    "calendar_event",
+    "multi_candidate_selection_summary"
+  ]
+}

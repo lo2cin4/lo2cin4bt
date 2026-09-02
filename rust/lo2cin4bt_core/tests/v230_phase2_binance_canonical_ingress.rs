@@ -3,9 +3,9 @@ use arrow_schema::{DataType, TimeUnit};
 use chrono::{Duration, TimeZone, Utc};
 use lo2cin4bt_core::binance_market_data_ingress::{
     decode_binance_kline_page, run_binance_market_data_ingress,
-    run_binance_market_data_ingress_multi, BinanceCancellation, BinanceHttpError,
-    BinanceHttpResponse, BinanceKlineTransport, BinanceMarketDataIngressInput,
-    BinanceMultiMarketDataIngressInput, BINANCE_MAX_LIVE_BYTES,
+    run_binance_market_data_ingress_multi, run_binance_market_data_reference_ingress,
+    BinanceCancellation, BinanceHttpError, BinanceHttpResponse, BinanceKlineTransport,
+    BinanceMarketDataIngressInput, BinanceMultiMarketDataIngressInput, BINANCE_MAX_LIVE_BYTES,
 };
 use lo2cin4bt_core::{materialize_execution_timeline_from_ingress, MarketDataIngressTimelineInput};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -165,6 +165,89 @@ fn binance_one_minute_artifact_uses_shared_schema_and_preserves_fractional_volum
         .unwrap();
     assert_eq!(volumes.value(0), 0.125);
     assert_eq!(volumes.value(1), 1.5);
+}
+
+#[test]
+fn binance_reference_artifact_uses_exact_scalar_schema_and_identity() {
+    let start = start();
+    let temp = tempdir().unwrap();
+    let output = temp.path().join("binance-reference.parquet");
+    let body = format!(
+        "[{},{}]",
+        row(start, "0.125"),
+        row(start + Duration::minutes(1), "1.5")
+    );
+    let mut transport = FakeTransport {
+        responses: VecDeque::from([Ok(BinanceHttpResponse {
+            status: 200,
+            body,
+            retry_after_seconds: None,
+        })]),
+        calls: 0,
+    };
+
+    let result = run_binance_market_data_reference_ingress(
+        input(start, start + Duration::minutes(2)),
+        "benchmark_btcusdt_same_symbol".to_string(),
+        &mut transport,
+        |_| false,
+        &output,
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.validation_state,
+        "rust_validated_and_sealed_reference"
+    );
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(output).unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    let schema = reader.schema();
+    let fields = schema.fields();
+    assert_eq!(
+        fields.iter().map(|field| field.name()).collect::<Vec<_>>(),
+        vec![
+            "feature_id",
+            "symbol",
+            "value",
+            "event_timestamp",
+            "available_timestamp",
+            "source_session_label",
+            "source_row_id",
+        ]
+    );
+    assert_eq!(fields.len(), 7);
+    assert_eq!(fields[0].data_type(), &DataType::Utf8);
+    assert_eq!(fields[1].data_type(), &DataType::Utf8);
+    assert_eq!(fields[2].data_type(), &DataType::Float64);
+    assert_eq!(
+        fields[3].data_type(),
+        &DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
+    );
+    assert_eq!(
+        fields[4].data_type(),
+        &DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
+    );
+    assert_eq!(fields[5].data_type(), &DataType::Utf8);
+    assert_eq!(fields[6].data_type(), &DataType::Utf8);
+    let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(
+        batches.iter().map(|batch| batch.num_rows()).sum::<usize>(),
+        2
+    );
+    let feature_ids = batches[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    let symbols = batches[0]
+        .column(1)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    assert_eq!(feature_ids.value(0), "benchmark_btcusdt_same_symbol");
+    assert_eq!(symbols.value(0), "BTCUSDT");
 }
 
 #[test]

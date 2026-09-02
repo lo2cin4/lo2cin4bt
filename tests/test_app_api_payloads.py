@@ -15,6 +15,7 @@ from tests.support.app_api_contract_fixtures import (
     build_portfolio_contract_run,
     build_stat_contract_run,
     build_wfa_contract_run,
+    publish_test_result_package,
 )
 
 
@@ -186,6 +187,31 @@ def test_app_api_metrics_payloads(tmp_path: Path) -> None:
     assert heatmap["strategy_summary"]["asset_label"]
 
 
+def test_metrics_overview_api_is_lean_without_losing_portfolio_detail(
+    tmp_path: Path,
+) -> None:
+    metrics_service, _payloads, _registry, run_id = build_portfolio_contract_run(
+        tmp_path
+    )
+    metrics_service.ensure(run_id)
+    service = AppAPIService(tmp_path)
+
+    overview = service.metrics_overview(run_id)
+    internal = metrics_service.load(run_id)
+    candidate_id = str(overview["rows"][3]["backtest_id"])
+    detail = service.metrics_portfolio_run(run_id, candidate_id)
+
+    assert len(overview["rows"]) == 6
+    assert overview["portfolio"]["run_count"] == 6
+    assert "runs" not in overview["portfolio"]
+    assert len(internal["portfolio"]["runs"]) == 6
+    assert detail["portfolio_run"]["summary"]["backtest_id"] == candidate_id
+    assert detail["portfolio_run"]["allocation_change_rows"]
+    assert len(json.dumps(overview, separators=(",", ":"))) < len(
+        json.dumps(internal, separators=(",", ":"))
+    )
+
+
 def test_app_api_wfa_and_statanalyser_payloads(tmp_path: Path) -> None:
     wfa_service, wfa_run_id = build_wfa_contract_run(tmp_path / "wfa")
     stat_service, stat_run_id = build_stat_contract_run(tmp_path / "stat")
@@ -203,7 +229,7 @@ def test_app_api_rejects_legacy_grid_wfa_artifact() -> None:
     service = AppAPIService(REPO_ROOT)
     with pytest.raises(
         (FileNotFoundError, ValueError),
-        match="selected_optimum|selected-optimum|canonical",
+        match="selected-optimum WFA parquet",
     ):
         service.wfa_dashboard("20260415_d1c3219130cc")
 
@@ -282,7 +308,8 @@ def test_wfa_dashboard_preserves_unified_dates_and_rolling_workflow(
             "wfa_row_type": ["selected_optimum"],
         }
     ).to_parquet(wfa_path, index=False)
-    wfa_path.with_name("wfa_unified_roll_metadata.json").write_text(
+    wfa_metadata_path = wfa_path.with_name("wfa_unified_roll_metadata.json")
+    wfa_metadata_path.write_text(
         json.dumps(
             {
                 "row_contract": "selected_optimum_per_window",
@@ -323,18 +350,21 @@ def test_wfa_dashboard_preserves_unified_dates_and_rolling_workflow(
             "run_type": "test",
         }
     )
-    service.registry.write_artifact_manifest(
+    publish_test_result_package(
+        service.registry,
         run_id,
-        {
-            "schema_version": "1.0",
-            "artifacts": [
+        [
                 {
                     "artifact_type": "wfa_parquet",
                     "path": str(wfa_path),
                     "status": "ready",
                 },
-            ],
-        },
+                {
+                    "artifact_type": "audit_sidecar",
+                    "path": str(wfa_metadata_path),
+                },
+        ],
+        workflow=VALIDATION_WORKFLOW_CANONICAL,
     )
 
     payload = service.wfa_dashboard(run_id)
@@ -430,11 +460,10 @@ def test_wfa_dashboard_prefers_configured_primary_objective_artifact(
             "run_type": "test",
         }
     )
-    service.registry.write_artifact_manifest(
+    publish_test_result_package(
+        service.registry,
         run_id,
-        {
-            "schema_version": "1.0",
-            "artifacts": [
+        [
                 {
                     "artifact_type": "wfa_parquet",
                     "path": str(calmar_path),
@@ -445,8 +474,8 @@ def test_wfa_dashboard_prefers_configured_primary_objective_artifact(
                     "path": str(sharpe_path),
                     "status": "ready",
                 },
-            ],
-        },
+        ],
+        workflow=VALIDATION_WORKFLOW_CANONICAL,
     )
 
     payload = service.wfa_dashboard(run_id)
@@ -472,18 +501,17 @@ def test_wfa_dashboard_rejects_missing_primary_objective(tmp_path: Path) -> None
         json.dumps({"schema_version": "wfa_run", "optimizer": {}}),
         encoding="utf-8",
     )
-    service.registry.write_artifact_manifest(
+    publish_test_result_package(
+        service.registry,
         run_id,
-        {
-            "schema_version": "1.0",
-            "artifacts": [
+        [
                 {
                     "artifact_type": "wfa_parquet",
                     "path": str(artifact),
                     "status": "ready",
                 }
-            ],
-        },
+        ],
+        workflow=VALIDATION_WORKFLOW_CANONICAL,
     )
 
     with pytest.raises(ValueError, match="optimizer.primary_objective"):
@@ -514,18 +542,17 @@ def test_wfa_dashboard_rejects_objective_artifact_mismatch(tmp_path: Path) -> No
         ),
         encoding="utf-8",
     )
-    service.registry.write_artifact_manifest(
+    publish_test_result_package(
+        service.registry,
         run_id,
-        {
-            "schema_version": "1.0",
-            "artifacts": [
+        [
                 {
                     "artifact_type": "wfa_parquet",
                     "path": str(artifact),
                     "status": "ready",
                 }
-            ],
-        },
+        ],
+        workflow=VALIDATION_WORKFLOW_CANONICAL,
     )
 
     with pytest.raises(ValueError, match="matching.*sharpe"):
@@ -713,12 +740,12 @@ def test_wfa_dashboard_links_selected_window_backtests(tmp_path: Path) -> None:
         artifact_rows.append(
             {"artifact_type": artifact_type, "path": str(path), "status": "ready"}
         )
-    service.registry.write_artifact_manifest(
+    publish_test_result_package(
+        service.registry,
         run_id,
-        {
-            "schema_version": "1.0",
-            "artifacts": artifact_rows,
-        },
+        artifact_rows,
+        workflow=VALIDATION_WORKFLOW_CANONICAL,
+        candidate_ids=[candidate_id],
     )
 
     wfa_payload = service.wfa_dashboard(run_id)

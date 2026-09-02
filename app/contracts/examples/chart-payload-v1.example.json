@@ -14,6 +14,7 @@
     },
     {
       "series_id": "benchmark",
+      "reference_id": "benchmark:yfinance:SPY",
       "label": "Buy and Hold",
       "x": ["2020-01-01", "2020-01-02"],
       "y": [100.0, 100.4],

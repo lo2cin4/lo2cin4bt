@@ -41,6 +41,12 @@ contracts. API and AI-review consumers materialize the original public payload
 before use. This is a storage concern only: no strategy family, metric, or
 backtest calculation receives a separate execution path.
 
+Parameter-matrix rows may expose `candidate_detail_artifact`, a validated
+locator descriptor for loading that exact candidate's complete managed Rust
+artifacts on demand. It is an identity-bound reference, not an alternative
+result source; consumers must fail closed if its run or candidate identity does
+not match the selected row.
+
 ## Strategy Identity Projection
 
 Frontend result payloads expose a `strategy_summary` projected from the

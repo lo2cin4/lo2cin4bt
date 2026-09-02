@@ -5,19 +5,44 @@ from __future__ import annotations
 import queue
 import os
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from collections import deque
-from typing import Any, Callable, Dict, List, Optional
-
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 class EngineServiceError(RuntimeError):
-    def __init__(self, code: str, message: str, *, retryable: bool = False):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        context: Optional[Mapping[str, Any]] = None,
+    ):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.context = dict(context or {})
+
+
+class EngineServiceTimeoutError(subprocess.TimeoutExpired):
+    """Typed client timeout retaining subprocess.TimeoutExpired compatibility."""
+
+    def __init__(
+        self,
+        command: str,
+        timeout: int | None = None,
+        *,
+        context: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        super().__init__(command, timeout)
+        self.code = "client_timeout"
+        self.message = f"{command} timed out after {timeout} seconds"
+        self.retryable = True
+        self.context = dict(context or {})
 
 
 class EngineServiceClient:
@@ -40,10 +65,20 @@ class EngineServiceClient:
         self._pending: Dict[str, queue.Queue[Dict[str, Any]]] = {}
         self._active_worker_requests: set[str] = set()
         self._recent_stderr: deque[str] = deque(maxlen=100)
+        self._write_trace: deque[Dict[str, Any]] = deque(maxlen=100)
+        self._read_trace: deque[Dict[str, Any]] = deque(maxlen=100)
 
     @property
     def recent_stderr(self) -> tuple[str, ...]:
         return tuple(self._recent_stderr)
+
+    @property
+    def write_trace(self) -> tuple[Dict[str, Any], ...]:
+        return tuple(self._write_trace)
+
+    @property
+    def read_trace(self) -> tuple[Dict[str, Any], ...]:
+        return tuple(self._read_trace)
 
     @property
     def process(self) -> Optional[subprocess.Popen[str]]:
@@ -138,7 +173,7 @@ class EngineServiceClient:
         operation: str,
         payload: Dict[str, Any],
         *,
-        timeout: int,
+        timeout: Optional[int],
         request_id: Optional[str] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         max_payload_bytes: Optional[int] = None,
@@ -178,6 +213,7 @@ class EngineServiceClient:
             },
             timeout=timeout,
             progress_callback=progress_callback,
+            max_payload_bytes=8 * 1024 * 1024,
         )
         if not isinstance(result, dict):
             raise RuntimeError("Rust EngineRequest result must be an object")
@@ -189,12 +225,25 @@ class EngineServiceClient:
         market_data_bundle: Dict[str, Any],
         *,
         market_data_bundle_root: str,
-        timeout: int,
+        timeout: int | None = None,
         artifact_output_dir: Optional[str] = None,
         artifact_run_id: Optional[str] = None,
         result_materialization: str = "full",
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        workload_plan: Optional[Mapping[str, Any]] = None,
+        idle_heartbeat_timeout: int | None = None,
     ) -> Dict[str, Any]:
+        workload_context = (
+            {"workload_plan": dict(workload_plan)} if workload_plan is not None else {}
+        )
+        request_kwargs: Dict[str, Any] = {
+            "timeout": timeout,
+            "progress_callback": progress_callback,
+            "idle_heartbeat_timeout": idle_heartbeat_timeout,
+            "max_payload_bytes": 8 * 1024 * 1024,
+        }
+        if workload_context:
+            request_kwargs["workload_context"] = workload_context
         result = self.request(
             "execute_engine_request_batch",
             {
@@ -204,9 +253,11 @@ class EngineServiceClient:
                 "artifact_output_dir": artifact_output_dir,
                 "artifact_run_id": artifact_run_id,
                 "result_materialization": result_materialization,
+                "workload_plan": (
+                    dict(workload_plan) if workload_plan is not None else None
+                ),
             },
-            timeout=timeout,
-            progress_callback=progress_callback,
+            **request_kwargs,
         )
         if not isinstance(result, dict):
             raise RuntimeError("Rust EngineRequest batch result must be an object")
@@ -217,11 +268,14 @@ class EngineServiceClient:
         command: str,
         payload: Any,
         *,
-        timeout: int,
+        timeout: int | None = None,
         operation: Optional[str] = None,
         request_id: Optional[str] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         max_payload_bytes: Optional[int] = None,
+        workload_context: Optional[Mapping[str, Any]] = None,
+        idle_heartbeat_timeout: int | None = None,
+        cancel_on_timeout: bool = True,
     ) -> Any:
         process = self.start()
         resolved_request_id = request_id or f"python-{uuid.uuid4().hex}"
@@ -238,16 +292,13 @@ class EngineServiceClient:
             }:
                 self._active_worker_requests.add(resolved_request_id)
 
-        timeout_seconds = max(1, int(timeout))
         envelope = {
             "protocol_version": self.protocol_version,
             "request_id": resolved_request_id,
             "command": command,
             "operation": operation,
             "payload": payload,
-            "deadline_unix_ms": int(time.time() * 1000) + timeout_seconds * 1000,
             "resource_budget": {
-                "max_operation_ms": timeout_seconds * 1000,
                 **(
                     {"max_payload_bytes": max_payload_bytes}
                     if max_payload_bytes is not None
@@ -255,26 +306,86 @@ class EngineServiceClient:
                 ),
             },
         }
+        timeout_seconds = None if timeout is None else max(1, int(timeout))
+        if timeout_seconds is not None:
+            envelope["deadline_unix_ms"] = int(time.time() * 1000) + timeout_seconds * 1000
+            envelope["resource_budget"]["max_operation_ms"] = timeout_seconds * 1000
         try:
-            self._write(process, envelope)
-            deadline = time.monotonic() + timeout_seconds
+            if max_payload_bytes is None:
+                self._write(process, envelope)
+            else:
+                self._write(
+                    process, envelope, max_payload_bytes=max_payload_bytes
+                )
+            deadline = (
+                time.monotonic() + timeout_seconds
+                if timeout_seconds is not None
+                else None
+            )
+            idle_deadline = None
+            idle_seconds = None
+            if idle_heartbeat_timeout is not None:
+                idle_seconds = max(1, int(idle_heartbeat_timeout))
+                idle_deadline = time.monotonic() + idle_seconds
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(
-                        "engine_service_cli", timeout_seconds
+                remaining = (
+                    deadline - time.monotonic() if deadline is not None else None
+                )
+                if remaining is not None and remaining <= 0:
+                    if cancel_on_timeout:
+                        self._abort_timed_out_request(resolved_request_id)
+                    raise EngineServiceTimeoutError(
+                        "engine_service_cli",
+                        int(timeout_seconds),
+                        context=workload_context,
+                    )
+                wait_timeout = remaining
+                if idle_deadline is not None:
+                    idle_remaining = idle_deadline - time.monotonic()
+                    if idle_remaining <= 0:
+                        if cancel_on_timeout:
+                            self._abort_timed_out_request(resolved_request_id)
+                        timeout_context = {
+                            **dict(workload_context or {}),
+                            "timeout_kind": "idle_heartbeat",
+                        }
+                        raise EngineServiceTimeoutError(
+                            "engine_service_cli",
+                            int(timeout_seconds or idle_seconds or 1),
+                            context=timeout_context,
+                        )
+                    wait_timeout = (
+                        idle_remaining
+                        if wait_timeout is None
+                        else min(wait_timeout, idle_remaining)
                     )
                 try:
-                    response = response_queue.get(timeout=remaining)
+                    if wait_timeout is None:
+                        response = response_queue.get()
+                    else:
+                        response = response_queue.get(timeout=wait_timeout)
                 except queue.Empty as exc:
-                    raise subprocess.TimeoutExpired(
-                        "engine_service_cli", timeout_seconds
+                    if cancel_on_timeout:
+                        self._abort_timed_out_request(resolved_request_id)
+                    timeout_context = dict(workload_context or {})
+                    if idle_deadline is not None and (
+                        idle_deadline - time.monotonic() <= 0
+                    ):
+                        timeout_context["timeout_kind"] = "idle_heartbeat"
+                    raise EngineServiceTimeoutError(
+                        "engine_service_cli",
+                        int(timeout_seconds or idle_seconds or 1),
+                        context=timeout_context,
                     ) from exc
                 status = str(response.get("status") or "")
                 if status == "progress":
                     progress = response.get("result")
                     if progress_callback is not None and isinstance(progress, dict):
                         progress_callback(progress)
+                    if idle_deadline is not None:
+                        idle_deadline = time.monotonic() + max(
+                            1, int(idle_heartbeat_timeout or 1)
+                        )
                     continue
                 if status == "error":
                     raw_error = response.get("error")
@@ -286,6 +397,7 @@ class EngineServiceClient:
                             or "Rust engine service operation failed"
                         ),
                         retryable=bool(error.get("retryable")),
+                        context=workload_context,
                     )
                 if status not in {"ok", "shutting_down"}:
                     raise RuntimeError(f"unknown Rust engine service status: {status}")
@@ -295,20 +407,37 @@ class EngineServiceClient:
                 self._pending.pop(resolved_request_id, None)
                 self._active_worker_requests.discard(resolved_request_id)
 
+    def cancel_request(self, request_id: str, *, timeout: int = 2) -> bool:
+        target = str(request_id or "").strip()
+        if not target:
+            return False
+        try:
+            result = self.request(
+                "cancel",
+                {"target_request_id": target},
+                timeout=timeout,
+                cancel_on_timeout=False,
+            )
+        except Exception:
+            return False
+        return isinstance(result, dict) and bool(result.get("accepted"))
+
+    def _cancel_request_best_effort(self, request_id: str) -> None:
+        self.cancel_request(request_id, timeout=2)
+
+    def _abort_timed_out_request(self, request_id: str) -> None:
+        """Prevent timed-out work from overlapping the next service request."""
+
+        self._cancel_request_best_effort(request_id)
+        self.close()
+
     def cancel_all(self, *, timeout: int = 2) -> list[str]:
         with self._pending_lock:
             targets = sorted(self._active_worker_requests)
         accepted: list[str] = []
         for target in targets:
-            try:
-                self.request(
-                    "cancel",
-                    {"target_request_id": target},
-                    timeout=timeout,
-                )
+            if self.cancel_request(target, timeout=timeout):
                 accepted.append(target)
-            except Exception:
-                continue
         return accepted
 
     def close(self, *, graceful: bool = False) -> None:
@@ -325,15 +454,66 @@ class EngineServiceClient:
                 self._process = None
         self._terminate_process(process)
 
-    def _write(self, process: subprocess.Popen[str], envelope: Dict[str, Any]) -> None:
+    def _write(
+        self,
+        process: subprocess.Popen[str],
+        envelope: Dict[str, Any],
+        *,
+        max_payload_bytes: Optional[int] = None,
+    ) -> None:
         import json
 
-        encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
-        with self._write_lock:
-            if process.poll() is not None or process.stdin is None:
-                raise RuntimeError("Rust engine service is not running")
-            process.stdin.write(encoded + "\n")
-            process.stdin.flush()
+        serialization_started = time.perf_counter()
+        byte_count = 0
+        spool_memory_limit = 8 * 1024 * 1024
+        encoded = tempfile.SpooledTemporaryFile(
+            max_size=spool_memory_limit,
+            mode="w+",
+            encoding="utf-8",
+            newline="",
+        )
+        encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+        try:
+            for fragment in encoder.iterencode(envelope):
+                byte_count += len(fragment.encode("utf-8"))
+                if max_payload_bytes is not None and byte_count > max_payload_bytes:
+                    raise EngineServiceError(
+                        "request_payload_too_large",
+                        "engine service request exceeds the local payload budget",
+                        context={
+                            "max_payload_bytes": int(max_payload_bytes),
+                            "observed_payload_bytes": byte_count,
+                        },
+                    )
+                encoded.write(fragment)
+            encoded.seek(0)
+            serialization_ms = (time.perf_counter() - serialization_started) * 1000.0
+            write_started = time.perf_counter()
+            with self._write_lock:
+                if process.poll() is not None or process.stdin is None:
+                    raise RuntimeError("Rust engine service is not running")
+                if byte_count <= spool_memory_limit:
+                    process.stdin.write(encoded.read() + "\n")
+                else:
+                    while True:
+                        chunk = encoded.read(64 * 1024)
+                        if not chunk:
+                            break
+                        process.stdin.write(chunk)
+                    process.stdin.write("\n")
+                process.stdin.flush()
+        finally:
+            encoded.close()
+        if os.environ.get("LO2CIN4BT_ENGINE_PHASE_TIMINGS"):
+            self._write_trace.append(
+                {
+                    "request_id": str(envelope.get("request_id") or ""),
+                    "command": str(envelope.get("command") or ""),
+                    "payload_bytes": byte_count,
+                    "serialization_ms": round(serialization_ms, 3),
+                    "write_flush_ms": round((time.perf_counter() - write_started) * 1000.0, 3),
+                }
+            )
 
     def _reader_loop(self, process: subprocess.Popen[str]) -> None:
         import json
@@ -343,6 +523,7 @@ class EngineServiceClient:
             return
         try:
             for line in stdout:
+                decode_started = time.perf_counter()
                 try:
                     response = json.loads(line)
                 except json.JSONDecodeError:
@@ -357,6 +538,17 @@ class EngineServiceClient:
                         "Rust engine service response must be a JSON object",
                     )
                     break
+                if os.environ.get("LO2CIN4BT_ENGINE_PHASE_TIMINGS"):
+                    self._read_trace.append(
+                        {
+                            "request_id": str(response.get("request_id") or ""),
+                            "status": str(response.get("status") or ""),
+                            "payload_bytes": len(line.encode("utf-8")),
+                            "decode_ms": round(
+                                (time.perf_counter() - decode_started) * 1000.0, 3
+                            ),
+                        }
+                    )
                 request_id = str(response.get("request_id") or "")
                 with self._pending_lock:
                     target = self._pending.get(request_id)

@@ -9,6 +9,9 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import pandas as pd
 
 from autorunner.utils import get_console
+from backtester.ExecutionCapabilityPreflight_backtester import (
+    preflight_execution_capability,
+)
 from dataloader.market_data_bundle import MarketDataBundleV3
 from dataloader.market_data_loader import (
     MultiAssetMarketDataLoader,
@@ -45,11 +48,13 @@ class DataLoaderAutorunner:
         output_root: Path,
         config_file_path: Optional[str] = None,
         preflight_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> MarketDataBundleV3:
         """Own the complete data stage and return its immutable runtime artifact."""
 
         from backtester.EngineRequest_backtester import validate_engine_request
 
+        preflight_execution_capability(engine_request)
         validate_engine_request(engine_request)
         requirements = engine_request.get("data_requirements")
         if not isinstance(requirements, dict):
@@ -79,6 +84,7 @@ class DataLoaderAutorunner:
             spec,
             output_root=output_root,
             config_file_path=config_file_path,
+            progress_callback=progress_callback,
         )
         bundle.validate_against_engine_request(engine_request)
         manifest = bundle.read_manifest()

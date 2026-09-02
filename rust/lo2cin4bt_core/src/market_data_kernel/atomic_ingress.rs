@@ -365,7 +365,16 @@ pub(crate) fn seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
         .iter()
         .zip(input.request.reference_artifacts.iter())
     {
-        let proposed = ("regular".to_string(), artifact.session_windows.clone());
+        let reference_session_kind = if stream.calendar_id == manifest.execution_stream.calendar_id
+        {
+            execution_kind
+        } else {
+            "regular"
+        };
+        let proposed = (
+            reference_session_kind.to_string(),
+            artifact.session_windows.clone(),
+        );
         if let Some(existing) = calendar_windows.get(&stream.calendar_id) {
             if existing != &proposed {
                 return Err("atomic ingress calendars disagree on session windows".to_string());

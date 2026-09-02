@@ -28,10 +28,13 @@ The 2.3.0 upgrade adds one shared handoff for provider and file data:
    OHLCV values, source identity and content hashes.
 4. Only a sealed, typed result may continue to the backtester.
 
-This handoff has a fixed 8,192-row batch size and a shared 64 MiB live-memory
-budget. Progress and cancellation are reported at batch boundaries, and an
-error or cancellation removes only the temporary data owned by that run.
-There is no provider, frequency, parser or runtime fallback.
+Each connector batch has a fixed 8,192-row limit and the live transfer has a
+shared 64 MiB memory budget. The separate atomic-seal metadata envelope may
+describe up to 32,768 rows across execution, reference and session-window
+records. This larger aggregate limit does not permit a connector batch to
+exceed 8,192 rows. Progress and cancellation are reported at batch boundaries,
+and an error or cancellation removes only the temporary data owned by that
+run. There is no provider, frequency, parser or runtime fallback.
 
 The handoff is the active production `MarketDataBundleV3` route. Execution and
 raw reference descriptors are passed to one Rust atomic seal. Legacy MDBv2

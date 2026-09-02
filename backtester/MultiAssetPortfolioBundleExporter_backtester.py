@@ -13,6 +13,7 @@ import pandas as pd
 from .BacktestResult_backtester import MultiAssetBacktestResult
 from .result_integrity import canonical_equity_summary
 from .RuntimeContracts_backtester import build_canonical_result_bundle
+from runtime_contracts.candidate_detail_locator import ALL_ASSET_LEDGER_TABLES as ASSET_LEDGER_TABLES
 
 
 class MultiAssetPortfolioBundleExporterBacktester:
@@ -52,9 +53,12 @@ class MultiAssetPortfolioBundleExporterBacktester:
             "risk_gate_events": "risk_gate_events",
         }
         table_paths: Dict[str, str] = {}
+        if any(result.asset_ledger for result in self.results):
+            table_specs.update({name: name for name in sorted(ASSET_LEDGER_TABLES)
+                                if any(name in result.asset_ledger for result in self.results)})
         for artifact_name, attr_name in table_specs.items():
             frame = self._combined_frame(attr_name)
-            if frame.empty:
+            if frame.empty and artifact_name not in ASSET_LEDGER_TABLES:
                 continue
             parquet_path = self.output_dir / f"{base}_{artifact_name}.parquet"
             frame.to_parquet(parquet_path, index=False, compression="zstd")
@@ -89,8 +93,12 @@ class MultiAssetPortfolioBundleExporterBacktester:
     def _combined_frame(self, attr_name: str) -> pd.DataFrame:
         frames: List[pd.DataFrame] = []
         for result in self.results:
-            frame = getattr(result, attr_name, pd.DataFrame())
-            if not isinstance(frame, pd.DataFrame) or frame.empty:
+            frame = (
+                result.asset_ledger.get(attr_name, pd.DataFrame())
+                if attr_name in ASSET_LEDGER_TABLES
+                else getattr(result, attr_name, pd.DataFrame())
+            )
+            if not isinstance(frame, pd.DataFrame) or (frame.empty and attr_name not in ASSET_LEDGER_TABLES):
                 continue
             out = frame.copy()
             if "Backtest_id" in out.columns:
@@ -164,6 +172,7 @@ class MultiAssetPortfolioBundleExporterBacktester:
             "strategy_id": result.strategy_id,
             "run_id": result.strategy_id,
             "row_counts": {
+                **{name: len(frame) for name, frame in result.asset_ledger.items()},
                 "equity_curve": int(len(result.equity_curve)),
                 "execution_equity_curve": int(len(result.execution_equity_curve)),
                 "holdings": int(len(result.holdings)),

@@ -1,0 +1,577 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+import app.runtime.result_package as result_package_module
+from app.runtime.result_package import (
+    ResultPackageError,
+    ResultPackageStore,
+)
+
+
+WORKFLOWS = ("single", "matrix", "multiasset", "allocation", "calendar", "wfa")
+
+
+def test_candidate_scoped_projection_replacement_preserves_other_candidate_and_old_bytes(tmp_path):
+    store = ResultPackageStore(tmp_path)
+    old = _artifact(tmp_path, "old.json", candidate_id="c-1")
+    other = _artifact(tmp_path, "other.json", candidate_id="c-2")
+    before = store.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id":"c-1"},{"candidate_id":"c-2"}], artifacts=[old, other])
+    old_bytes = old["path"].read_bytes()
+    new = _artifact(tmp_path, "new.json", candidate_id="c-1")
+    after = store.append_artifacts(run_id="run-1", artifacts=[new], replace_candidate_artifacts=[("c-1", "candidate_detail_json")])
+    assert old["path"].read_bytes() == old_bytes
+    assert next(row for row in after["artifacts"] if row.get("candidate_id") == "c-2") == next(row for row in before["artifacts"] if row.get("candidate_id") == "c-2")
+    assert len(after["artifacts"]) == 2
+    with pytest.raises(ResultPackageError, match="replacement_missing"):
+        store.append_artifacts(run_id="run-1", artifacts=[new], replace_candidate_artifacts=[("c-2", "candidate_detail_json")])
+
+
+def _make_directory_link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        if os.name != "nt":
+            pytest.skip("directory link creation is unavailable")
+    completed = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        pytest.skip("directory symlink/junction creation is unavailable")
+
+
+def _artifact(root: Path, name: str, *, candidate_id: str) -> dict[str, object]:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "candidate_detail_artifact.v1",
+                "contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+                "run_id": "run-1",
+                "backtest_id": candidate_id,
+                "rows": [{"value": 1}, {"value": 2}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return {
+        "path": path,
+        "artifact_type": "candidate_detail_json",
+        "schema_version": "candidate_detail_artifact.v1",
+        "row_count": 2,
+        "candidate_id": candidate_id,
+    }
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS)
+def test_result_package_round_trip_for_every_backtest_workflow(
+    tmp_path: Path, workflow: str
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", f"{workflow}/candidate.json", candidate_id="c-1")
+
+    package = store.publish(
+        run_id="run-1",
+        workflow=workflow,
+        candidates=[{"candidate_id": "c-1", "artifact_refs": ["candidate.json"]}],
+        artifacts=[artifact],
+    )
+
+    assert package["status"] == "committed"
+    assert package["run_id"] == "run-1"
+    assert store.list_metadata("run-1")["candidates"] == [{"candidate_id": "c-1"}]
+    loaded = store.read_artifact("run-1", "c-1", "candidate_detail_json")
+    assert loaded["backtest_id"] == "c-1"
+
+
+def test_uncommitted_package_is_not_visible_and_partial_input_does_not_publish(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    with pytest.raises(ResultPackageError, match="artifact_missing"):
+        store.publish(
+            run_id="run-1",
+            workflow="single",
+            candidates=[{"candidate_id": "c-1"}],
+            artifacts=[
+                {
+                    "path": tmp_path / "does-not-exist.parquet",
+                    "artifact_type": "equity_curve_parquet",
+                    "schema_version": "equity_curve.v1",
+                    "row_count": 0,
+                    "candidate_id": "c-1",
+                }
+            ],
+        )
+    assert not store.commit_path("run-1").exists()
+    with pytest.raises(ResultPackageError, match="package_not_committed"):
+        store.list_metadata("run-1")
+
+
+def test_atomic_commit_failure_leaves_no_visible_package_or_temp_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+
+    def fail_replace(_source: object, _destination: object) -> None:
+        raise OSError("simulated crash before commit")
+
+    monkeypatch.setattr(result_package_module.os, "replace", fail_replace)
+    with pytest.raises(ResultPackageError, match="package_commit"):
+        store.publish(
+            run_id="run-1",
+            workflow="single",
+            candidates=[{"candidate_id": "c-1"}],
+            artifacts=[artifact],
+        )
+    assert not store.commit_path("run-1").exists()
+    assert not list(store.package_root.glob("*.tmp"))
+
+
+def test_atomic_republish_failure_preserves_previous_committed_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    original = store.publish(
+        run_id="run-1",
+        workflow="single",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[artifact],
+    )
+    extra = _artifact(tmp_path / "managed", "extra.json", candidate_id="c-1")
+    extra["artifact_type"] = "candidate_metrics_json"
+
+    def fail_replace(_source: object, _destination: object) -> None:
+        raise OSError("simulated crash before replacement")
+
+    monkeypatch.setattr(result_package_module.os, "replace", fail_replace)
+    with pytest.raises(ResultPackageError, match="package_commit"):
+        store.append_artifacts(run_id="run-1", artifacts=[extra])
+
+    assert store.load_committed("run-1") == original
+    assert not list(store.package_root.glob("*.tmp"))
+
+
+def test_atomic_append_preserves_existing_artifacts_and_replaces_named_type(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(
+        run_id="run-1",
+        workflow="single",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[artifact],
+    )
+    first = _artifact(tmp_path / "managed", "ai-1.json", candidate_id="c-1")
+    first.pop("candidate_id")
+    first["artifact_type"] = "ai_readable_output_json"
+    store.append_artifacts(run_id="run-1", artifacts=[first])
+    second = _artifact(tmp_path / "managed", "ai-2.json", candidate_id="c-1")
+    second.pop("candidate_id")
+    second["artifact_type"] = "ai_readable_output_json"
+    package = store.append_artifacts(
+        run_id="run-1",
+        artifacts=[second],
+        replace_artifact_types={"ai_readable_output_json"},
+    )
+
+    paths = {row["relative_path"] for row in package["artifacts"]}
+    assert "managed/candidate.json" in paths
+    assert "managed/ai-1.json" not in paths
+    assert "managed/ai-2.json" in paths
+
+
+def test_append_measures_only_new_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    original = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(
+        run_id="run-1",
+        workflow="single",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[original],
+    )
+    derived = _artifact(tmp_path / "managed", "ai.json", candidate_id="c-1")
+    derived.pop("candidate_id")
+    derived["artifact_type"] = "ai_readable_output_json"
+    measured = []
+    original_measure = store._measure_file
+
+    def track_measure(path: Path):
+        measured.append(Path(path))
+        return original_measure(path)
+
+    monkeypatch.setattr(store, "_measure_file", track_measure)
+    package = store.append_artifacts(run_id="run-1", artifacts=[derived])
+
+    assert measured == [Path(derived["path"]), Path(derived["path"])]
+    retained = next(
+        row
+        for row in package["artifacts"]
+        if row["relative_path"] == "managed/candidate.json"
+    )
+    committed_before = store.load_committed("run-1")["artifacts"][0]
+    assert retained["content_hash"] == committed_before["content_hash"]
+
+
+def test_append_defers_unchanged_artifact_tamper_check_until_read(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    original = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(
+        run_id="run-1",
+        workflow="single",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[original],
+    )
+    original_path = Path(original["path"])
+    original_path.write_text(
+        original_path.read_text(encoding="utf-8") + "\n", encoding="utf-8"
+    )
+    derived = _artifact(tmp_path / "managed", "ai.json", candidate_id="c-1")
+    derived.pop("candidate_id")
+    derived["artifact_type"] = "ai_readable_output_json"
+
+    store.append_artifacts(run_id="run-1", artifacts=[derived])
+
+    with pytest.raises(ResultPackageError, match="artifact_hash"):
+        store.read_artifact("run-1", "c-1", "candidate_detail_json")
+
+
+def test_append_replacement_type_requires_matching_new_artifact(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    original = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    committed = store.publish(
+        run_id="run-1",
+        workflow="single",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[original],
+    )
+    unrelated = _artifact(tmp_path / "managed", "summary.json", candidate_id="c-1")
+    unrelated.pop("candidate_id")
+    unrelated["artifact_type"] = "summary_json"
+
+    with pytest.raises(ResultPackageError, match="replacement_missing"):
+        store.append_artifacts(
+            run_id="run-1",
+            artifacts=[unrelated],
+            replace_artifact_types={"candidate_detail_json"},
+        )
+
+    assert store.load_committed("run-1") == committed
+
+
+def test_append_work_is_bounded_when_manifest_contains_many_retained_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    retained_count = 1_555
+    store._atomic_commit(
+        "run-1",
+        {
+            "schema_version": "result_package_manifest.v1",
+            "contract_id": "lo2cin4bt.result_package.v1",
+            "status": "committed",
+            "run_id": "run-1",
+            "workflow": "matrix",
+            "candidates": [{"candidate_id": "c-1", "artifact_refs": []}],
+            "artifacts": [
+                {
+                    "relative_path": f"managed/retained-{index}.json",
+                    "artifact_type": "retained_json",
+                    "schema_version": "retained.v1",
+                    "row_count": 1,
+                    "size_bytes": 1,
+                    "content_hash": "sha256:" + f"{index:064x}"[-64:],
+                }
+                for index in range(retained_count)
+            ],
+        },
+    )
+    derived = _artifact(tmp_path / "managed", "ai.json", candidate_id="c-1")
+    derived.pop("candidate_id")
+    derived["artifact_type"] = "ai_readable_output_json"
+    measured = []
+    original_measure = store._measure_file
+
+    def track_measure(path: Path):
+        measured.append(Path(path))
+        return original_measure(path)
+
+    monkeypatch.setattr(store, "_measure_file", track_measure)
+    package = store.append_artifacts(run_id="run-1", artifacts=[derived])
+
+    assert len(package["artifacts"]) == retained_count + 1
+    assert measured == [Path(derived["path"]), Path(derived["path"])]
+
+
+def test_listing_reads_only_committed_metadata_not_detail_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(
+        run_id="run-1",
+        workflow="matrix",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[artifact],
+    )
+
+    def fail_detail_open(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("listing must not resolve detail artifacts")
+
+    monkeypatch.setattr(store, "_resolve_record_path", fail_detail_open)
+    assert store.list_metadata("run-1")["candidates"] == [{"candidate_id": "c-1"}]
+
+
+def test_package_rejects_duplicate_identity_empty_id_and_string_schema(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    for candidates, message in (
+        ([{"candidate_id": ""}], "candidate_identity"),
+        ([{"candidate_id": "c-1"}, {"candidate_id": "c-1"}], "duplicate_candidate"),
+    ):
+        with pytest.raises(ResultPackageError, match=message):
+            store.publish(
+                run_id="run-1",
+                workflow="single",
+                candidates=candidates,
+                artifacts=[artifact],
+            )
+    artifact["schema_version"] = 123
+    with pytest.raises(ResultPackageError, match="artifact_schema"):
+        store.publish(
+            run_id="run-1",
+            workflow="single",
+            candidates=[{"candidate_id": "c-1"}],
+            artifacts=[artifact],
+        )
+
+
+def test_reader_rejects_tamper_stale_identity_schema_row_count_and_path_escape(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(
+        run_id="run-1",
+        workflow="matrix",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[artifact],
+    )
+    path = tmp_path / "managed" / "candidate.json"
+    path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    with pytest.raises(ResultPackageError, match="artifact_hash"):
+        store.read_artifact("run-1", "c-1", "candidate_detail_json")
+    with pytest.raises(ResultPackageError, match="package_not_committed"):
+        store.read_artifact("other-run", "c-1", "candidate_detail_json")
+
+    package = store.commit_path("run-1")
+    payload = json.loads(package.read_text(encoding="utf-8"))
+    payload["artifacts"][0]["relative_path"] = "../outside.json"
+    package.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ResultPackageError, match="artifact_path"):
+        store.list_metadata("run-1")
+
+
+def test_reader_rejects_schema_and_row_count_tamper_without_loading_all_details(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(
+        run_id="run-1",
+        workflow="allocation",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[artifact],
+    )
+    package = store.commit_path("run-1")
+    payload = json.loads(package.read_text(encoding="utf-8"))
+    payload["artifacts"][0]["row_count"] = 99
+    package.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ResultPackageError, match="row_count"):
+        store.read_artifact("run-1", "c-1", "candidate_detail_json")
+
+    package = store.commit_path("run-1")
+    payload = json.loads(package.read_text(encoding="utf-8"))
+    payload["artifacts"][0]["schema_version"] = "wrong.v1"
+    package.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ResultPackageError, match="artifact_schema"):
+        store.read_artifact("run-1", "c-1", "candidate_detail_json")
+
+
+def test_symlink_escape_is_rejected_when_supported(tmp_path: Path) -> None:
+    store = ResultPackageStore(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    link = managed / "candidate.json"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is unavailable")
+    artifact = {
+        "path": link,
+        "artifact_type": "candidate_detail_json",
+        "schema_version": "candidate_detail_artifact.v1",
+        "row_count": 1,
+        "candidate_id": "c-1",
+    }
+    with pytest.raises(ResultPackageError, match="artifact_path"):
+        store.publish(
+            run_id="run-1",
+            workflow="calendar",
+            candidates=[{"candidate_id": "c-1"}],
+            artifacts=[artifact],
+        )
+
+
+def test_result_packages_root_escape_is_rejected_before_publish_when_supported(
+    tmp_path: Path,
+) -> None:
+    app_root = tmp_path / "app"
+    outside = tmp_path / "outside"
+    app_root.mkdir()
+    outside.mkdir()
+    package_root = app_root / "result_packages"
+    _make_directory_link(package_root, outside)
+
+    with pytest.raises(ResultPackageError, match="package_root_escape"):
+        ResultPackageStore(app_root)
+
+
+def test_result_packages_root_escape_inserted_after_init_is_rejected_on_publish(
+    tmp_path: Path,
+) -> None:
+    app_root = tmp_path / "app"
+    outside = tmp_path / "outside"
+    app_root.mkdir()
+    outside.mkdir()
+    store = ResultPackageStore(app_root)
+    _make_directory_link(store.package_root, outside)
+    artifact = _artifact(app_root / "managed", "candidate.json", candidate_id="c-1")
+
+    with pytest.raises(ResultPackageError, match="package_root_escape"):
+        store.publish(
+            run_id="run-1",
+            workflow="single",
+            candidates=[{"candidate_id": "c-1"}],
+            artifacts=[artifact],
+        )
+
+
+def test_result_packages_root_escape_inserted_after_init_is_rejected_on_read(
+    tmp_path: Path,
+) -> None:
+    app_root = tmp_path / "app"
+    outside = tmp_path / "outside"
+    app_root.mkdir()
+    outside.mkdir()
+    store = ResultPackageStore(app_root)
+    _make_directory_link(store.package_root, outside)
+
+    with pytest.raises(ResultPackageError, match="package_root_escape"):
+        store.load_committed("run-1")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended path regression")
+def test_publish_accepts_namespaced_windows_path_inside_app_root(tmp_path: Path) -> None:
+    app_root = tmp_path / "app"
+    app_root.mkdir()
+    store = ResultPackageStore(app_root)
+    artifact = _artifact(app_root / "managed", "candidate.json", candidate_id="c-1")
+    artifact["path"] = Path("\\\\?\\" + str(Path(artifact["path"]).resolve()))
+
+    package = store.publish(
+        run_id="run-1",
+        workflow="single",
+        candidates=[{"candidate_id": "c-1"}],
+        artifacts=[artifact],
+    )
+
+    assert package["artifacts"][0]["relative_path"] == "managed/candidate.json"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended path regression")
+def test_namespaced_windows_path_still_rejects_artifact_outside_app_root(
+    tmp_path: Path,
+) -> None:
+    app_root = tmp_path / "app"
+    app_root.mkdir()
+    outside = _artifact(tmp_path / "outside", "candidate.json", candidate_id="c-1")
+    outside["path"] = Path("\\\\?\\" + str(Path(outside["path"]).resolve()))
+    store = ResultPackageStore(app_root)
+
+    with pytest.raises(ResultPackageError, match="artifact_path_escape"):
+        store.publish(
+            run_id="run-1",
+            workflow="single",
+            candidates=[{"candidate_id": "c-1"}],
+            artifacts=[outside],
+        )
+
+
+def test_reader_does_not_skip_tampered_committed_artifact_for_same_type(
+    tmp_path: Path,
+) -> None:
+    from app.api.payloads import AppPayloadService
+
+    class TamperedThenValidRegistry:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def load_artifact_manifest(self, _run_id: str) -> dict[str, object]:
+            return {
+                "artifacts": [
+                    {
+                        "artifact_type": "candidate_detail_json",
+                        "path": str(tmp_path / "tampered.json"),
+                        "status": "ready",
+                    },
+                    {
+                        "artifact_type": "candidate_detail_json",
+                        "path": str(tmp_path / "valid.json"),
+                        "status": "ready",
+                    },
+                ]
+            }
+
+        def resolve_run_paths(self, _run_id: str) -> dict[str, Path]:
+            return {"snapshot_dir": tmp_path}
+
+        def verified_artifact_path(
+            self, _run_id: str, artifact: dict[str, object]
+        ) -> Path:
+            path = Path(str(artifact["path"]))
+            self.calls.append(path.name)
+            if path.name == "tampered.json":
+                raise ResultPackageError("artifact_hash", path.name)
+            return path
+
+    registry = TamperedThenValidRegistry()
+    payloads = AppPayloadService(tmp_path, registry)  # type: ignore[arg-type]
+
+    with pytest.raises(ResultPackageError, match="artifact_hash"):
+        payloads._artifact_path("run-1", "candidate_detail_json")
+
+    assert registry.calls == ["tampered.json"]

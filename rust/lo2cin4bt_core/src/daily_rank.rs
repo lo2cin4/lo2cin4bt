@@ -1,7 +1,7 @@
 use crate::accounting::{
     apply_risk_gates, AccountingConfig, AccountingError, AccountingRiskGateEvent,
 };
-use crate::artifact_tables::write_result_rows_parquet;
+use crate::artifact_tables::{shared_locator_manifest, write_result_rows_parquet};
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::simple_return;
 use crate::computed_fields::{compute_fields, ComputedFieldError, ComputedFieldSpec};
@@ -220,6 +220,7 @@ pub struct DailyRankRustArtifactBundle {
     pub run_id: String,
     pub candidate_count: usize,
     pub bundle_paths: BTreeMap<String, String>,
+    pub locator_path: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -231,10 +232,16 @@ pub struct DailyRankResultTables {
     pub rebalance_trades: Vec<BTreeMap<String, Value>>,
     pub risk_gate_events: Vec<BTreeMap<String, Value>>,
     pub settlements: Vec<BTreeMap<String, Value>>,
+    pub asset_trade_ledger: Vec<BTreeMap<String, Value>>,
+    pub asset_fill_ledger: Vec<BTreeMap<String, Value>>,
+    pub asset_ledger_summary: Vec<BTreeMap<String, Value>>,
+    pub asset_pnl_ledger: Vec<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Error)]
 pub enum DailyRankAccountingError {
+    #[error(transparent)]
+    TradeLedger(#[from] crate::trade_ledger::LedgerError),
     #[error("daily rank input requires non-empty dates and symbols")]
     InvalidShape,
     #[error("close/eligible/score arrays must match dates * symbols")]
@@ -348,6 +355,7 @@ pub fn run_daily_rank_accounting(
     }
 
     let start_equity = input.config.starting_equity;
+    let mut trade_ledger = crate::trade_ledger::AssetTradeLedger::new(start_equity)?;
     let mut equity = start_equity;
     let mut previous_weights = vec![0.0; cols];
     let mut events = Vec::with_capacity(rows);
@@ -374,6 +382,8 @@ pub fn run_daily_rank_accounting(
         let returns_row = &pre_trade_returns[row_start..row_start + cols];
         let post_returns_row = &post_trade_returns[row_start..row_start + cols];
         let pre_return_weights = previous_weights.clone();
+        let prior_owners = trade_ledger.owners();
+        let ledger_pre_equity = equity;
         let mut contribution = vec![0.0; cols];
         let mut daily_return = 0.0;
         for col in 0..cols {
@@ -401,6 +411,22 @@ pub fn run_daily_rank_accounting(
         }
 
         let before_weights = previous_weights.clone();
+        let pre_pnl = input
+            .symbols
+            .iter()
+            .enumerate()
+            .map(|(i, asset)| {
+                (
+                    asset.clone(),
+                    if row > 0 {
+                        ledger_pre_equity * contribution[i]
+                    } else {
+                        0.0
+                    },
+                )
+            })
+            .collect();
+        trade_ledger.accrue(&pre_pnl, &BTreeMap::new(), None, equity)?;
         let decision_row = if input.execute_next_open {
             row.saturating_sub(1)
         } else {
@@ -575,6 +601,7 @@ pub fn run_daily_rank_accounting(
         } else {
             (before_weights.clone(), 0.0, Vec::new(), Vec::new())
         };
+        let ledger_before_trade = equity;
         let trade_cost = if turnover > 0.0 && input.config.cost_rate > 0.0 {
             let cost = equity * turnover * input.config.cost_rate;
             equity *= (1.0 - turnover * input.config.cost_rate).max(0.0);
@@ -583,6 +610,20 @@ pub fn run_daily_rank_accounting(
             0.0
         };
         let executed_weights = target_weights.clone();
+        trade_ledger.execute(
+            &input.dates[row],
+            if input.execute_next_open {
+                "open"
+            } else {
+                "close"
+            },
+            ledger_before_trade,
+            equity,
+            &before_map,
+            &vector_weights_to_map(&input.symbols, &executed_weights),
+            &orders,
+        )?;
+        let ledger_before_post_return = equity;
         let mut final_weights = executed_weights.clone();
         let post_return = if input.execute_next_open && row > 0 {
             let value = executed_weights
@@ -611,6 +652,22 @@ pub fn run_daily_rank_accounting(
             0.0
         };
         daily_return = (1.0 + daily_return) * (1.0 + post_return) - 1.0;
+        let post_pnl = input
+            .symbols
+            .iter()
+            .enumerate()
+            .map(|(i, asset)| {
+                (
+                    asset.clone(),
+                    if input.execute_next_open && row > 0 {
+                        ledger_before_post_return * executed_weights[i] * post_returns_row[i]
+                    } else {
+                        0.0
+                    },
+                )
+            })
+            .collect();
+        trade_ledger.accrue(&post_pnl, &BTreeMap::new(), None, equity)?;
         let borrow_basis = if input.execute_next_open {
             &executed_weights
         } else {
@@ -632,6 +689,20 @@ pub fn run_daily_rank_accounting(
                 0.0
             };
         previous_weights = final_weights.clone();
+        let borrow_map = crate::trade_ledger::short_costs(
+            &vector_weights_to_map(&input.symbols, borrow_basis),
+            borrow_cost,
+        )?;
+        trade_ledger.accrue(
+            &BTreeMap::new(),
+            &borrow_map,
+            if input.execute_next_open {
+                None
+            } else {
+                Some(&prior_owners)
+            },
+            equity,
+        )?;
         equity_peak = equity_peak.max(equity);
         let gross_exposure = previous_weights
             .iter()
@@ -660,6 +731,7 @@ pub fn run_daily_rank_accounting(
                 },
             )
             .collect();
+        trade_ledger.checkpoint(&input.dates[row], equity)?;
         events.push(DailyRankAccountingEvent {
             date: input.dates[row].clone(),
             session_label: session.label,
@@ -689,7 +761,13 @@ pub fn run_daily_rank_accounting(
     }
 
     let settlement_events = settlement_ledger.events().to_vec();
-    let result_tables = build_result_tables(&input, &events, &risk_gate_events, &settlement_events);
+    let mut result_tables =
+        build_result_tables(&input, &events, &risk_gate_events, &settlement_events);
+    let ledger = trade_ledger.finish(equity)?;
+    result_tables.asset_trade_ledger = ledger.cycles;
+    result_tables.asset_fill_ledger = ledger.fills;
+    result_tables.asset_ledger_summary = ledger.summary;
+    result_tables.asset_pnl_ledger = ledger.pnl;
     let result_validation = validate_result_tables(ResultTableView {
         result_schema_version: &result_tables.schema_version,
         equity_curve: &result_tables.equity_curve,
@@ -699,6 +777,12 @@ pub fn run_daily_rank_accounting(
         rebalance_trades: &result_tables.rebalance_trades,
         risk_gate_events: &result_tables.risk_gate_events,
         settlements: &result_tables.settlements,
+        asset_ledger: Some(crate::trade_ledger::LedgerTableView {
+            cycles: &result_tables.asset_trade_ledger,
+            fills: &result_tables.asset_fill_ledger,
+            summary: &result_tables.asset_ledger_summary,
+            pnl: Some(&result_tables.asset_pnl_ledger),
+        }),
     })?;
     Ok(DailyRankAccountingSummary {
         start_equity,
@@ -888,6 +972,10 @@ fn export_daily_rank_bundle(
         ("rebalance_trades", "rebalance_trades"),
         ("risk_gate_events", "risk_gate_events"),
         ("settlements", "settlements"),
+        ("asset_trade_ledger", "asset_trade_ledger"),
+        ("asset_fill_ledger", "asset_fill_ledger"),
+        ("asset_ledger_summary", "asset_ledger_summary"),
+        ("asset_pnl_ledger", "asset_pnl_ledger"),
     ];
     for (table_key, file_key) in table_specs {
         let rows = combined_daily_rank_rows(summaries, table_key);
@@ -896,12 +984,44 @@ fn export_daily_rank_bundle(
             .map_err(DailyRankAccountingError::ArtifactExport)?;
         bundle_paths.insert(file_key.to_string(), path.to_string_lossy().to_string());
     }
+    let table_parts = bundle_paths
+        .iter()
+        .map(|(name, path)| (name.clone(), vec![path.clone()]))
+        .collect();
+    let candidates = summaries
+        .iter()
+        .enumerate()
+        .map(|(index, (id, summary))| {
+            let tables = bundle_paths
+                .iter()
+                .map(|(name, path)| {
+                    (
+                        name.clone(),
+                        serde_json::json!({
+                            "path": path,
+                            "row_count": daily_rank_table_rows(summary, name).len(),
+                        }),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            serde_json::json!({"candidate_index": index, "candidate_id": id, "tables": tables})
+        })
+        .collect();
+    let locator_path = output_path.join(format!("{safe_run_id}_candidate_detail_locator.json"));
+    let manifest = shared_locator_manifest(&safe_run_id, &table_parts, candidates);
+    fs::write(
+        &locator_path,
+        serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| DailyRankAccountingError::ArtifactExport(e.to_string()))?,
+    )
+    .map_err(|e| DailyRankAccountingError::ArtifactExport(e.to_string()))?;
     Ok(DailyRankRustArtifactBundle {
         schema_version: "rust_portfolio_result_bundle.v1".to_string(),
         artifact_type: "rust_daily_rank_matrix_bundle".to_string(),
         run_id: safe_run_id,
         candidate_count: summaries.len(),
         bundle_paths,
+        locator_path: locator_path.to_string_lossy().to_string(),
     })
 }
 
@@ -911,15 +1031,7 @@ fn combined_daily_rank_rows(
 ) -> Vec<BTreeMap<String, Value>> {
     let mut out = Vec::new();
     for (candidate_id, summary) in summaries {
-        let rows = match table_key {
-            "equity_curve" | "execution_equity_curve" => &summary.result_tables.equity_curve,
-            "holdings" => &summary.result_tables.holdings,
-            "rebalance_audit" => &summary.result_tables.rebalance_audit,
-            "rebalance_trades" => &summary.result_tables.rebalance_trades,
-            "risk_gate_events" => &summary.result_tables.risk_gate_events,
-            "settlements" => &summary.result_tables.settlements,
-            _ => continue,
-        };
+        let rows = daily_rank_table_rows(summary, table_key);
         for row in rows {
             let mut enriched = row.clone();
             enriched.insert(
@@ -930,6 +1042,25 @@ fn combined_daily_rank_rows(
         }
     }
     out
+}
+
+fn daily_rank_table_rows<'a>(
+    summary: &'a DailyRankAccountingSummary,
+    table_key: &str,
+) -> &'a [BTreeMap<String, Value>] {
+    match table_key {
+        "equity_curve" | "execution_equity_curve" => &summary.result_tables.equity_curve,
+        "holdings" => &summary.result_tables.holdings,
+        "rebalance_audit" => &summary.result_tables.rebalance_audit,
+        "rebalance_trades" => &summary.result_tables.rebalance_trades,
+        "risk_gate_events" => &summary.result_tables.risk_gate_events,
+        "settlements" => &summary.result_tables.settlements,
+        "asset_trade_ledger" => &summary.result_tables.asset_trade_ledger,
+        "asset_fill_ledger" => &summary.result_tables.asset_fill_ledger,
+        "asset_ledger_summary" => &summary.result_tables.asset_ledger_summary,
+        "asset_pnl_ledger" => &summary.result_tables.asset_pnl_ledger,
+        _ => &[],
+    }
 }
 
 fn slugify(value: &str) -> String {
@@ -1221,6 +1352,7 @@ fn build_result_tables(
         rebalance_trades: build_trade_rows(input, events),
         risk_gate_events: build_risk_gate_rows(risk_gate_events),
         settlements: build_settlement_rows(settlement_events),
+        ..DailyRankResultTables::default()
     }
 }
 
@@ -1256,6 +1388,17 @@ fn build_equity_rows(
         .iter()
         .map(|event| {
             let mut row = BTreeMap::new();
+            let actual = input
+                .symbols
+                .iter()
+                .cloned()
+                .zip(event.target_weights.iter().copied())
+                .collect();
+            crate::artifact_tables::append_actual_position(
+                &mut row,
+                &actual,
+                &input.symbols.iter().cloned().collect(),
+            );
             row.insert("Time".to_string(), json!(event.date));
             row.insert("Session_label".to_string(), json!(event.session_label));
             row.insert(

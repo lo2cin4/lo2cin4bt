@@ -541,6 +541,7 @@ def test_public_repository_boundaries_are_documented() -> None:
     for pattern in [
         "workspace/runs/**",
         "workspace/wfa/**",
+        "workspace/compositions/**",
         "!plotter/web/public/fonts/shippori-mincho/*.ttf",
         "!tests/fixtures/**/*.csv",
         "!verification/fixtures/**/*.json",
@@ -604,13 +605,23 @@ def test_public_extension_manifest_omits_internal_ownership_metadata() -> None:
 
 def test_public_tests_do_not_read_company_parent_directories() -> None:
     offenders: list[str] = []
+    resolved_repo_root = REPO_ROOT.resolve()
 
     for path in (REPO_ROOT / "tests").rglob("*.py"):
         if path.name == Path(__file__).name:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if re.search(r"Path\(__file__\).*parents\[[2-9][0-9]*\]", text):
-            offenders.append(path.relative_to(REPO_ROOT).as_posix())
+        for match in re.finditer(
+            r"Path\(__file__\).*?parents\[([0-9]+)\]",
+            text,
+        ):
+            parent_index = int(match.group(1))
+            try:
+                selected_parent = path.resolve().parents[parent_index]
+                selected_parent.relative_to(resolved_repo_root)
+            except (IndexError, ValueError):
+                offenders.append(path.relative_to(REPO_ROOT).as_posix())
+                break
 
     assert offenders == []
 

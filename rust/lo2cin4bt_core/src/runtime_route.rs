@@ -1,11 +1,12 @@
 //! Exact classifier for the one executable runtime route per EngineRequest.
 
-use crate::{EngineRequestV2, OperationId, TimelineActionId};
+use crate::{EngineRequestV2, OperationId};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RuntimeRoute {
     PositionDecisionSameSession,
+    PositionDecisionNextOpen,
     ResetTimer,
     CalendarSameSession,
     CalendarOverlay,
@@ -26,6 +27,9 @@ pub(crate) fn classify_runtime_route(
     let mut specialized = Vec::new();
     if is_position_decision_same_session_request(request) {
         specialized.push(RuntimeRoute::PositionDecisionSameSession);
+    }
+    if is_position_decision_next_open_request(request) {
+        specialized.push(RuntimeRoute::PositionDecisionNextOpen);
     }
     if is_reset_timer_request(request) {
         specialized.push(RuntimeRoute::ResetTimer);
@@ -77,17 +81,45 @@ pub(crate) fn is_single_asset_signal_request(request: &EngineRequestV2) -> bool 
 }
 
 fn is_position_decision_same_session_request(request: &EngineRequestV2) -> bool {
+    has_position_decision_signal(request)
+        && position_decision_actions(request).is_some_and(|actions| {
+            actions.len() == 2
+                && actions[0].get("action").and_then(Value::as_str)
+                    == Some("apply_position_decision")
+                && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(0)
+                && actions[0].get("price").and_then(Value::as_str) == Some("open")
+                && actions[1].get("action").and_then(Value::as_str) == Some("flatten")
+                && actions[1].get("offset_bars").and_then(Value::as_u64) == Some(0)
+                && actions[1].get("price").and_then(Value::as_str) == Some("close")
+        })
+}
+
+fn is_position_decision_next_open_request(request: &EngineRequestV2) -> bool {
+    has_position_decision_signal(request)
+        && position_decision_actions(request).is_some_and(|actions| {
+            actions.len() == 1
+                && actions[0].get("action").and_then(Value::as_str)
+                    == Some("apply_position_decision")
+                && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(1)
+                && actions[0].get("price").and_then(Value::as_str) == Some("open")
+        })
+}
+
+fn has_position_decision_signal(request: &EngineRequestV2) -> bool {
     request
         .strategy
         .decision_plan
-        .required_actions
-        .contains(&TimelineActionId::ApplyPositionDecision)
-        && request
-            .strategy
-            .decision_plan
-            .signals
-            .get("position_decision")
-            .is_some_and(Value::is_object)
+        .signals
+        .get("position_decision")
+        .is_some_and(Value::is_object)
+}
+
+fn position_decision_actions(request: &EngineRequestV2) -> Option<&Vec<Value>> {
+    request
+        .simulation
+        .fill_model
+        .get("actions")
+        .and_then(Value::as_array)
 }
 
 fn is_calendar_same_session_request(request: &EngineRequestV2) -> bool {
@@ -203,6 +235,46 @@ mod tests {
         assert_eq!(
             classify_runtime_route(&reset).unwrap(),
             RuntimeRoute::ResetTimer
+        );
+    }
+
+    #[test]
+    fn signed_position_decision_next_open_has_a_shared_route() {
+        let fixture: Value = serde_json::from_str(PROFILE_FIXTURES).unwrap();
+        let mut value = fixture["requests"][0].clone();
+        value["strategy"]["decision_plan"]["signals"] = serde_json::json!({
+            "position_decision": {
+                "kind": "long_short_flat",
+                "field": "price_minus_sma",
+                "positive": "long",
+                "negative": "short",
+                "zero": "flat",
+                "missing": "no_action"
+            }
+        });
+        value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([
+            {"name": "price_minus_sma", "op": "math.subtract", "source": "close", "right_source": "sma"}
+        ]);
+        value["strategy"]["decision_plan"]["allocation"] = serde_json::json!({
+            "method": "position_state",
+            "long_weight": 1.0,
+            "short_weight": -1.0,
+            "flat_weight": 0.0,
+            "target_weight": 1.0
+        });
+        value["simulation"]["fill_model"]["actions"] = serde_json::json!([
+            {
+                "signal": "position_decision",
+                "offset_bars": 1,
+                "price": "open",
+                "action": "apply_position_decision"
+            }
+        ]);
+        let request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+
+        assert_eq!(
+            classify_runtime_route(&request).unwrap(),
+            RuntimeRoute::PositionDecisionNextOpen
         );
     }
 }

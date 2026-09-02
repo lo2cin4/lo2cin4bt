@@ -128,6 +128,7 @@ class MetricsRunnerAutorunner:
                 file_path=file_path,
                 time_unit=time_unit,
                 risk_free_rate=risk_free_rate,
+                time_contract_source=(metrics_context or {}).get("bar_time_contract"),
                 benchmark_parquet_path=benchmark_path,
                 benchmark_symbol=benchmark_symbol,
             )
@@ -151,38 +152,41 @@ class MetricsRunnerAutorunner:
     def _load_validated_canonical_bundle(
         self, backtest_results: Dict[str, Any]
     ) -> Dict[str, Any]:
-        for raw_path in backtest_results.get("exported_files", []) or []:
-            path = str(raw_path or "").strip()
-            if not path.lower().endswith(".json") or not os.path.isfile(path):
-                continue
-            try:
-                with open(path, encoding="utf-8") as handle:
-                    payload = json.load(handle)
-            except (OSError, json.JSONDecodeError):
-                continue
-            if (
-                not isinstance(payload, dict)
-                or payload.get("schema_version") != "canonical_result_bundle.v1"
-            ):
-                continue
-            validation = payload.get("validation")
-            result_hashes = payload.get("result_hashes")
-            candidates = payload.get("candidates")
-            candidate_count = int(payload.get("candidate_count") or 0)
-            if (
-                not isinstance(validation, dict)
-                or validation.get("status") != "valid"
-                or not isinstance(result_hashes, list)
-                or not isinstance(candidates, list)
-                or candidate_count <= 0
-                or len(result_hashes) != candidate_count
-                or len(candidates) != candidate_count
-                or len(str(payload.get("bundle_hash") or "")) != 64
-            ):
-                raise ValueError(
-                    "canonical result bundle validation contract is invalid"
-                )
-            for candidate in candidates:
+        path = str(
+            backtest_results.get("validated_canonical_bundle_path") or ""
+        ).strip()
+        if not path:
+            raise ValueError(
+                "metrics requires explicit validated_canonical_bundle_path handoff"
+            )
+        if not path.lower().endswith(".json") or not os.path.isfile(path):
+            raise ValueError("validated_canonical_bundle_path cannot be read")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("validated_canonical_bundle_path cannot be read") from exc
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema_version") != "canonical_result_bundle.v1"
+        ):
+            raise ValueError("authoritative canonical result bundle schema is invalid")
+        validation = payload.get("validation")
+        result_hashes = payload.get("result_hashes")
+        candidates = payload.get("candidates")
+        candidate_count = int(payload.get("candidate_count") or 0)
+        if (
+            not isinstance(validation, dict)
+            or validation.get("status") != "valid"
+            or not isinstance(result_hashes, list)
+            or not isinstance(candidates, list)
+            or candidate_count <= 0
+            or len(result_hashes) != candidate_count
+            or len(candidates) != candidate_count
+            or len(str(payload.get("bundle_hash") or "")) != 64
+        ):
+            raise ValueError("canonical result bundle validation contract is invalid")
+        for candidate in candidates:
                 run_validation = (
                     candidate.get("run_validation")
                     if isinstance(candidate, dict)
@@ -200,11 +204,10 @@ class MetricsRunnerAutorunner:
                     or report.get("result_hash") not in result_hashes
                 ):
                     raise ValueError("canonical result candidate is not validated")
-            bundle_paths = payload.get("bundle_paths")
-            if not isinstance(bundle_paths, dict):
-                raise ValueError("canonical result bundle_paths is invalid")
-            return payload
-        raise ValueError("metrics requires a validated canonical_result_bundle.v1")
+        bundle_paths = payload.get("bundle_paths")
+        if not isinstance(bundle_paths, dict):
+            raise ValueError("canonical result bundle_paths is invalid")
+        return payload
 
     # ------------------------------------------------------------------
     # NOTE: translated to English.
@@ -246,6 +249,7 @@ class MetricsRunnerAutorunner:
         file_path: str,
         time_unit: int,
         risk_free_rate: float,
+        time_contract_source: Optional[Dict[str, Any]] = None,
         benchmark_parquet_path: Optional[str] = None,
         benchmark_symbol: Optional[str] = None,
     ) -> MetricsTaskResult:
@@ -263,6 +267,7 @@ class MetricsRunnerAutorunner:
                 abs_path,
                 time_unit=time_unit,
                 risk_free_rate=risk_free_rate,
+                time_contract_source=time_contract_source,
                 benchmark_parquet_path=benchmark_parquet_path,
                 benchmark_symbol=benchmark_symbol,
             )
@@ -288,33 +293,36 @@ class MetricsRunnerAutorunner:
         with open(manifest_path, encoding="utf-8") as handle:
             manifest = json.load(handle)
         tables = manifest.get("tables") or {}
-        execution = manifest.get("execution_stream") or {}
-        execution_symbols = {
-            str(value) for value in execution.get("symbols") or []
-        }
-        execution_provider = str(execution.get("provider_id") or "")
-        configured_provider = str(
-            (context.get("benchmark_provider") or "")
-        ).strip()
-        if symbol in execution_symbols and (
-            not configured_provider or configured_provider == execution_provider
-        ):
-            execution_table = tables.get("execution_rows") or {}
-            relative = str(execution_table.get("path") or "").strip()
+        configured_provider = str((context.get("benchmark_provider") or "")).strip()
+        # Every configured benchmark is sealed as an independent reference
+        # stream.  The Rust metrics kernel consumes that canonical parquet and
+        # produces BAH_Equity; execution rows are never substituted here.
+        reference_tables = tables.get("reference_rows") or {}
+        reference_streams = manifest.get("reference_streams") or []
+        for stream in reference_streams:
+            if not isinstance(stream, dict):
+                continue
+            source = stream.get("source") or {}
+            if str(source.get("symbol") or "") != symbol:
+                continue
+            provider = str(source.get("provider_id") or "")
+            if configured_provider and provider != configured_provider:
+                continue
+            feature_id = str(stream.get("feature_id") or "")
+            if not feature_id.startswith("benchmark_"):
+                continue
+            table = reference_tables.get(feature_id) or {}
+            relative = str(table.get("path") or "").strip()
             if relative:
                 return str((Path(manifest_path).parent / relative).resolve()), symbol
+
         benchmark_table = tables.get("benchmark_close") or {}
-        close_table = tables.get("close") or {}
-        selected_table = (
-            benchmark_table
-            if symbol in [str(value) for value in benchmark_table.get("columns") or []]
-            else close_table
-        )
+        selected_table = benchmark_table
         close_path = str(selected_table.get("path") or "").strip()
         columns = [str(value) for value in selected_table.get("columns") or []]
         if not close_path or symbol not in columns:
             raise ValueError(
-                f"configured benchmark {symbol} is absent from MarketDataBundle benchmark data"
+                f"configured benchmark {symbol} has no independent MarketDataBundle reference"
             )
         return close_path, symbol
 

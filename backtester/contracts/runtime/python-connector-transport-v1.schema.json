@@ -131,7 +131,10 @@
         "event_time_field", "source_calendar_field", "native_timezone_field"
       ],
       "properties": {
-        "model": {"const": "source_session_close_plus_lag"},
+        "model": {"enum": [
+          "source_session_close_plus_lag",
+          "source_bar_close_plus_lag"
+        ]},
         "lag": {
           "type": "object",
           "additionalProperties": false,
@@ -141,7 +144,10 @@
             "unit": {"enum": ["second", "minute", "hour", "day"]}
           }
         },
-        "lag_semantics": {"const": "elapsed_after_source_session_close"},
+        "lag_semantics": {"enum": [
+          "elapsed_after_source_session_close",
+          "elapsed_after_source_bar_close"
+        ]},
         "identity_component": {"type": "string", "minLength": 1},
         "event_time_field": {"const": "native_event_key"},
         "source_calendar_field": {"const": "source_calendar_id"},

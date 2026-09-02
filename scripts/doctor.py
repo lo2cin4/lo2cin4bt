@@ -11,24 +11,18 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.runtime_environment import REQUIRED_RUNTIME_MODULES
+
+
 REQUIRED_UV_VERSION = (0, 11, 32)
 REQUIRED_RUST_VERSION = (1, 96, 0)
 MIN_NODE_20_VERSION = (20, 19, 0)
 MIN_NODE_22_VERSION = (22, 12, 0)
 
-PYTHON_MODULES = {
-    "fastapi": "fastapi",
-    "exchange-calendars": "exchange_calendars",
-    "numpy": "numpy",
-    "orjson": "orjson",
-    "pandas": "pandas",
-    "plotly": "plotly",
-    "pyarrow": "pyarrow",
-    "rich": "rich",
-    "scikit-learn": "sklearn",
-    "uvicorn": "uvicorn",
-    "yfinance": "yfinance",
-}
+PYTHON_MODULES = REQUIRED_RUNTIME_MODULES
 
 RUST_RELEASE_BINS = [
     "engine_service_cli",

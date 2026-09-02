@@ -45,6 +45,9 @@ def _wfa_runner(runner_mod, *, market_data, strategy_config, wfa_config):
         market_data_bundle=bundle,
         strategy_config=strategy_config,
         wfa_config=wfa_config,
+        artifact_output_dir=Path(
+            tempfile.mkdtemp(prefix="candidate-artifacts-", dir=_BUNDLE_ROOT)
+        ),
     )
 
 
@@ -1626,6 +1629,10 @@ def test_phase4_wfa_scans_620_candidates_as_compact_bounded_batches(monkeypatch)
         del self
         variants = list(kwargs["variants"])
         calls.append((kwargs["result_materialization"], len(variants)))
+        output_dir = Path(kwargs["export_config"]["output_dir"])
+        output_dir.mkdir(parents=True, exist_ok=True)
+        index_path = output_dir / "fake_candidate_detail_index.parquet"
+        index_path.touch()
         return (
             [],
             [
@@ -1635,7 +1642,7 @@ def test_phase4_wfa_scans_620_candidates_as_compact_bounded_batches(monkeypatch)
                 }
                 for item in variants
             ],
-            [],
+            [str(index_path)],
         )
 
     monkeypatch.setattr(

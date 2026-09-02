@@ -7,6 +7,7 @@ const ROUTES = [
   '/wfa',
   '/metrics/backtests',
   '/metrics/parameter-matrix',
+  '/compositions',
 ] as const
 
 async function expectAppShell(page: Page) {
@@ -32,7 +33,7 @@ test('sidebar navigation and language interaction update the visible application
   await page.goto('/')
   await expectAppShell(page)
 
-  const runCenterLink = page.getByRole('link', { name: '執行中心' })
+  const runCenterLink = page.getByRole('navigation').getByRole('link', { name: '執行中心', exact: true })
   await expect(runCenterLink).toHaveCount(1)
   await runCenterLink.click()
   await expect(page).toHaveURL(/\/run-center$/)
@@ -44,9 +45,66 @@ test('sidebar navigation and language interaction update the visible application
   await expect(page.getByRole('link', { name: 'Run Center', exact: true })).toBeVisible()
 })
 
+test('successful backtests use numeric client-side pagination', async ({ page }) => {
+  const successfulRuns = Array.from({ length: 21 }, (_, index) => ({
+    run_id: `pagination-run-${index + 1}`,
+    module: 'autorunner',
+    status: 'completed',
+    display_label: `Pagination Run ${index + 1}`,
+    created_at: `2026-08-22T00:${String(index).padStart(2, '0')}:00+08:00`,
+    label_badges: [],
+  }))
+  await page.route('**/api/app/command-center', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        active_batches: [],
+        successful_runs: successfulRuns,
+        resource_snapshot: {
+          active_batch_count: 0,
+          successful_runs: successfulRuns.length,
+          failed_runs: 0,
+          latest_result_time: successfulRuns[20].created_at,
+          scheduler_capacity: 1,
+          cpu_count: 1,
+          completed_by_module: { autorunner: successfulRuns.length },
+          failed_by_module: {},
+        },
+      }),
+    })
+  })
+
+  await page.goto('/')
+  await expectAppShell(page)
+  const successfulSection = page.locator('.section-card').filter({ hasText: '全部成功回測' })
+  const rows = successfulSection.locator('tbody tr')
+  await expect(rows).toHaveCount(10)
+  await expect(successfulSection.getByText('Pagination Run 1', { exact: true })).toBeVisible()
+  await expect(successfulSection.getByText('Pagination Run 11', { exact: true })).toHaveCount(0)
+
+  const pageOne = successfulSection.getByRole('button', { name: '第 1 頁' })
+  const pageTwo = successfulSection.getByRole('button', { name: '第 2 頁' })
+  await expect(pageOne).toHaveAttribute('aria-current', 'page')
+  await expect(pageTwo).not.toHaveAttribute('aria-current', 'page')
+  await pageTwo.click()
+  await expect(pageTwo).toHaveAttribute('aria-current', 'page')
+  await expect(rows).toHaveCount(10)
+  await expect(successfulSection.getByText('Pagination Run 11', { exact: true })).toBeVisible()
+  await expect(successfulSection.getByText('Pagination Run 1', { exact: true })).toHaveCount(0)
+
+  const pageSize = successfulSection.locator('select')
+  await pageSize.selectOption('20')
+  await expect(rows).toHaveCount(20)
+  await expect(successfulSection.getByText('Pagination Run 1', { exact: true })).toBeVisible()
+  await expect(successfulSection.getByRole('button', { name: '第 1 頁' })).toHaveAttribute('aria-current', 'page')
+})
+
 test('metrics renders a real Plotly chart from the public production contract', async ({ page }) => {
   const runId = 'e2e-contract-run'
+  let metricsRunRequestCount = 0
   await page.route('**/api/app/metrics/runs', async (route) => {
+    metricsRunRequestCount += 1
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -192,6 +250,43 @@ test('metrics renders a real Plotly chart from the public production contract', 
       }),
     })
   })
+  await page.route('**/api/app/metrics/' + runId + '/series?*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schema_version: 'metrics_series_payload.v1',
+        contract_id: 'lo2cin4bt.metrics_series_payload.v1',
+        run_id: runId,
+        series: [{
+          backtest_id: 'candidate-1',
+          label: 'Candidate 1',
+          x: ['2024-07-03T13:31:00Z', '2024-07-03T13:35:00Z'],
+          y: [1, 1.05],
+        }],
+        benchmark_series: null,
+      }),
+    })
+  })
+  await page.route('**/api/app/metrics/' + runId + '/portfolio-runs/*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schema_version: 'metrics_portfolio_run.v1',
+        contract_id: 'lo2cin4bt.metrics_portfolio_run.v1',
+        run_id: runId,
+        portfolio_run: {
+          summary: { backtest_id: 'candidate-1', label: 'Candidate 1', sharpe: 1.2 },
+          allocation_change_rows: [],
+          turnover_summary: {},
+          data_quality: { status: 'valid' },
+          benchmark_label: 'Benchmark',
+        },
+      }),
+    })
+  })
+  await page.setViewportSize({ width: 1400, height: 900 })
   await page.goto('/metrics')
   await expectAppShell(page)
   await expect(page.locator('.js-plotly-plot')).toHaveCount(1, { timeout: 20_000 })
@@ -200,6 +295,12 @@ test('metrics renders a real Plotly chart from the public production contract', 
   await expect(page.getByTestId('time-context-panel')).toContainText('execution_1m')
   await expect(page.getByTestId('time-context-panel')).toContainText('decision_5m')
   await expect(page.getByTestId('time-context-panel')).toContainText('session_close_projection')
+  await expect(page.getByText('直接顯示正式 typed contract；不由前端推斷周期或年化方式。')).toHaveCount(0)
+  const selectorBounds = await page.locator('.metrics-selector-stack').boundingBox()
+  const rulesBounds = await page.locator('.metrics-header-controls > .metrics-strategy-summary').boundingBox()
+  expect(selectorBounds).not.toBeNull()
+  expect(rulesBounds).not.toBeNull()
+  expect(selectorBounds!.y + selectorBounds!.height).toBeLessThanOrEqual(rulesBounds!.y)
   const chartX = await page.locator('.js-plotly-plot').first().evaluate(
     (element: any) => element.data[0].x,
   )
@@ -208,6 +309,23 @@ test('metrics renders a real Plotly chart from the public production contract', 
     '排名依據：調整後動能分數；排名順序：由高至低；'
     + '做多：選取最強 2 項；做空：選取最弱 2 項；同分處理：按資產代號排序',
   )
+
+  const browserSession = await page.context().newCDPSession(page)
+  await browserSession.send('Performance.enable')
+  const heapWithChart = (await browserSession.send('Performance.getMetrics')).metrics
+    .find((metric) => metric.name === 'JSHeapUsedSize')?.value ?? 0
+
+  await page.locator('a[href="/"]').first().click()
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.locator('.js-plotly-plot')).toHaveCount(0)
+  await browserSession.send('HeapProfiler.collectGarbage')
+  const heapAfterLeavingPage = (await browserSession.send('Performance.getMetrics')).metrics
+    .find((metric) => metric.name === 'JSHeapUsedSize')?.value ?? 0
+
+  expect(heapAfterLeavingPage).toBeLessThanOrEqual(heapWithChart + 2_000_000)
+  await page.waitForTimeout(5_500)
+  expect(metricsRunRequestCount).toBe(1)
+  await browserSession.detach()
 })
 
 test('backtest allocation timeline keeps distinct intraday timestamps', async ({ page }) => {

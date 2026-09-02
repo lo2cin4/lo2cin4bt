@@ -12,6 +12,8 @@ from utils.path_resolver import (
     ensure_app_outputs_structure,
 )
 from .module_identity import canonical_module_id, module_matches
+from .result_package import ResultPackageStore
+from .result_dependencies import ResultDependencies
 
 
 class AppRegistry:
@@ -22,6 +24,8 @@ class AppRegistry:
     def __init__(self, repo_root: Path):
         self.repo_root = Path(repo_root).resolve()
         self.app_paths = ensure_app_outputs_structure(self.repo_root)
+        self.result_packages = ResultPackageStore(self.app_paths["root"])
+        self.result_dependencies = ResultDependencies(self.app_paths["root"])
 
     @staticmethod
     def _read_json(path: Path, default: Any) -> Any:
@@ -101,16 +105,80 @@ class AppRegistry:
         return self._read_json(path, {})
 
     def load_artifact_manifest(self, run_id: str) -> Dict[str, Any]:
-        path = self.resolve_run_paths(run_id)["artifact_manifest"]
-        return self._read_json(path, {})
+        package = self.result_packages.load_committed(run_id)
+        artifacts = []
+        for record in package["artifacts"]:
+            relative = str(record["relative_path"])
+            artifacts.append(
+                {
+                    **record,
+                    "path": str((self.app_paths["root"] / relative).resolve()),
+                    "status": "ready",
+                }
+            )
+        return {
+            "schema_version": package["schema_version"],
+            "contract_id": package["contract_id"],
+            "run_id": package["run_id"],
+            "workflow": package["workflow"],
+            "status": package["status"],
+            "artifacts": artifacts,
+        }
+
+    def publish_result_package(
+        self,
+        *,
+        run_id: str,
+        workflow: str,
+        candidates: Any,
+        artifacts: Any,
+    ) -> Dict[str, Any]:
+        """Publish the sole committed locator after all artifacts are closed."""
+
+        return self.result_packages.publish(
+            run_id=run_id,
+            workflow=workflow,
+            candidates=candidates,
+            artifacts=artifacts,
+        )
+
+    def append_result_package_artifacts(
+        self,
+        *,
+        run_id: str,
+        artifacts: Any,
+        replace_artifact_types: Any = (),
+    ) -> Dict[str, Any]:
+        """Atomically add closed derived artifacts through the canonical writer."""
+
+        return self.result_packages.append_artifacts(
+            run_id=run_id,
+            artifacts=artifacts,
+            replace_artifact_types=replace_artifact_types,
+        )
+
+    def verified_artifact_path(self, run_id: str, item: Dict[str, Any]) -> Path:
+        """Resolve and verify one artifact selected from the committed package."""
+
+        path = Path(str(item.get("path") or ""))
+        self.result_packages.verify_artifact_path(run_id, path)
+        return path.resolve()
+
+    def load_committed_result_package(self, run_id: str) -> Dict[str, Any]:
+        return self.result_packages.list_metadata(run_id)
 
     def delete_run_artifacts(self, run_id: str) -> List[str]:
         """Remove app-managed files for a canceled run and unregister it."""
         run_id_text = str(run_id or "").strip()
         if not run_id_text:
             return []
-        paths = self.build_run_paths(run_id_text)
+        with self.result_dependencies.deletion_guard(run_id_text):
+            return self._delete_unreferenced_run_artifacts(run_id_text)
+
+    def _delete_unreferenced_run_artifacts(self, run_id_text: str) -> List[str]:
+        paths = self.resolve_run_paths(run_id_text)
         removed: List[str] = []
+        failures: List[str] = []
         for key in (
             "run_registry",
             "artifact_manifest",
@@ -121,6 +189,10 @@ class AppRegistry:
             "screenshot_dir",
         ):
             path = paths[key]
+            resolved = path.resolve()
+            root = self.app_paths["root"].resolve()
+            if resolved == root or not resolved.is_relative_to(root):
+                raise ValueError("Run cleanup target escaped managed app output")
             try:
                 if path.is_dir():
                     shutil.rmtree(path)
@@ -129,8 +201,17 @@ class AppRegistry:
                     path.unlink()
                     removed.append(str(path))
             except OSError:
-                continue
+                failures.append(str(path))
+        package_path = self.result_packages.commit_path(run_id_text)
+        try:
+            if package_path.exists():
+                package_path.unlink()
+                removed.append(str(package_path))
+        except OSError:
+            failures.append(str(package_path))
         self._refresh_latest_runs_cache()
+        if failures:
+            raise OSError("Run cleanup incomplete; dependencies retained: " + ", ".join(failures))
         return removed
 
     @staticmethod

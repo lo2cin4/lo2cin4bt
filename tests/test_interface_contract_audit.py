@@ -19,6 +19,63 @@ PYTHON_INTERFACE_ROOTS = (
 )
 
 
+def _normalized_route(prefix: str, route: str) -> str:
+    joined = f"{prefix.rstrip('/')}/{route.lstrip('/')}"
+    if route == "":
+        joined = prefix
+    return re.sub(r"\{[^}]+\}", "{}", joined)
+
+
+def _mounted_backend_routes() -> set[str]:
+    """Collect direct app routes and routes from factories mounted by app.py."""
+
+    api_root = REPO_ROOT / "app" / "api"
+    app_source = (api_root / "app.py").read_text(encoding="utf-8")
+    routes = {
+        _normalized_route("", route)
+        for route in re.findall(
+            r'@app\.(?:get|post|put|delete)\(\s*"([^"]*)"',
+            app_source,
+        )
+    }
+    tree = ast.parse(app_source)
+    imported_factories: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or not node.module:
+            continue
+        for alias in node.names:
+            imported_factories[alias.asname or alias.name] = node.module
+    mounted_factories = {
+        node.args[0].func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "include_router"
+        and node.args
+        and isinstance(node.args[0], ast.Call)
+        and isinstance(node.args[0].func, ast.Name)
+    }
+    for factory in mounted_factories:
+        module = imported_factories.get(factory)
+        if not module:
+            continue
+        module_path = api_root / f"{module.rsplit('.', 1)[-1]}.py"
+        source = module_path.read_text(encoding="utf-8")
+        prefix_match = re.search(
+            r'APIRouter\(\s*prefix="([^"]*)"',
+            source,
+        )
+        prefix = prefix_match.group(1) if prefix_match else ""
+        routes.update(
+            _normalized_route(prefix, route)
+            for route in re.findall(
+                r'@router\.(?:get|post|put|delete)\(\s*"([^"]*)"',
+                source,
+            )
+        )
+    return routes
+
+
 def test_interface_classes_do_not_call_undefined_self_methods() -> None:
     missing: list[str] = []
     parsed: dict[Path, ast.Module] = {}
@@ -117,11 +174,7 @@ def test_frontend_api_paths_have_backend_routes() -> None:
     frontend = (REPO_ROOT / "plotter" / "web" / "src" / "api.ts").read_text(
         encoding="utf-8"
     )
-    backend = (REPO_ROOT / "app" / "api" / "app.py").read_text(encoding="utf-8")
-    backend_routes = {
-        re.sub(r"\{[^}]+\}", "{}", route)
-        for route in re.findall(r'@app\.(?:get|post|put|delete)\("([^"]+)"', backend)
-    }
+    backend_routes = _mounted_backend_routes()
     frontend_paths = set(
         re.findall(r"(?:getJson|postJson|requestJson)<[^>]+>\(`([^`]+)`", frontend)
     )
@@ -132,7 +185,10 @@ def test_frontend_api_paths_have_backend_routes() -> None:
 
     missing = []
     for path in sorted(frontend_paths):
-        normalized = "/api/app" + re.sub(r"\$\{[^}]+\}", "{}", path)
+        path_without_query = path.split("?", 1)[0]
+        normalized = "/api/app" + re.sub(
+            r"\$\{[^}]+\}", "{}", path_without_query
+        )
         if normalized not in backend_routes:
             missing.append(normalized)
     assert missing == []

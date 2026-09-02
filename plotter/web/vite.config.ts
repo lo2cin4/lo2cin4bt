@@ -6,6 +6,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // The precise fail-closed limits live in scripts/performanceBudget.mjs.
+    // Keep Vite's generic warning aligned so accepted local Plotly builds stay quiet.
+    chunkSizeWarningLimit: 5_100,
   },
   server: {
     port: 5173,

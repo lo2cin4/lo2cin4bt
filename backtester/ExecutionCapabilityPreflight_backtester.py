@@ -1,0 +1,643 @@
+"""Cheap fail-closed admission gate for declared execution capabilities.
+
+Rust ``runtime_route.rs`` remains the sole runtime route classifier and result
+engine.  This module only checks declarations and artifact contracts before
+expensive or externally visible work begins.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Any, Mapping
+
+from backtester.ops.registry import build_registry
+from backtester.ops.support_checker import SUPPORTED_TIMELINE_ACTIONS
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_AUTHORITY_PATH = (
+    REPO_ROOT
+    / "backtester"
+    / "contracts"
+    / "runtime"
+    / "execution-capability-authority-v1.json"
+)
+
+
+class ExecutionCapabilityPreflightError(ValueError):
+    """Stable fail-closed rejection raised before data or engine work."""
+
+    def __init__(self, code: str, message: str, *, details: Mapping[str, Any]):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+        self.details = dict(details)
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "schema_version": "run_failure.v1",
+            "error_code": self.code,
+            "stage": "execution_capability_preflight",
+            "message": self.message,
+            "details": dict(self.details),
+            "action": "complete_execution_capability_contract",
+        }
+
+
+@dataclass(frozen=True)
+class ExecutionCapabilityPreflightResult:
+    schema_version: str
+    profile_id: str
+    workflow_id: str
+    candidate_count: int
+    result_materialization: str
+    output_capability_id: str
+    route_authority: dict[str, Any]
+    detail_index_contract: dict[str, Any]
+    building_block_usages: tuple[dict[str, str], ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "profile_id": self.profile_id,
+            "workflow_id": self.workflow_id,
+            "candidate_count": self.candidate_count,
+            "result_materialization": self.result_materialization,
+            "output_capability_id": self.output_capability_id,
+            "route_authority": dict(self.route_authority),
+            "detail_index_contract": dict(self.detail_index_contract),
+            "building_block_usages": [dict(item) for item in self.building_block_usages],
+        }
+
+
+def preflight_execution_capability(
+    engine_request: Mapping[str, Any],
+    *,
+    candidate_count: int | None = None,
+    direct_artifacts_enabled: bool = True,
+    requested_materialization: str | None = None,
+    authority_path: Path | str | None = None,
+) -> ExecutionCapabilityPreflightResult:
+    """Validate one request without loading data or classifying a Rust route."""
+
+    authority = _load_authority(authority_path)
+    _validate_authority_contract(authority)
+
+    strategy = _mapping(engine_request.get("strategy"))
+    workflow = _mapping(engine_request.get("workflow"))
+    decision_plan = _mapping(strategy.get("decision_plan"))
+    profile_id = str(strategy.get("strategy_profile_id") or "").strip()
+    workflow_id = str(workflow.get("workflow_id") or "").strip()
+    profile = _mapping(_mapping(authority.get("profiles")).get(profile_id))
+    if not profile or profile.get("status") != "active":
+        _reject(
+            "execution_capability_unknown_profile",
+            "strategy profile has no active execution capability declaration",
+            profile_id=profile_id,
+        )
+    workflow_declaration = _mapping(
+        _mapping(authority.get("workflows")).get(workflow_id)
+    )
+    if not workflow_declaration or workflow_declaration.get("status") != "active":
+        _reject(
+            "execution_capability_unknown_workflow",
+            "workflow has no active execution capability declaration",
+            workflow_id=workflow_id,
+        )
+
+    count = _candidate_count(candidate_count, workflow)
+    usages = _validate_building_block_usages(decision_plan, authority)
+    _validate_actions(decision_plan, profile, profile_id)
+    selected = _select_materialization(
+        authority=authority,
+        profile=profile,
+        profile_id=profile_id,
+        workflow_id=workflow_id,
+        engine_request=engine_request,
+        candidate_count=count,
+        direct_artifacts_enabled=bool(direct_artifacts_enabled),
+        requested_materialization=requested_materialization,
+    )
+    detail_contract = dict(_mapping(authority.get("candidate_detail_contract")))
+    if selected not in set(detail_contract.get("required_for_materializations") or []):
+        _reject(
+            "execution_capability_missing_artifact_contract",
+            "selected materialization is not covered by the candidate-detail contract",
+            materialization=selected,
+        )
+    output_capability = _validate_output_combination(
+        authority=authority,
+        detail_contract=detail_contract,
+        profile_id=profile_id,
+        workflow_id=workflow_id,
+        materialization=selected,
+    )
+
+    return ExecutionCapabilityPreflightResult(
+        schema_version="execution_capability_preflight.v1",
+        profile_id=profile_id,
+        workflow_id=workflow_id,
+        candidate_count=count,
+        result_materialization=selected,
+        output_capability_id=str(output_capability["capability_id"]),
+        route_authority=dict(_mapping(authority.get("route_authority"))),
+        detail_index_contract=detail_contract,
+        building_block_usages=tuple(usages),
+    )
+
+
+def _load_authority(authority_path: Path | str | None) -> dict[str, Any]:
+    path = Path(authority_path) if authority_path is not None else DEFAULT_AUTHORITY_PATH
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        _reject(
+            "execution_capability_authority_unavailable",
+            "execution capability authority cannot be loaded",
+            path=str(path),
+            reason=str(exc),
+        )
+    if not isinstance(payload, dict):
+        _reject(
+            "execution_capability_authority_invalid",
+            "execution capability authority must be an object",
+            path=str(path),
+        )
+    return payload
+
+
+def _validate_authority_contract(authority: Mapping[str, Any]) -> None:
+    route = _mapping(authority.get("route_authority"))
+    if route != {
+        "owner": "rust_only",
+        "path": "rust/lo2cin4bt_core/src/runtime_route.rs",
+        "symbol": "classify_runtime_route",
+    }:
+        _reject(
+            "execution_capability_route_authority_invalid",
+            "Rust runtime route authority declaration is missing or changed",
+            declaration=dict(route),
+        )
+    _require_evidence_path(route["path"], route["symbol"])
+
+    action_authority = _mapping(authority.get("timeline_action_authority"))
+    _require_evidence_path(
+        str(action_authority.get("path") or ""),
+        str(action_authority.get("symbol") or ""),
+        error_code="execution_capability_action_authority_invalid",
+    )
+    for profile_id, profile in _mapping(authority.get("profiles")).items():
+        allowed_actions = set(_mapping(profile).get("allowed_actions") or [])
+        unknown_actions = sorted(allowed_actions - SUPPORTED_TIMELINE_ACTIONS)
+        if unknown_actions:
+            _reject(
+                "execution_capability_action_authority_invalid",
+                "profile action declaration is absent from the canonical compiler contract",
+                profile_id=profile_id,
+                actions=unknown_actions,
+            )
+    _validate_operation_usage_authority(authority)
+
+    detail = authority.get("candidate_detail_contract")
+    if not isinstance(detail, Mapping):
+        _reject(
+            "execution_capability_missing_artifact_contract",
+            "canonical candidate-detail artifact contract is required",
+            required="candidate_detail_contract",
+        )
+    if (
+        detail.get("index_schema") != "candidate_detail_index.v1"
+        or detail.get("cardinality") != "one_index_per_run"
+        or detail.get("path_array_policy") != "forbidden"
+        or set(detail.get("required_for_materializations") or [])
+        != {"full", "summary_only"}
+    ):
+        _reject(
+            "execution_capability_missing_artifact_contract",
+            "candidate-detail index contract is incomplete",
+            contract=dict(detail),
+        )
+    required_tables = detail.get("required_table_alternatives")
+    canonical_equity = (
+        required_tables.get("canonical_equity_curve")
+        if isinstance(required_tables, Mapping)
+        else None
+    )
+    if not isinstance(canonical_equity, list) or set(canonical_equity) != {
+        "execution_equity_curve",
+        "equity_curve",
+    }:
+        _reject(
+            "execution_capability_missing_artifact_contract",
+            "candidate-detail contract must declare a canonical equity table",
+            required_table_alternatives=required_tables,
+        )
+    readers = detail.get("reader_evidence")
+    writers = detail.get("writer_evidence")
+    if not isinstance(readers, list) or not readers or not isinstance(writers, list) or not writers:
+        _reject(
+            "execution_capability_missing_reader_writer_evidence",
+            "candidate-detail contract requires reader and writer evidence",
+            reader_evidence=readers,
+            writer_evidence=writers,
+        )
+    for evidence in [*readers, *writers]:
+        item = _mapping(evidence)
+        _require_evidence_path(str(item.get("path") or ""), str(item.get("symbol") or ""))
+    tests = detail.get("acceptance_tests")
+    if not isinstance(tests, list) or not tests:
+        _reject(
+            "execution_capability_missing_acceptance_tests",
+            "candidate-detail contract requires acceptance-test evidence",
+            acceptance_tests=tests,
+        )
+    for evidence in tests:
+        item = _mapping(evidence)
+        _require_evidence_path(str(item.get("path") or ""), str(item.get("test") or ""))
+
+
+def _require_evidence_path(
+    relative_path: str,
+    symbol: str,
+    *,
+    error_code: str = "execution_capability_missing_reader_writer_evidence",
+) -> None:
+    path = REPO_ROOT / relative_path
+    if not relative_path or not path.is_file() or not symbol:
+        _reject(
+            error_code,
+            "declared implementation or test evidence is unavailable",
+            path=relative_path,
+            symbol=symbol,
+        )
+    if symbol not in path.read_text(encoding="utf-8"):
+        _reject(
+            error_code,
+            "declared evidence symbol is unavailable",
+            path=relative_path,
+            symbol=symbol,
+        )
+
+
+def _candidate_count(value: Any, workflow: Mapping[str, Any]) -> int:
+    raw = value
+    if raw is None:
+        combo_guard = _mapping(workflow.get("combo_guard"))
+        estimated = combo_guard.get("estimated_total_combos")
+        raw = estimated if estimated not in (None, 0, "") else 1
+    if type(raw) is not int or raw < 1:
+        _reject(
+            "execution_capability_invalid_candidate_count",
+            "candidate_count must be a positive integer",
+            candidate_count=(
+                raw if isinstance(raw, (str, int, float, bool, type(None))) else repr(raw)
+            ),
+            candidate_count_type=type(raw).__name__,
+        )
+    return raw
+
+
+def _validate_operation_usage_authority(authority: Mapping[str, Any]) -> None:
+    allowed_sites = set(
+        _mapping(authority.get("building_block_authority")).get(
+            "allowed_usage_sites"
+        )
+        or []
+    )
+    declaration = _mapping(authority.get("operation_usage_capabilities"))
+    by_site = _mapping(declaration.get("pairs_by_usage_site"))
+    if set(by_site) != allowed_sites:
+        _reject(
+            "execution_capability_authority_invalid",
+            "operation usage declarations must cover exactly the allowed runtime sites",
+            allowed_usage_sites=sorted(allowed_sites),
+            declared_usage_sites=sorted(by_site),
+        )
+    registry_evidence = _mapping(declaration.get("registry_evidence"))
+    _require_evidence_path(
+        str(registry_evidence.get("path") or ""),
+        str(registry_evidence.get("symbol") or ""),
+        error_code="execution_capability_authority_invalid",
+    )
+    acceptance_tests = declaration.get("acceptance_tests")
+    if not isinstance(acceptance_tests, list) or not acceptance_tests:
+        _reject(
+            "execution_capability_authority_invalid",
+            "operation usage authority requires parity-test evidence",
+            acceptance_tests=acceptance_tests,
+        )
+    for evidence in acceptance_tests:
+        item = _mapping(evidence)
+        _require_evidence_path(
+            str(item.get("path") or ""),
+            str(item.get("test") or ""),
+            error_code="execution_capability_authority_invalid",
+        )
+
+    declared_pairs_list: list[tuple[str, str]] = []
+    for site, operations in by_site.items():
+        if not isinstance(operations, list) or not operations or not all(
+            isinstance(op, str) and op.strip() for op in operations
+        ):
+            _reject(
+                "execution_capability_authority_invalid",
+                "operation usage declarations must be non-empty canonical op strings",
+                usage_site=site,
+            )
+        declared_pairs_list.extend((str(op), str(site)) for op in operations)
+    declared_pairs = set(declared_pairs_list)
+    if len(declared_pairs) != len(declared_pairs_list):
+        _reject(
+            "execution_capability_authority_invalid",
+            "operation usage capability declarations contain duplicates",
+            declared_pair_count=len(declared_pairs_list),
+            unique_pair_count=len(declared_pairs),
+        )
+    registry_pairs = _registry_supported_operation_usage_pairs(
+        build_registry(), allowed_sites
+    )
+    unsupported_declarations = sorted(declared_pairs - registry_pairs)
+    if unsupported_declarations:
+        _reject(
+            "execution_capability_authority_invalid",
+            "operation usage authority declares pairs not supported by the canonical registry",
+            unsupported_pairs=[list(pair) for pair in unsupported_declarations],
+        )
+
+
+def _registry_supported_operation_usage_pairs(
+    registry: Any,
+    allowed_sites: set[str],
+) -> set[tuple[str, str]]:
+    return {
+        (str(spec.get("canonical_id") or ""), str(usage.get("site") or ""))
+        for spec in registry.all_ops()
+        for usage in spec.get("usage_sites", [])
+        if usage.get("site") in allowed_sites
+        and usage.get("support") == "supported"
+    }
+
+
+def _declared_operation_usage_pairs(
+    authority: Mapping[str, Any],
+) -> set[tuple[str, str]]:
+    by_site = _mapping(
+        _mapping(authority.get("operation_usage_capabilities")).get(
+            "pairs_by_usage_site"
+        )
+    )
+    return {
+        (str(op), str(site))
+        for site, operations in by_site.items()
+        if isinstance(operations, list)
+        for op in operations
+    }
+
+
+def _validate_building_block_usages(
+    decision_plan: Mapping[str, Any],
+    authority: Mapping[str, Any],
+) -> list[dict[str, str]]:
+    usage_authority = _mapping(authority.get("building_block_authority"))
+    allowed_sites = set(usage_authority.get("allowed_usage_sites") or [])
+    registry = build_registry()
+    declared_pairs = _declared_operation_usage_pairs(authority)
+    usages: list[dict[str, str]] = []
+    observed_ops: set[str] = set()
+    for path, op in _operation_nodes(decision_plan):
+        usage_site = _usage_site(path)
+        if usage_site not in allowed_sites:
+            _reject(
+                "execution_capability_undeclared_usage",
+                "building-block usage site has no execution capability declaration",
+                path=".".join(path),
+                op=op,
+            )
+        report = registry.support_report(op, usage_site=usage_site)
+        if not report.get("supported"):
+            code = (
+                "execution_capability_undeclared_building_block"
+                if report.get("canonical_id") is None
+                else "execution_capability_unsupported_building_block_usage"
+            )
+            _reject(
+                code,
+                "building block is not supported at the declared usage site",
+                path=".".join(path),
+                op=op,
+                usage_site=usage_site,
+                reason=report.get("reason"),
+            )
+        canonical = str(report.get("canonical_id") or op)
+        if (canonical, usage_site) not in declared_pairs:
+            _reject(
+                "execution_capability_undeclared_building_block_usage",
+                "registry support does not imply execution capability admission",
+                path=".".join(path),
+                op=canonical,
+                requested_op=op,
+                usage_site=usage_site,
+            )
+        observed_ops.add(canonical)
+        observed_ops.add(op)
+        usages.append({"op": canonical, "usage_site": usage_site, "path": ".".join(path)})
+    required = {str(item) for item in list(decision_plan.get("required_operations") or [])}
+    missing_nodes = sorted(required - observed_ops)
+    if missing_nodes:
+        _reject(
+            "execution_capability_missing_building_block_usage_evidence",
+            "required operations lack an executable usage node",
+            operations=missing_nodes,
+        )
+    return usages
+
+
+def _operation_nodes(value: Any, path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], str]]:
+    found: list[tuple[tuple[str, ...], str]] = []
+    if isinstance(value, Mapping):
+        op = value.get("op")
+        if isinstance(op, str) and op.strip():
+            found.append((path, op.strip()))
+        for key, child in value.items():
+            if key in {"required_operations", "required_actions"}:
+                continue
+            found.extend(_operation_nodes(child, (*path, str(key))))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            found.extend(_operation_nodes(child, (*path, str(index))))
+    return found
+
+
+def _usage_site(path: tuple[str, ...]) -> str:
+    root = path[0] if path else ""
+    if root == "computed_fields":
+        return "multi_asset.indicators"
+    if root in {"selection", "signals"}:
+        return "multi_asset.condition"
+    if path[:2] == ("rebalance", "trigger"):
+        return "multi_asset.rebalance_trigger"
+    return ""
+
+
+def _validate_actions(
+    decision_plan: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    profile_id: str,
+) -> None:
+    required = {str(item) for item in list(decision_plan.get("required_actions") or [])}
+    allowed = {str(item) for item in list(profile.get("allowed_actions") or [])}
+    undeclared = sorted(required - allowed)
+    if undeclared:
+        _reject(
+            "execution_capability_undeclared_action",
+            "runtime action has no profile capability declaration",
+            profile_id=profile_id,
+            actions=undeclared,
+        )
+
+
+def _validate_output_combination(
+    *,
+    authority: Mapping[str, Any],
+    detail_contract: Mapping[str, Any],
+    profile_id: str,
+    workflow_id: str,
+    materialization: str,
+) -> Mapping[str, Any]:
+    capabilities = authority.get("output_capabilities")
+    matches = [
+        item
+        for item in capabilities
+        if isinstance(item, Mapping)
+        and profile_id in set(item.get("profile_ids") or [])
+        and workflow_id in set(item.get("workflow_ids") or [])
+        and item.get("materialization") == materialization
+    ] if isinstance(capabilities, list) else []
+    if len(matches) != 1:
+        _reject(
+            "execution_capability_missing_output_combination_evidence",
+            "selected profile/workflow/materialization has no unique output capability evidence",
+            profile_id=profile_id,
+            workflow_id=workflow_id,
+            materialization=materialization,
+            match_count=len(matches),
+        )
+    capability = matches[0]
+    capability_id = str(capability.get("capability_id") or "")
+    if (
+        not capability_id
+        or capability.get("artifact_contract_id") != detail_contract.get("contract_id")
+    ):
+        _reject(
+            "execution_capability_missing_output_combination_evidence",
+            "selected output capability is not bound to the canonical detail contract",
+            capability_id=capability_id,
+            artifact_contract_id=capability.get("artifact_contract_id"),
+        )
+    _validate_output_evidence(
+        capability.get("producer_evidence"),
+        code="execution_capability_missing_output_producer_evidence",
+        message="selected output combination requires producer evidence",
+        symbol_field="symbol",
+        capability_id=capability_id,
+    )
+    readers = capability.get("reader_evidence")
+    writers = capability.get("writer_evidence")
+    if not isinstance(readers, list) or not readers or not isinstance(writers, list) or not writers:
+        _reject(
+            "execution_capability_missing_output_reader_writer_evidence",
+            "selected output combination requires reader and writer evidence",
+            capability_id=capability_id,
+            reader_evidence=readers,
+            writer_evidence=writers,
+        )
+    for evidence in [*readers, *writers]:
+        item = _mapping(evidence)
+        _require_evidence_path(
+            str(item.get("path") or ""),
+            str(item.get("symbol") or ""),
+            error_code="execution_capability_missing_output_reader_writer_evidence",
+        )
+    _validate_output_evidence(
+        capability.get("acceptance_tests"),
+        code="execution_capability_missing_output_acceptance_tests",
+        message="selected output combination requires focused acceptance tests",
+        symbol_field="test",
+        capability_id=capability_id,
+    )
+    return capability
+
+
+def _validate_output_evidence(
+    evidence_list: Any,
+    *,
+    code: str,
+    message: str,
+    symbol_field: str,
+    capability_id: str,
+) -> None:
+    if not isinstance(evidence_list, list) or not evidence_list:
+        _reject(code, message, capability_id=capability_id, evidence=evidence_list)
+    for evidence in evidence_list:
+        item = _mapping(evidence)
+        _require_evidence_path(
+            str(item.get("path") or ""),
+            str(item.get(symbol_field) or ""),
+            error_code=code,
+        )
+
+
+def _select_materialization(
+    *,
+    authority: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    profile_id: str,
+    workflow_id: str,
+    engine_request: Mapping[str, Any],
+    candidate_count: int,
+    direct_artifacts_enabled: bool,
+    requested_materialization: str | None,
+) -> str:
+    summary = _mapping(authority.get("summary_only_contract"))
+    decision = _mapping(_mapping(engine_request.get("strategy")).get("decision_plan"))
+    signals = _mapping(decision.get("signals"))
+    allocation = _mapping(decision.get("allocation"))
+    symbols = list(_mapping(engine_request.get("data_requirements")).get("symbols") or [])
+    summary_supported = (
+        profile_id == summary.get("profile_id")
+        and workflow_id in set(summary.get("workflow_ids") or [])
+        and candidate_count >= int(summary.get("minimum_candidate_count") or 0)
+        and len(symbols) == int(summary.get("symbol_count") or 0)
+        and allocation.get("method") == summary.get("allocation_method")
+        and all(isinstance(signals.get(name), Mapping) for name in summary.get("required_signal_nodes") or [])
+        and (direct_artifacts_enabled or not summary.get("requires_direct_artifacts"))
+    )
+    selected = requested_materialization or ("summary_only" if summary_supported else "full")
+    if selected not in {"full", "summary_only"}:
+        _reject(
+            "execution_capability_unknown_materialization",
+            "result materialization is not declared",
+            materialization=selected,
+        )
+    if selected not in set(profile.get("materializations") or []) or (
+        selected == "summary_only" and not summary_supported
+    ):
+        _reject(
+            "execution_capability_unsupported_combination",
+            "profile, workflow, request shape, and materialization combination is unsupported",
+            profile_id=profile_id,
+            workflow_id=workflow_id,
+            candidate_count=candidate_count,
+            materialization=selected,
+        )
+    return selected
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _reject(code: str, message: str, **details: Any) -> None:
+    raise ExecutionCapabilityPreflightError(code, message, details=details)

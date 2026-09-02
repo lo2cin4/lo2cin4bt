@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import copy
 import json
 import math
+from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
 import numpy as np
@@ -27,6 +28,9 @@ from backtester.EngineRequest_backtester import (
     strategy_run_from_engine_request,
     validate_base_strategy_id,
     validate_canonical_candidate_id,
+)
+from backtester.ExecutionCapabilityPreflight_backtester import (
+    preflight_execution_capability,
 )
 from backtester.StrategyRunConfig_backtester import (
     expand_parameter_combinations,
@@ -54,6 +58,7 @@ class UnifiedPortfolioWFARunner:
         market_data_bundle: MarketDataBundleV3,
         strategy_config: Dict[str, Any],
         wfa_config: Optional[Dict[str, Any]] = None,
+        artifact_output_dir: Optional[Path] = None,
     ) -> None:
         if not isinstance(market_data_bundle, MarketDataBundleV3):
             raise TypeError(
@@ -83,6 +88,14 @@ class UnifiedPortfolioWFARunner:
             self.execution_timeline["session_label"]
         )
         self.wfa_config = copy.deepcopy(wfa_config or {})
+        self.artifact_output_dir = (
+            Path(artifact_output_dir).resolve()
+            if artifact_output_dir is not None
+            else None
+        )
+        if self.artifact_output_dir is not None:
+            self.artifact_output_dir.mkdir(parents=True, exist_ok=True)
+        self._candidate_artifact_indexes: List[str] = []
         self.metric_config = resolve_metric_config(
             self.strategy_config.get("metricstracker")
             if isinstance(self.strategy_config.get("metricstracker"), dict)
@@ -286,6 +299,7 @@ class UnifiedPortfolioWFARunner:
                     self.market_data_bundle.manifest_path
                 ),
                 "diagnostic_artifacts": ["candidate_diagnostics"],
+                "candidate_artifact_indexes": list(self._candidate_artifact_indexes),
                 "legacy_grid_detected": False,
             },
         )
@@ -300,7 +314,18 @@ class UnifiedPortfolioWFARunner:
         evaluation_start: pd.Timestamp,
         evaluation_end: pd.Timestamp,
     ) -> tuple[List[Dict[str, Any]], str]:
-        if len(candidates) == 1:
+        capability = preflight_execution_capability(
+            self._candidate_engine_request(
+                candidates[0],
+                run_scope="validation_train_window",
+                market_data=train_data,
+                evaluation_start=evaluation_start,
+                evaluation_end=evaluation_end,
+            ),
+            candidate_count=len(candidates),
+            direct_artifacts_enabled=self.artifact_output_dir is not None,
+        )
+        if capability.result_materialization == "full":
             results = self._run_candidates_with_rust(
                 candidates=candidates,
                 market_data=train_data,
@@ -309,16 +334,17 @@ class UnifiedPortfolioWFARunner:
                 evaluation_start=evaluation_start,
                 evaluation_end=evaluation_end,
             )
-            if not results or len(results) != 1:
-                raise RuntimeError("WFA single train candidate replay was incomplete")
+            if not results or len(results) != len(candidates):
+                raise RuntimeError("WFA full train candidate execution was incomplete")
             return [
                 self._train_item(
-                    candidate=candidates[0],
-                    train_result=results[0],
+                    candidate=candidate,
+                    train_result=train_result,
                     train_size=train_size,
                     evaluation_start=evaluation_start,
                     evaluation_end=evaluation_end,
                 )
+                for candidate, train_result in zip(candidates, results)
             ], self._train_backend_label(results)
         compact_rows = self._run_candidate_summaries_with_rust(
             candidates=candidates,
@@ -427,9 +453,16 @@ class UnifiedPortfolioWFARunner:
             portfolio_config=first_config,
         )
         rows: List[Dict[str, Any]] = []
+        if self.artifact_output_dir is None:
+            raise RuntimeError(
+                "WFA summary execution requires a managed artifact_output_dir"
+            )
         for chunk_index, start in enumerate(range(0, len(variants), chunk_size)):
             chunk = variants[start : start + chunk_size]
             chunk_config = dict(cast(Dict[str, Any], chunk[0]["config"]))
+            chunk_output_dir = (
+                self.artifact_output_dir / run_id_base / f"chunk_{chunk_index + 1:03d}"
+            )
             batch = bridge.try_run_rust_matrix_batch(
                 variants=chunk,
                 market_data=market_data,
@@ -437,17 +470,24 @@ class UnifiedPortfolioWFARunner:
                 engine_request=base_request,
                 portfolio_config=chunk_config,
                 cache_dir=None,
-                export_config={},
+                export_config={
+                    "output_dir": str(chunk_output_dir),
+                    "rust_direct_artifacts": True,
+                },
                 run_id_base=f"{run_id_base}_summary_{chunk_index + 1:03d}",
                 result_materialization="summary_only",
             )
             if batch is None:
                 return None
             chunk_results, chunk_rows, chunk_exports = batch
-            if chunk_results or chunk_exports or len(chunk_rows) != len(chunk):
+            if chunk_results or len(chunk_rows) != len(chunk):
                 raise RuntimeError(
-                    "WFA compact train batch returned full results, artifacts, or incomplete coverage"
+                    "WFA compact train batch returned full results or incomplete coverage"
                 )
+            self._register_candidate_artifact_index(
+                chunk_exports,
+                chunk_output_dir=chunk_output_dir,
+            )
             for variant, row in zip(chunk, chunk_rows):
                 expected = validate_canonical_candidate_id(variant["candidate_id"])
                 actual = validate_canonical_candidate_id(row.get("strategy_id"))
@@ -458,6 +498,33 @@ class UnifiedPortfolioWFARunner:
                     raise ValueError("WFA compact train candidate identity mismatch")
                 rows.append(dict(row))
         return rows
+
+    def _register_candidate_artifact_index(
+        self,
+        exported_files: List[str],
+        *,
+        chunk_output_dir: Path,
+    ) -> None:
+        if self.artifact_output_dir is None:
+            raise RuntimeError("WFA artifact root is unavailable")
+        root = self.artifact_output_dir.resolve()
+        chunk_root = chunk_output_dir.resolve()
+        if not chunk_root.is_relative_to(root):
+            raise ValueError("WFA chunk artifact directory escaped its managed root")
+        indexes: List[Path] = []
+        for raw_path in exported_files:
+            path = Path(raw_path).resolve()
+            if not path.is_relative_to(chunk_root):
+                raise ValueError("WFA candidate artifact escaped its managed chunk")
+            if path.name.endswith("_candidate_detail_index.parquet"):
+                indexes.append(path)
+        if len(indexes) != 1:
+            raise RuntimeError(
+                "WFA summary batch must publish exactly one candidate detail index"
+            )
+        relative_path = indexes[0].relative_to(root).as_posix()
+        if relative_path not in self._candidate_artifact_indexes:
+            self._candidate_artifact_indexes.append(relative_path)
 
     def _oos_result_for_candidate(
         self,

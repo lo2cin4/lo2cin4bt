@@ -534,11 +534,14 @@ def validate_reference_availability_rows(
             )
         declared_lag: Decimal | None = None
     elif source.get("kind") == "provider_bars":
-        if availability.get("model") != "provider_session_close_plus_assumed_lag":
+        if availability.get("model") not in {
+            "provider_session_close_plus_assumed_lag",
+            "provider_bar_close_plus_assumed_lag",
+        }:
             raise ContractSemanticError(
                 "V230_REFERENCE_AVAILABILITY_METADATA_MISMATCH",
                 "reference_metadata.availability.model",
-                "provider rows require the declared provider-session lag model",
+                "provider rows require a declared provider session-close or bar-close lag model",
             )
         declared_lag = _iso_seconds(
             availability.get("lag"),

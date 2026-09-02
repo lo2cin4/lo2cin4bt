@@ -13,6 +13,7 @@ use crate::simulation::{
     SettlementInstruction, SettlementLedger, SimulatedAccountConfig, SimulatedOrderEvent,
     SimulatedVenueConfig, SimulationError,
 };
+use crate::trade_ledger::{short_costs, AssetTradeLedger, LedgerError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum AccountingError {
+    #[error(transparent)]
+    TradeLedger(#[from] LedgerError),
     #[error("starting equity must be positive")]
     InvalidStartingEquity,
     #[error("cost rate cannot be negative")]
@@ -230,6 +233,13 @@ pub struct AccountingResultTables {
     pub rebalance_trades: Vec<BTreeMap<String, Value>>,
     pub risk_gate_events: Vec<BTreeMap<String, Value>>,
     pub settlements: Vec<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub asset_trade_ledger: Vec<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub asset_fill_ledger: Vec<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub asset_ledger_summary: Vec<BTreeMap<String, Value>>,
+    pub asset_pnl_ledger: Vec<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,6 +269,7 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
 
     let mut equity = input.config.starting_equity;
     let start_equity = equity;
+    let mut trade_ledger = AssetTradeLedger::new(start_equity)?;
     let mut previous_weights: BTreeMap<String, f64> = BTreeMap::new();
     let mut previous_cash_weight = 1.0;
     let mut events = Vec::with_capacity(input.checkpoints.len());
@@ -324,6 +335,16 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
                 0.0
             };
         pre_trade_equity = (pre_trade_equity - borrow_cost).max(0.0);
+        let pnl = contribution
+            .iter()
+            .map(|(asset, value)| (asset.clone(), equity_before_return * value))
+            .collect();
+        trade_ledger.accrue(
+            &pnl,
+            &short_costs(&previous_weights, borrow_cost)?,
+            None,
+            pre_trade_equity,
+        )?;
         if pre_trade_equity > equity_peak {
             equity_peak = pre_trade_equity;
         }
@@ -468,6 +489,15 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
         };
         let cost_drag = trade_cost_drag + borrow_cost_drag;
         let equity_after_trade = pre_trade_equity * (1.0 - trade_cost_drag);
+        trade_ledger.execute(
+            &checkpoint.time,
+            "rebalance",
+            pre_trade_equity,
+            equity_after_trade,
+            &drift_weights,
+            &target_weights,
+            &orders,
+        )?;
         let gross_exposure = target_weights
             .values()
             .map(|value| value.abs())
@@ -484,6 +514,7 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
         turnover_sum += turnover;
         gross_sum += gross_exposure;
 
+        trade_ledger.checkpoint(&checkpoint.time, equity_after_trade)?;
         events.push(AccountingEvent {
             time: checkpoint.time,
             session_label: session.label,
@@ -510,13 +541,18 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
 
     let checkpoints = events.len();
     let settlement_events = settlement_ledger.events().to_vec();
-    let result_tables = build_result_tables(
+    let mut result_tables = build_result_tables(
         &events,
         &result_contexts,
         &risk_gate_events,
         &settlement_events,
         input.config.cost_rate,
     );
+    let ledger = trade_ledger.finish(equity)?;
+    result_tables.asset_trade_ledger = ledger.cycles;
+    result_tables.asset_fill_ledger = ledger.fills;
+    result_tables.asset_ledger_summary = ledger.summary;
+    result_tables.asset_pnl_ledger = ledger.pnl;
     let result_validation = validate_result_tables(ResultTableView {
         result_schema_version: &result_tables.schema_version,
         equity_curve: &result_tables.equity_curve,
@@ -526,6 +562,12 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
         rebalance_trades: &result_tables.rebalance_trades,
         risk_gate_events: &result_tables.risk_gate_events,
         settlements: &result_tables.settlements,
+        asset_ledger: Some(crate::trade_ledger::LedgerTableView {
+            cycles: &result_tables.asset_trade_ledger,
+            fills: &result_tables.asset_fill_ledger,
+            summary: &result_tables.asset_ledger_summary,
+            pnl: Some(&result_tables.asset_pnl_ledger),
+        }),
     })?;
     let artifact_bundle = if let Some(output_dir) = artifact_output_dir.as_deref() {
         if output_dir.trim().is_empty() {
@@ -595,6 +637,7 @@ fn build_result_tables(
         rebalance_trades: build_trade_rows(events, contexts, cost_rate),
         risk_gate_events: build_risk_gate_rows(risk_gate_events),
         settlements: build_settlement_rows(settlement_events),
+        ..AccountingResultTables::default()
     }
 }
 
@@ -657,6 +700,11 @@ fn build_equity_rows(events: &[AccountingEvent], cost_rate: f64) -> Vec<BTreeMap
             row.insert("Selected_count".to_string(), json!(event.active_positions));
             row.insert("Gross_exposure".to_string(), json_f64(event.gross_exposure));
             row.insert("Cash_weight".to_string(), json_f64(event.cash_weight));
+            crate::artifact_tables::append_actual_position(
+                &mut row,
+                &event.target_weights,
+                &assets,
+            );
             for asset in &assets {
                 row.insert(
                     format!("Weight_{asset}"),
@@ -897,6 +945,10 @@ fn export_accounting_bundle(
         ("rebalance_trades", "rebalance_trades"),
         ("risk_gate_events", "risk_gate_events"),
         ("settlements", "settlements"),
+        ("asset_trade_ledger", "asset_trade_ledger"),
+        ("asset_fill_ledger", "asset_fill_ledger"),
+        ("asset_ledger_summary", "asset_ledger_summary"),
+        ("asset_pnl_ledger", "asset_pnl_ledger"),
     ];
     for (table_key, file_key) in table_specs {
         let rows = accounting_table_rows(result_tables, table_key, run_id);
@@ -926,6 +978,10 @@ fn accounting_table_rows(
         "rebalance_trades" => &result_tables.rebalance_trades,
         "risk_gate_events" => &result_tables.risk_gate_events,
         "settlements" => &result_tables.settlements,
+        "asset_trade_ledger" => &result_tables.asset_trade_ledger,
+        "asset_fill_ledger" => &result_tables.asset_fill_ledger,
+        "asset_ledger_summary" => &result_tables.asset_ledger_summary,
+        "asset_pnl_ledger" => &result_tables.asset_pnl_ledger,
         _ => return Vec::new(),
     };
     rows.iter()

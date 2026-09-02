@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import { useNavigate, useRouterState } from '../routing'
 import { useQuery } from '@tanstack/react-query'
 
@@ -790,7 +791,39 @@ function RiskDiagnosticsPanel({
   )
 }
 
-function PortfolioBacktestDetail({ detail }: { detail: any }) {
+function PortfolioBacktestDetail({
+  detail,
+  rebalancePage,
+  setRebalancePage,
+  rebalancePageSize,
+  setRebalancePageSize,
+  rebalanceSection,
+  rebalanceSectionLoading,
+  rebalanceSectionError,
+  holdingsPage,
+  setHoldingsPage,
+  holdingsPageSize,
+  setHoldingsPageSize,
+  holdingsSection,
+  holdingsSectionLoading,
+  holdingsSectionError,
+}: {
+  detail: any
+  rebalancePage: number
+  setRebalancePage: Dispatch<SetStateAction<number>>
+  rebalancePageSize: number
+  setRebalancePageSize: Dispatch<SetStateAction<number>>
+  rebalanceSection?: any
+  rebalanceSectionLoading?: boolean
+  rebalanceSectionError?: unknown
+  holdingsPage: number
+  setHoldingsPage: Dispatch<SetStateAction<number>>
+  holdingsPageSize: number
+  setHoldingsPageSize: Dispatch<SetStateAction<number>>
+  holdingsSection?: any
+  holdingsSectionLoading?: boolean
+  holdingsSectionError?: unknown
+}) {
   const benchmarkVisible = useAppStore((state) => state.benchmarkVisible)
   const setBenchmarkVisible = useAppStore((state) => state.setBenchmarkVisible)
   const language = useAppStore((state) => state.language)
@@ -799,10 +832,6 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
   const [equityScale, setEquityScale] = useState<EquityScale>('linear')
   const [showTradeMarkers, setShowTradeMarkers] = useState(true)
   const [pinnedTradeMarker, setPinnedTradeMarker] = useState<PinnedTradeMarker | null>(null)
-  const [rebalancePage, setRebalancePage] = useState(1)
-  const [rebalancePageSize, setRebalancePageSize] = useState(10)
-  const [holdingsPage, setHoldingsPage] = useState(1)
-  const [holdingsPageSize, setHoldingsPageSize] = useState(10)
   const metrics = detail.metrics_matrix || {}
   const strategySummary = detail.strategy_summary || {}
   const dataQuality = detail.data_quality || {}
@@ -881,8 +910,12 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
     }
     return formatFixed(raw)
   }
-  const holdingsRows = detail.holding_rows || detail.trade_rows || []
-  const allocationChangeRows = detail.allocation_change_rows?.length ? detail.allocation_change_rows : holdingsRows
+  const holdingsRows = holdingsPage > 1
+    ? (holdingsSection?.rows || [])
+    : (detail.holding_rows || detail.trade_rows || [])
+  const allocationChangeRows = holdingsPage > 1
+    ? (holdingsSection?.rows || [])
+    : (detail.allocation_change_rows?.length ? detail.allocation_change_rows : holdingsRows)
   const portfolioTradeMarkerTraces = showTradeMarkers
     ? buildTradeMarkerTraces({
       equitySeries: detail.equity_series || [],
@@ -897,7 +930,7 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
       legendgroup: 'portfolio-detail',
     }))
     : []
-  const rebalanceRows = detail.rebalance_rows || []
+  const rebalanceRows = rebalancePage > 1 ? (rebalanceSection?.rows || []) : (detail.rebalance_rows || [])
   const rawAssetContributionRows = Array.isArray(detail.asset_contribution_rows) ? detail.asset_contribution_rows : []
   const assetContributionRows = useMemo(
     () =>
@@ -915,10 +948,18 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
   const visualAvailability = detail.portfolio_visual_availability || {}
   const drawdownSeries = detail.drawdown_series || []
   const turnoverDistributionRows = detail.turnover_distribution || []
-  const rebalanceTotalPages = Math.max(1, Math.ceil(rebalanceRows.length / rebalancePageSize))
-  const holdingsTotalPages = Math.max(1, Math.ceil(allocationChangeRows.length / holdingsPageSize))
-  const rebalancePageRows = rebalanceRows.slice((rebalancePage - 1) * rebalancePageSize, rebalancePage * rebalancePageSize)
-  const holdingsPageRows = allocationChangeRows.slice((holdingsPage - 1) * holdingsPageSize, holdingsPage * holdingsPageSize)
+  const rebalanceTotalPages = Math.max(
+    1,
+    rebalanceSection?.pagination?.total_pages
+      || Math.ceil(Number(detail.data_delivery?.sections?.rebalance_rows?.total_rows || detail.rebalance_rows?.length || 0) / rebalancePageSize),
+  )
+  const holdingsTotalPages = Math.max(
+    1,
+    holdingsSection?.pagination?.total_pages
+      || Math.ceil(Number(detail.data_delivery?.sections?.allocation_change_rows?.total_rows || detail.allocation_change_rows?.length || 0) / holdingsPageSize),
+  )
+  const rebalancePageRows = rebalancePage > 1 ? rebalanceRows : rebalanceRows.slice((rebalancePage - 1) * rebalancePageSize, rebalancePage * rebalancePageSize)
+  const holdingsPageRows = holdingsPage > 1 ? allocationChangeRows : allocationChangeRows.slice((holdingsPage - 1) * holdingsPageSize, holdingsPage * holdingsPageSize)
   const firstTime = detail.date_range_start || detail.equity_series?.[0]?.time || 'n/a'
   const lastTime = detail.date_range_end || detail.equity_series?.[detail.equity_series.length - 1]?.time || 'n/a'
   const strategyValue = (key: string, fallback = '-') =>
@@ -1003,8 +1044,12 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
       : bt('再平衡換手率', 'Rebalance Turnover')
   const tradeLegsLabel = isCalendarEventStrategy ? bt('交易分段', 'Trade Legs') : bt('交易事件', 'Trade Events')
   const weightLabel = bt('權重', 'Weight')
-  const allocationTimes = Array.from(new Set(holdingsRows.map((row: any) => String(row.time || '')).filter(Boolean))).sort()
-  const allocationAssets = Array.from(new Set(holdingsRows.map((row: any) => String(row.asset || '')).filter(Boolean))).sort()
+  // Chart coverage is independent of the current table page. The server
+  // selects complete timestamp groups across the entire verified result.
+  const timelineRows = detail.allocation_timeline?.rows || detail.holding_rows || []
+  const allocationTimes = Array.from(new Set(timelineRows.map((row: any) => String(row.time || '')).filter(Boolean))).sort()
+  const allocationAssets = Array.from(new Set(timelineRows.map((row: any) => String(row.asset || '')).filter(Boolean))).sort()
+  const allocationByTimeAsset = new Map(timelineRows.map((row: any) => [JSON.stringify([row.time, row.asset]), row]))
   const allocationSeries: any[] = allocationAssets.map((asset) => ({
     type: 'scatter',
     mode: 'lines',
@@ -1012,7 +1057,7 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
     name: asset,
     x: allocationTimes,
     y: allocationTimes.map((time) => {
-      const row = holdingsRows.find((item: any) => String(item.time || '') === time && String(item.asset || '') === asset)
+      const row: any = allocationByTimeAsset.get(JSON.stringify([time, asset]))
       return row ? asNumber(row.target_weight) : 0
     }),
     hovertemplate: `${asset}<br>%{x}<br>${weightLabel} %{y:.1%}<extra></extra>`,
@@ -1203,7 +1248,12 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
             <div className="kpi-compact-list">{tailRiskItems.map(renderMetricRow)}</div>
           </div>
           <div className="kpi-panel">
-            <div className="kpi-panel-title">{bt('報酬品質', 'Return Quality')}</div>
+            <div className="kpi-panel-title">{dataQuality.trade_outcome_basis === 'portfolio_value_intervals'
+              ? bt('報酬品質（組合區段）', 'Return Quality (Portfolio Intervals)')
+              : bt('報酬品質', 'Return Quality')}</div>
+            {dataQuality.trade_outcome_basis === 'portfolio_value_intervals' && (
+              <div className="muted">{bt('按相鄰再平衡點的組合淨值計算，並非單一資產的平倉交易勝率。', 'Based on portfolio NAV between rebalances, not individual closed-trade win rates.')}</div>
+            )}
             <div className="kpi-compact-list">{returnQualityItems.map(renderMetricRow)}</div>
           </div>
           <div className="kpi-panel">
@@ -1618,6 +1668,8 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
           </select>
         }
       >
+        {rebalanceSectionLoading ? <div className="muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
+        {rebalanceSectionError ? <div className="page-error">{bt('無法載入這一頁資料。', 'Unable to load this section page.')}</div> : null}
         {rebalanceRows.length ? (
           <>
             <div className="data-table-wrap paged-table-wrap">
@@ -1722,7 +1774,7 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
             </div>
           </>
         ) : (
-          <MissingState message={bt('重新使用新版引擎執行後，這份投資組合結果會提供資產貢獻資料。', 'Rerun with the newer engine to populate asset-contribution data for this portfolio result.')} />
+          <MissingState message={bt('這份結果沒有可用的資產貢獻資料；請檢查策略是否輸出每日權重與資產報酬。', 'Asset-contribution data is unavailable; verify that the strategy outputs daily weights and asset returns.')} />
         )}
       </SectionCard>
 
@@ -1736,6 +1788,8 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
           </select>
         }
       >
+        {holdingsSectionLoading ? <div className="muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
+        {holdingsSectionError ? <div className="page-error">{bt('無法載入這一頁資料。', 'Unable to load this section page.')}</div> : null}
         <div className="data-table-wrap paged-table-wrap">
           <table className="data-table">
             <thead>
@@ -1777,6 +1831,7 @@ function PortfolioBacktestDetail({ detail }: { detail: any }) {
   )
 }
 
+
 export function BacktestsPage() {
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -1801,6 +1856,10 @@ export function BacktestsPage() {
   const [sortKey, setSortKey] = useState('entry_time')
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
   const [equityScale, setEquityScale] = useState<EquityScale>('linear')
+  const [portfolioRebalancePage, setPortfolioRebalancePage] = useState(1)
+  const [portfolioRebalancePageSize, setPortfolioRebalancePageSize] = useState(10)
+  const [portfolioHoldingsPage, setPortfolioHoldingsPage] = useState(1)
+  const [portfolioHoldingsPageSize, setPortfolioHoldingsPageSize] = useState(10)
 
   useEffect(() => {
     preloadPlotly()
@@ -1813,7 +1872,9 @@ export function BacktestsPage() {
     () => (metricsRunsQuery.data || []).map((run: any) => run.run_id),
     [metricsRunsQuery.data],
   )
-  const hasResolvedRun = Boolean(runId && availableRunIds.includes(String(runId)))
+  // An explicit deep link is verified by the committed-result API, not the
+  // recent-run/top-N overview list. Never substitute another candidate.
+  const hasResolvedRun = Boolean(runId && (search.runId || availableRunIds.includes(String(runId))))
   const searchBacktestId = typeof search.backtestId === 'string' ? search.backtestId : ''
 
   useEffect(() => {
@@ -1822,9 +1883,10 @@ export function BacktestsPage() {
 
   const overviewQuery = useQuery({
     queryKey: ['metrics-overview', runId],
-    queryFn: () => api.metricsOverview(runId),
+    queryFn: ({ signal }) => api.metricsOverview(runId, signal),
     enabled: hasResolvedRun,
     staleTime: 60000,
+    gcTime: 0,
   })
 
   useEffect(() => {
@@ -1842,9 +1904,7 @@ export function BacktestsPage() {
     () => (overviewQuery.data?.rows || []).map((row: any) => row.backtest_id),
     [overviewQuery.data],
   )
-  const hasResolvedBacktest = Boolean(
-    searchBacktestId && availableBacktestIds.includes(String(searchBacktestId)),
-  )
+  const hasResolvedBacktest = Boolean(searchBacktestId)
   const preferredStoreBacktestId = availableBacktestIds.includes(String(selectedBacktestId))
     ? String(selectedBacktestId)
     : ''
@@ -1856,6 +1916,13 @@ export function BacktestsPage() {
   useEffect(() => {
     if (backtestId && backtestId !== selectedBacktestId) setSelectedBacktestId(backtestId)
   }, [backtestId, selectedBacktestId, setSelectedBacktestId])
+
+  useEffect(() => {
+    setPortfolioRebalancePage(1)
+    setPortfolioRebalancePageSize(10)
+    setPortfolioHoldingsPage(1)
+    setPortfolioHoldingsPageSize(10)
+  }, [runId, backtestId])
 
   useEffect(() => {
     if (pathname !== '/metrics/backtests') return
@@ -1871,15 +1938,40 @@ export function BacktestsPage() {
 
   const detailQuery = useQuery({
     queryKey: ['backtest-detail', runId, backtestId],
-    queryFn: () => api.backtestDetail(runId, backtestId),
+    queryFn: ({ signal }) => api.backtestDetail(runId, backtestId, signal),
     enabled: Boolean(hasResolvedRun && backtestId && (!searchBacktestId || hasResolvedBacktest)),
     staleTime: 60000,
+    gcTime: 0,
+  })
+
+  const tradeSectionQuery = useQuery({
+    queryKey: ['backtest-detail-section', runId, backtestId, 'trade_rows', page, pageSize],
+    queryFn: ({ signal }) => api.backtestDetailSection(runId, backtestId, 'trade_rows', page, pageSize, signal),
+    enabled: Boolean(detailQuery.data && detailQuery.data.result_type !== 'portfolio' && page > 1),
+    staleTime: 60000,
+    gcTime: 0,
+  })
+
+  const portfolioRebalanceSectionQuery = useQuery({
+    queryKey: ['backtest-detail-section', runId, backtestId, 'rebalance_rows', portfolioRebalancePage, portfolioRebalancePageSize],
+    queryFn: ({ signal }) => api.backtestDetailSection(runId, backtestId, 'rebalance_rows', portfolioRebalancePage, portfolioRebalancePageSize, signal),
+    enabled: Boolean(detailQuery.data?.result_type === 'portfolio' && portfolioRebalancePage > 1),
+    staleTime: 60000,
+    gcTime: 0,
+  })
+
+  const portfolioHoldingsSectionQuery = useQuery({
+    queryKey: ['backtest-detail-section', runId, backtestId, 'allocation_change_rows', portfolioHoldingsPage, portfolioHoldingsPageSize],
+    queryFn: ({ signal }) => api.backtestDetailSection(runId, backtestId, 'allocation_change_rows', portfolioHoldingsPage, portfolioHoldingsPageSize, signal),
+    enabled: Boolean(detailQuery.data?.result_type === 'portfolio' && portfolioHoldingsPage > 1),
+    staleTime: 60000,
+    gcTime: 0,
   })
 
   const detail = detailQuery.data
 
   const tradeRows = useMemo(() => {
-    const rows = detailQuery.data?.trade_rows || []
+    const rows = page > 1 ? (tradeSectionQuery.data?.rows || []) : (detail?.trade_rows || [])
     return [...rows]
       .filter((row: any) => (sideFilter === 'all' ? true : row.side === sideFilter))
       .filter((row: any) => (assetFilter ? String(row.asset || '').toLowerCase().includes(assetFilter.toLowerCase()) : true))
@@ -1894,14 +1986,18 @@ export function BacktestsPage() {
         const result = leftValue > rightValue ? 1 : -1
         return sortDirection === 'asc' ? result : -result
       })
-  }, [detailQuery.data, sideFilter, assetFilter, entryFrom, entryTo, minEquityValue, minHolding, sortKey, sortDirection])
+  }, [detail, page, tradeSectionQuery.data, sideFilter, assetFilter, entryFrom, entryTo, minEquityValue, minHolding, sortKey, sortDirection])
 
-  const totalPages = Math.max(1, Math.ceil(tradeRows.length / pageSize))
-  const pageRows = tradeRows.slice((page - 1) * pageSize, page * pageSize)
+  const totalPages = Math.max(
+    1,
+    tradeSectionQuery.data?.pagination?.total_pages
+      || Math.ceil(Number(detail?.data_delivery?.sections?.trade_rows?.total_rows || detail?.trade_rows?.length || 0) / pageSize),
+  )
+  const pageRows = page > 1 ? tradeRows : tradeRows.slice((page - 1) * pageSize, page * pageSize)
   const tradeOutcome = useMemo(() => {
-    const rows = detailQuery.data?.trade_rows || []
-    return buildTradeOutcomeSummary(rows, detailQuery.data?.trade_outcome_summary)
-  }, [detailQuery.data])
+    const rows = detail?.trade_rows || []
+    return buildTradeOutcomeSummary(rows, detail?.trade_outcome_summary)
+  }, [detail])
   const tradeOutcomeApplicable = tradeOutcome.hasTradeReturnField && tradeOutcome.closedCount > 0
   const tradeOutcomeMessage = tradeOutcome.hasTradeReturnField
     ? tradeOutcomeUnavailableMessage({ applicable: true, closedCount: tradeOutcome.closedCount, language })
@@ -1958,9 +2054,27 @@ export function BacktestsPage() {
     return <MissingState message={bt('指定的回測結果不存在；系統不會改用其他交易結果。', 'The requested backtest does not exist; the system will not substitute another result.')} />
   }
   if (!backtestId) return <MissingState message={t('backtests.noBacktestSelected')} />
-  if (detailQuery.error || !detailQuery.data) return <div className="page-error">{bt('無法載入回測詳細資料。', 'Unable to load backtest detail.')}</div>
+  if (detailQuery.error || !detail) return <div className="page-error">{bt('無法載入回測詳細資料。', 'Unable to load backtest detail.')}</div>
   if (detail?.result_type === 'portfolio' || detail?.contract_id === 'lo2cin4bt-app-portfolio-detail-payload-v1') {
-    return <PortfolioBacktestDetail detail={detail} />
+    return (
+      <PortfolioBacktestDetail
+        detail={detail}
+        rebalancePage={portfolioRebalancePage}
+        setRebalancePage={setPortfolioRebalancePage}
+        rebalancePageSize={portfolioRebalancePageSize}
+        setRebalancePageSize={setPortfolioRebalancePageSize}
+        rebalanceSection={portfolioRebalanceSectionQuery.data}
+        rebalanceSectionLoading={portfolioRebalanceSectionQuery.isFetching}
+        rebalanceSectionError={portfolioRebalanceSectionQuery.error}
+        holdingsPage={portfolioHoldingsPage}
+        setHoldingsPage={setPortfolioHoldingsPage}
+        holdingsPageSize={portfolioHoldingsPageSize}
+        setHoldingsPageSize={setPortfolioHoldingsPageSize}
+        holdingsSection={portfolioHoldingsSectionQuery.data}
+        holdingsSectionLoading={portfolioHoldingsSectionQuery.isFetching}
+        holdingsSectionError={portfolioHoldingsSectionQuery.error}
+      />
+    )
   }
 
   const metrics = detail.metrics_matrix || {}
@@ -2337,6 +2451,8 @@ export function BacktestsPage() {
             <option value="desc">{bt('由大至小', 'Descending')}</option>
           </select>
         </div>
+        {tradeSectionQuery.isFetching ? <div className="muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
+        {tradeSectionQuery.error ? <div className="page-error">{bt('無法載入這一頁交易資料。', 'Unable to load this trade page.')}</div> : null}
         <div className="data-table-wrap">
           <table className="data-table">
             <thead>

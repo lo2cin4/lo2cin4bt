@@ -46,7 +46,7 @@ function Open-Lo2cin4btBrowser {
 function Get-Lo2cin4btServerProcesses {
     Get-CimInstance Win32_Process | Where-Object {
         $_.CommandLine -and
-        $_.CommandLine -match "(\-m\s+app\.server|main\.py|start_app_background\.py)" -and
+        $_.CommandLine -match "(\-m\s+app\.server|main\.py)" -and
         $_.CommandLine -match "--port\s+$Port"
     }
 }

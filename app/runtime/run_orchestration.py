@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 from dataloader.market_data_bundle import MarketDataBundleV3
-from backtester.EngineRequest_backtester import validate_canonical_candidate_id
+from backtester.EngineRequest_backtester import (
+    build_engine_request,
+    validate_canonical_candidate_id,
+)
+from backtester.ExecutionCapabilityPreflight_backtester import (
+    ExecutionCapabilityPreflightError,
+    preflight_execution_capability,
+)
+from backtester.RuntimeContracts_backtester import build_canonical_result_bundle
 
 from backtester.StrategyRunConfig_backtester import (
     is_strategy_run_schema_version,
@@ -23,6 +33,12 @@ from app.api.labels import (
 )
 
 from .module_identity import VALIDATION_WORKFLOW_CANONICAL
+from runtime_contracts.candidate_detail_locator import (
+    ALL_ASSET_LEDGER_TABLES,
+    CandidateDetailLocatorError,
+    load_candidate_detail_index,
+)
+from .run_progress import ProgressTracker, build_progress_event, publish_progress
 from .runtime_support import (
     INCLUDED_STRATEGY_EXAMPLE_FILENAMES,
     _autorunner_backtest_runner_cls,
@@ -146,11 +162,78 @@ class _RunOrchestrationMixin:
             self.registry.write_stage_status(run_id, stage_status)
             self.registry.write_registry_entry(registry_payload)
 
-        emit(
-            "config_validation",
-            f"Validating {config_file.name} | {self._config_run_profile(self._load_json_config(config_file))}",
+        progress_tracker = getattr(emit, "progress_tracker", None)
+        if not isinstance(progress_tracker, ProgressTracker):
+            progress_tracker = ProgressTracker()
+
+        def progress(
+            *,
+            major_stage: str,
+            substep: str,
+            substep_current: int,
+            substep_total: int,
+            status: str,
+            message: str,
+            unit: Optional[str] = None,
+            current: Optional[int] = None,
+            total: Optional[int] = None,
+            rows_current: Optional[int] = None,
+            rows_total: Optional[int] = None,
+            subject: Optional[str] = None,
+            last_successful_substep: Optional[str] = None,
+            failure_substep: Optional[str] = None,
+        ) -> None:
+            publish_progress(
+                emit,
+                build_progress_event(
+                    major_stage=major_stage,
+                    substep=substep,
+                    substep_current=substep_current,
+                    substep_total=substep_total,
+                    status=status,
+                    message=message,
+                    unit=unit,
+                    current=current,
+                    total=total,
+                    rows_current=rows_current,
+                    rows_total=rows_total,
+                    subject=subject,
+                    last_successful_substep=last_successful_substep,
+                    failure_substep=failure_substep,
+                ),
+                tracker=progress_tracker,
+            )
+
+        config_progress_total = 5
+        progress(
+            major_stage="config_validation",
+            substep="config_read",
+            substep_current=1,
+            substep_total=config_progress_total,
+            status="running",
+            message=f"Reading {config_file.name}",
+            subject=config_file.name,
+        )
+        raw_config = self._load_json_config(config_file)
+        progress(
+            major_stage="config_validation",
+            substep="config_read",
+            substep_current=1,
+            substep_total=config_progress_total,
+            status="completed",
+            message=f"Read {config_file.name}",
+            subject=config_file.name,
         )
         sync_live_state("Validating config")
+        progress(
+            major_stage="config_validation",
+            substep="format_validation",
+            substep_current=2,
+            substep_total=config_progress_total,
+            status="running",
+            message=f"Validating format | {self._config_run_profile(raw_config)}",
+            subject=config_file.name,
+        )
         validator = _autorunner_config_validator_cls()()
         if not validator.validate_config(str(config_file)):
             validation_errors = validator.get_validation_errors(str(config_file))
@@ -167,18 +250,84 @@ class _RunOrchestrationMixin:
                 stage_name="config_validation",
                 message=message,
             )
+        progress(
+            major_stage="config_validation",
+            substep="format_validation",
+            substep_current=2,
+            substep_total=config_progress_total,
+            status="completed",
+            message="Config format valid",
+            subject=config_file.name,
+        )
 
+        progress(
+            major_stage="config_validation",
+            substep="engine_request_compile",
+            substep_current=3,
+            substep_total=config_progress_total,
+            status="running",
+            message="Compiling EngineRequest",
+            subject=config_file.name,
+        )
         loader = _autorunner_config_loader_cls()()
         config_data = loader.load_config(str(config_file))
         if config_data is None:
             raise RuntimeError(f"Unable to load autorunner config: {config_file}")
-        raw_config = self._load_json_config(config_file)
         is_strategy_run = self._is_strategy_run_config(raw_config)
         if not is_strategy_run:
             raise RuntimeError("Autorunner only accepts canonical strategy_run configs")
         engine_request = getattr(config_data, "engine_request", None)
         if not isinstance(engine_request, dict):
             raise RuntimeError("Canonical config did not compile an EngineRequest")
+        progress(
+            major_stage="config_validation",
+            substep="engine_request_compile",
+            substep_current=3,
+            substep_total=config_progress_total,
+            status="completed",
+            message="EngineRequest compiled",
+            subject=config_file.name,
+        )
+        progress(
+            major_stage="config_validation",
+            substep="execution_capability_preflight",
+            substep_current=4,
+            substep_total=config_progress_total,
+            status="running",
+            message="Checking execution capability",
+            subject=config_file.name,
+        )
+        try:
+            preflight_execution_capability(engine_request)
+        except ExecutionCapabilityPreflightError as exc:
+            progress(
+                major_stage="config_validation",
+                substep="execution_capability_preflight",
+                substep_current=4,
+                substep_total=config_progress_total,
+                status="failed",
+                message=str(exc),
+                subject=config_file.name,
+                last_successful_substep="engine_request_compile",
+                failure_substep="execution_capability_preflight",
+            )
+            return self._fail_run(
+                run_id=run_id,
+                registry_payload=registry_payload,
+                stage_status=stage_status,
+                stage_name="config_validation",
+                message=str(exc),
+                failure=exc.to_payload(),
+            )
+        progress(
+            major_stage="config_validation",
+            substep="execution_capability_preflight",
+            substep_current=4,
+            substep_total=config_progress_total,
+            status="completed",
+            message="Execution capability accepted",
+            subject=config_file.name,
+        )
         self._prepare_managed_autorunner_outputs(run_id, config_data)
         self._mark_stage(stage_status, "config_validation", "completed", "Config valid")
         registry_payload["symbol"] = self._extract_symbol(config_data.dataloader_config)
@@ -198,13 +347,245 @@ class _RunOrchestrationMixin:
             module="autorunner",
             execution_plan_path=None,
         )
+        progress(
+            major_stage="config_validation",
+            substep="config_ready",
+            substep_current=config_progress_total,
+            substep_total=config_progress_total,
+            status="completed",
+            message="Config valid and EngineRequest ready",
+            subject=config_file.name,
+        )
         sync_live_state("Config valid")
 
         emit("dataloader", f"Preparing data | {self._data_request_profile(raw_config)}")
         sync_live_state("Preparing data")
         data_loader = _autorunner_data_loader_cls()(logger=self.logger)
+        data_requirements = self._dict_or_empty(engine_request.get("data_requirements"))
+        external_features = data_requirements.get("external_features")
+        stream_total = 1 + (
+            len(external_features) if isinstance(external_features, list) else 0
+        )
+        data_substep_total = stream_total * 3 + 6
+        stream_positions: Dict[str, int] = {}
+        last_announced_page: Dict[str, int] = {}
+        stream_page_totals: Dict[str, Optional[int]] = {}
+        stream_rows_totals: Dict[str, Optional[int]] = {}
+        execution_rows_total: Optional[int] = None
+
+        def publish_data_progress(event: Dict[str, Any]) -> None:
+            kind = str(event.get("kind") or "")
+            subject = str(event.get("subject") or "market_data")
+            rows_total = stream_rows_totals.get(subject)
+            if (
+                rows_total is None
+                and str(event.get("stream_role") or "") == "execution"
+            ):
+                rows_total = execution_rows_total
+            if kind == "request_started":
+                position = len(stream_positions) + 1
+                stream_positions[subject] = position
+                progress(
+                    major_stage="dataloader",
+                    substep="stream_request",
+                    substep_current=1 + (position - 1) * 3 + 1,
+                    substep_total=data_substep_total,
+                    status="running",
+                    message=f"Requesting {subject}",
+                    rows_total=rows_total,
+                    subject=subject,
+                )
+                return
+            position = stream_positions.get(subject, 1)
+            base = 1 + (position - 1) * 3
+            if kind == "page":
+                current = int(event.get("pages") or 0)
+                total = int(
+                    event.get("total_pages") or stream_page_totals.get(subject) or 0
+                )
+                previous = last_announced_page.get(subject, 0)
+                threshold = max(1, (total + 19) // 20) if total else 1
+                if current not in {1, total} and current - previous < threshold:
+                    return
+                last_announced_page[subject] = current
+                page_progress = {}
+                if current > 0 and total > 0:
+                    page_progress = {"unit": "page", "current": current, "total": total}
+                progress(
+                    major_stage="dataloader",
+                    substep="stream_download",
+                    substep_current=base + 2,
+                    substep_total=data_substep_total,
+                    status="running",
+                    message=f"Downloading {subject}",
+                    **page_progress,
+                    rows_current=int(event.get("rows") or 0),
+                    rows_total=rows_total,
+                    subject=subject,
+                )
+                return
+            if kind == "request_completed":
+                pages = int(event.get("pages") or stream_page_totals.get(subject) or 0)
+                page_progress = {}
+                if pages > 0:
+                    page_progress = {"unit": "page", "current": pages, "total": pages}
+                progress(
+                    major_stage="dataloader",
+                    substep="stream_download",
+                    substep_current=base + 2,
+                    substep_total=data_substep_total,
+                    status="completed",
+                    message=f"Downloaded {subject} data",
+                    **page_progress,
+                    rows_current=int(event.get("rows") or 0),
+                    rows_total=rows_total,
+                    subject=subject,
+                )
+                progress(
+                    major_stage="dataloader",
+                    substep="stream_validation",
+                    substep_current=base + 3,
+                    substep_total=data_substep_total,
+                    status="running",
+                    message=f"Validating {subject} descriptor and transport metadata",
+                    rows_current=int(event.get("rows") or 0),
+                    rows_total=rows_total,
+                    subject=subject,
+                )
+                return
+            if kind == "stream_validated":
+                progress(
+                    major_stage="dataloader",
+                    substep="stream_validation",
+                    substep_current=base + 3,
+                    substep_total=data_substep_total,
+                    status="completed",
+                    message=f"Descriptor and transport metadata valid for {subject}",
+                    rows_current=int(event.get("rows") or 0),
+                    rows_total=rows_total,
+                    subject=subject,
+                )
+                return
+            bundle_step = 1 + stream_total * 3
+            if kind == "bundle_prepare_completed":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_prepare",
+                    substep_current=bundle_step + 1,
+                    substep_total=data_substep_total,
+                    status="completed",
+                    message="Atomic market-data bundle prepared",
+                    subject=subject,
+                )
+                return
+            if kind == "bundle_prepare":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_prepare",
+                    substep_current=bundle_step + 1,
+                    substep_total=data_substep_total,
+                    status="running",
+                    message="Preparing atomic market-data bundle",
+                    subject=subject,
+                )
+                return
+            if kind == "bundle_validate":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_validate",
+                    substep_current=bundle_step + 2,
+                    substep_total=data_substep_total,
+                    status="running",
+                    message="Validating bundle manifest and stream contracts",
+                    subject=subject,
+                )
+                return
+            if kind == "bundle_validate_completed":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_validate",
+                    substep_current=bundle_step + 2,
+                    substep_total=data_substep_total,
+                    status="completed",
+                    message="Bundle descriptor and manifest valid",
+                    subject=subject,
+                )
+                return
+            if kind in {
+                "bundle_reference_evidence_validation_started",
+                "bundle_seal_started",
+            }:
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_reference_evidence_validation",
+                    substep_current=bundle_step + 3,
+                    substep_total=data_substep_total,
+                    status="running",
+                    message="Validating reference evidence at atomic seal",
+                    subject=subject,
+                )
+                return
+            if kind == "bundle_reference_evidence_validation_failed":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_reference_evidence_validation",
+                    substep_current=bundle_step + 3,
+                    substep_total=data_substep_total,
+                    status="failed",
+                    message=str(
+                        event.get("message") or "Reference evidence validation failed"
+                    ),
+                    subject=subject,
+                    failure_substep="bundle_reference_evidence_validation",
+                )
+                return
+            if kind == "bundle_seal_failed":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_seal",
+                    substep_current=bundle_step + 4,
+                    substep_total=data_substep_total,
+                    status="failed",
+                    message=str(event.get("message") or "Atomic bundle seal failed"),
+                    subject=subject,
+                    failure_substep="bundle_seal",
+                )
+                return
+            if kind == "bundle_reference_evidence_validation_completed":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_reference_evidence_validation",
+                    substep_current=bundle_step + 3,
+                    substep_total=data_substep_total,
+                    status="completed",
+                    message="Reference evidence accepted by atomic seal",
+                    subject=subject,
+                )
+                return
+            if kind == "bundle_seal_finalize_started":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_seal",
+                    substep_current=bundle_step + 4,
+                    substep_total=data_substep_total,
+                    status="running",
+                    message="Finalizing sealed bundle manifest",
+                    subject=subject,
+                )
+                return
+            if kind == "bundle_sealed":
+                progress(
+                    major_stage="dataloader",
+                    substep="bundle_seal",
+                    substep_current=bundle_step + 5,
+                    substep_total=data_substep_total,
+                    status="completed",
+                    message="Atomic market-data bundle sealed",
+                    subject=subject,
+                )
 
         def publish_market_data_preflight(preflight: Dict[str, Any]) -> None:
+            nonlocal execution_rows_total
             registry_payload["market_data_preflight"] = dict(preflight)
             stage_status["market_data_preflight"] = dict(preflight)
             dataloader_stage = next(
@@ -214,6 +595,14 @@ class _RunOrchestrationMixin:
             rows = preflight.get("estimated_rows")
             pages = preflight.get("estimated_pages")
             requests = preflight.get("estimated_requests")
+            preflight_subject = str(preflight.get("canonical_source_id") or "execution")
+            stream_page_totals[preflight_subject] = (
+                int(pages) if pages is not None else None
+            )
+            stream_rows_totals[preflight_subject] = (
+                int(rows) if rows is not None else None
+            )
+            execution_rows_total = int(rows) if rows is not None else None
             count_label = (
                 f"pages={pages}" if pages is not None else f"requests={requests}"
             )
@@ -223,6 +612,25 @@ class _RunOrchestrationMixin:
             )
             self._mark_stage(stage_status, "dataloader", "running", message)
             emit("dataloader", message)
+            progress(
+                major_stage="dataloader",
+                substep="execution_preflight",
+                substep_current=1,
+                substep_total=data_substep_total,
+                status="running",
+                message=message,
+                **(
+                    {"unit": "page", "current": 0, "total": int(pages)}
+                    if pages is not None
+                    else (
+                        {"unit": "request", "current": 0, "total": int(requests)}
+                        if requests is not None
+                        else {}
+                    )
+                ),
+                rows_total=int(rows) if rows is not None else None,
+                subject=preflight_subject,
+            )
             sync_live_state(message)
 
         try:
@@ -231,6 +639,7 @@ class _RunOrchestrationMixin:
                 output_root=run_paths["snapshot_dir"] / "market_data_bundle",
                 config_file_path=config_data.file_path,
                 preflight_callback=publish_market_data_preflight,
+                progress_callback=publish_data_progress,
             )
             market_data_manifest = market_data_bundle.read_manifest()
             data = market_data_bundle.primary_frame()
@@ -301,21 +710,92 @@ class _RunOrchestrationMixin:
         )
         sync_live_state(self._running_stage_message("Running backtest", raw_config))
         backtest_runner = _autorunner_backtest_runner_cls()(logger=self.logger)
+        backtest_substep_total = 5
+        last_candidate_progress = 0
+        progress(
+            major_stage="backtester",
+            substep="engine_prepare",
+            substep_current=1,
+            substep_total=backtest_substep_total,
+            status="running",
+            message="Preparing backtest engine",
+            subject=str(request_strategy.get("strategy_id") or "strategy"),
+        )
+
+        def publish_backtest_progress(event: Dict[str, Any]) -> None:
+            nonlocal last_candidate_progress
+            phase = str(event.get("phase") or "")
+            candidate_total = int(event.get("candidate_total") or 0)
+            candidate_current = int(event.get("candidate_completed") or 0)
+            if candidate_current:
+                threshold = (
+                    max(1, (candidate_total + 19) // 20) if candidate_total else 1
+                )
+                if (
+                    candidate_current not in {1, candidate_total}
+                    and candidate_current - last_candidate_progress < threshold
+                ):
+                    return
+                last_candidate_progress = candidate_current
+                candidate_progress = {}
+                if candidate_total > 0:
+                    candidate_progress = {
+                        "unit": "candidate",
+                        "current": candidate_current,
+                        "total": candidate_total,
+                    }
+                progress(
+                    major_stage="backtester",
+                    substep="candidate_batch",
+                    substep_current=3,
+                    substep_total=backtest_substep_total,
+                    status="running",
+                    message="Evaluating strategy candidates",
+                    **candidate_progress,
+                    rows_current=int(event.get("rows_processed") or 0),
+                    subject=str(request_strategy.get("strategy_id") or "strategy"),
+                )
+                return
+            if phase in {"computed_signals", "signals_ready"}:
+                progress(
+                    major_stage="backtester",
+                    substep="indicators_signals",
+                    substep_current=2,
+                    substep_total=backtest_substep_total,
+                    status="running",
+                    message="Indicators and signals ready",
+                    subject=str(request_strategy.get("strategy_id") or "strategy"),
+                )
+            elif phase in {"accounting", "accounting_complete", "post_candidate"}:
+                progress(
+                    major_stage="backtester",
+                    substep="accounting",
+                    substep_current=4,
+                    substep_total=backtest_substep_total,
+                    status="running",
+                    message="Calculating accounting and equity results",
+                    subject=str(request_strategy.get("strategy_id") or "strategy"),
+                )
+
         try:
             backtest_results = backtest_runner.run_backtest(
                 market_data_bundle,
                 engine_request,
                 config_file_path=config_data.file_path,
                 export_config=config_data.backtester_config.get("export_config", {}),
+                progress_callback=publish_backtest_progress,
             )
         except Exception as exc:
             self.logger.exception("Autorunner backtester failed for %s", run_id)
+            failure_builder = getattr(exc, "to_payload", None)
+            failure = failure_builder() if callable(failure_builder) else None
             return self._fail_run(
                 run_id=run_id,
                 registry_payload=registry_payload,
                 stage_status=stage_status,
                 stage_name="backtester",
                 message=f"backtester failed: {exc}",
+                failure=failure,
             )
         if not backtest_results:
             return self._fail_run(
@@ -332,6 +812,16 @@ class _RunOrchestrationMixin:
             self._backtest_result_message(backtest_results),
         )
         emit("backtester", self._backtest_result_message(backtest_results))
+        progress(
+            major_stage="backtester",
+            substep="result_complete",
+            substep_current=backtest_substep_total,
+            substep_total=backtest_substep_total,
+            status="completed",
+            message="Backtest result completed",
+            subject=str(request_strategy.get("strategy_id") or "strategy"),
+            last_successful_substep="accounting",
+        )
         sync_live_state(self._backtest_result_message(backtest_results))
 
         execution_plan_path = backtest_results.get("execution_plan_path")
@@ -355,12 +845,15 @@ class _RunOrchestrationMixin:
             )
         except Exception as exc:
             self.logger.exception("Autorunner result validation failed for %s", run_id)
+            failure_builder = getattr(exc, "to_payload", None)
+            failure = failure_builder() if callable(failure_builder) else None
             return self._fail_run(
                 run_id=run_id,
                 registry_payload=registry_payload,
                 stage_status=stage_status,
                 stage_name="valid",
                 message=f"result validation failed: {exc}",
+                failure=failure,
             )
 
         try:
@@ -373,7 +866,11 @@ class _RunOrchestrationMixin:
                     "market_data_bundle_manifest": str(
                         market_data_bundle.manifest_path
                     ),
+                    "bar_time_contract": self._dict_or_empty(
+                        self._dict_or_empty(raw_config.get("data")).get("bar_time")
+                    ),
                     "benchmark_symbol": self._benchmark_symbol(raw_config),
+                    "benchmark_provider": self._benchmark_provider(raw_config),
                 },
             )
         except Exception as exc:
@@ -392,6 +889,14 @@ class _RunOrchestrationMixin:
             emit,
         )
 
+        progress(
+            major_stage="app_export",
+            substep="export_start",
+            substep_current=1,
+            substep_total=2,
+            status="running",
+            message="Starting app export",
+        )
         artifacts = self._collect_autorunner_artifacts(
             backtest_results=backtest_results,
             metrics_summary=metrics_summary,
@@ -444,10 +949,29 @@ class _RunOrchestrationMixin:
         chart_artifacts = self._write_backtest_chart_payloads(run_id, artifacts)
         if chart_artifacts:
             artifact_manifest["artifacts"].extend(chart_artifacts)
+        detail_artifacts = self._completion_backtest_detail_artifacts(
+            run_id,
+            artifacts,
+            backtest_results,
+            raw_config,
+            config_data,
+        )
+        if detail_artifacts:
+            artifact_manifest["artifacts"].extend(detail_artifacts)
         self.registry.write_artifact_manifest(run_id, artifact_manifest)
         data_lineage_manifest = self._finalize_data_lineage_manifest_links(
             run_id,
             data_lineage_manifest,
+        )
+        self._publish_result_package(
+            run_id=run_id,
+            workflow=str(
+                self._dict_or_empty(raw_config.get("platform")).get("workflow_id")
+                or "backtest"
+            ),
+            artifacts=artifacts,
+            backtest_results=backtest_results,
+            artifact_manifest=artifact_manifest,
         )
 
         emit("app_export", "Finalizing app registry")
@@ -458,6 +982,18 @@ class _RunOrchestrationMixin:
             "Registry and manifests written",
         )
         sync_live_state("Registry and manifests written")
+        progress(
+            major_stage="app_export",
+            substep="export_complete",
+            substep_current=2,
+            substep_total=2,
+            status="completed",
+            message="App export completed",
+            unit="artifact",
+            current=len(artifact_manifest["artifacts"]),
+            total=len(artifact_manifest["artifacts"]),
+            last_successful_substep="export_start",
+        )
         final_status = "completed"
         if any(
             item["status"] == "failed" and item["optional"]
@@ -665,6 +1201,72 @@ class _RunOrchestrationMixin:
         dataloader = cls._dict_or_empty(config.get("dataloader"))
         provider = dataloader.get("provider") or dataloader.get("source")
         return str(provider) if provider else ""
+
+    def _completion_backtest_detail_artifacts(
+        self,
+        run_id: str,
+        artifacts: List[Path],
+        backtest_results: Dict[str, Any],
+        raw_config: Dict[str, Any],
+        config_data: Any,
+    ) -> List[Dict[str, Any]]:
+        """Save one fixed detail without fanning out a parameter matrix.
+
+        Rust already persists matrix candidate artifacts and their descriptors.
+        Completion therefore only materializes the single fixed result; matrix
+        candidates remain static-artifact reads and are never recomputed here.
+        """
+        raw_platform = self._dict_or_empty(raw_config.get("platform"))
+        workflow_id = str(raw_platform.get("workflow_id") or "").strip()
+        if not workflow_id:
+            backtester_config = self._dict_or_empty(
+                getattr(config_data, "backtester_config", {})
+            )
+            strategy_run_config = self._dict_or_empty(
+                backtester_config.get("strategy_run_config")
+            )
+            workflow_id = str(
+                self._dict_or_empty(strategy_run_config.get("platform")).get(
+                    "workflow_id"
+                )
+                or ""
+            ).strip()
+
+        matrix_summary = self._dict_or_empty(
+            backtest_results.get("portfolio_matrix_summary")
+        )
+        matrix_rows = matrix_summary.get("rows")
+        variant_count = int(
+            matrix_summary.get("variant_count")
+            or (len(matrix_rows) if isinstance(matrix_rows, list) else 0)
+        )
+        if workflow_id == "parameter_matrix" or variant_count > 1:
+            return []
+
+        candidate_id = str(backtest_results.get("Backtest_id") or "").strip()
+        if not candidate_id:
+            portfolio_results = backtest_results.get("portfolio_results") or []
+            first_result = portfolio_results[0] if portfolio_results else None
+            if isinstance(first_result, dict):
+                candidate_id = str(
+                    first_result.get("strategy_id")
+                    or first_result.get("Backtest_id")
+                    or ""
+                ).strip()
+            else:
+                candidate_id = str(
+                    getattr(first_result, "strategy_id", "")
+                    or getattr(first_result, "Backtest_id", "")
+                    or ""
+                ).strip()
+        if not candidate_id:
+            return []
+        validate_canonical_candidate_id(candidate_id)
+        return self._write_backtest_detail_payloads(
+            run_id,
+            artifacts,
+            target_backtest_id=candidate_id,
+        )
 
     @staticmethod
     def _backtest_result_message(backtest_results: Dict[str, Any]) -> str:
@@ -1053,6 +1655,37 @@ class _RunOrchestrationMixin:
         config_data = loader.load_config(str(config_file))
         if config_data is None:
             raise RuntimeError(f"Unable to load WFA config: {config_file}")
+        embedded_strategy_run_config = (
+            config_data.backtester_config.get("strategy_run_config") or {}
+        )
+        try:
+            preflight_execution_capability(
+                build_engine_request(
+                    embedded_strategy_run_config,
+                    request_id=f"{run_id}:execution_capability_preflight",
+                    # Admission checks run before market data determines WFA
+                    # windows. Preserve the validation workflow identity, but
+                    # do not construct a train-window execution request yet.
+                    run_scope="single",
+                )
+            )
+        except ExecutionCapabilityPreflightError as exc:
+            return self._fail_run(
+                run_id=run_id,
+                registry_payload=registry_payload,
+                stage_status=stage_status,
+                stage_name="config_validation",
+                message=str(exc),
+                failure=exc.to_payload(),
+            )
+        except ValueError as exc:
+            return self._fail_run(
+                run_id=run_id,
+                registry_payload=registry_payload,
+                stage_status=stage_status,
+                stage_name="config_validation",
+                message=str(exc),
+            )
         managed_root = (
             self.registry.build_run_paths(run_id)["snapshot_dir"]
             / "managed_artifacts"
@@ -1068,9 +1701,6 @@ class _RunOrchestrationMixin:
             execution_plan_path=None,
         )
 
-        embedded_strategy_run_config = (
-            config_data.backtester_config.get("strategy_run_config") or {}
-        )
         wfa_runtime_message_config = {
             **self._dict_or_empty(embedded_strategy_run_config),
             "optimizer": self._dict_or_empty(config_data.wfa_config.get("optimizer")),
@@ -1092,6 +1722,7 @@ class _RunOrchestrationMixin:
             config_data,
             logger=self.logger,
             market_data_bundle_root=run_paths["snapshot_dir"] / "market_data_bundle",
+            artifact_output_dir=managed_root / "candidate_details",
         )
         results = engine.run()
         if not results:
@@ -1100,7 +1731,7 @@ class _RunOrchestrationMixin:
                 registry_payload=registry_payload,
                 stage_status=stage_status,
                 stage_name=VALIDATION_WORKFLOW_CANONICAL,
-                message="validation_workflow failed",
+                message=getattr(engine, "failure_message", None) or "validation_workflow failed",
             )
         if not self._wfa_results_have_successful_windows(results):
             failure_message = self._summarize_wfa_failure(results)
@@ -1202,6 +1833,13 @@ class _RunOrchestrationMixin:
         data_lineage_manifest = self._finalize_data_lineage_manifest_links(
             run_id,
             data_lineage_manifest,
+        )
+        self._publish_result_package(
+            run_id=run_id,
+            workflow="wfa",
+            artifacts=artifacts,
+            backtest_results=results if isinstance(results, dict) else {},
+            artifact_manifest=artifact_manifest,
         )
 
         emit("app_export", "Finalizing app registry")
@@ -1418,6 +2056,20 @@ class _RunOrchestrationMixin:
         metrics_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         emit("metricstracker", "Running metrics | Rust metrics parquet exporter")
+        publish_progress(
+            emit,
+            build_progress_event(
+                major_stage="metricstracker",
+                substep="metrics_start",
+                substep_current=1,
+                substep_total=2,
+                status="running",
+                message="Starting metrics calculation",
+                unit="result",
+                current=0,
+                total=1,
+            ),
+        )
         try:
             summary = _autorunner_metrics_runner_cls()(logger=self.logger).run(
                 backtest_results,
@@ -1431,6 +2083,17 @@ class _RunOrchestrationMixin:
             processed_count = int(summary.get("success", 0) or 0)
             failed_count = int(summary.get("failed", 0) or 0)
             if processed_count != 1 or failed_count != 0:
+                task_errors = [
+                    str(task.get("error") or "").strip()
+                    for task in summary.get("tasks", [])
+                    if isinstance(task, dict)
+                    and str(task.get("status") or "") == "failed"
+                    and str(task.get("error") or "").strip()
+                ]
+                if task_errors:
+                    raise RuntimeError(
+                        "metricstracker canonical export failed: " + task_errors[0]
+                    )
                 raise RuntimeError(
                     "metricstracker requires exactly one successful canonical "
                     f"metrics export; success={processed_count}, failed={failed_count}"
@@ -1443,10 +2106,38 @@ class _RunOrchestrationMixin:
                 message,
             )
             emit("metricstracker", message)
+            publish_progress(
+                emit,
+                build_progress_event(
+                    major_stage="metricstracker",
+                    substep="metrics_complete",
+                    substep_current=2,
+                    substep_total=2,
+                    status="completed",
+                    message=message,
+                    unit="result",
+                    current=1,
+                    total=1,
+                    last_successful_substep="metrics_start",
+                ),
+            )
             return summary
         except Exception as exc:
             self._mark_stage(stage_status, "metricstracker", "failed", str(exc))
             emit("metricstracker", f"Metrics export failed: {exc}")
+            publish_progress(
+                emit,
+                build_progress_event(
+                    major_stage="metricstracker",
+                    substep="metrics_complete",
+                    substep_current=2,
+                    substep_total=2,
+                    status="failed",
+                    message=f"Metrics export failed: {exc}",
+                    failure_substep="metrics_complete",
+                    last_successful_substep="metrics_start",
+                ),
+            )
             raise
 
     @staticmethod
@@ -1457,6 +2148,20 @@ class _RunOrchestrationMixin:
             return str(benchmark.get("symbol") or "").strip()
         return str(benchmark or "").strip()
 
+    @staticmethod
+    def _benchmark_provider(raw_config: Dict[str, Any]) -> str:
+        data = _RunOrchestrationMixin._dict_or_empty(raw_config.get("data"))
+        benchmark = data.get("benchmark") or raw_config.get("benchmark") or {}
+        if isinstance(benchmark, dict):
+            return str(
+                benchmark.get("provider")
+                or benchmark.get("provider_id")
+                or data.get("provider")
+                or data.get("source")
+                or ""
+            ).strip()
+        return str(data.get("provider") or data.get("source") or "").strip()
+
     def _run_result_validation_stage(
         self,
         *,
@@ -1466,6 +2171,20 @@ class _RunOrchestrationMixin:
         emit: Callable[[str, str], None],
     ) -> Dict[str, Any]:
         emit("valid", "Validating canonical Rust result contracts")
+        publish_progress(
+            emit,
+            build_progress_event(
+                major_stage="valid",
+                substep="result_validation_start",
+                substep_current=1,
+                substep_total=3,
+                status="running",
+                message="Starting result validation",
+                unit="result",
+                current=0,
+                total=1,
+            ),
+        )
         self._mark_stage(
             stage_status,
             "valid",
@@ -1518,10 +2237,348 @@ class _RunOrchestrationMixin:
         self.registry.write_snapshot_file(
             run_id, "result_validation_report.json", payload
         )
+        publish_progress(
+            emit,
+            build_progress_event(
+                major_stage="valid",
+                substep="shared_artifact_reference_validation",
+                substep_current=2,
+                substep_total=3,
+                status="running",
+                message="Validating shared artifact references",
+                unit="result",
+                current=0,
+                total=1,
+                last_successful_substep="result_validation_start",
+            ),
+        )
+        canonical_bundle_path = self._ensure_canonical_result_bundle(
+            run_id=run_id,
+            backtest_results=backtest_results,
+            reports=reports,
+        )
+        if canonical_bundle_path is None:
+            canonical_bundle_path = self._resolve_authoritative_canonical_bundle(
+                run_id=run_id,
+                backtest_results=backtest_results,
+                reports=reports,
+            )
+        canonical_bundle_path = canonical_bundle_path.resolve()
+        backtest_results["validated_canonical_bundle_path"] = str(canonical_bundle_path)
+        payload["canonical_bundle_path"] = str(canonical_bundle_path)
         message = f"Validated {len(reports)} backtest result(s)"
         self._mark_stage(stage_status, "valid", "completed", message)
         emit("valid", message)
+        publish_progress(
+            emit,
+            build_progress_event(
+                major_stage="valid",
+                substep="result_validation_complete",
+                substep_current=3,
+                substep_total=3,
+                status="completed",
+                message=message,
+                unit="result",
+                current=len(reports),
+                total=len(reports),
+                last_successful_substep="shared_artifact_reference_validation",
+            ),
+        )
         return payload
+
+    def _resolve_authoritative_canonical_bundle(
+        self,
+        *,
+        run_id: str,
+        backtest_results: Dict[str, Any],
+        reports: List[Dict[str, Any]],
+    ) -> Path:
+        """Select exactly one validated canonical bundle before post-processing."""
+
+        snapshot_dir = self.registry.build_run_paths(run_id)["snapshot_dir"].resolve()
+        expected_hashes = {str(report["result_hash"]) for report in reports}
+        eligible: List[Path] = []
+        for raw_path in backtest_results.get("exported_files", []) or []:
+            path = Path(str(raw_path or "").strip())
+            if path.suffix.lower() != ".json":
+                continue
+            try:
+                resolved = path.resolve()
+                resolved.relative_to(snapshot_dir)
+                candidate = json.loads(resolved.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                continue
+            if (
+                not isinstance(candidate, dict)
+                or candidate.get("schema_version") != "canonical_result_bundle.v1"
+                or self._dict_or_empty(candidate.get("validation")).get("status")
+                != "valid"
+                or set(candidate.get("result_hashes") or []) != expected_hashes
+            ):
+                continue
+            bundle_paths = self._dict_or_empty(candidate.get("bundle_paths"))
+            equity_raw = bundle_paths.get("execution_equity_curve") or bundle_paths.get(
+                "equity_curve"
+            )
+            if not isinstance(equity_raw, str) or not equity_raw.strip():
+                continue
+            try:
+                equity_path = Path(equity_raw).resolve()
+                equity_path.relative_to(snapshot_dir)
+            except (OSError, ValueError):
+                continue
+            if equity_path.is_file():
+                eligible.append(resolved)
+        unique = list(dict.fromkeys(eligible))
+        if len(unique) != 1:
+            raise ValueError(
+                "result validation requires exactly one authoritative canonical "
+                f"bundle with an equity curve; found {len(unique)}"
+            )
+        return unique[0]
+
+    def _ensure_canonical_result_bundle(
+        self,
+        *,
+        run_id: str,
+        backtest_results: Dict[str, Any],
+        reports: List[Dict[str, Any]],
+    ) -> Optional[Path]:
+        """Publish the canonical matrix bundle from durable summary metadata.
+
+        The Rust summary-only path deliberately does not retain full result
+        frames in Python.  This stage therefore uses the validated matrix rows
+        plus the one shared artifact manifest, and materializes only the one
+        metrics input stream required by the downstream contract.
+        """
+        matrix_summary = self._dict_or_empty(
+            backtest_results.get("portfolio_matrix_summary")
+        )
+        rows = [row for row in matrix_summary.get("rows", []) if isinstance(row, dict)]
+        if not rows:
+            # Preserve the existing scalar/single-result export contract.
+            return None
+        metadata = self._dict_or_empty(
+            matrix_summary.get("shared_artifact_metadata")
+            or backtest_results.get("shared_artifact_metadata")
+        )
+        if metadata.get("schema_version") not in {
+            "shared_matrix_artifact_metadata.v1",
+            "shared_matrix_artifact_metadata.v2",
+        }:
+            variant_count = int(matrix_summary.get("variant_count") or len(rows))
+            retained_count = int(matrix_summary.get("retained_result_count") or 0)
+            if variant_count == 1 and retained_count == 1:
+                # A full single result also carries a one-row matrix summary for
+                # the common frontend table.  It is not a shared matrix artifact
+                # and must continue through the exported canonical bundle path.
+                return None
+            raise CandidateDetailLocatorError(
+                "artifact_locator_missing",
+                "matrix result is missing shared artifact metadata",
+            )
+
+        snapshot_dir = self.registry.build_run_paths(run_id)["snapshot_dir"]
+        managed_root = (snapshot_dir / "managed_artifacts").resolve()
+        managed_root.mkdir(parents=True, exist_ok=True)
+
+        indexed_context: Dict[str, Any] = {}
+        if metadata.get("schema_version") == "shared_matrix_artifact_metadata.v2":
+            indexed_context = load_candidate_detail_index(
+                metadata, managed_root=managed_root
+            )
+
+        def managed_file(raw_path: Any, *, label: str) -> Optional[Path]:
+            text = str(raw_path or "").strip()
+            if not text:
+                return None
+            path = Path(text).resolve()
+            try:
+                path.relative_to(managed_root)
+            except ValueError as exc:
+                raise CandidateDetailLocatorError(
+                    "artifact_path_escape",
+                    f"{label} escapes managed artifact root",
+                ) from exc
+            if not path.is_file():
+                raise CandidateDetailLocatorError(
+                    "artifact_unavailable", f"{label} does not exist: {path}"
+                )
+            return path
+
+        canonical_path = managed_file(
+            metadata.get("canonical_metrics_path"), label="canonical metrics path"
+        )
+        if canonical_path is None:
+            table_paths = self._dict_or_empty(
+                indexed_context.get("table_paths") or metadata.get("table_paths")
+            )
+            raw_paths = table_paths.get("execution_equity_curve") or table_paths.get(
+                "equity_curve"
+            )
+            if isinstance(raw_paths, str):
+                raw_paths = [raw_paths]
+            if not isinstance(raw_paths, list) or not raw_paths:
+                raise CandidateDetailLocatorError(
+                    "artifact_required_table_missing",
+                    "shared artifact metadata has no equity curve table paths",
+                    details={"missing_table_groups": ["canonical_equity_curve"]},
+                )
+            source_paths = [
+                managed_file(raw_path, label="shared result table")
+                for raw_path in raw_paths
+            ]
+            source_paths = [path for path in source_paths if path is not None]
+            source_paths = list(dict.fromkeys(source_paths))
+            if not source_paths:
+                raise CandidateDetailLocatorError(
+                    "artifact_unavailable", "shared result table paths are empty"
+                )
+            output_dir = managed_root / "portfolio"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            canonical_path = output_dir / (
+                f"{run_id}_canonical_execution_equity_curve.parquet"
+            )
+            temp_path: Optional[Path] = None
+            writer = None
+            try:
+                import pyarrow.parquet as parquet
+
+                with tempfile.NamedTemporaryFile(
+                    prefix=canonical_path.name + ".",
+                    suffix=".tmp",
+                    dir=output_dir,
+                    delete=False,
+                ) as handle:
+                    temp_path = Path(handle.name)
+                for source_path in source_paths:
+                    table = parquet.read_table(source_path)
+                    if writer is None:
+                        writer = parquet.ParquetWriter(temp_path, table.schema)
+                    elif table.schema != writer.schema:
+                        raise ValueError(
+                            "shared result tables have incompatible schemas"
+                        )
+                    writer.write_table(table)
+                if writer is None:
+                    raise ValueError("shared result tables produced no rows")
+                writer.close()
+                writer = None
+                os.replace(temp_path, canonical_path)
+                temp_path = None
+            finally:
+                if writer is not None:
+                    writer.close()
+                if temp_path is not None and temp_path.exists():
+                    temp_path.unlink()
+
+        locator_path = managed_file(
+            metadata.get("index_path") or metadata.get("locator_path"),
+            label="shared candidate index",
+        )
+        artifact_paths = [str(canonical_path)]
+        if locator_path is not None:
+            artifact_paths.append(str(locator_path))
+
+        canonical_table_paths = {
+            "execution_equity_curve": str(canonical_path),
+        }
+        ledger_role_sets = {
+            frozenset(
+                ALL_ASSET_LEDGER_TABLES.intersection(
+                    self._dict_or_empty(report.get("table_row_counts"))
+                )
+            )
+            for report in reports
+        }
+        if len(ledger_role_sets) > 1:
+            raise CandidateDetailLocatorError(
+                "artifact_identity_mismatch",
+                "matrix candidates disagree about the declared asset ledger roles",
+            )
+        declared_ledger_roles = next(iter(ledger_role_sets), frozenset())
+        if declared_ledger_roles:
+            indexed_table_paths = self._dict_or_empty(
+                indexed_context.get("table_paths")
+            )
+            for role in sorted(declared_ledger_roles):
+                raw_role_paths = indexed_table_paths.get(role)
+                if isinstance(raw_role_paths, str):
+                    raw_role_paths = [raw_role_paths]
+                if not isinstance(raw_role_paths, list) or not raw_role_paths:
+                    raise CandidateDetailLocatorError(
+                        "artifact_required_table_missing",
+                        f"shared candidate index has no declared asset ledger table: {role}",
+                        details={"missing_tables": [role]},
+                    )
+                role_paths = [
+                    managed_file(raw_path, label=f"shared {role} table")
+                    for raw_path in raw_role_paths
+                ]
+                unique_role_paths = list(
+                    dict.fromkeys(path for path in role_paths if path is not None)
+                )
+                if len(unique_role_paths) != 1:
+                    raise CandidateDetailLocatorError(
+                        "artifact_locator_invalid",
+                        f"shared candidate index must resolve {role} to one run-wide table",
+                    )
+                role_path = unique_role_paths[0]
+                canonical_table_paths[role] = str(role_path)
+                if str(role_path) not in artifact_paths:
+                    artifact_paths.append(str(role_path))
+
+        candidates = []
+        for row, report in zip(rows, reports):
+            candidate_id = str(
+                row.get("backtest_id") or row.get("strategy_id") or ""
+            ).strip()
+            if not candidate_id:
+                raise ValueError("matrix row is missing candidate identity")
+            candidates.append(
+                {
+                    "schema_version": "multi_asset_portfolio_export.v1",
+                    "artifact_type": "multi_asset_portfolio_backtest",
+                    "strategy_id": candidate_id,
+                    "run_id": candidate_id,
+                    "run_validation": {"result_validation": report},
+                }
+            )
+
+        payload = build_canonical_result_bundle(
+            run_id=run_id,
+            candidates=candidates,
+            table_paths=canonical_table_paths,
+            artifact_paths=artifact_paths,
+            artifact_type="multi_asset_portfolio_matrix_bundle",
+            result_table_kernel="rust_arrow_parquet_bundle.v1",
+        )
+        destination = snapshot_dir / "canonical_result_bundle.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temp_json: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix=destination.name + ".",
+                suffix=".tmp",
+                dir=destination.parent,
+                delete=False,
+            ) as handle:
+                temp_json = Path(handle.name)
+                json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_json, destination)
+            temp_json = None
+        finally:
+            if temp_json is not None and temp_json.exists():
+                temp_json.unlink()
+        exported_files = backtest_results.setdefault("exported_files", [])
+        for path in [*artifact_paths, str(destination)]:
+            if path not in exported_files:
+                exported_files.append(path)
+        return destination
 
     @staticmethod
     def _required_result_validation(payload: Any) -> Dict[str, Any]:
@@ -1547,6 +2604,20 @@ class _RunOrchestrationMixin:
             "statanalyser",
             "Running statanalyser | summary statistics and platform tables",
         )
+        publish_progress(
+            emit,
+            build_progress_event(
+                major_stage="statanalyser",
+                substep="statistics_start",
+                substep_current=1,
+                substep_total=2,
+                status="running",
+                message="Starting statistics analysis",
+                unit="row",
+                current=0,
+                total=len(data),
+            ),
+        )
         try:
             summary = _autorunner_statanalyser_runner_cls()(logger=self.logger).run(
                 data,
@@ -1565,9 +2636,37 @@ class _RunOrchestrationMixin:
                 "StatAnalyser stage finished",
             )
             emit("statanalyser", "StatAnalyser stage finished")
+            publish_progress(
+                emit,
+                build_progress_event(
+                    major_stage="statanalyser",
+                    substep="statistics_complete",
+                    substep_current=2,
+                    substep_total=2,
+                    status=stage_state,
+                    message="Statistics analysis completed",
+                    unit="row",
+                    current=len(data),
+                    total=len(data),
+                    last_successful_substep="statistics_start",
+                ),
+            )
             return summary
         except Exception as exc:  # pragma: no cover - defensive
             self._mark_stage(stage_status, "statanalyser", "failed", str(exc))
+            publish_progress(
+                emit,
+                build_progress_event(
+                    major_stage="statanalyser",
+                    substep="statistics_complete",
+                    substep_current=2,
+                    substep_total=2,
+                    status="failed",
+                    message=f"Statistics analysis failed: {exc}",
+                    failure_substep="statistics_complete",
+                    last_successful_substep="statistics_start",
+                ),
+            )
             return None
 
     @staticmethod

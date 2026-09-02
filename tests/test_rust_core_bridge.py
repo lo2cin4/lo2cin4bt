@@ -399,7 +399,43 @@ def test_engine_service_client_enforces_request_timeout():
 
     with pytest.raises(subprocess.TimeoutExpired):
         client.execute("rank_selection", {}, timeout=1)
-    client.close()
+    assert client.process is None
+    assert client._pending == {}  # noqa: SLF001 - lifecycle regression evidence.
+
+
+def test_engine_service_client_rejects_oversized_json_before_pipe_write():
+    from runtime_transport import EngineServiceClient, EngineServiceError
+
+    writes: list[str] = []
+
+    class _Input:
+        def write(self, value):
+            writes.append(value)
+            return len(value)
+
+        def flush(self):
+            return None
+
+    class _Process:
+        stdin = _Input()
+
+        @staticmethod
+        def poll():
+            return None
+
+    client = EngineServiceClient(
+        lambda: None,  # type: ignore[arg-type,return-value]
+        availability_check=lambda: True,
+    )
+    with pytest.raises(EngineServiceError) as error:
+        client._write(  # noqa: SLF001 - transport boundary regression evidence.
+            _Process(),
+            {"payload": {"rows": ["x" * 128] * 20}},
+            max_payload_bytes=256,
+        )
+
+    assert error.value.code == "request_payload_too_large"
+    assert writes == []
 
 
 def test_engine_service_startup_readiness_precedes_request_deadline_and_drains_stderr():
@@ -953,6 +989,18 @@ def test_rust_metrics_parquet_bridge_reuses_server_for_multiple_requests(tmp_pat
         "parquet_path": str(parquet_path),
         "time_unit": 252,
         "risk_free_rate": 0.02,
+        "time_contract": {
+            "schema_version": "metrics_time_contract.v1",
+            "event_time": "Time",
+            "session_label": "Session_label",
+            "available_at": "bar_close",
+            "timezone": "UTC",
+            "calendar": "XNYS",
+            "grain": "session",
+            "join_key": "session_label",
+            "projection": "last_accepted_equity_per_session",
+            "periods_per_year": 252,
+        },
     }
 
     first = bridge.run_metrics_parquet_via_cli(payload, timeout=300)

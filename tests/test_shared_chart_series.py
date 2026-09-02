@@ -8,6 +8,18 @@ from app.api.shared_chart_series import SharedChartSeriesStore
 from app.runtime.registry import AppRegistry
 
 
+def _commit_shared_files(store, run_id):
+    package = store.registry.result_packages
+    paths = store.registry.build_run_paths(run_id)["shared_series_dir"].glob("*.json")
+    package.publish(
+        run_id=run_id, workflow="single", candidates=[{"candidate_id":"candidate-a"}],
+        artifacts=[{
+            "path":path, "artifact_type":"chart_shared_series_json",
+            "schema_version":"chart_shared_series.v1", "row_count":package.count_rows(path) or 1,
+        } for path in paths],
+    )
+
+
 def test_shared_series_is_content_addressed_and_rejects_tampering(
     tmp_path: Path,
 ) -> None:
@@ -19,6 +31,7 @@ def test_shared_series_is_content_addressed_and_rejects_tampering(
     second = store.put(run_id, "chart_xy", value)
 
     assert first == second
+    _commit_shared_files(store, run_id)
     assert store.load(run_id, first, expected_kind="chart_xy") == value
     shared_files = list(
         store.registry.build_run_paths(run_id)["shared_series_dir"].glob("*.json")
@@ -29,7 +42,7 @@ def test_shared_series_is_content_addressed_and_rejects_tampering(
     envelope["value"]["y"][0] = 999.0
     shared_files[0].write_text(json.dumps(envelope), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="content hash"):
+    with pytest.raises(ValueError, match="content hash|artifact_size|artifact_hash"):
         store.load(run_id, first, expected_kind="chart_xy")
 
 
@@ -94,6 +107,7 @@ def test_plot_and_overview_indexes_share_identical_curve_storage(
             ).read_text(encoding="utf-8")
         )
     )
+    _commit_shared_files(store, run_id)
     assert store.materialize_plot_bundle(run_id, plot_index) == plot
     assert store.materialize_metrics_overview(run_id, overview_index) == overview
 
@@ -116,8 +130,11 @@ def test_backtest_detail_index_externalizes_only_declared_shared_fields(
 
     index = store.compact_backtest_detail(run_id, payload)
 
-    assert index["schema_version"] == "backtest_detail_index.v1"
+    assert index["schema_version"] == "backtest_detail_index.v2"
     assert "ohlc_by_asset" not in index["payload"]
     assert "benchmark_series" not in index["payload"]
-    assert index["payload"]["equity_series"] == payload["equity_series"]
+    assert "equity_series" not in index["payload"]
+    assert index["section_refs"]["equity_series"]["row_count"] == 1
+    assert index["section_refs"]["benchmark_series"]["row_count"] == 1
+    _commit_shared_files(store, run_id)
     assert store.materialize_backtest_detail(run_id, index) == payload

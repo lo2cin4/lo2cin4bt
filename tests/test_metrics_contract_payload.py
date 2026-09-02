@@ -74,17 +74,42 @@ def _contract_run(tmp_path: Path) -> tuple[MetricsContractPayloadService, str, P
             }
         ],
     )
-    registry.write_artifact_manifest(
-        run_id,
-        {
-            "artifacts": [
-                {"artifact_type": "metricstracker_parquet", "path": str(metrics_path)},
-                {
-                    "artifact_type": "metricstracker_metadata",
-                    "path": str(metadata_path),
-                },
-            ]
-        },
+    shared_artifacts = []
+    for shared_path in paths["shared_series_dir"].rglob("*.json"):
+        shared_payload = json.loads(shared_path.read_text(encoding="utf-8"))
+        shared_artifacts.append(
+            {
+                "artifact_type": "chart_shared_series_json",
+                "path": shared_path,
+                "schema_version": str(shared_payload["schema_version"]),
+                "row_count": 1,
+            }
+        )
+    registry.publish_result_package(
+        run_id=run_id,
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "candidate_a:single_backtest:fixed"}],
+        artifacts=[
+            {
+                "artifact_type": "metricstracker_parquet",
+                "path": metrics_path,
+                "schema_version": "metricstracker_parquet.v1",
+                "row_count": 1,
+            },
+            {
+                "artifact_type": "metricstracker_metadata",
+                "path": metadata_path,
+                "schema_version": "metricstracker_metadata.v1",
+                "row_count": 1,
+            },
+            {
+                "artifact_type": "plot_bundle_index_json",
+                "path": plot_path,
+                "schema_version": "plot_bundle_index.v1",
+                "row_count": 1,
+            },
+            *shared_artifacts,
+        ],
     )
     return MetricsContractPayloadService(registry), run_id, plot_path
 
@@ -117,7 +142,10 @@ def test_metrics_contract_payload_reads_json_contracts_without_parquet(
     assert payload["projection_source"] == "validated_json_contracts"
     assert payload["rows"][0]["sharpe"] == 1.2
     assert payload["rows"][0]["excess_return"] == pytest.approx(0.005)
-    assert payload["series"][0]["y"] == [100.0, 101.0]
+    series = service.load_series(
+        run_id, candidate_ids=["candidate_a:single_backtest:fixed"]
+    )
+    assert series["series"][0]["y"] == [100.0, 101.0]
     assert payload["annualization"]["basis"] == "session_close_projection"
     assert payload["strategy_summary"]["annualization"]["periods_per_year"] == 252
     assert payload["time_context"] == payload["strategy_summary"]["time_context"]
@@ -148,11 +176,17 @@ def test_metrics_contract_keeps_metricstracker_values_when_matrix_metrics_are_nu
             ],
         },
     )
-    manifest = service.registry.load_artifact_manifest(run_id)
-    manifest["artifacts"].append(
-        {"artifact_type": "portfolio_matrix_summary_json", "path": str(matrix_path)}
+    service.registry.append_result_package_artifacts(
+        run_id=run_id,
+        artifacts=[
+            {
+                "artifact_type": "portfolio_matrix_summary_json",
+                "path": matrix_path,
+                "schema_version": "portfolio_matrix_summary.v1",
+                "row_count": 1,
+            }
+        ],
     )
-    service.registry.write_artifact_manifest(run_id, manifest)
 
     payload = service.load(run_id, force=True)
     row = payload["rows"][0]
@@ -184,6 +218,18 @@ def test_metrics_contract_payload_rejects_missing_rust_annualization(
     rows = json.loads(metadata_path.read_text(encoding="utf-8"))
     del rows[0]["Annualization"]
     _write_json(metadata_path, rows)
+    service.registry.append_result_package_artifacts(
+        run_id=run_id,
+        artifacts=[
+            {
+                "artifact_type": "metricstracker_metadata",
+                "path": metadata_path,
+                "schema_version": "metricstracker_metadata.v1",
+                "row_count": 1,
+            }
+        ],
+        replace_artifact_types={"metricstracker_metadata"},
+    )
 
     with pytest.raises(ValueError, match="Rust Annualization"):
         service.ensure(run_id, force=True)

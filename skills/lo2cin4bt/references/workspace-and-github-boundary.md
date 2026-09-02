@@ -53,6 +53,7 @@ external archive if the owner wants Git history for them.
 - `.env`, broker keys, private certs, sqlite/db files.
 - `workspace/runs/**`
 - `workspace/wfa/**`
+- `workspace/compositions/**` (saved allocation configs bind private source runs)
 - `workspace/datasets/**`
 - `workspace/calendars/**`
 - `workspace/indicators/**`

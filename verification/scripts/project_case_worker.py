@@ -381,10 +381,23 @@ def run_metrics_case(
     if risk_free_rate > 1:
         risk_free_rate = risk_free_rate / 100.0
 
+    data_config = case_config.get("data")
+    time_contract_source = (
+        data_config.get("bar_time")
+        if isinstance(data_config, dict)
+        else None
+    )
+    if not isinstance(time_contract_source, dict):
+        raise ValueError(
+            "metrics_preflight.time_contract_missing: verification metrics case "
+            "must provide data.bar_time_contract.v1"
+        )
+
     export_metrics_artifacts(
         str(backtester_parquet),
         time_unit=time_unit,
         risk_free_rate=risk_free_rate,
+        time_contract_source=time_contract_source,
     )
 
     metrics_dir = output_root.parent / "metricstracker"

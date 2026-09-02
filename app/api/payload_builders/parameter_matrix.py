@@ -188,6 +188,22 @@ class _ParameterMatrixMixin:
             acceptance_config_override=acceptance_config_override,
         )
 
+    def load_persisted_parameter_matrix_payload(self, run_id: str) -> Dict[str, Any]:
+        """Load the run-scoped matrix snapshot without rebuilding it."""
+
+        path = self._chart_path(run_id, "parameter_heatmap_payload.json")
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"persisted parameter matrix payload not found for run {run_id}"
+            )
+        payload = self._load_json(path, {})
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema_version") != PARAMETER_HEATMAP_SCHEMA_VERSION
+        ):
+            raise ValueError("persisted parameter matrix payload is stale or invalid")
+        return payload
+
     def _build_parameter_matrix_payload(
         self,
         run_id: str,
@@ -480,6 +496,23 @@ class _ParameterMatrixMixin:
             ranking_config=ranking_config,
             acceptance_config=acceptance_config,
         )
+        # The heatmap builder intentionally projects ranking fields.  Preserve
+        # the canonical detail route fields as well so a matrix row remains
+        # able to open its persisted shared-columnar candidate detail.
+        source_rows = {
+            str(row.get("backtest_id") or ""): row
+            for row in matrix_rows
+            if isinstance(row, dict)
+        }
+        for payload_row in payload.get("rows", []):
+            if not isinstance(payload_row, dict):
+                continue
+            source_row = source_rows.get(str(payload_row.get("backtest_id") or ""))
+            if not isinstance(source_row, dict):
+                continue
+            for field in ("candidate_detail_artifact", "candidate_detail_locator"):
+                if field in source_row:
+                    payload_row[field] = source_row[field]
         payload["result_type"] = "portfolio"
         payload["artifact_type"] = overview.get(
             "artifact_type", "multi_asset_portfolio_backtest"
@@ -498,6 +531,9 @@ class _ParameterMatrixMixin:
         if source_path != overview_path:
             payload["artifact_source_refs"].append(str(overview_path))
         if matrix_summary_path is not None:
+            shared_metadata = matrix_summary.get("shared_artifact_metadata")
+            if isinstance(shared_metadata, dict):
+                payload["shared_artifact_metadata"] = copy.deepcopy(shared_metadata)
             materialization_summary = self._matrix_row_materialization_summary(
                 matrix_rows
             )
@@ -570,14 +606,6 @@ class _ParameterMatrixMixin:
             or "portfolio-matrix-summary" in path.name.lower()
         ]
         candidate_paths.extend(manifest_paths)
-        snapshot_dir = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
-        if snapshot_dir.exists():
-            candidate_paths.extend(
-                snapshot_dir.rglob("*portfolio_matrix_summary*.json")
-            )
-            candidate_paths.extend(
-                snapshot_dir.rglob("*portfolio-matrix-summary*.json")
-            )
         seen: set[Path] = set()
         for path in candidate_paths:
             if path in seen:

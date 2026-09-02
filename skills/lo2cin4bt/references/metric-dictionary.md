@@ -13,6 +13,14 @@ and annual risk-free rate; consumers must not infer them from bar frequency.
 
 ## Core Performance Metrics
 
+The in-development strategy-composition core uses the same NAV performance
+formulas but declares a separate, coarsest-period UTC observation grid. It must
+not silently borrow a component's 252/365 session annualization. Its unconverted
+return-index mode is not an FX-converted capital portfolio. Cross-strategy win
+rate pools verified closed-asset-trade counts; missing ledgers, NAV intervals,
+and undefined constant-return correlations must not be replaced with zero or
+reported as complete observations. See `rust/lo2cin4bt_core/src/composition/README.md`.
+
 | Field | Unit | Meaning | Misread warning |
 | --- | --- | --- | --- |
 | `total_return` | ratio | Ending equity return over the tested period. | Not annualized. |
@@ -37,6 +45,29 @@ and annual risk-free rate; consumers must not infer them from bar frequency.
 | `Projected_return_interval_count` | count | True session-to-session return intervals (`sessions - 1`). | The seed equity row is not a return sample. |
 
 ## Trade And Exposure Metrics
+
+### 共用資產帳本的新計量口徑
+
+`asset_position_ledger.v1` 記錄權重模擬器中的資產持倉週期，一個方向從零持倉
+至實際平倉算一筆；部分減倉不另算完整交易，反手拆成平舊倉及開新倉。
+這不是券商或 FIFO 逐批帳本，也不是 `portfolio_value_intervals`。
+
+| 欄位 | 單位 | 解釋與限制 |
+| --- | --- | --- |
+| `Entry_notional` | 來源 NAV 金額 | 該資產週期所有開倉／加倉的成交本金，不代表股數或價格 |
+| `Gross_pnl` | 來源 NAV 金額 | 引擎實際分配至該週期的資產盈虧，未減交易／借貸費 |
+| `Trade_cost` / `Borrow_cost` | 來源 NAV 金額 | 分配至該週期的交易／借貸費；不能重複收費 |
+| `Net_pnl` | 來源 NAV 金額 | 資產盈虧減上述費用 |
+| `Net_return` | 比率 | `Net_pnl / Entry_notional`，不是時間加權報酬或 CAGR |
+| `Closed_count` / `Open_count` | 筆 | 已平倉／尚未平倉的資產週期數 |
+| `Fill_count` | 筆 | 真正有成交比例的模擬訂單數，不等於完整交易筆數 |
+| `Win_count` | 筆 | 淨盈虧大於零的已平倉週期，零報酬仍計入勝率分母 |
+| `Closed_net_pnl` | 來源 NAV 金額 | 已平倉週期淨盈虧總和 |
+| `Open_cycle_net_pnl` | 來源 NAV 金額 | 未結束週期的累計淨盈虧，可包含部分減倉，不能全部稱為未實現盈虧 |
+
+跨策略合併勝率按已核對且完整落在共同時間範圍內的 `Σ盈利筆數 / Σ已平倉筆數`。
+來源金額不可跨幣別直接相加；組合金額獲利因子需要額外的子帳戶資金歸屬。
+原詳細頁是否使用此帳本需看輸出明示的 basis，不能僅憑引擎版本推定。
 
 | Field | Unit | Meaning | Misread warning |
 | --- | --- | --- | --- |
@@ -74,7 +105,7 @@ and annual risk-free rate; consumers must not infer them from bar frequency.
 | `rebalance_count` | count | Rebalance events recorded in portfolio summary. | Scheduled and active counts may differ. |
 | `active_rebalance_count` | count | Rebalances that actually changed holdings. | Zero can be valid for static policies. |
 | `scheduled_rebalances` | count | Scheduled checkpoints. | Not every checkpoint changes positions. |
-| `avg_holdings` | count | Average number of held assets. | Does not show weights. |
+| `avg_holdings` | count | Mean `Selected_count` over complete execution observations, including cash observations; legacy sources use declared holdings/weights. | Does not show weights; not an average of only rebalance rows. |
 | `avg_gross_exposure` | ratio | Average absolute exposure. | Short exposure can raise gross exposure. |
 | `avg_cash_weight` | ratio | Average uninvested cash weight. | Cash may appear around event transitions. |
 | `avg_turnover` | ratio | Average turnover on active rebalance events. | High turnover implies more cost sensitivity. |
@@ -136,7 +167,8 @@ These fields are extracted from the frontend page contracts. Keep them documente
 | `gross_profit` | ratio | Sum of positive closed outcomes. | Gross profit ignores losing outcomes. |
 | `gross_loss` | ratio | Sum of losing closed outcomes. | Gross loss should not be read as net return. |
 | `max_consecutive_wins` | count | Longest winning streak in closed outcomes. | Requires trade outcome data. |
-| `max_drawdown_duration_days` | days | Longest drawdown duration measured in calendar/trading days. | Duration can matter even when drawdown depth is moderate. |
+| `max_drawdown_duration_days` | calendar days | Longest peak-to-recovery/end interval measured with canonical session dates. | Minute/hour observations are not days; same-session drawdowns can be zero calendar days. |
+| `max_drawdown_duration_periods` | execution observations | Longest consecutive underwater observation count. | This raw count must not be displayed as days. |
 | `max_drawdown_duration_periods` | count | Longest drawdown duration measured in rows/periods. | Compare only with same frequency. |
 | `skewness` | ratio | Return distribution asymmetry. | Tail metrics need enough observations. |
 | `kurtosis` | ratio | Return distribution tail/heaviness. | High values can be one-event driven. |
@@ -295,6 +327,21 @@ These fields are extracted from the frontend page contracts. Keep them documente
 | `date_range_end` | date | End date for a result row. | Different end dates make metrics incomparable. |
 | `strategy_id` | id | Strategy identifier. | Identifier is not full strategy logic. |
 | `strategy_display_label` | text | Human-readable strategy label. | Use rules/config for exact behavior. |
+
+## Detail Projection Measurement Basis
+
+Intraday detail retains the complete execution equity curve for plotting and
+duration-period counts. Calendar/monthly returns and return-distribution
+diagnostics use the last accepted equity observation per typed session, not a
+minute-return distribution mislabeled as daily. Session asset contribution
+columns stay on their own session axis. Contribution totals can differ from net
+portfolio returns because of costs and compounding; retain that residual.
+
+When `data_quality.trade_outcome_basis` is `portfolio_value_intervals`, win rate,
+average win/loss and related outcome statistics refer to changes in portfolio NAV
+between rebalance points, not reconstructed closed asset trades. Display this
+basis explicitly. Undefined statistics (for example no losing interval for a
+finite profit factor) remain unavailable; never manufacture a zero to remove N/A.
 
 ## AI-Readable Pack Fields
 

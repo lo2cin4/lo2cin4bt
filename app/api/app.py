@@ -8,14 +8,18 @@ from pathlib import Path
 from typing import Any, Dict, List
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from .service import AppAPIService
+from .composition_routes import composition_router
+from .candidate_detail_contract import CandidateDetailContractError
+from .backtest_detail_contract import BacktestDetailUnavailableError
 
 
 class BatchRequest(BaseModel):
@@ -125,6 +129,7 @@ def create_app(repo_root: Path) -> FastAPI:
     service = AppAPIService(repo_root)
     app = FastAPI(title="lo2cin4bt App API", version="2.3.0")
     app.state.app_service = service
+    app.include_router(composition_router(service))
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
     @app.exception_handler(HTTPException)
@@ -315,6 +320,99 @@ def create_app(repo_root: Path) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get(
+        "/api/app/metrics/{run_id}/portfolio-runs/{candidate_id}",
+        response_model=None,
+    )
+    def metrics_portfolio_run(run_id: str, candidate_id: str):
+        try:
+            return JSONResponse(service.metrics_portfolio_run(run_id, candidate_id))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/app/metrics/{run_id}/series", response_model=None)
+    def metrics_series(
+        run_id: str,
+        candidate_ids: str = Query(default=""),
+        include_benchmark: bool = Query(default=True),
+        point_limit: int = Query(default=2000, ge=1, le=10000),
+    ):
+        requested = [value.strip() for value in candidate_ids.split(",") if value.strip()]
+        try:
+            return JSONResponse(
+                service.metrics_series(
+                    run_id,
+                    candidate_ids=requested,
+                    include_benchmark=include_benchmark,
+                    point_limit=point_limit,
+                )
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "error": {
+                        "code": "metrics_response_budget_exceeded",
+                        "message": str(exc),
+                    }
+                },
+            )
+
+    @app.get(
+        "/api/app/metrics/{run_id}/parameter-matrix/candidates/{candidate_id}/detail"
+    )
+    def parameter_matrix_candidate_detail(run_id: str, candidate_id: str):
+        try:
+            return service.parameter_matrix_candidate_detail(run_id, candidate_id)
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.reason_code, "message": str(exc)}},
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CandidateDetailContractError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
+
+    @app.get(
+        "/api/app/metrics/{run_id}/parameter-matrix/candidates/{candidate_id}/detail/raw"
+    )
+    def parameter_matrix_candidate_detail_raw(run_id: str, candidate_id: str):
+        try:
+            path, descriptor = service.parameter_matrix_candidate_detail_download(
+                run_id, candidate_id
+            )
+            headers = {
+                "X-Candidate-Id": str(descriptor.get("candidate_id") or candidate_id),
+                "X-Request-Id": str(descriptor.get("request_id") or ""),
+                "X-Request-Hash": str(descriptor.get("request_hash") or ""),
+                "X-Artifact-Content-Hash": str(descriptor.get("content_hash") or ""),
+                "X-Artifact-Byte-Count": str(descriptor.get("byte_count") or ""),
+            }
+            return FileResponse(
+                path,
+                media_type="application/json",
+                filename=f"{candidate_id}.candidate-detail.json",
+                headers=headers,
+            )
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.reason_code, "message": str(exc)}},
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CandidateDetailContractError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
+
     @app.get("/api/app/metrics/{run_id}/parameter-matrix")
     def parameter_matrix(run_id: str) -> Dict[str, Any]:
         try:
@@ -372,12 +470,72 @@ def create_app(repo_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/app/backtests/{run_id}/{backtest_id}")
-    def backtest_detail(run_id: str, backtest_id: str):
+    def backtest_detail(
+        run_id: str,
+        backtest_id: str,
+    ):
         try:
-            service.backtest_detail_path(run_id, backtest_id)
-            return JSONResponse(service.backtest_detail(run_id, backtest_id))
+            return JSONResponse(
+                service.backtest_detail_initial(run_id, backtest_id)
+            )
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": {
+                        "code": exc.reason_code,
+                        "message": str(exc),
+                    }
+                },
+            )
+        except CandidateDetailContractError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/app/backtests/{run_id}/{backtest_id}/sections/{section}")
+    def backtest_detail_section(
+        run_id: str,
+        backtest_id: str,
+        section: str,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=500),
+    ):
+        try:
+            return JSONResponse(
+                service.backtest_detail_section(
+                    run_id,
+                    backtest_id,
+                    section,
+                    page=page,
+                    page_size=page_size,
+                )
+            )
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.reason_code, "message": str(exc)}},
+            )
+        except CandidateDetailContractError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "error": {
+                        "code": "backtest_detail_response_budget_exceeded",
+                        "message": str(exc),
+                    }
+                },
+            )
 
     @app.get("/api/app/backtests/{run_id}/{backtest_id}/export.csv")
     def export_backtest_csv(run_id: str, backtest_id: str):
@@ -392,6 +550,37 @@ def create_app(repo_root: Path) -> FastAPI:
         headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
         return StreamingResponse(
             buffer, media_type="text/csv; charset=utf-8", headers=headers
+        )
+
+    @app.get("/api/app/backtests/{run_id}/{backtest_id}/export.raw")
+    def export_backtest_raw(run_id: str, backtest_id: str):
+        try:
+            path, filename, cleanup = service.backtest_detail_raw_download(
+                run_id, backtest_id
+            )
+        except CandidateDetailContractError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "error": {
+                        "code": "backtest_detail_download_invalid",
+                        "message": str(exc),
+                    }
+                },
+            )
+        background = BackgroundTask(path.unlink, missing_ok=True) if cleanup else None
+        return FileResponse(
+            path,
+            media_type="application/zip" if cleanup else "application/json",
+            filename=filename,
+            background=background,
         )
 
     @app.get("/api/app/statanalyser/{run_id}")

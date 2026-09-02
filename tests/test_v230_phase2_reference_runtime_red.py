@@ -237,7 +237,10 @@ def test_metrics_runner_does_not_treat_strategy_feature_values_as_benchmark_pric
     manifest_path = root / "manifest.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="benchmark.*absent"):
+    with pytest.raises(
+        ValueError,
+        match="benchmark.*no independent MarketDataBundle reference",
+    ):
         MetricsRunnerAutorunner._benchmark_context(
             {
                 "market_data_bundle_manifest": str(manifest_path),

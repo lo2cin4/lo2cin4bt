@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouterState } from '../routing'
-import { useQuery } from '@tanstack/react-query'
+import { useQueries, useQuery } from '@tanstack/react-query'
 
 import { api } from '../api'
 import { makeChartLayout, plotConfig } from '../chartTheme'
@@ -8,6 +8,7 @@ import { Language, useCopy } from '../i18n'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
 import { Plot, preloadPlotly } from '../components/LazyPlot'
+import { MetricsSeriesConfirmDialog } from '../components/MetricsSeriesConfirmDialog'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
 import { localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
@@ -21,6 +22,17 @@ import {
   pinnedTradeMarkerFromPlotClick,
 } from '../tradeMarkers'
 import { benchmarkDisplayLabel, dataHealthLabel } from '../uiVocabulary'
+import {
+  shouldConfirmMetricsSeriesSelection,
+  uniqueMetricsSeriesIds,
+} from '../metricsSeriesDelivery'
+import {
+  PortfolioSortDirection,
+  PortfolioSortKey,
+  sortPortfolioRows,
+  portfolioSortLabel,
+  loadAllBacktestButtonLabel,
+} from './metricsOverviewTableLogic'
 
 const CORE_KPIS = [
   ['CAGR', 'cagr'],
@@ -69,6 +81,38 @@ const CATEGORY_OBJECTIVES: Record<string, { label: string; key: string }> = {
 const sameStringArray = (left: string[], right: string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index])
 
+function PortfolioSortableHeader({
+  label,
+  sortKey,
+  activeKey,
+  direction,
+  onChange,
+}: {
+  label: any
+  sortKey: PortfolioSortKey
+  activeKey: PortfolioSortKey
+  direction: PortfolioSortDirection
+  onChange: (key: PortfolioSortKey) => void
+}) {
+  const active = activeKey === sortKey
+  return (
+    <th aria-sort={active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button
+        type="button"
+        className="table-sort-button"
+        aria-label={portfolioSortLabel(sortKey, active ? direction : 'desc')}
+        aria-pressed={active}
+        onClick={() => onChange(sortKey)}
+      >
+        <span>{label}</span>
+        <span className="table-sort-indicator" aria-hidden="true">
+          {active ? (direction === 'asc' ? '↑' : '↓') : '↕'}
+        </span>
+      </button>
+    </th>
+  )
+}
+
 type EquityScale = 'linear' | 'log'
 
 const PERCENT_METRIC_KEYS = new Set([
@@ -105,8 +149,6 @@ const zhLabelMap: Record<string, string> = {
   '20 / page': '每頁 20 筆',
   '50 / page': '每頁 50 筆',
   '100 / page': '每頁 100 筆',
-  'Top 20 Only': '只顯示前 20',
-  'Load All': '載入全部',
   Backtest: '回測',
   Heatmap: '熱圖',
   'Current Selection': '目前選取',
@@ -445,6 +487,13 @@ function chartValue(value: unknown, scale: EquityScale): number | null {
   return numeric
 }
 
+const SERIES_LINE_PALETTE = ['#e1b12c', '#7e9bcc', '#62d5a8', '#ff9f80', '#b987ff', '#58c7f3', '#f3d66b', '#f08fb6']
+
+function seriesLineColor(index: number): string {
+  if (index < SERIES_LINE_PALETTE.length) return SERIES_LINE_PALETTE[index]
+  return `hsl(${Math.round((index * 137.508) % 360)} 72% 66%)`
+}
+
 function formatFixedCell(value: any, fallback: string = '-') {
   if (typeof value === 'number') {
     if (Number.isNaN(value)) return fallback
@@ -494,6 +543,7 @@ export function MetricsOverviewPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [loadAll, setLoadAll] = useState(false)
+  const [pendingSelectAllIds, setPendingSelectAllIds] = useState<string[] | null>(null)
 
   useEffect(() => {
     preloadPlotly()
@@ -502,8 +552,7 @@ export function MetricsOverviewPage() {
   const runsQuery = useQuery({
     queryKey: ['metrics-runs'],
     queryFn: api.metricsRuns,
-    staleTime: 5000,
-    refetchInterval: 5000,
+    staleTime: 60000,
   })
   const availableRunIds = useMemo(
     () => (runsQuery.data || []).map((run: any) => run.run_id),
@@ -514,9 +563,18 @@ export function MetricsOverviewPage() {
   const hasResolvedRun = Boolean(runId && availableRunIds.includes(String(runId)))
   const overviewQuery = useQuery({
     queryKey: ['metrics-overview', runId],
-    queryFn: () => api.metricsOverview(runId),
+    queryFn: ({ signal }) => api.metricsOverview(runId, signal),
     enabled: hasResolvedRun,
     staleTime: 60000,
+    gcTime: 0,
+  })
+
+  const seriesQuery = useQuery({
+    queryKey: ['metrics-series', runId, selectedIds.join('|')],
+    queryFn: ({ signal }) => api.metricsSeries(runId, selectedIds, signal),
+    enabled: Boolean(hasResolvedRun && selectedIds.length),
+    staleTime: 60000,
+    gcTime: 0,
   })
 
   useEffect(() => {
@@ -579,34 +637,42 @@ export function MetricsOverviewPage() {
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
   const pageRows = filteredRows.slice((page - 1) * pageSize, page * pageSize)
 
+  const selectAllSeries = () => {
+    const candidateIds = uniqueMetricsSeriesIds(filteredRows.map((row: any) => row.backtest_id))
+    if (shouldConfirmMetricsSeriesSelection(candidateIds)) {
+      setPendingSelectAllIds(candidateIds)
+      return
+    }
+    setSelectedIds(candidateIds)
+  }
+
   useEffect(() => {
     if (page > totalPages) setPage((current) => (current === totalPages ? current : totalPages))
   }, [page, totalPages])
 
   const plotData = useMemo(() => {
-    const selectedSet = new Set(selectedIds)
-    const series: any[] = (overviewQuery.data?.series || [])
-      .filter((item: any) => selectedSet.has(item.backtest_id))
-      .map((item: any) => ({
+    const series: any[] = (seriesQuery.data?.series || [])
+      .map((item: any, index: number) => ({
         x: item.x,
         y: item.y,
         type: 'scatter',
         mode: 'lines',
         name: item.label,
         customdata: item.backtest_id,
+        line: { color: seriesLineColor(index) },
       }))
-    if (benchmarkVisible && overviewQuery.data?.benchmark_series) {
+    if (benchmarkVisible && seriesQuery.data?.benchmark_series) {
       series.push({
-        x: overviewQuery.data.benchmark_series.x,
-        y: overviewQuery.data.benchmark_series.y,
+        x: seriesQuery.data.benchmark_series.x,
+        y: seriesQuery.data.benchmark_series.y,
         type: 'scatter',
         mode: 'lines',
-        name: overviewQuery.data.benchmark_series.label,
+        name: seriesQuery.data.benchmark_series.label,
         line: { dash: 'dash', color: '#7e9bcc' },
       })
     }
     return series
-  }, [benchmarkVisible, overviewQuery.data, selectedIds])
+  }, [benchmarkVisible, seriesQuery.data])
 
   const formatCell = formatFixedCell
 
@@ -667,10 +733,10 @@ export function MetricsOverviewPage() {
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
               {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{pageSizeText(language, size)}</option>)}
             </select>
-            <button className="ghost-button" onClick={() => { setLoadAll((current) => !current); setPage(1) }}>
-              {labelText(language, loadAll ? 'Top 20 Only' : 'Load All')}
+            <button className="ghost-button backtest-load-all-button" onClick={() => { setLoadAll((current) => !current); setPage(1) }}>
+              {loadAllBacktestButtonLabel(language, loadAll)}
             </button>
-            <button className="ghost-button" onClick={() => setSelectedIds(filteredRows.map((row: any) => row.backtest_id))}>{t('common.selectAll')}</button>
+            <button className="ghost-button" onClick={selectAllSeries}>{t('common.selectAll')}</button>
             <button className="ghost-button" onClick={() => setSelectedIds([])}>{t('common.clearAll')}</button>
           </div>
         }
@@ -689,14 +755,13 @@ export function MetricsOverviewPage() {
               <tr>
                 <th>{t('common.show')}</th>
                 <th>{t('common.select')}</th>
-                <th>{t('common.rank')}</th>
+                <th>{t('common.number')}</th>
                 <th>{t('common.label')}</th>
                 <th>{metricLabel(language, objective.label)}</th>
                 <th>{metricLabel(language, 'Trades')}</th>
                 <th>{metricLabel(language, 'Exposure')}</th>
                 <th>{metricLabel(language, 'Profit Factor')}</th>
                 <th>{t('metricsTable.lastTrade')}</th>
-                <th>{t('common.dateRange')}</th>
                 <th className="action-column-header">{t('common.actions')}</th>
               </tr>
             </thead>
@@ -729,11 +794,6 @@ export function MetricsOverviewPage() {
                   <td>{formatMetricValue('exposure_time', row.exposure_time)}</td>
                   <td>{formatCell(row.profit_factor)}</td>
                   <td>{row.last_trade_time ? String(row.last_trade_time) : '-'}</td>
-                  <td>
-                    {row.date_range_start && row.date_range_end
-                      ? `${row.date_range_start} - ${row.date_range_end}`
-                      : '-'}
-                  </td>
                   <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
                   <div className="row-actions row-actions-compact">
                     <button className="inline-action-button inline-action-button-compact" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{labelText(language, 'Backtest')}</button>
@@ -920,6 +980,17 @@ export function MetricsOverviewPage() {
           </SectionCard>
         )
       })() : null}
+      {pendingSelectAllIds ? (
+        <MetricsSeriesConfirmDialog
+          count={pendingSelectAllIds.length}
+          language={language}
+          onCancel={() => setPendingSelectAllIds(null)}
+          onConfirm={() => {
+            setSelectedIds(pendingSelectAllIds)
+            setPendingSelectAllIds(null)
+          }}
+        />
+      ) : null}
     </div>
   )
 }
@@ -939,7 +1010,6 @@ function PortfolioMetricsOverview({
   const language = useAppStore((state) => state.language)
   const t = useCopy(language)
   const rows = payload?.rows || []
-  const portfolioRuns = payload?.portfolio?.runs || []
   const runId = payload?.run_id || ''
   const [selectedPortfolioId, setSelectedPortfolioId] = useState<string>(rows[0]?.backtest_id || '')
   const [shownPortfolioIds, setShownPortfolioIds] = useState<string[]>(rows.slice(0, 1).map((row: any) => row.backtest_id))
@@ -947,6 +1017,8 @@ function PortfolioMetricsOverview({
   const [portfolioLoadAll, setPortfolioLoadAll] = useState(false)
   const [portfolioPage, setPortfolioPage] = useState(1)
   const [portfolioPageSize, setPortfolioPageSize] = useState(10)
+  const [portfolioSortKey, setPortfolioSortKey] = useState<PortfolioSortKey>('sharpe')
+  const [portfolioSortDirection, setPortfolioSortDirection] = useState<PortfolioSortDirection>('desc')
   const [minPortfolioSharpe, setMinPortfolioSharpe] = useState('')
   const [minPortfolioReturn, setMinPortfolioReturn] = useState('')
   const [minPortfolioCagr, setMinPortfolioCagr] = useState('')
@@ -955,13 +1027,47 @@ function PortfolioMetricsOverview({
   const [minPortfolioHoldings, setMinPortfolioHoldings] = useState('')
   const [showTradeMarkers, setShowTradeMarkers] = useState(false)
   const [pinnedTradeMarker, setPinnedTradeMarker] = useState<PinnedTradeMarker | null>(null)
-  const selectedRun = portfolioRuns.find((item: any) => item?.summary?.backtest_id === selectedPortfolioId) || portfolioRuns[0]
-  const summary = selectedRun?.summary || payload?.portfolio?.summary || rows[0] || {}
+  const [pendingSelectAllIds, setPendingSelectAllIds] = useState<string[] | null>(null)
+  const shownSeriesQuery = useQuery({
+    queryKey: ['portfolio-metrics-series', runId, shownPortfolioIds.join('|')],
+    queryFn: ({ signal }) => api.metricsSeries(runId, shownPortfolioIds, signal),
+    enabled: Boolean(runId && shownPortfolioIds.length),
+    staleTime: 60000,
+    gcTime: 0,
+  })
+  const detailIds = useMemo(
+    () => [
+      ...new Set([
+        selectedPortfolioId,
+        ...(showTradeMarkers ? shownPortfolioIds : []),
+      ].filter(Boolean)),
+    ],
+    [selectedPortfolioId, showTradeMarkers, shownPortfolioIds],
+  )
+  const portfolioRunQueries = useQueries({
+    queries: detailIds.map((candidateId) => ({
+      queryKey: ['portfolio-metrics-run', runId, candidateId],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        api.metricsPortfolioRun(runId, candidateId, signal),
+      enabled: Boolean(runId && candidateId),
+      staleTime: 60000,
+      gcTime: 0,
+    })),
+  })
+  const portfolioRunById = new Map<string, any>()
+  portfolioRunQueries.forEach((query, index) => {
+    const detail = query.data?.portfolio_run
+    if (detail) portfolioRunById.set(detailIds[index], detail)
+  })
+  const selectedRun = portfolioRunById.get(selectedPortfolioId)
+  const selectedRow = rows.find((row: any) => row.backtest_id === selectedPortfolioId)
+  const summary = selectedRun?.summary || selectedRow || payload?.portfolio?.summary || rows[0] || {}
   const strategySummary = payload?.strategy_summary || {}
-  const selectedSeries = (payload?.series || []).find((item: any) => item.backtest_id === summary.backtest_id) || payload?.series?.[0] || { x: [], y: [], label: 'Portfolio' }
-  const shownSeries = (payload?.series || []).filter((item: any) => shownPortfolioIds.includes(item.backtest_id))
+  const selectedSeries = (shownSeriesQuery.data?.series || []).find((item: any) => item.backtest_id === summary.backtest_id) || shownSeriesQuery.data?.series?.[0] || { x: [], y: [], label: 'Portfolio' }
+  const shownSeries = shownSeriesQuery.data?.series || []
   const plotSeries = shownSeries.length ? shownSeries : [selectedSeries].filter(Boolean)
-  const benchmarkContract = payload?.benchmark_series || {}
+  const benchmarkContract = shownSeriesQuery.data?.benchmark_series || {}
+  const benchmarkStatus = payload?.benchmark_status || {}
   const benchmarkSeries = Array.isArray(benchmarkContract.x) && Array.isArray(benchmarkContract.y)
     ? benchmarkContract.x.map((time: unknown, index: number) => ({
       time,
@@ -1004,13 +1110,13 @@ function PortfolioMetricsOverview({
     passesPortfolioMin(row.rebalance_count, minPortfolioRebalances) &&
     passesPortfolioMin(row.avg_holdings, minPortfolioHoldings),
   ), [rows, minPortfolioSharpe, minPortfolioReturn, minPortfolioCagr, minPortfolioMdd, minPortfolioRebalances, minPortfolioHoldings])
-  const visiblePortfolioRows = portfolioLoadAll ? filteredPortfolioRows : filteredPortfolioRows.slice(0, 20)
+  const sortedPortfolioRows = useMemo(
+    () => sortPortfolioRows(filteredPortfolioRows, portfolioSortKey, portfolioSortDirection),
+    [filteredPortfolioRows, portfolioSortKey, portfolioSortDirection],
+  )
+  const visiblePortfolioRows = portfolioLoadAll ? sortedPortfolioRows : sortedPortfolioRows.slice(0, 20)
   const portfolioTotalPages = Math.max(1, Math.ceil(visiblePortfolioRows.length / portfolioPageSize))
   const portfolioPageRows = visiblePortfolioRows.slice((portfolioPage - 1) * portfolioPageSize, portfolioPage * portfolioPageSize)
-  const linePalette = ['#e1b12c', '#7e9bcc', '#62d5a8', '#ff9f80', '#b987ff', '#58c7f3', '#f3d66b', '#f08fb6']
-  const portfolioRunById = new Map<string, any>(
-    portfolioRuns.map((item: any) => [String(item?.summary?.backtest_id || ''), item]),
-  )
   const tradeMarkerTraces = showTradeMarkers
     ? plotSeries.flatMap((seriesItem: any, seriesIndex: number) => {
       const run = portfolioRunById.get(String(seriesItem?.backtest_id || ''))
@@ -1040,7 +1146,7 @@ function PortfolioMetricsOverview({
       type: 'scatter',
       mode: 'lines',
       name: item.label || (language === 'zh-Hant' ? `投資組合 ${index + 1}` : `Portfolio ${index + 1}`),
-      line: { color: linePalette[index % linePalette.length] },
+      line: { color: seriesLineColor(index) },
       legendgroup: `portfolio-${String(item?.backtest_id || index)}`,
     })),
     ...(benchmarkVisible && benchmarkSeries.length ? [{
@@ -1122,14 +1228,40 @@ function PortfolioMetricsOverview({
       : strategyValue('workflow_label', language === 'zh-Hant' ? '已設定執行方式' : 'Configured execution'),
   ].filter(Boolean).join(' -> ')
 
+  const selectAllPortfolioSeries = () => {
+    const candidateIds = uniqueMetricsSeriesIds(visiblePortfolioRows.map((row: any) => row.backtest_id))
+    if (shouldConfirmMetricsSeriesSelection(candidateIds)) {
+      setPendingSelectAllIds(candidateIds)
+      return
+    }
+    setShownPortfolioIds(candidateIds)
+  }
+
   useEffect(() => {
-    if (!rows.length) return
-    setSelectedPortfolioId((current) => rows.some((row: any) => row.backtest_id === current) ? current : rows[0].backtest_id)
-    setShownPortfolioIds((current) => {
-      const valid = current.filter((id) => rows.some((row: any) => row.backtest_id === id))
-      return valid.length ? valid : rows.slice(0, 1).map((row: any) => row.backtest_id)
-    })
+    if (!sortedPortfolioRows.length) return
+    const firstId = String(sortedPortfolioRows[0].backtest_id || '')
+    setSelectedPortfolioId(firstId)
+    setShownPortfolioIds(firstId ? [firstId] : [])
   }, [payload?.run_id])
+
+  useEffect(() => {
+    if (!sortedPortfolioRows.length) return
+    setSelectedPortfolioId((current) =>
+      sortedPortfolioRows.some((row: any) => row.backtest_id === current)
+        ? current
+        : String(sortedPortfolioRows[0].backtest_id || ''),
+    )
+  }, [sortedPortfolioRows])
+
+  const handlePortfolioSort = (key: PortfolioSortKey) => {
+    if (portfolioSortKey === key) {
+      setPortfolioSortDirection((current) => current === 'desc' ? 'asc' : 'desc')
+    } else {
+      setPortfolioSortKey(key)
+      setPortfolioSortDirection('desc')
+    }
+    setPortfolioPage(1)
+  }
 
   useEffect(() => {
     setPortfolioPage((current) => Math.min(current, portfolioTotalPages))
@@ -1197,6 +1329,13 @@ function PortfolioMetricsOverview({
           useResizeHandler
           style={{ width: '100%', height: '420px' }}
         />
+        {benchmarkStatus.status === 'unavailable' ? (
+          <div className="page-warning portfolio-warning" role="status">
+            {language === 'zh-Hant'
+              ? `已設定基準，但今次結果未提供獨立基準曲線（${String(benchmarkStatus.reason_code || '資料未產生')}）。`
+              : `A benchmark is configured, but this result has no independent benchmark curve (${String(benchmarkStatus.reason_code || 'series unavailable')}).`}
+          </div>
+        ) : null}
         {showTradeMarkers ? <TradeMarkerInfoPanel marker={pinnedTradeMarker} language={language} /> : null}
       </SectionCard>
 
@@ -1209,10 +1348,10 @@ function PortfolioMetricsOverview({
             <select className="text-input text-input-compact" value={String(portfolioPageSize)} onChange={(event) => { setPortfolioPageSize(Number(event.target.value)); setPortfolioPage(1) }}>
               {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{pageSizeText(language, size)}</option>)}
             </select>
-            <button className="ghost-button" onClick={() => { setPortfolioLoadAll((current) => !current); setPortfolioPage(1) }}>
-              {labelText(language, portfolioLoadAll ? 'Top 20 Only' : 'Load All')}
+            <button className="ghost-button backtest-load-all-button" onClick={() => { setPortfolioLoadAll((current) => !current); setPortfolioPage(1) }}>
+              {loadAllBacktestButtonLabel(language, portfolioLoadAll)}
             </button>
-            <button className="ghost-button" onClick={() => setShownPortfolioIds(filteredPortfolioRows.map((row: any) => row.backtest_id))}>{t('common.selectAll')}</button>
+            <button className="ghost-button" onClick={selectAllPortfolioSeries}>{t('common.selectAll')}</button>
             <button className="ghost-button" onClick={() => setShownPortfolioIds([])}>{t('common.clearAll')}</button>
           </div>
         }
@@ -1231,14 +1370,43 @@ function PortfolioMetricsOverview({
               <tr>
                 <th>{t('common.show')}</th>
                 <th>{t('common.select')}</th>
-                <th>{t('common.rank')}</th>
+                <th>{t('common.number')}</th>
                 <th>{t('common.label')}</th>
-                <th>{metricLabel(language, 'Sharpe')}</th>
-                <th>{t('metricsTable.checkpoints')}</th>
-                <th>{metricLabel(language, 'Exposure')}</th>
-                <th>{metricLabel(language, 'Total Return')}</th>
-                <th>{metricLabel(language, 'Max Drawdown')}</th>
-                <th>{t('common.dateRange')}</th>
+                <PortfolioSortableHeader
+                  label={metricLabel(language, 'Sharpe')}
+                  sortKey="sharpe"
+                  activeKey={portfolioSortKey}
+                  direction={portfolioSortDirection}
+                  onChange={handlePortfolioSort}
+                />
+                <PortfolioSortableHeader
+                  label={t('metricsTable.checkpoints')}
+                  sortKey="rebalance_count"
+                  activeKey={portfolioSortKey}
+                  direction={portfolioSortDirection}
+                  onChange={handlePortfolioSort}
+                />
+                <PortfolioSortableHeader
+                  label={metricLabel(language, 'Exposure')}
+                  sortKey="avg_gross_exposure"
+                  activeKey={portfolioSortKey}
+                  direction={portfolioSortDirection}
+                  onChange={handlePortfolioSort}
+                />
+                <PortfolioSortableHeader
+                  label={metricLabel(language, 'Total Return')}
+                  sortKey="total_return"
+                  activeKey={portfolioSortKey}
+                  direction={portfolioSortDirection}
+                  onChange={handlePortfolioSort}
+                />
+                <PortfolioSortableHeader
+                  label={metricLabel(language, 'Max Drawdown')}
+                  sortKey="max_drawdown"
+                  activeKey={portfolioSortKey}
+                  direction={portfolioSortDirection}
+                  onChange={handlePortfolioSort}
+                />
                 <th className="action-column-header">{t('common.actions')}</th>
               </tr>
             </thead>
@@ -1251,7 +1419,9 @@ function PortfolioMetricsOverview({
                       checked={shownPortfolioIds.includes(row.backtest_id)}
                       onChange={(event) =>
                         setShownPortfolioIds((current) =>
-                          event.target.checked ? [...new Set([...current, row.backtest_id])] : current.filter((value) => value !== row.backtest_id),
+                          event.target.checked
+                            ? [...new Set([...current, row.backtest_id])]
+                            : current.filter((value) => value !== row.backtest_id),
                         )
                       }
                     />
@@ -1271,11 +1441,6 @@ function PortfolioMetricsOverview({
                   <td>{formatPortfolioPercent(portfolioExposure(row))}</td>
                   <td>{formatMetricValue('total_return', row.total_return)}</td>
                   <td>{formatMetricValue('max_drawdown', row.max_drawdown)}</td>
-                  <td>
-                    {row.date_range_start && row.date_range_end
-                      ? `${String(row.date_range_start)} - ${String(row.date_range_end)}`
-                      : '-'}
-                  </td>
                   <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
                     <div className="row-actions row-actions-compact">
                       <button className="inline-action-button inline-action-button-compact" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{labelText(language, 'Backtest')}</button>
@@ -1347,6 +1512,17 @@ function PortfolioMetricsOverview({
           </div>
         </div>
       </SectionCard>
+      {pendingSelectAllIds ? (
+        <MetricsSeriesConfirmDialog
+          count={pendingSelectAllIds.length}
+          language={language}
+          onCancel={() => setPendingSelectAllIds(null)}
+          onConfirm={() => {
+            setShownPortfolioIds(pendingSelectAllIds)
+            setPendingSelectAllIds(null)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

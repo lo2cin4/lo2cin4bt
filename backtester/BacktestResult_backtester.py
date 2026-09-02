@@ -20,3 +20,5 @@ class MultiAssetBacktestResult:
     validation_report: Dict[str, Any]
     risk_gate_events: pd.DataFrame = field(default_factory=pd.DataFrame)
     execution_equity_curve: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # {} is unavailable, not a verified zero-trade ledger.
+    asset_ledger: Dict[str, pd.DataFrame] = field(default_factory=dict)

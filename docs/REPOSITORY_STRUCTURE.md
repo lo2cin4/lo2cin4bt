@@ -41,7 +41,6 @@ Current scripts:
 - `scripts/setup.sh`
 - `scripts/doctor.py`
 - `scripts/start_lo2cin4bt.ps1`
-- `scripts/start_app_background.py`
 - `scripts/create_windows_shortcut.ps1`
 - `scripts/cleanup_app_run.py`
 - `scripts/capture_screenshot_bundle.mjs`

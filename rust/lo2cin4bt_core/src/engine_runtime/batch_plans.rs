@@ -5,9 +5,22 @@ pub(super) fn include_full_batch_results(input: &RuntimeEngineRequestBatchExecut
         && input.artifact_output_dir.is_none()
 }
 
+#[cfg(test)]
 pub(super) fn execute_runtime_engine_request_batch(
     input: RuntimeEngineRequestBatchExecutionInput,
 ) -> Result<Value, EngineRuntimeError> {
+    let control = BatchExecutionControl::disabled(
+        input.engine_requests.len(),
+        input.market_data_bundle.row_count,
+    );
+    execute_runtime_engine_request_batch_with_control(input, &control)
+}
+
+pub(super) fn execute_runtime_engine_request_batch_with_control(
+    input: RuntimeEngineRequestBatchExecutionInput,
+    control: &BatchExecutionControl<'_>,
+) -> Result<Value, EngineRuntimeError> {
+    control.check_canceled()?;
     if input.engine_requests.is_empty() {
         return Err(EngineRuntimeError::InvalidRequest(
             "engine_requests must not be empty".to_string(),
@@ -18,6 +31,15 @@ pub(super) fn execute_runtime_engine_request_batch(
         .iter()
         .map(classify_runtime_route)
         .collect::<Result<Vec<_>, _>>()?;
+    validate_managed_artifact_run_id(
+        input.artifact_output_dir.as_deref(),
+        input.artifact_run_id.as_deref(),
+    )?;
+    validate_summary_only_artifact_capability(
+        input.result_materialization,
+        input.artifact_output_dir.as_deref(),
+        &routes,
+    )?;
     let has_derived_binding = input.engine_requests.iter().any(|request| {
         request.strategy.stream_binding.decision_stream_id
             != request.strategy.stream_binding.execution_stream_id
@@ -40,6 +62,12 @@ pub(super) fn execute_runtime_engine_request_batch(
         .all(|route| *route == RuntimeRoute::PositionDecisionSameSession)
     {
         return execute_position_decision_same_session_batch(input);
+    }
+    if routes
+        .iter()
+        .all(|route| *route == RuntimeRoute::PositionDecisionNextOpen)
+    {
+        return execute_position_decision_next_open_batch_with_control(input, control);
     }
     let can_share_materialized_bundle = source_domain_plan_count(&input) <= 1;
     if can_share_materialized_bundle
@@ -69,7 +97,7 @@ pub(super) fn execute_runtime_engine_request_batch(
             .all(|route| *route == RuntimeRoute::SingleAssetSignal)
         && signal_requests_share_prepared_stream_contract(&input.engine_requests)?
     {
-        return execute_signal_request_batch(input);
+        return execute_signal_request_batch_with_control(input, control);
     }
     let batch_run_id = input
         .artifact_run_id
@@ -124,6 +152,39 @@ pub(super) fn source_domain_plan_count(input: &RuntimeEngineRequestBatchExecutio
         .as_ref()
         .map(|context| context.bundles.len())
         .unwrap_or(1)
+}
+
+fn validate_managed_artifact_run_id(
+    artifact_output_dir: Option<&str>,
+    artifact_run_id: Option<&str>,
+) -> Result<(), EngineRuntimeError> {
+    let managed_artifacts = artifact_output_dir.is_some_and(|path| !path.trim().is_empty());
+    if managed_artifacts && artifact_run_id.is_none_or(|run_id| run_id.trim().is_empty()) {
+        return Err(EngineRuntimeError::InvalidRequest(
+            "managed candidate artifacts require a canonical artifact_run_id".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_summary_only_artifact_capability(
+    materialization: ResultMaterializationV1,
+    artifact_output_dir: Option<&str>,
+    routes: &[RuntimeRoute],
+) -> Result<(), EngineRuntimeError> {
+    let managed_summary_only = materialization == ResultMaterializationV1::SummaryOnly
+        && artifact_output_dir.is_some_and(|path| !path.trim().is_empty());
+    if managed_summary_only
+        && routes
+            .iter()
+            .any(|route| *route != RuntimeRoute::SingleAssetSignal)
+    {
+        return Err(EngineRuntimeError::UnsupportedProfile(
+            "candidate_detail_artifact.v1 is supported only for the single-asset signal route; use full materialization"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn source_domain_candidate_bundles(
@@ -211,4 +272,36 @@ pub(super) fn identical_timeline_config(
         }
     }
     Ok(config)
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::{
+        validate_managed_artifact_run_id, validate_summary_only_artifact_capability,
+        ResultMaterializationV1, RuntimeRoute,
+    };
+
+    #[test]
+    fn managed_artifacts_require_non_empty_canonical_run_id() {
+        assert!(validate_managed_artifact_run_id(Some("C:/managed"), None).is_err());
+        assert!(validate_managed_artifact_run_id(Some("C:/managed"), Some(" ")).is_err());
+        assert!(validate_managed_artifact_run_id(Some("C:/managed"), Some("run-1")).is_ok());
+        assert!(validate_managed_artifact_run_id(None, None).is_ok());
+    }
+
+    #[test]
+    fn managed_summary_only_artifacts_are_fail_closed_for_unsupported_routes() {
+        assert!(validate_summary_only_artifact_capability(
+            ResultMaterializationV1::SummaryOnly,
+            Some("C:/managed"),
+            &[RuntimeRoute::SingleAssetSignal],
+        )
+        .is_ok());
+        assert!(validate_summary_only_artifact_capability(
+            ResultMaterializationV1::SummaryOnly,
+            Some("C:/managed"),
+            &[RuntimeRoute::ResetTimer],
+        )
+        .is_err());
+    }
 }

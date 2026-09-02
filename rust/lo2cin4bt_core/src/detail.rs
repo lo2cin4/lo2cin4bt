@@ -1,6 +1,7 @@
 use crate::bar_aggregation::parse_canonical_date;
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::{excess_return, period_return_series, simple_return};
+use crate::statistics::{correlation, lower_tail_mean, quantile, standardized_moment};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,11 @@ pub struct BacktestDetailProjectionInput {
     pub trade_cost: Vec<f64>,
     #[serde(default)]
     pub gross_exposure: Vec<f64>,
+    #[serde(default)]
+    pub selected_count: Vec<f64>,
+    /// Asset attribution has its own session axis; never broadcast it to bars.
+    #[serde(default)]
+    pub asset_session_labels: Vec<String>,
     #[serde(default)]
     pub contribution_series: BTreeMap<String, Vec<f64>>,
     #[serde(default)]
@@ -124,6 +130,7 @@ pub struct TradeOutcomeSummary {
 #[derive(Debug, Clone, Serialize)]
 pub struct BacktestDetailBundle {
     pub schema_version: String,
+    pub projection_revision: String,
     pub contract_id: String,
     pub run_id: String,
     pub backtest_id: String,
@@ -226,6 +233,7 @@ pub fn project_backtest_detail_bundle(
         .chain(input.turnover.iter())
         .chain(input.trade_cost.iter())
         .chain(input.gross_exposure.iter())
+        .chain(input.selected_count.iter())
         .chain(input.contribution_series.values().flatten())
         .chain(input.weight_series.values().flatten())
         .any(|value| !value.is_finite())
@@ -246,6 +254,26 @@ pub fn project_backtest_detail_bundle(
         || input.artifact_source_refs.is_empty()
     {
         return Err(BacktestDetailProjectionError::InvalidSource);
+    }
+
+    let session_indices = session_close_indices(&input.session_labels)?;
+    let session_labels: Vec<String> = session_indices.iter()
+        .map(|&i| input.session_labels[i].clone()).collect();
+    let session_equity: Vec<f64> = session_indices.iter().map(|&i| input.equity[i]).collect();
+    let session_benchmark: Vec<f64> = if input.benchmark_equity.is_empty() { vec![] } else {
+        session_indices.iter().map(|&i| input.benchmark_equity[i]).collect()
+    };
+    let session_returns = period_return_series(&session_equity)
+        .map_err(|_| BacktestDetailProjectionError::InvalidValue)?.simple;
+    if !input.asset_session_labels.is_empty() {
+        let indices = session_close_indices(&input.asset_session_labels)?;
+        if indices.len() != input.asset_session_labels.len()
+            || input.asset_session_labels != session_labels {
+            return Err(BacktestDetailProjectionError::InvalidSessionLabel);
+        }
+    }
+    if input.selected_count.iter().any(|value| *value < 0.0 || value.fract() != 0.0) {
+        return Err(BacktestDetailProjectionError::InvalidValue);
     }
 
     let mut buy_markers = Vec::new();
@@ -336,9 +364,9 @@ pub fn project_backtest_detail_bundle(
         .map(|(time, value)| DetailPoint { time, value })
         .collect();
     let monthly_return_rows =
-        period_return_rows(&input.session_labels, &input.equity, ReturnPeriod::Month)?;
+        period_return_rows(&session_labels, &session_equity, ReturnPeriod::Month)?;
     let yearly_return_rows =
-        period_return_rows(&input.session_labels, &input.equity, ReturnPeriod::Year)?;
+        period_return_rows(&session_labels, &session_equity, ReturnPeriod::Year)?;
     let drawdown_series = drawdown_series(&input.time, &input.equity);
     let turnover_distribution = turnover_distribution(&input.time, &input.turnover);
     let turnover_summary = turnover_summary(
@@ -350,20 +378,22 @@ pub fn project_backtest_detail_bundle(
     let mut asset_contribution_rows =
         asset_contribution_rows(&input.contribution_series, &input.weight_series);
     let asset_contribution_summary =
-        asset_contribution_summary(&mut asset_contribution_rows, &input.equity);
+        asset_contribution_summary(&mut asset_contribution_rows, &session_equity);
     let risk_diagnostics =
         risk_diagnostics(&input.portfolio_returns, &drawdown_series, &trade_rows);
     let portfolio_visual_availability = portfolio_visual_availability(&input);
     let metrics_matrix = enriched_metrics_matrix(
         input.metrics_matrix,
         MetricsEnrichmentContext {
-            returns: &input.portfolio_returns,
-            benchmark_equity: &input.benchmark_equity,
+            returns: &session_returns,
+            benchmark_equity: &session_benchmark,
             monthly_rows: &monthly_return_rows,
             drawdown: &drawdown_series,
             trades: &trade_rows,
             weights: &input.weight_series,
             holding_rows: &input.holding_rows,
+            selected_count: &input.selected_count,
+            session_labels: &input.session_labels,
         },
     );
     let result_type = if input.result_type.trim().is_empty() {
@@ -374,6 +404,7 @@ pub fn project_backtest_detail_bundle(
 
     Ok(BacktestDetailBundle {
         schema_version: BACKTEST_DETAIL_SCHEMA_VERSION.to_string(),
+        projection_revision: "indexed_detail.v1".to_string(),
         contract_id: "lo2cin4bt.backtest_detail_bundle.v3".to_string(),
         run_id: input.run_id,
         backtest_id: input.backtest_id,
@@ -425,6 +456,7 @@ fn optional_series_have_invalid_length(
         &input.turnover,
         &input.trade_cost,
         &input.gross_exposure,
+        &input.selected_count,
     ]
     .iter()
     .any(|values| !values.is_empty() && values.len() != row_count)
@@ -432,7 +464,22 @@ fn optional_series_have_invalid_length(
             .contribution_series
             .values()
             .chain(input.weight_series.values())
-            .any(|values| values.len() != row_count)
+            .any(|values| values.len() != if input.asset_session_labels.is_empty() {
+                row_count
+            } else { input.asset_session_labels.len() })
+}
+
+fn session_close_indices(labels: &[String]) -> Result<Vec<usize>, BacktestDetailProjectionError> {
+    let mut indices = Vec::new();
+    for (i, label) in labels.iter().enumerate() {
+        parse_canonical_date(label).map_err(|_| BacktestDetailProjectionError::InvalidSessionLabel)?;
+        if i > 0 && label < &labels[i - 1] {
+            return Err(BacktestDetailProjectionError::InvalidSessionLabel);
+        }
+        if i > 0 && label == &labels[i - 1] { indices.pop(); }
+        indices.push(i);
+    }
+    Ok(indices)
 }
 
 fn portfolio_series_assets_match(
@@ -812,6 +859,8 @@ struct MetricsEnrichmentContext<'a> {
     trades: &'a [ClosedTradeRow],
     weights: &'a BTreeMap<String, Vec<f64>>,
     holding_rows: &'a [BTreeMap<String, Value>],
+    selected_count: &'a [f64],
+    session_labels: &'a [String],
 }
 
 fn enriched_metrics_matrix(
@@ -826,9 +875,12 @@ fn enriched_metrics_matrix(
         trades,
         weights,
         holding_rows,
+        selected_count,
+        session_labels,
     } = context;
     let finite: Vec<f64> = returns
         .iter()
+        .skip(1) // The first session is the equity seed, not a return observation.
         .copied()
         .filter(|value| value.is_finite())
         .collect();
@@ -860,15 +912,18 @@ fn enriched_metrics_matrix(
         insert_metric(&mut metrics, "cvar_99", lower_tail_mean(&ordered, 0.01));
     }
 
-    let max_drawdown = drawdown
+    let path_max_drawdown = drawdown
         .iter()
         .map(|point| point.drawdown)
         .fold(0.0, f64::min);
     insert_metric(
         &mut metrics,
         "max_drawdown_duration_days",
-        max_drawdown_duration(drawdown) as f64,
+        max_drawdown_calendar_days(drawdown, session_labels) as f64,
     );
+    insert_metric(&mut metrics, "max_drawdown_duration_periods", max_drawdown_duration(drawdown) as f64);
+    // Headline ratios keep the metrics export's session-close denominator.
+    let max_drawdown = metric_value(&metrics, "max_drawdown").unwrap_or(path_max_drawdown);
     if max_drawdown < 0.0 {
         if let Some(value) = metric_value(&metrics, "total_return") {
             insert_metric(&mut metrics, "recovery_factor", value / max_drawdown.abs());
@@ -901,8 +956,12 @@ fn enriched_metrics_matrix(
     }
 
     enrich_trade_quality(&mut metrics, trades);
-    enrich_operations(&mut metrics, weights, holding_rows);
-    enrich_benchmark(&mut metrics, &finite, benchmark_equity);
+    if let Some(average) = mean(selected_count) {
+        insert_metric(&mut metrics, "avg_holdings", average);
+    } else {
+        enrich_operations(&mut metrics, weights, holding_rows);
+    }
+    enrich_benchmark(&mut metrics, returns, benchmark_equity);
     metrics
 }
 
@@ -916,29 +975,6 @@ fn metric_value(metrics: &BTreeMap<String, Value>, key: &str) -> Option<f64> {
     metrics.get(key).and_then(Value::as_f64)
 }
 
-fn standardized_moment(values: &[f64], average: f64, std: f64, order: i32) -> f64 {
-    values
-        .iter()
-        .map(|value| ((value - average) / std).powi(order))
-        .sum::<f64>()
-        / values.len() as f64
-}
-
-fn quantile(values: &[f64], probability: f64) -> f64 {
-    if values.len() == 1 {
-        return values[0];
-    }
-    let position = probability.clamp(0.0, 1.0) * (values.len() - 1) as f64;
-    let lower = position.floor() as usize;
-    let upper = position.ceil() as usize;
-    values[lower] + (values[upper] - values[lower]) * (position - lower as f64)
-}
-
-fn lower_tail_mean(values: &[f64], probability: f64) -> f64 {
-    let count = ((values.len() as f64 * probability).ceil() as usize).max(1);
-    values[..count].iter().sum::<f64>() / count as f64
-}
-
 fn max_drawdown_duration(drawdown: &[DrawdownPoint]) -> usize {
     let (mut longest, mut current) = (0, 0);
     for point in drawdown {
@@ -948,6 +984,25 @@ fn max_drawdown_duration(drawdown: &[DrawdownPoint]) -> usize {
         } else {
             current = 0;
         }
+    }
+    longest
+}
+
+/// Calendar days elapsed from peak through recovery (or the last observed bar),
+/// using already validated exchange session labels, never the number of bars.
+fn max_drawdown_calendar_days(drawdown: &[DrawdownPoint], labels: &[String]) -> i64 {
+    let dates: Vec<chrono::NaiveDate> = labels.iter().map(|label| {
+        chrono::NaiveDate::parse_from_str(label, "%Y-%m-%d").expect("validated session label")
+    }).collect();
+    let mut peak = 0;
+    let mut longest = 0;
+    let mut underwater = false;
+    for (i, point) in drawdown.iter().enumerate() {
+        if point.drawdown < 0.0 { underwater = true; }
+        if underwater {
+            longest = longest.max((dates[i] - dates[peak]).num_days());
+        }
+        if point.drawdown >= 0.0 { peak = i; underwater = false; }
     }
     longest
 }
@@ -1090,29 +1145,6 @@ fn enrich_benchmark(
     }
 }
 
-fn correlation(left: &[f64], right: &[f64]) -> Option<f64> {
-    if left.len() != right.len() || left.is_empty() {
-        return None;
-    }
-    let left_mean = left.iter().sum::<f64>() / left.len() as f64;
-    let right_mean = right.iter().sum::<f64>() / right.len() as f64;
-    let covariance = left
-        .iter()
-        .zip(right.iter())
-        .map(|(a, b)| (a - left_mean) * (b - right_mean))
-        .sum::<f64>();
-    let left_variance = left
-        .iter()
-        .map(|value| (value - left_mean).powi(2))
-        .sum::<f64>();
-    let right_variance = right
-        .iter()
-        .map(|value| (value - right_mean).powi(2))
-        .sum::<f64>();
-    let denominator = (left_variance * right_variance).sqrt();
-    (denominator > 0.0).then_some(covariance / denominator)
-}
-
 fn portfolio_visual_availability(input: &BacktestDetailProjectionInput) -> BTreeMap<String, Value> {
     BTreeMap::from([
         (
@@ -1152,6 +1184,58 @@ fn normalize_rows(rows: Vec<BTreeMap<String, Value>>) -> Vec<BTreeMap<String, Va
 mod tests {
     use super::*;
 
+    fn intraday_input(bars_per_day: usize) -> BacktestDetailProjectionInput {
+        let labels: Vec<String> = (0..30).flat_map(|day| {
+            vec![format!("2026-06-{:02}", day + 1); bars_per_day]
+        }).collect();
+        let equity: Vec<f64> = (0..labels.len()).map(|i| if i < bars_per_day { 100.0 } else { 90.0 }).collect();
+        serde_json::from_value(serde_json::json!({
+            "run_id":"test", "backtest_id":"s:single_backtest:fixed", "label":"test", "asset":"PORTFOLIO_NAV",
+            "result_type":"portfolio", "time":labels, "session_labels":labels,
+            "open":equity,"high":equity,"low":equity,"close":equity,"equity":equity,
+            "selected_count": (0..labels.len()).map(|i| (i % 2) as f64).collect::<Vec<_>>(),
+            "asset_session_labels":(1..=30).map(|day| format!("2026-06-{day:02}")).collect::<Vec<_>>(),
+            "contribution_series":{"BTC":vec![0.001;30]},"weight_series":{"BTC":vec![1.0;30]},
+            "metrics_matrix":{"max_drawdown":-0.05,"total_return":-0.1,"cagr":-0.2},
+            "source_hashes":["a".repeat(64)],"artifact_source_refs":["canonical.json"],"generated_at":"now"
+        })).unwrap()
+    }
+
+    #[test]
+    fn minute_hour_daily_projection_preserves_units_and_session_attribution() {
+        for bars_per_day in [1, 24, 1440] {
+            let bundle = project_backtest_detail_bundle(intraday_input(bars_per_day)).unwrap();
+            assert_eq!(bundle.equity_series.len(), 30 * bars_per_day);
+            assert_eq!(bundle.metrics_matrix["max_drawdown_duration_days"], 29.0);
+            assert_eq!(bundle.metrics_matrix["max_drawdown_duration_periods"], (29 * bars_per_day) as f64);
+            assert_eq!(bundle.metrics_matrix["avg_holdings"], 0.5);
+            assert_eq!(bundle.metrics_matrix["calmar"], -4.0);
+            assert!((bundle.asset_contribution_rows[0]["return_contribution"].as_f64().unwrap() - 0.03).abs() < 1e-12);
+            assert_eq!(bundle.projection_revision, "indexed_detail.v1");
+        }
+    }
+
+    #[test]
+    fn indexed_detail_rejects_partial_or_misaligned_session_inputs() {
+        let mut input = intraday_input(24);
+        input.selected_count.pop();
+        assert!(matches!(project_backtest_detail_bundle(input), Err(BacktestDetailProjectionError::InvalidLength)));
+        let mut input = intraday_input(24);
+        input.asset_session_labels[0] = "2026-05-31".to_string();
+        assert!(matches!(project_backtest_detail_bundle(input), Err(BacktestDetailProjectionError::InvalidSessionLabel)));
+        let mut input = intraday_input(24);
+        input.contribution_series.get_mut("BTC").unwrap()[0] = f64::NAN;
+        assert!(matches!(project_backtest_detail_bundle(input), Err(BacktestDetailProjectionError::InvalidValue)));
+    }
+
+    #[test]
+    fn drawdown_days_include_calendar_gaps_and_recovery_day() {
+        let labels = ["2024-02-28", "2024-03-01", "2024-03-04"].map(str::to_string);
+        let points = drawdown_series(&labels, &[100.0, 90.0, 100.0]);
+        assert_eq!(max_drawdown_calendar_days(&points, &labels), 5);
+        assert_eq!(max_drawdown_duration(&points), 1);
+    }
+
     #[test]
     fn portfolio_detail_requires_matching_weight_and_contribution_assets() {
         let contribution = BTreeMap::from([("AAA".to_string(), vec![0.0, 0.1])]);
@@ -1184,6 +1268,8 @@ mod tests {
             turnover: Vec::new(),
             trade_cost: Vec::new(),
             gross_exposure: Vec::new(),
+            selected_count: Vec::new(),
+            asset_session_labels: Vec::new(),
             contribution_series: BTreeMap::new(),
             weight_series: BTreeMap::new(),
             holding_rows: Vec::new(),

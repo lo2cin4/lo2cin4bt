@@ -69,10 +69,21 @@ class _ReferenceIngressMixin:
     ) -> Dict[str, Any]:
         """Translate public evidence identity into the sealed transport contract."""
 
-        if availability.get("model") != "provider_session_close_plus_assumed_lag":
+        public_model = str(availability.get("model") or "")
+        transport_model = {
+            "provider_session_close_plus_assumed_lag": (
+                "source_session_close_plus_lag",
+                "elapsed_after_source_session_close",
+            ),
+            "provider_bar_close_plus_assumed_lag": (
+                "source_bar_close_plus_lag",
+                "elapsed_after_source_bar_close",
+            ),
+        }.get(public_model)
+        if transport_model is None:
             raise MarketDataContractError(
                 "external_feature_availability_invalid",
-                "provider reference availability must be source-session-close plus an explicit lag",
+                "provider reference availability model is unsupported",
                 provider=provider,
                 details={"feature_id": feature_id},
             )
@@ -89,9 +100,9 @@ class _ReferenceIngressMixin:
                 details={"feature_id": feature_id},
             )
         return {
-            "model": "source_session_close_plus_lag",
+            "model": transport_model[0],
             "lag": {"value": int(raw_value), "unit": unit},
-            "lag_semantics": "elapsed_after_source_session_close",
+            "lag_semantics": transport_model[1],
             "identity_component": str(availability.get("identity_component") or ""),
         }
 
@@ -106,6 +117,7 @@ class _ReferenceIngressMixin:
         cancellation_check: Callable[[], bool],
         observer: IngressHandoffMetadataBudget,
         owned_roots: list[Path],
+        progress_callback: Callable[[Dict[str, Any]], None] | None = None,
     ) -> Dict[str, Any]:
         source = dict(feature.get("source") or {})
         feature_id = str(feature.get("feature_id") or "")
@@ -183,6 +195,7 @@ class _ReferenceIngressMixin:
                 observer=observer,
                 owned_roots=owned_roots,
                 cancellation_check=cancellation_check,
+                progress_callback=progress_callback,
             )
         connector_id = "csv_rust_v1" if suffix == ".csv" else "parquet_rust_v1"
         provider_id = "csv" if suffix == ".csv" else "parquet"
@@ -259,7 +272,31 @@ class _ReferenceIngressMixin:
             if connector_id == "csv_rust_v1"
             else rust_bridge.run_parquet_market_data_ingress_via_cli
         )
-        result = run_ingress(payload, metadata_observer=observer)
+        if progress_callback is not None:
+            progress_callback({"kind": "request_started", "subject": feature_id, "stream_role": "reference"})
+        ingress_kwargs: Dict[str, Any] = {"metadata_observer": observer}
+        if progress_callback is not None:
+            ingress_kwargs["progress_callback"] = lambda raw: progress_callback(
+                {
+                    "kind": "page",
+                    "subject": feature_id,
+                    "stream_role": "reference",
+                    "pages": raw.get("pages_completed"),
+                    "total_pages": raw.get("total_pages"),
+                    "rows": raw.get("rows_completed"),
+                }
+            )
+        result = run_ingress(payload, **ingress_kwargs)
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "kind": "request_completed",
+                    "subject": feature_id,
+                    "stream_role": "reference",
+                    "rows": result.get("rows_completed") or result.get("row_count"),
+                    "pages": result.get("pages_completed"),
+                }
+            )
         descriptor = self._result_descriptor(
             result,
             issued=issued,
@@ -306,4 +343,13 @@ class _ReferenceIngressMixin:
             item_kind="artifact_descriptor",
             canonical_source_id=feature_id,
         )
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "kind": "stream_validated",
+                    "subject": feature_id,
+                    "stream_role": "reference",
+                    "rows": descriptor.get("row_count"),
+                }
+            )
         return descriptor

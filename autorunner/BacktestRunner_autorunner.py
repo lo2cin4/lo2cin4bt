@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from backtester.EngineRequest_backtester import validate_engine_request
+from backtester.ExecutionCapabilityPreflight_backtester import (
+    preflight_execution_capability,
+)
 from dataloader.market_data_bundle import MarketDataBundleV3
 from utils import show_error
 from utils.path_resolver import resolve_input_path
@@ -27,8 +30,10 @@ class BacktestRunnerAutorunner:
         *,
         config_file_path: Optional[str] = None,
         export_config: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         try:
+            preflight_execution_capability(engine_request)
             validate_engine_request(engine_request)
             if not isinstance(market_data_bundle, MarketDataBundleV3):
                 raise TypeError("BacktestRunner requires a MarketDataBundleV3")
@@ -50,6 +55,7 @@ class BacktestRunnerAutorunner:
                 engine_request=engine_request,
                 config_file_path=config_file_path,
                 export_config=export_config or {},
+                progress_callback=progress_callback,
             )
         except Exception as exc:  # pragma: no cover - defensive logging boundary
             show_error("BACKTESTER", f"回測執行失敗: {exc}")

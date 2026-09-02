@@ -12,6 +12,7 @@ import pandas as pd
 
 from app.runtime.registry import AppRegistry
 from .shared_chart_series import SharedChartSeriesStore
+from .static_result_projections import build_benchmark_projection
 from .time_context import strategy_time_summary
 from backtester.EngineRequest_backtester import validate_canonical_candidate_id
 from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config
@@ -75,26 +76,8 @@ class MetricsContractPayloadService:
             / "metrics_overview_payload.json"
         )
         if output_path.exists() and not force:
-            cached = self._read_json(output_path, {})
-            if (
-                isinstance(cached, dict)
-                and cached.get("schema_version") == "metrics_overview_index.v1"
-                and cached.get("contract_id") == "lo2cin4bt.metrics_overview_index.v1"
-                and cached.get("run_id") == run_id
-            ):
-                materialized = self.shared_series.materialize_metrics_overview(
-                    run_id, cached
-                )
-                if (
-                    materialized.get("schema_version")
-                    == METRICS_OVERVIEW_SCHEMA_VERSION
-                    and isinstance(materialized.get("annualization"), dict)
-                    and isinstance(materialized.get("strategy_summary"), dict)
-                    and isinstance(
-                        materialized["strategy_summary"].get("time_context"), dict
-                    )
-                ):
-                    return output_path
+            if self._cached_summary(run_id, output_path) is not None:
+                return output_path
 
         plot_path = (
             self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
@@ -162,6 +145,8 @@ class MetricsContractPayloadService:
                 "avg_turnover",
                 "avg_gross_exposure",
                 "result_validation",
+                "candidate_detail_artifact",
+                "candidate_detail_locator",
             ):
                 if key in matrix_row:
                     row[key] = matrix_row[key]
@@ -177,8 +162,22 @@ class MetricsContractPayloadService:
             ):
                 if row.get(key) is None and matrix_row.get(key) is not None:
                     row[key] = matrix_row[key]
+        strategy_config_path = (
+            self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+            / "strategy_run.json"
+        )
+        strategy_config = self._read_json(strategy_config_path, {})
+        if (
+            isinstance(strategy_config, dict)
+            and strategy_config.get("schema_version") == "strategy_run"
+            and isinstance(strategy_config.get("platform"), dict)
+        ):
+            strategy_config = normalize_strategy_run_config(strategy_config)
         series = []
-        benchmark_series: Optional[Dict[str, Any]] = None
+        benchmark_projection = build_benchmark_projection(
+            strategy_config, plot_bundle["series"]
+        )
+        benchmark_series = benchmark_projection["benchmark_series"]
         for item in plot_bundle["series"]:
             projected = {
                 "backtest_id": str(item["series_id"]),
@@ -187,12 +186,7 @@ class MetricsContractPayloadService:
                 "y": list(item["y"]),
             }
             if projected["backtest_id"] == "benchmark":
-                benchmark_series = {
-                    "series_id": "benchmark",
-                    "label": projected["label"],
-                    "x": projected["x"],
-                    "y": projected["y"],
-                }
+                continue
             else:
                 series.append(projected)
         series_by_id = {
@@ -250,6 +244,7 @@ class MetricsContractPayloadService:
             "rows": rows,
             "series": series,
             "benchmark_series": benchmark_series,
+            "benchmark_status": benchmark_projection["benchmark_status"],
             "categories": categories,
             "generated_at": plot_bundle["generated_at"],
             "source_hashes": list(plot_bundle["source_hashes"]),
@@ -282,10 +277,59 @@ class MetricsContractPayloadService:
         return output_path
 
     def load(self, run_id: str, *, force: bool = False) -> Dict[str, Any]:
+        output_path = (
+            self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
+            / "metrics_overview_payload.json"
+        )
+        if output_path.exists() and not force:
+            cached = self._cached_summary(run_id, output_path)
+            if cached is not None:
+                return cached
         path = self.ensure(run_id, force=force)
-        return self.shared_series.materialize_metrics_overview(
+        return self.shared_series.materialize_metrics_overview_summary(
             run_id,
             self._read_json(path, {}),
+        )
+
+    def _cached_summary(
+        self, run_id: str, path: Path
+    ) -> Dict[str, Any] | None:
+        index = self._read_json(path, {})
+        if not (
+            isinstance(index, dict)
+            and index.get("schema_version") == "metrics_overview_index.v1"
+            and index.get("contract_id") == "lo2cin4bt.metrics_overview_index.v1"
+            and index.get("run_id") == run_id
+        ):
+            return None
+        summary = self.shared_series.materialize_metrics_overview_summary(
+            run_id, index
+        )
+        if not (
+            summary.get("schema_version") == METRICS_OVERVIEW_SCHEMA_VERSION
+            and isinstance(summary.get("annualization"), dict)
+            and isinstance(summary.get("strategy_summary"), dict)
+            and isinstance(summary["strategy_summary"].get("time_context"), dict)
+        ):
+            return None
+        return summary
+
+    def load_series(
+        self,
+        run_id: str,
+        *,
+        candidate_ids: list[str] | None = None,
+        include_benchmark: bool = True,
+        point_limit: int = 2000,
+    ) -> Dict[str, Any]:
+        path = self.ensure(run_id)
+        index = self._read_json(path, {})
+        return self.shared_series.materialize_metrics_series(
+            run_id,
+            index,
+            candidate_ids=candidate_ids,
+            include_benchmark=include_benchmark,
+            point_limit=point_limit,
         )
 
     def _portfolio_runs(
@@ -715,9 +759,7 @@ class MetricsContractPayloadService:
         manifest = self.registry.load_artifact_manifest(run_id)
         for item in manifest.get("artifacts", []) if isinstance(manifest, dict) else []:
             if isinstance(item, dict) and item.get("artifact_type") == artifact_type:
-                path = Path(str(item.get("path") or ""))
-                if path.is_file():
-                    return path
+                return self.registry.verified_artifact_path(run_id, item)
         return None
 
     @staticmethod

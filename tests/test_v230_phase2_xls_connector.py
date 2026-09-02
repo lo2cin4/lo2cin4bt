@@ -225,6 +225,8 @@ def test_v3_local_xlsx_reference_uses_xlsx_connector_and_rust_seal(
                 "end_exclusive": "2024-01-04T00:00:00Z",
                 "boundary": "left_closed_right_open",
             },
+            execution_calendar_id="XNYS",
+            execution_session_windows=[],
             cancellation_check=lambda: False,
             observer=IngressHandoffMetadataBudget(
                 max_rows=8192, max_encoded_bytes=64 * 1024 * 1024

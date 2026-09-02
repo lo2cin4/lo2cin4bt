@@ -279,6 +279,12 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(
     )
     assert direct["average_turnover"] == pytest.approx(oracle["average_turnover"])
     assert direct["active_rebalances"] == oracle["active_rebalances"] == 3
+    artifact_equity = pd.read_parquet(
+        direct["artifact_bundle"]["bundle_paths"]["equity_curve"]
+    )
+    assert artifact_equity["Backtest_id"].drop_duplicates().tolist() == [
+        request["strategy"]["strategy_id"]
+    ]
     assert len(direct["events"]) == len(oracle["events"])
     for direct_event, oracle_event in zip(direct["events"], oracle["events"]):
         assert direct_event["time"] == oracle_event["time"]

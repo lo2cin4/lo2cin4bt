@@ -571,20 +571,9 @@ def _validate_v3_reference_requirements(
     benchmark_provider = str(
         benchmark.get("provider_id") or benchmark.get("provider") or ""
     ).strip()
-    execution_stream = dict(manifest.get("execution_stream") or {})
-    execution_symbols = {
-        str(symbol).strip()
-        for symbol in execution_stream.get("symbols") or []
-        if str(symbol).strip()
-    }
-    execution_provider = str(execution_stream.get("provider_id") or "").strip()
-    # A benchmark that is already one of the sealed execution symbols is a
-    # normal portfolio benchmark, not an external reference feature.  It must
-    # not be forced through the reference-ingress cardinality contract.
-    if benchmark_symbol in execution_symbols and (
-        not benchmark_provider or benchmark_provider == execution_provider
-    ):
-        return
+    # Every configured benchmark is a reporting reference, even when provider
+    # and symbol match the execution stream.  Require its independent sealed
+    # identity instead of silently accepting execution rows as benchmark data.
     matches = []
     for stream in reference_streams:
         source = dict(stream.get("source") or {})

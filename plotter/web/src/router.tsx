@@ -29,6 +29,7 @@ const WFAPage = lazy(() =>
 const BacktestsPage = lazy(() =>
   import('./pages/BacktestsPage').then((module) => ({ default: module.BacktestsPage })),
 )
+const CompositionPage = lazy(() => import('./pages/CompositionPage').then(module => ({ default: module.CompositionPage })))
 
 function RouteFallback() {
   return <div className="page-loading">Loading page...</div>
@@ -164,9 +165,9 @@ function MetricsLayout({ children }: PropsWithChildren) {
     () => (runsQuery.data || []).map((run: any) => run.run_id),
     [runsQuery.data],
   )
-  const resolvedRunId = availableRunIds.includes(String(requestedRunId))
+  const resolvedRunId = search.runId || (availableRunIds.includes(String(requestedRunId))
     ? String(requestedRunId)
-    : runsQuery.data?.[0]?.run_id || ''
+    : runsQuery.data?.[0]?.run_id || '')
   const selectedMetricsRun = (runsQuery.data || []).find((run: any) => run.run_id === resolvedRunId) || {}
   const isBacktestsPage = pathname === '/metrics/backtests'
   const needsOverviewForLayout = pathname === '/metrics' || isBacktestsPage
@@ -181,11 +182,9 @@ function MetricsLayout({ children }: PropsWithChildren) {
     [overviewQuery.data],
   )
   const searchBacktestId = typeof search.backtestId === 'string' ? search.backtestId : ''
-  const resolvedBacktestId = availableBacktestIds.includes(String(searchBacktestId))
-    ? String(searchBacktestId)
-    : availableBacktestIds.includes(String(backtestId))
+  const resolvedBacktestId = searchBacktestId || (availableBacktestIds.includes(String(backtestId))
     ? String(backtestId)
-    : overviewQuery.data?.rows?.[0]?.backtest_id || ''
+    : overviewQuery.data?.rows?.[0]?.backtest_id || '')
   const overviewStrategySummary = overviewQuery.data?.strategy_summary || {}
   const runStrategySummary = selectedMetricsRun.strategy_summary || {}
   const strategySummary = hasRenderableStrategySummary(overviewStrategySummary)
@@ -249,10 +248,10 @@ function MetricsLayout({ children }: PropsWithChildren) {
               <CustomSelect
                 className="metrics-header-select"
                 value={resolvedRunId}
-                options={(runsQuery.data || []).map((run: any) => ({
+                options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: resolvedRunId }] : []), ...(runsQuery.data || []).map((run: any) => ({
                   value: run.run_id,
                   label: formatRunLabel(run, language),
-                }))}
+                }))]}
                 redactValues
                 onChange={(nextRunId) => {
                   navigate({
@@ -273,10 +272,10 @@ function MetricsLayout({ children }: PropsWithChildren) {
                 <CustomSelect
                   className="metrics-header-select"
                   value={resolvedBacktestId}
-                  options={(overviewQuery.data?.rows || []).map((row: any) => ({
+                  options={[...(!availableBacktestIds.includes(resolvedBacktestId) && resolvedBacktestId ? [{ value: resolvedBacktestId, label: resolvedBacktestId }] : []), ...(overviewQuery.data?.rows || []).map((row: any) => ({
                     value: row.backtest_id,
                     label: row.label,
-                  }))}
+                  }))]}
                   redactValues
                   onChange={(nextBacktestId) => {
                     navigate({
@@ -304,6 +303,8 @@ function RouterView() {
     ? lazyPage(<RunCenterPage />)
     : pathname === '/wfa'
     ? lazyPage(<WFAPage />)
+    : pathname === '/compositions'
+    ? lazyPage(<CompositionPage />)
     : pathname === '/metrics'
     ? lazyPage(<MetricsOverviewPage />)
     : pathname === '/metrics/parameter-matrix'

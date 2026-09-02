@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import shutil
 from pathlib import Path
@@ -19,7 +20,14 @@ from app.api.labels import (
     canonical_artifact_filename,
 )
 
+from runtime_contracts.candidate_detail_locator import (
+    LOCATOR_READER,
+    LOCATOR_SCHEMA_VERSION,
+    build_candidate_detail_locator,
+    load_candidate_detail_index,
+)
 from .module_identity import VALIDATION_WORKFLOW_CANONICAL, module_matches
+from .result_package import ResultPackageStore
 
 # Mixin attributes are supplied by AppRuntimeService composition.
 # mypy: disable-error-code="attr-defined"
@@ -159,6 +167,65 @@ class _ArtifactStoreMixin:
         payload = dict(summary)
         payload["run_id"] = run_id
         payload["generated_at"] = self._now_iso()
+        shared_metadata = payload.get("shared_artifact_metadata")
+        # Every new matrix row carries the same versioned locator.  The detail
+        # package is materialized by the shared reader from the immutable Rust
+        # tables, so no strategy/provider-specific path is persisted here.
+        normalized_rows: List[Dict[str, Any]] = []
+        for raw_row in rows:
+            if not isinstance(raw_row, dict):
+                raise ValueError("portfolio matrix summary rows must be objects")
+            row = dict(raw_row)
+            candidate_id = str(row.get("backtest_id") or "").strip()
+            if candidate_id:
+                descriptor = row.get("candidate_detail_artifact")
+                if (
+                    not isinstance(descriptor, dict)
+                    and isinstance(shared_metadata, dict)
+                    and shared_metadata.get("schema_version")
+                    == "shared_matrix_artifact_metadata.v2"
+                ):
+                    descriptor = {
+                        "schema_version": "candidate_artifact_descriptor.v1",
+                        "contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+                        "artifact_type": "backtest_candidate_detail",
+                        "storage_mode": "shared_columnar",
+                        "run_id": run_id,
+                        "storage_run_id": shared_metadata.get("storage_run_id"),
+                        "candidate_id": candidate_id,
+                        "index_schema": "candidate_detail_index.v1",
+                        "index_ref": {"candidate_id": candidate_id},
+                    }
+                if isinstance(descriptor, dict) and descriptor.get(
+                    "storage_mode"
+                ) == "shared_columnar":
+                    descriptor = dict(descriptor)
+                    storage_run_id = str(
+                        descriptor.get("storage_run_id")
+                        or descriptor.get("artifact_run_id")
+                        or descriptor.get("run_id")
+                        or ""
+                    ).strip()
+                    if not storage_run_id:
+                        raise ValueError(
+                            "shared candidate artifact is missing storage run identity"
+                        )
+                    descriptor["storage_run_id"] = storage_run_id
+                    descriptor["run_id"] = run_id
+                    if descriptor.get("index_schema") == "candidate_detail_index.v1":
+                        descriptor.pop("locator_path", None)
+                        descriptor.pop("locator_schema", None)
+                    row["candidate_detail_artifact"] = descriptor
+                row["candidate_detail_locator"] = build_candidate_detail_locator(
+                    run_id, candidate_id
+                )
+            normalized_rows.append(row)
+        payload["rows"] = normalized_rows
+        payload["candidate_detail_contract"] = {
+            "schema_version": LOCATOR_SCHEMA_VERSION,
+            "reader": LOCATOR_READER,
+            "materialization": "on_demand_atomic_cache",
+        }
         output_dir = (
             self.registry.build_run_paths(run_id)["snapshot_dir"]
             / "managed_artifacts"
@@ -224,6 +291,11 @@ class _ArtifactStoreMixin:
         rename_map: Dict[Path, Path] = {}
         planned_targets: set[Path] = set()
         for path in artifacts:
+            # Shared candidate indexes persist these content-addressed names.
+            # Renaming them after index publication makes every detail locator stale.
+            if path.parent.name.endswith("_shared_parts"):
+                rows.append(path)
+                continue
             artifact_type, _, _ = self._classify_artifact(path)
             if not artifact_type:
                 rows.append(path)
@@ -631,6 +703,164 @@ class _ArtifactStoreMixin:
             "artifacts": rows,
         }
 
+    def _publish_result_package(
+        self,
+        *,
+        run_id: str,
+        workflow: str,
+        artifacts: List[Path],
+        backtest_results: Dict[str, Any],
+        artifact_manifest: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Commit one bounded locator after every output has been closed."""
+
+        candidates: List[Dict[str, str]] = []
+        seen: set[str] = set()
+
+        def add_candidate(value: Any) -> None:
+            candidate_id = str(value or "").strip()
+            if not candidate_id or candidate_id in seen:
+                return
+            seen.add(candidate_id)
+            candidates.append({"candidate_id": candidate_id})
+
+        for item in backtest_results.get("results", []) or []:
+            if isinstance(item, dict):
+                add_candidate(item.get("Backtest_id") or item.get("backtest_id"))
+        for item in backtest_results.get("portfolio_results", []) or []:
+            add_candidate(getattr(item, "strategy_id", None))
+        matrix = backtest_results.get("portfolio_matrix_summary")
+        if isinstance(matrix, dict):
+            for item in matrix.get("rows", []) or []:
+                if isinstance(item, dict):
+                    add_candidate(item.get("backtest_id") or item.get("strategy_id"))
+        wfa_results = backtest_results.get("results_by_objective")
+        if isinstance(wfa_results, dict):
+            for rows in wfa_results.values():
+                for item in rows if isinstance(rows, list) else []:
+                    if isinstance(item, dict):
+                        add_candidate(
+                            item.get("candidate_id")
+                            or item.get("backtest_id")
+                            or item.get("strategy_id")
+                        )
+        if not candidates:
+            add_candidate(run_id)
+
+        package_specs: List[Dict[str, Any]] = []
+        all_paths = list(artifacts)
+        candidate_by_path: Dict[Path, str] = {}
+        artifact_type_by_path: Dict[Path, str] = {}
+        if isinstance(matrix, dict):
+            shared = matrix.get("shared_artifact_metadata")
+            if isinstance(shared, dict):
+                if shared.get("schema_version") == "shared_matrix_artifact_metadata.v2":
+                    managed_root = (
+                        self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+                        / "managed_artifacts"
+                    ).resolve()
+                    indexed = load_candidate_detail_index(
+                        shared,
+                        managed_root=managed_root,
+                    )
+                    for values in indexed.get("table_paths", {}).values():
+                        for value in values if isinstance(values, list) else [values]:
+                            if value:
+                                all_paths.append(Path(str(value)))
+                for key in ("locator_path", "index_path", "canonical_metrics_path"):
+                    if shared.get(key):
+                        all_paths.append(Path(str(shared[key])))
+                for values in (shared.get("table_paths") or {}).values():
+                    for value in values if isinstance(values, list) else [values]:
+                        if value:
+                            all_paths.append(Path(str(value)))
+                for candidate_key, candidate_ref in (
+                    shared.get("candidate_refs") or {}
+                ).items():
+                    if not isinstance(candidate_ref, dict):
+                        continue
+                    for table_name, table_ref in (
+                        candidate_ref.get("tables") or {}
+                    ).items():
+                        refs = table_ref if isinstance(table_ref, list) else [table_ref]
+                        for ref in refs:
+                            value = ref.get("path") if isinstance(ref, dict) else ref
+                            if value:
+                                resolved = Path(str(value)).resolve()
+                                all_paths.append(resolved)
+                                candidate_by_path[resolved] = str(candidate_key)
+                                safe_table = re.sub(
+                                    r"[^a-z0-9_]+", "_", str(table_name).lower()
+                                ).strip("_")
+                                artifact_type_by_path[resolved] = (
+                                    f"candidate_{safe_table}_{resolved.suffix.lower().lstrip('.')}"
+                                )
+        for item in artifact_manifest.get("artifacts", []):
+            if isinstance(item, dict) and item.get("path"):
+                all_paths.append(Path(str(item["path"])))
+        shared_series_dir = self.registry.resolve_run_paths(run_id)["shared_series_dir"]
+        if shared_series_dir.is_dir():
+            all_paths.extend(shared_series_dir.rglob("*.json"))
+        seen_paths: set[str] = set()
+        store = ResultPackageStore(self.registry.app_paths["root"])
+        for path in all_paths:
+            resolved = Path(path).resolve()
+            key = str(resolved)
+            if key in seen_paths or not resolved.is_file():
+                continue
+            seen_paths.add(key)
+            artifact_type, _, _ = self._classify_artifact(resolved)
+            artifact_type = artifact_type_by_path.get(
+                resolved, artifact_type or "managed_artifact"
+            )
+            try:
+                resolved.relative_to(shared_series_dir.resolve())
+                artifact_type = "chart_shared_series_json"
+            except ValueError:
+                pass
+            candidate_id = candidate_by_path.get(resolved)
+            if resolved.name.startswith("backtest_detail_") and resolved.suffix.lower() == ".json":
+                artifact_type = "backtest_detail_bundle_json"
+                token = resolved.stem[len("backtest_detail_") :]
+                matches = [
+                    item["candidate_id"]
+                    for item in candidates
+                    if re.sub(r"[^A-Za-z0-9._-]+", "_", item["candidate_id"]).strip("._-")
+                    == token
+                ]
+                if len(matches) == 1:
+                    candidate_id = matches[0]
+                elif len(candidates) == 1:
+                    candidate_id = candidates[0]["candidate_id"]
+            schema_version = self._result_artifact_schema(resolved, artifact_type)
+            row_count = store.count_rows(resolved)
+            package_specs.append(
+                {
+                    "path": resolved,
+                    "artifact_type": artifact_type,
+                    "schema_version": schema_version,
+                    "row_count": int(row_count if row_count is not None else 1),
+                    **({"candidate_id": candidate_id} if candidate_id else {}),
+                }
+            )
+        return self.registry.publish_result_package(
+            run_id=run_id,
+            workflow=workflow,
+            candidates=candidates,
+            artifacts=package_specs,
+        )
+
+    @staticmethod
+    def _result_artifact_schema(path: Path, fallback: str) -> str:
+        if path.suffix.lower() == ".json":
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                return fallback
+            if isinstance(payload, dict) and isinstance(payload.get("schema_version"), str):
+                return payload["schema_version"]
+        return fallback
+
     def _classify_artifact(
         self,
         path: Path,
@@ -639,6 +869,12 @@ class _ArtifactStoreMixin:
         parent = path.parent.name.lower()
         if name == "data_lineage_manifest.json":
             return "data_lineage_manifest_json", ["results_library"], True
+        if name == "canonical_result_bundle.json":
+            return (
+                "canonical_result_bundle_json",
+                ["metrics_explorer", "results_library"],
+                False,
+            )
         if (
             name == "portfolio_matrix_summary.json"
             or "_portfolio-matrix-summary" in name

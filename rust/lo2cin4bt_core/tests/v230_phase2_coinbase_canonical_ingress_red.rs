@@ -1,4 +1,4 @@
-use arrow_array::RecordBatchReader;
+use arrow_array::{RecordBatchReader, TimestampNanosecondArray};
 use arrow_schema::{DataType, TimeUnit};
 use chrono::{Duration, TimeZone, Utc};
 use lo2cin4bt_core::coinbase_market_data_ingress::{
@@ -121,6 +121,23 @@ fn coinbase_output_uses_shared_execution_schema_and_preserves_fractional_volume(
     assert_eq!(fields[10].data_type(), &DataType::Float64);
     let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
     assert_eq!(batches.len(), 1);
+    let event_time = batches[0]
+        .column(4)
+        .as_any()
+        .downcast_ref::<TimestampNanosecondArray>()
+        .unwrap();
+    assert_eq!(
+        event_time.value(0),
+        (start + Duration::minutes(1))
+            .timestamp_nanos_opt()
+            .unwrap()
+    );
+    assert_eq!(
+        event_time.value(1),
+        (start + Duration::minutes(2))
+            .timestamp_nanos_opt()
+            .unwrap()
+    );
     let volume = batches[0]
         .column(10)
         .as_any()
@@ -212,8 +229,8 @@ fn coinbase_artifact_replays_through_shared_execution_timeline_validator() {
                 "partial_final_bar_policy": "omit"
             },
             "timestamp_semantics": {
-                "timestamp_convention": "bar_open",
-                "interval_boundary": "left_closed_right_open",
+                "timestamp_convention": "bar_close",
+                "interval_boundary": "left_open_right_closed",
                 "availability_policy": "bar_close"
             }
         }),

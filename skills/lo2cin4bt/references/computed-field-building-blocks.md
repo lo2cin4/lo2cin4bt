@@ -109,3 +109,21 @@
 4. 滾動窗口只讀當前及過去資料列。未累積足夠觀察值時輸出缺值，不會補造資料。
 5. `cross_section.*` 只在同一日期比較資產，並忽略該日期的非有限值。
 6. 新積木必須同時更新 Rust 實作、操作登記表、策略 schema、EngineRequest schema、Rust 操作 enum、測試及本表。
+## Runnable capability extension gate
+
+Registry support alone does not make a new Strategy Building Block runnable. Its concrete usage
+site must also be accepted by
+`backtester/contracts/runtime/execution-capability-authority-v1.json`, and the compiled
+EngineRequest must pass `preflight_execution_capability`. A new operation or a known operation in a
+new usage site fails closed before data loading until implementation evidence, output/detail
+artifact contract, reader/writer evidence, and focused tests are present. This admission check must
+not add Python result semantics or duplicate Rust runtime route classification.
+
+具體而言，`backtester/ops/registry.py` 的 `supported` 只代表積木 metadata/runtime support；
+同一 canonical op 仍須在中央 authority 以明確 `op` + `usage_site` 組合登記。新增 registry
+op 即使放在既有 usage site，未登記也必須由 preflight 拒絕，不能從 registry 自動推論為
+runnable。
+
+中央 authority 必須涵蓋 allowed runtime sites 的完整 current `build_registry()` supported
+pair set（目前 71 組），且 focused parity test 必須 exact-set 相等並拒絕重複宣告。這保留
+現有公開積木的可組合性，同時令未同步 authority/evidence 的未來 registry addition fail closed。

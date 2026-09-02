@@ -1,13 +1,14 @@
 use crate::{
-    execute_engine_request_batch_v3, execute_engine_request_v3,
-    materialize_execution_timeline_from_ingress, project_backtest_detail_bundle,
-    project_plot_bundle, replay_market_data_bundle_v3, run_accounting,
-    run_binance_market_data_ingress, run_binance_market_data_ingress_multi,
-    run_calendar_overlay_batch, run_coinbase_market_data_ingress,
-    run_coinbase_market_data_ingress_multi, run_csv_market_data_ingress, run_daily_rank_accounting,
-    run_daily_rank_accounting_batch, run_metrics_batch, run_metrics_parquet,
-    run_parquet_market_data_ingress, run_python_connector_ingress, run_rank_selection,
-    run_reset_timer_batch, run_single_asset_calendar_same_session_batch,
+    execute_engine_request_batch_v3_with_callbacks, execute_engine_request_v3,
+    materialize_execution_timeline_from_ingress, preflight_metrics_parquet,
+    project_backtest_detail_bundle, project_plot_bundle, replay_market_data_bundle_v3,
+    run_accounting, run_binance_market_data_ingress, run_binance_market_data_ingress_multi,
+    run_binance_market_data_reference_ingress, run_calendar_overlay_batch,
+    run_coinbase_market_data_ingress, run_coinbase_market_data_ingress_multi,
+    run_coinbase_market_data_reference_ingress, run_csv_market_data_ingress,
+    run_daily_rank_accounting, run_daily_rank_accounting_batch, run_metrics_batch,
+    run_metrics_parquet, run_parquet_market_data_ingress, run_python_connector_ingress,
+    run_rank_selection, run_reset_timer_batch, run_single_asset_calendar_same_session_batch,
     run_single_asset_next_open_signal_batch, run_single_asset_next_open_signal_timeline,
     run_timeline_accounting, validate_reference_ingress_artifact, AccountingInput,
     BacktestDetailProjectionInput, BinanceCancellation, BinanceMarketDataIngressInput,
@@ -76,6 +77,7 @@ pub enum EngineServiceCommand {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineOperation {
+    StrategyCompositionFiles,
     Accounting,
     TimelineAccounting,
     SignalTimeline,
@@ -84,6 +86,7 @@ pub enum EngineOperation {
     CalendarOverlayBatch,
     ResetTimerBatch,
     MetricsBatch,
+    MetricsParquetPreflight,
     MetricsParquet,
     RankSelection,
     DailyRankAccounting,
@@ -228,6 +231,17 @@ struct RequestIdentity {
 }
 
 impl RequestIdentity {
+    fn progress(&self, result: Value) -> EngineServiceResponse {
+        EngineServiceResponse {
+            protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
+            request_id: self.request_id.clone(),
+            status: EngineServiceStatus::Progress,
+            operation: self.operation,
+            result: Some(result),
+            error: None,
+        }
+    }
+
     fn success(&self, result: Value) -> EngineServiceResponse {
         EngineServiceResponse {
             protocol_version: ENGINE_SERVICE_PROTOCOL_VERSION.to_string(),
@@ -340,7 +354,11 @@ pub fn handle_engine_service_request(request: EngineServiceRequest) -> EngineSer
 pub fn handle_measured_engine_service_request(
     measured: MeasuredEngineServiceRequest,
 ) -> EngineServiceResponse {
-    handle_measured_engine_service_request_with_cancellation(measured, || false)
+    handle_measured_engine_service_request_with_cancellation_and_progress(
+        measured,
+        || false,
+        |_| {},
+    )
 }
 
 pub fn handle_measured_engine_service_request_with_cancellation<F>(
@@ -349,6 +367,22 @@ pub fn handle_measured_engine_service_request_with_cancellation<F>(
 ) -> EngineServiceResponse
 where
     F: Fn() -> bool,
+{
+    handle_measured_engine_service_request_with_cancellation_and_progress(
+        measured,
+        canceled,
+        |_| {},
+    )
+}
+
+pub fn handle_measured_engine_service_request_with_cancellation_and_progress<F, P>(
+    measured: MeasuredEngineServiceRequest,
+    canceled: F,
+    progress: P,
+) -> EngineServiceResponse
+where
+    F: Fn() -> bool,
+    P: Fn(EngineServiceResponse),
 {
     let payload_bytes = measured.payload_bytes;
     let request = measured.request;
@@ -432,6 +466,9 @@ where
         operation,
     };
 
+    let deadline_canceled = || deadline_unix_ms.is_some_and(|deadline| now_unix_ms() > deadline);
+    let should_cancel = || canceled() || deadline_canceled();
+
     match command {
         EngineServiceCommand::Health => identity.success(
             serde_json::json!({"ready": true, "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION}),
@@ -442,10 +479,11 @@ where
             "market_data_bundle_schema_version": MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
             "market_data_bundle_contract_id": MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
             "operations": [
+                "strategy_composition_files",
                 "accounting", "timeline_accounting", "signal_timeline",
                 "signal_timeline_batch", "calendar_same_session_batch",
                 "calendar_overlay_batch", "reset_timer_batch", "metrics_batch",
-                "metrics_parquet", "rank_selection", "daily_rank_accounting",
+                "metrics_parquet_preflight", "metrics_parquet", "rank_selection", "daily_rank_accounting",
                 "daily_rank_batch", "plot_bundle", "backtest_detail_bundle",
                 "csv_market_data_ingress", "parquet_market_data_ingress",
                 "python_connector_ingress",
@@ -475,7 +513,12 @@ where
             let started = Instant::now();
             let response = match operation {
                 Some(operation) => identity.result_or_failure(
-                    execute_operation_with_cancellation(operation, payload, &canceled),
+                    execute_operation_with_cancellation_and_progress(
+                        operation,
+                        payload,
+                        &should_cancel,
+                        &|value| progress(identity.progress(value)),
+                    ),
                 ),
                 None => identity.failure(
                     "invalid_request",
@@ -519,7 +562,12 @@ where
                     match serde_json::from_value::<EngineRequestBatchExecutionV3Input>(payload) {
                         Err(error) => identity.failure("invalid_request", error.to_string()),
                         Ok(input) => identity
-                            .runtime_result_or_failure(execute_engine_request_batch_v3(input)),
+                            .runtime_result_or_failure(execute_engine_request_batch_v3_with_callbacks(
+                                input,
+                                &identity.request_id,
+                                &should_cancel,
+                                &|value| progress(identity.progress(value)),
+                            )),
                     }
                 }
                 Err(response) => *response,
@@ -622,7 +670,11 @@ fn validate_native_provider_request(
     Ok(())
 }
 
-fn run_binance_market_data_ingress_service(payload: Value) -> Result<Value, String> {
+fn run_binance_market_data_ingress_service(
+    payload: Value,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, String> {
     validate_native_provider_request(
         &payload,
         "binance",
@@ -681,9 +733,23 @@ fn run_binance_market_data_ingress_service(payload: Value) -> Result<Value, Stri
             max_attempts,
             cancellation,
         };
-        let result =
-            run_binance_market_data_ingress_multi(input, &mut transport, |_| false, output_path)
-                .map_err(|error| error.to_string())?;
+        let result = run_binance_market_data_ingress_multi(
+            input,
+            &mut transport,
+            |item| {
+                progress(serde_json::json!({
+                    "stage": "dataloader",
+                    "provider": "binance",
+                    "unit": "page",
+                    "pages_completed": item.pages_completed,
+                    "total_pages": item.total_pages,
+                    "rows_completed": item.rows_completed,
+                }));
+                canceled()
+            },
+            output_path,
+        )
+        .map_err(|error| error.to_string())?;
         return Ok(serde_json::json!({
             "schema_version": "binance_market_data_ingress_result.v1",
             "contract_id": "lo2cin4bt.binance_market_data_ingress_result.v1",
@@ -718,8 +784,68 @@ fn run_binance_market_data_ingress_service(payload: Value) -> Result<Value, Stri
         max_attempts,
         cancellation,
     };
-    let result = run_binance_market_data_ingress(input, &mut transport, |_| false, output_path)
+    if payload.get("stream_role").and_then(Value::as_str) == Some("reference") {
+        let feature_id = required_text(&payload, "feature_id")?;
+        let result = run_binance_market_data_reference_ingress(
+            input,
+            feature_id,
+            &mut transport,
+            |item| {
+                progress(serde_json::json!({
+                    "stage": "dataloader",
+                    "provider": "binance",
+                    "unit": "page",
+                    "pages_completed": item.pages_completed,
+                    "total_pages": item.total_pages,
+                    "rows_completed": item.rows_completed,
+                }));
+                canceled()
+            },
+            output_path,
+        )
         .map_err(|error| error.to_string())?;
+        let ingress_path = result.ingress_path.clone().ok_or_else(|| {
+            "native Binance reference ingress did not publish an artifact".to_string()
+        })?;
+        return Ok(serde_json::json!({
+            "schema_version": "binance_market_data_ingress_result.v1",
+            "contract_id": "lo2cin4bt.binance_market_data_ingress_result.v1",
+            "trust_state": "rust_validated",
+            "status": "sealed",
+            "provider_id": result.provider_id,
+            "connector_id": result.connector_id,
+            "output_contract": result.output_contract,
+            "ingress_path": ingress_path,
+            "atomic_publish": result.atomic_publish,
+            "source_identity": result.source_identity,
+            "pages_completed": result.pages_completed,
+            "rows_completed": result.rows_completed,
+            "batch_count": result.batch_count,
+            "attempts_total": result.attempts_total,
+            "peak_live_bytes": result.peak_live_bytes,
+            "source_hash": result.source_hash,
+            "logical_rows_hash": result.logical_rows_hash,
+            "cancellation": {"token_id": result.cancellation.token_id, "checkpoint": result.cancellation.checkpoint},
+            "validation_state": result.validation_state,
+        }));
+    }
+    let result = run_binance_market_data_ingress(
+        input,
+        &mut transport,
+        |item| {
+            progress(serde_json::json!({
+                "stage": "dataloader",
+                "provider": "binance",
+                "unit": "page",
+                "pages_completed": item.pages_completed,
+                "total_pages": item.total_pages,
+                "rows_completed": item.rows_completed,
+            }));
+            canceled()
+        },
+        output_path,
+    )
+    .map_err(|error| error.to_string())?;
     let ingress_path = result
         .ingress_path
         .clone()
@@ -750,7 +876,11 @@ fn run_binance_market_data_ingress_service(payload: Value) -> Result<Value, Stri
     }))
 }
 
-fn run_coinbase_market_data_ingress_service(payload: Value) -> Result<Value, String> {
+fn run_coinbase_market_data_ingress_service(
+    payload: Value,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, String> {
     validate_native_provider_request(
         &payload,
         "coinbase",
@@ -813,9 +943,23 @@ fn run_coinbase_market_data_ingress_service(payload: Value) -> Result<Value, Str
             max_attempts,
             cancellation,
         };
-        let result =
-            run_coinbase_market_data_ingress_multi(input, &mut transport, |_| false, output_path)
-                .map_err(|error| error.to_string())?;
+        let result = run_coinbase_market_data_ingress_multi(
+            input,
+            &mut transport,
+            |item| {
+                progress(serde_json::json!({
+                    "stage": "dataloader",
+                    "provider": "coinbase",
+                    "unit": "page",
+                    "pages_completed": item.pages_completed,
+                    "total_pages": item.total_pages,
+                    "rows_completed": item.rows_completed,
+                }));
+                canceled()
+            },
+            output_path,
+        )
+        .map_err(|error| error.to_string())?;
         return Ok(serde_json::json!({
             "schema_version": "coinbase_market_data_ingress_result.v1",
             "contract_id": "lo2cin4bt.coinbase_market_data_ingress_result.v1",
@@ -850,8 +994,68 @@ fn run_coinbase_market_data_ingress_service(payload: Value) -> Result<Value, Str
         max_attempts,
         cancellation,
     };
-    let result = run_coinbase_market_data_ingress(input, &mut transport, |_| false, output_path)
+    if payload.get("stream_role").and_then(Value::as_str) == Some("reference") {
+        let feature_id = required_text(&payload, "feature_id")?;
+        let result = run_coinbase_market_data_reference_ingress(
+            input,
+            feature_id,
+            &mut transport,
+            |item| {
+                progress(serde_json::json!({
+                    "stage": "dataloader",
+                    "provider": "coinbase",
+                    "unit": "page",
+                    "pages_completed": item.pages_completed,
+                    "total_pages": item.total_pages,
+                    "rows_completed": item.rows_completed,
+                }));
+                canceled()
+            },
+            output_path,
+        )
         .map_err(|error| error.to_string())?;
+        let ingress_path = result.ingress_path.clone().ok_or_else(|| {
+            "native Coinbase reference ingress did not publish an artifact".to_string()
+        })?;
+        return Ok(serde_json::json!({
+            "schema_version": "coinbase_market_data_ingress_result.v1",
+            "contract_id": "lo2cin4bt.coinbase_market_data_ingress_result.v1",
+            "trust_state": "rust_validated",
+            "status": "sealed",
+            "provider_id": result.provider_id,
+            "connector_id": result.connector_id,
+            "output_contract": result.output_contract,
+            "ingress_path": ingress_path,
+            "atomic_publish": result.atomic_publish,
+            "source_identity": result.source_identity,
+            "pages_completed": result.pages_completed,
+            "rows_completed": result.rows_completed,
+            "batch_count": result.batch_count,
+            "attempts_total": result.attempts_total,
+            "peak_live_bytes": result.peak_live_bytes,
+            "source_hash": result.source_hash,
+            "logical_rows_hash": result.logical_rows_hash,
+            "cancellation": {"token_id": result.cancellation.token_id, "checkpoint": result.cancellation.checkpoint},
+            "validation_state": result.validation_state,
+        }));
+    }
+    let result = run_coinbase_market_data_ingress(
+        input,
+        &mut transport,
+        |item| {
+            progress(serde_json::json!({
+                "stage": "dataloader",
+                "provider": "coinbase",
+                "unit": "page",
+                "pages_completed": item.pages_completed,
+                "total_pages": item.total_pages,
+                "rows_completed": item.rows_completed,
+            }));
+            canceled()
+        },
+        output_path,
+    )
+    .map_err(|error| error.to_string())?;
     let ingress_path = result
         .ingress_path
         .clone()
@@ -882,10 +1086,11 @@ fn run_coinbase_market_data_ingress_service(payload: Value) -> Result<Value, Str
     }))
 }
 
-fn execute_operation_with_cancellation(
+fn execute_operation_with_cancellation_and_progress(
     operation: EngineOperation,
     payload: Value,
     canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
     if operation == EngineOperation::ParquetMarketDataIngress {
         debug_assert_eq!(
@@ -896,6 +1101,12 @@ fn execute_operation_with_cancellation(
         );
     }
     match operation {
+        EngineOperation::StrategyCompositionFiles => {
+            parse_and_run::<crate::composition_files::CompositionFileRequest, _, _>(
+                payload,
+                |input| crate::composition_files::run_composition_files(input, canceled, progress),
+            )
+        }
         EngineOperation::Accounting => parse_and_run::<AccountingInput, _, _>(payload, |input| {
             run_accounting(input).map_err(|exc| exc.to_string())
         }),
@@ -932,6 +1143,11 @@ fn execute_operation_with_cancellation(
         EngineOperation::MetricsBatch => {
             parse_and_run::<MetricsBatchInput, _, _>(payload, |input| {
                 run_metrics_batch(input).map_err(|exc| exc.to_string())
+            })
+        }
+        EngineOperation::MetricsParquetPreflight => {
+            parse_and_run::<MetricsParquetInput, _, _>(payload, |input| {
+                Ok(preflight_metrics_parquet(input))
             })
         }
         EngineOperation::MetricsParquet => {
@@ -978,10 +1194,10 @@ fn execute_operation_with_cancellation(
             run_python_connector_ingress(payload).map_err(|error| error.to_string())
         }
         EngineOperation::BinanceMarketDataIngress => {
-            run_binance_market_data_ingress_service(payload)
+            run_binance_market_data_ingress_service(payload, canceled, progress)
         }
         EngineOperation::CoinbaseMarketDataIngress => {
-            run_coinbase_market_data_ingress_service(payload)
+            run_coinbase_market_data_ingress_service(payload, canceled, progress)
         }
         EngineOperation::MarketDataIngressTimeline => {
             parse_and_run::<MarketDataIngressTimelineInput, _, _>(payload, |input| {

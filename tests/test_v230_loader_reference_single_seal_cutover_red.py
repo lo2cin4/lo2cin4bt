@@ -994,7 +994,7 @@ def test_happy_fixture_recomputes_exact_canonical_utf8_metadata_accounting() -> 
     assert happy["aggregate_metadata"] == {
         "reserved_rows": expected_total_rows,
         "reserved_encoded_bytes": expected_total_bytes,
-        "max_rows": 8192,
+        "max_rows": 32768,
         "max_encoded_bytes": 64 * 1024 * 1024,
         "reservation_mode": "streaming_before_materialize",
     }
@@ -1027,7 +1027,7 @@ def test_contract_closes_cumulative_limits_codes_and_safe_ownership() -> None:
         "connector_batch_rows": 8192,
         "connector_batch_decoded_bytes": 64 * 1024 * 1024,
         "connector_batch_scope": "each_connector_batch_before_decode",
-        "max_python_handoff_metadata_rows": 8192,
+        "max_python_handoff_metadata_rows": 32768,
         "max_python_handoff_metadata_bytes": 64 * 1024 * 1024,
         "python_handoff_metadata_scope": (
             "execution_and_all_reference_artifact_descriptors_and_session_windows_combined"

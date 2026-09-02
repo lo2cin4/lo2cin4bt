@@ -122,6 +122,8 @@ def _frames_for_symbols(
 def _run_example(
     config: dict,
     tmp_path: Path,
+    *,
+    export_config: dict | None = None,
 ):
     symbols = [str(item).upper() for item in config["universe"]["symbols"]]
     request_config = copy.deepcopy(config)
@@ -152,6 +154,9 @@ def _run_example(
     return runner.run(
         market_data_bundle=bundle,
         engine_request=request,
+        export_config=export_config if export_config is not None else {
+            "output_dir": str(tmp_path / "export"), "rust_direct_artifacts": False,
+        },
     )
 
 
@@ -190,6 +195,22 @@ def _assert_full_result_bundle(result: dict, expected_candidates: int) -> None:
         for path in result.get("exported_files", [])
         if str(path).endswith("_metadata.json")
     ]
+    if not equity_paths:
+        # The compact publication lists the canonical index once instead of
+        # repeating every shared table path in the JSON/returned file list.
+        index_paths = [
+            Path(path) for path in result.get("exported_files", [])
+            if str(path).endswith("_candidate_detail_index.parquet")
+        ]
+        assert len(index_paths) == 1
+        index = pd.read_parquet(index_paths[0])
+        assert index["candidate_id"].nunique() == expected_candidates
+        assert set(index["schema_version"]) == {"candidate_detail_index.v1"}
+        equity_paths = [
+            Path(path) for path in index.loc[
+                index["table_name"] == "equity_curve", "path"
+            ].unique()
+        ]
     assert len(equity_paths) == 1
     assert len(metadata_paths) == 1
     equity = pd.read_parquet(equity_paths[0], columns=["Backtest_id", "Equity_value"])
@@ -255,14 +276,22 @@ def test_matrix_result_retention_limits_exported_bundle_candidates(tmp_path):
         )
     )
 
-    assert len(retained_results) == 2
+    # Compact transport retains no full in-memory candidates; every result
+    # remains in the canonical shared tables, regardless of the display limit.
+    from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
+
+    assert retained_results == []
     assert matrix_summary["variant_count"] == len(variants) == 4
-    assert matrix_summary["retained_result_count"] == 2
-    assert matrix_summary["compact_result_count"] == 2
-    assert [row["result_materialization"] for row in matrix_summary["rows"]].count(
-        "full"
-    ) == 2
-    _assert_full_result_bundle({"exported_files": exported_files}, 2)
+    assert matrix_summary["retained_result_count"] == 0
+    assert matrix_summary["compact_result_count"] == 4
+    metadata = matrix_summary["shared_artifact_metadata"]
+    assert metadata["candidate_count"] == 4
+    for row in matrix_summary["rows"]:
+        indexed = load_candidate_detail_index(
+            metadata, managed_root=tmp_path, candidate_id=row["backtest_id"]
+        )
+        assert indexed["tables"]["asset_ledger_summary"]["row_count"] == 1
+    assert exported_files
 
 
 def test_generic_timer_matrix_uses_rust_timeline_variant_matrix(tmp_path):
@@ -420,10 +449,12 @@ def test_generic_timer_matrix_uses_rust_timeline_variant_matrix(tmp_path):
         )
     )
 
-    assert len(portfolio_results) == 1
+    assert len(portfolio_results) == 2
     assert len(matrix_summary["rows"]) == 2
-    assert matrix_summary["retained_result_count"] == 1
-    assert matrix_summary["compact_result_count"] == 1
+    assert matrix_summary["retained_result_count"] == 2
+    assert matrix_summary["compact_result_count"] == 0
+    # This admitted route is full materialization, not a top-N replay route.
+    assert all(item.asset_ledger for item in portfolio_results)
     assert exported_files
     assert {
         item.validation_report.get("signal_producer") for item in portfolio_results
@@ -629,265 +660,56 @@ def test_qqq_sma_cross_example_runs_all_variants_from_canonical_strategy_run(tmp
     _assert_full_result_bundle(result, 171 if _run_full_example_matrix() else 4)
 
 
-def test_single_asset_matrix_uses_rust_full_batch_for_all_candidates(
-    monkeypatch, tmp_path
-):
-    bridge = __import__(
-        "runtime_transport.rust_core_bridge",
-        fromlist=["run_signal_timeline_batch_via_cli"],
+def test_single_asset_matrix_uses_rust_full_batch_for_all_candidates(monkeypatch, tmp_path):
+    from runtime_transport import rust_core_bridge as bridge
+
+    def forbidden_legacy_bridge(*args, **kwargs):
+        raise AssertionError("canonical requests must not call the legacy signal bridge")
+
+    monkeypatch.setattr(bridge, "run_signal_timeline_batch_via_cli", forbidden_legacy_bridge)
+    config = _with_bounded_matrix(
+        _load_example("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json")
     )
-    calls = []
-
-    def fake_batch(payload, *, timeout=30):
-        calls.append({"payload": payload, "timeout": timeout})
-        daily_events = [
-            {
-                "date": date,
-                "equity_after_trade": 100.0,
-                "portfolio_return": 0.0,
-                "turnover": 0.0,
-                "trade_cost": 0.0,
-                "cost_drag": 0.0,
-                "cash_weight": 1.0,
-                "gross_exposure": 0.0,
-                "active_positions": 0,
-                "target_weights": {},
-                "contribution": {},
-            }
-            for date in payload["dates"]
-        ]
-        checkpoint_events = [
-            {
-                "date": date,
-                "phase": phase,
-                "equity_before_return": 100.0,
-                "equity_before_trade": 100.0,
-                "equity_after_trade": 100.0,
-                "portfolio_return": 0.0,
-                "turnover": 0.0,
-                "trade_cost": 0.0,
-                "cost_drag": 0.0,
-                "cash_weight": 1.0,
-                "gross_exposure": 0.0,
-                "active_positions": 0,
-                "target_weights": {},
-                "drift_weights": {},
-                "contribution": {},
-                "actions": [],
-            }
-            for date in payload["dates"]
-            for phase in ("open", "close")
-        ]
-        result_tables = {
-            "schema_version": "rust_timeline_result_tables.v1",
-            "equity_curve": [
-                {
-                    "Time": date,
-                    "Equity_value": 100.0,
-                    "Portfolio_return": 0.0,
-                    "Turnover": 0.0,
-                    "Trade_cost": 0.0,
-                    "Selected_count": 0,
-                    "Gross_exposure": 0.0,
-                    "Cash_weight": 1.0,
-                    "Weight_QQQ": 0.0,
-                    "Contribution_QQQ": 0.0,
-                }
-                for date in payload["dates"]
-            ],
-            "holdings": [],
-            "rebalance_audit": [],
-            "rebalance_trades": [],
-            "risk_gate_events": [],
-        }
-        return {
-            "candidate_count": len(payload["candidates"]),
-            "results": [
-                {
-                    "candidate_id": item["candidate_id"],
-                    "resolved_params": item.get("resolved_params", {}),
-                    "final_equity": 100.0,
-                    "total_return": 0.0,
-                    "cagr": 0.0,
-                    "sharpe": 0.0,
-                    "max_drawdown": 0.0,
-                    "days": len(payload["dates"]),
-                    "active_rebalances": 0,
-                    "average_turnover": 0.0,
-                    "average_gross_exposure": 0.0,
-                    "timeline": {
-                        "start_equity": 100.0,
-                        "final_equity": 100.0,
-                        "total_return": 0.0,
-                        "checkpoints": len(checkpoint_events),
-                        "days": len(daily_events),
-                        "active_rebalances": 0,
-                        "average_turnover": 0.0,
-                        "average_gross_exposure": 0.0,
-                        "events": checkpoint_events,
-                        "daily_events": daily_events,
-                        "risk_gate_events": [],
-                        "result_tables": result_tables,
-                    },
-                }
-                for item in payload["candidates"]
-            ],
-        }
-
-    monkeypatch.setattr(bridge, "run_signal_timeline_batch_via_cli", fake_batch)
-    config = _load_example(
-        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
-    )
-    config["parameter_domains"] = {
-        "short_ma": {"type": "set", "values": [20, 30]},
-        "long_ma": {"type": "set", "values": [120, 130]},
-    }
-    config.setdefault("fill_model", {})["matrix_result_retention"] = 2
-    config["fill_model"]["matrix_workers"] = 1
-
+    config["fill_model"]["matrix_result_retention"] = 2
     result = _run_example(config, tmp_path)
+    # With direct artifacts disabled, all full results must survive hydration
+    # and re-export. A UI retention preference must not erase source evidence.
+    summary = result["portfolio_matrix_summary"]
+    assert len(result["portfolio_results"]) == 4
+    assert summary["variant_count"] == summary["row_count"] == 4
+    assert summary["retained_result_count"] == 4
+    assert summary["compact_result_count"] == 0
+    assert summary["coverage"] == "all_candidates"
+    assert all(item.asset_ledger for item in result["portfolio_results"])
+    _assert_full_result_bundle(result, 4)
 
-    assert len(result["portfolio_results"]) == 2
-    assert result["portfolio_matrix_summary"]["variant_count"] == 4
-    assert result["portfolio_matrix_summary"]["row_count"] == 4
-    assert result["portfolio_matrix_summary"]["retained_result_count"] == 2
-    assert result["portfolio_matrix_summary"]["compact_result_count"] == 2
-    assert result["portfolio_matrix_summary"]["coverage"] == "all_candidates"
-    assert [
-        row["result_materialization"]
-        for row in result["portfolio_matrix_summary"]["rows"]
-    ].count("full") == 2
-    assert [
-        row["result_materialization"]
-        for row in result["portfolio_matrix_summary"]["rows"]
-    ].count("summary_only") == 2
-    assert calls == []
-    assert result["portfolio_results"][0].validation_report["accounting_fast_path"] == (
-        "signal_rust_engine_request_batch"
+
+def test_matrix_result_retention_zero_keeps_summary_rows_only(tmp_path):
+    from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
+
+    config = _with_bounded_matrix(
+        _load_example("strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json")
     )
-    assert (
-        result["portfolio_results"][0].validation_report["accounting_kernel"]
-        == "rust_timeline_v1"
-    )
-    assert (
-        result["portfolio_results"][0].validation_report[
-            "rust_timeline_accounting_summary"
-        ]["result_table_kernel"]
-        == "rust_arrow_parquet_bundle.v1"
-    )
-    _assert_full_result_bundle(result, 2)
-
-
-def test_matrix_result_retention_zero_keeps_summary_rows_only(monkeypatch, tmp_path):
-    bridge = __import__(
-        "runtime_transport.rust_core_bridge",
-        fromlist=["run_signal_timeline_batch_via_cli"],
-    )
-
-    def fake_batch(payload, *, timeout):
-        del timeout
-        calls.append({"payload": payload})
-        checkpoint_events = [
-            {
-                "Time": "2020-01-02T00:00:00",
-                "Event": "rebalance",
-                "Weight_X": 1.0,
-                "Contribution_X": 0.0,
-                "Gross_exposure": 1.0,
-                "Trade_cost": 0.0,
-                "Cost_rate": 0.0,
-            }
-        ]
-        result_tables = {
-            "schema_version": "rust_timeline_result_tables.v1",
-            "equity_curve": [
-                {
-                    "Time": "2020-01-02T00:00:00",
-                    "Equity_value": 100.0,
-                    "Portfolio_return": 0.0,
-                    "Turnover": 0.0,
-                    "Trade_cost": 0.0,
-                    "Gross_exposure": 0.0,
-                    "Weight_X": 0.0,
-                    "Contribution_X": 0.0,
-                },
-                {
-                    "Time": "2020-01-03T00:00:00",
-                    "Equity_value": 100.0,
-                    "Portfolio_return": 0.0,
-                    "Turnover": 0.0,
-                    "Trade_cost": 0.0,
-                    "Gross_exposure": 1.0,
-                    "Weight_X": 1.0,
-                    "Contribution_X": 0.0,
-                },
-            ],
-            "holdings": [],
-            "rebalance_audit": [],
-            "rebalance_trades": [],
-            "risk_gate_events": [],
-        }
-        return {
-            "results": [
-                {
-                    "candidate_id": item["candidate_id"],
-                    "final_equity": 100.0,
-                    "total_return": 0.0,
-                    "cagr": 0.0,
-                    "sharpe": 0.0,
-                    "max_drawdown": 0.0,
-                    "days": len(payload["dates"]),
-                    "active_rebalances": 0,
-                    "average_turnover": 0.0,
-                    "average_gross_exposure": 0.0,
-                    "timeline": {
-                        "start_equity": 100.0,
-                        "final_equity": 100.0,
-                        "total_return": 0.0,
-                        "checkpoints": len(checkpoint_events),
-                        "days": len(payload["dates"]),
-                        "active_rebalances": 0,
-                        "average_turnover": 0.0,
-                        "average_gross_exposure": 0.0,
-                        "events": checkpoint_events,
-                        "daily_events": checkpoint_events,
-                        "risk_gate_events": [],
-                        "result_tables": result_tables,
-                    },
-                }
-                for item in payload["candidates"]
-            ],
-        }
-
-    calls = []
-    monkeypatch.setattr(bridge, "run_signal_timeline_batch_via_cli", fake_batch)
-    config = _load_example(
-        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
-    )
-    config["parameter_domains"] = {
-        "short_ma": {"type": "set", "values": [20, 30]},
-        "long_ma": {"type": "set", "values": [120, 130]},
-    }
-    config.setdefault("fill_model", {})["matrix_result_retention"] = 0
-    config["fill_model"]["matrix_workers"] = 1
-
-    result = _run_example(config, tmp_path)
-
+    config["fill_model"]["matrix_result_retention"] = 0
+    managed = tmp_path / "export"
+    result = _run_example(config, tmp_path, export_config={"output_dir": str(managed)})
     assert result["portfolio_result"] is None
     assert result["portfolio_results"] == []
-    assert result["portfolio_matrix_summary"]["variant_count"] == 4
-    assert result["portfolio_matrix_summary"]["row_count"] == 4
-    assert result["portfolio_matrix_summary"]["retained_result_count"] == 0
-    assert result["portfolio_matrix_summary"]["compact_result_count"] == 4
-    assert all(
-        row["result_materialization"] == "summary_only"
-        for row in result["portfolio_matrix_summary"]["rows"]
-    )
-    assert result["exported_files"] == []
-    assert calls == []
+    summary = result["portfolio_matrix_summary"]
+    assert summary["variant_count"] == summary["row_count"] == 4
+    assert summary["retained_result_count"] == 0
+    assert summary["compact_result_count"] == 4
+    assert all(row["result_materialization"] == "summary_only" for row in summary["rows"])
+    assert result["exported_files"]
+    for row in summary["rows"]:
+        indexed = load_candidate_detail_index(
+            summary["shared_artifact_metadata"],
+            managed_root=managed, candidate_id=row["backtest_id"],
+        )
+        assert indexed["tables"]["asset_ledger_summary"]["row_count"] == 1
 
 
-def test_large_matrix_retention_uses_bounded_rust_batches_before_winner_replay(
+def test_unclassified_matrix_does_not_enter_summary_only_winner_replay(
     monkeypatch, tmp_path
 ):
     runner = UnifiedBacktestRunnerBacktester()
@@ -948,21 +770,15 @@ def test_large_matrix_retention_uses_bounded_rust_batches_before_winner_replay(
         engine_request=None,
     )
 
-    assert [len(chunk) for chunk in calls] == [3, 3, 3, 1, 2]
-    assert calls[-1] == [
-        "bounded_matrix:parameter_matrix:period_8",
-        "bounded_matrix:parameter_matrix:period_9",
-    ]
-    assert [result.strategy_id for result in retained] == [
-        "bounded_matrix:parameter_matrix:period_9",
-        "bounded_matrix:parameter_matrix:period_8",
-    ]
+    # No typed engine request was supplied: the admission gate cannot prove
+    # summary-only support and must preserve all full candidate evidence.
+    assert [len(chunk) for chunk in calls] == [10]
+    expected_ids = {f"bounded_matrix:parameter_matrix:period_{i}" for i in range(10)}
+    assert set(calls[0]) == {result.strategy_id for result in retained} == expected_ids
     assert exported == []
-    assert summary["variant_count"] == 10
-    assert summary["row_count"] == 10
-    assert summary["retained_result_count"] == 2
-    assert summary["compact_result_count"] == 8
-    assert [row["result_materialization"] for row in summary["rows"]].count("full") == 2
+    assert summary["variant_count"] == summary["row_count"] == 10
+    assert summary["retained_result_count"] == 10
+    assert summary["compact_result_count"] == 0
 
 
 def test_resolved_engine_requests_share_one_canonical_candidate_identity() -> None:

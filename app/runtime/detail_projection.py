@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -12,15 +13,172 @@ from dataloader.market_data_bundle import MarketDataBundleV3
 from backtester.EngineRequest_backtester import validate_canonical_candidate_id
 
 from app.api.shared_chart_series import SharedChartSeriesStore
+from app.api.static_result_projections import build_benchmark_projection
+from app.runtime.result_package import ResultPackageError
 
 from .run_orchestration import _RunOrchestrationMixin
+from .detail_sources import (
+    DETAIL_TABLES, complete_projection, finite_column, load_indexed_detail_frames,
+    session_asset_input,
+)
 
 
 # Mixin attributes are supplied by AppRuntimeService composition.
 # mypy: disable-error-code="attr-defined"
+_DETAIL_MATERIALIZATION_LOCK = threading.RLock()
 
 
 class _DetailProjectionMixin:
+    @staticmethod
+    def project_candidate_detail_bundle(
+        *,
+        run_id: str,
+        candidate_id: str,
+        candidate_api_payload: Dict[str, Any],
+        matrix_row: Dict[str, Any],
+        strategy_summary: Dict[str, Any],
+        source_hashes: List[str],
+        artifact_source_refs: List[str],
+        generated_at: str,
+    ) -> Dict[str, Any]:
+        """Build the canonical rich view for one persisted matrix candidate.
+
+        The strategy is not rerun.  The existing Rust detail projector receives
+        only the selected candidate's immutable result rows and produces the
+        same metrics, calendar summaries, drawdown diagnostics, and asset
+        contribution contract used by normal backtest details.
+        """
+
+        from runtime_transport.rust_core_bridge import (
+            run_backtest_detail_bundle_via_cli,
+        )
+
+        timeline = candidate_api_payload.get("timeline")
+        timeline = timeline if isinstance(timeline, dict) else {}
+        tables = timeline.get("result_tables")
+        tables = tables if isinstance(tables, dict) else {}
+        session_frame = pd.DataFrame(tables.get("equity_curve") or [])
+        raw_equity_rows = tables.get("execution_equity_curve") or tables.get("equity_curve")
+        raw_equity_rows = raw_equity_rows if isinstance(raw_equity_rows, list) else []
+        equity_rows = [row for row in raw_equity_rows if isinstance(row, dict)]
+        if not equity_rows:
+            raise ValueError("selected candidate has no persisted equity curve")
+
+        required = ("Time", "Equity_value")
+        if any(any(row.get(key) is None for key in required) for row in equity_rows):
+            raise ValueError("selected candidate equity curve is incomplete")
+
+        equity_frame = pd.DataFrame(equity_rows)
+        for name, expected in (candidate_api_payload.get("table_row_counts") or {}).items():
+            if name in DETAIL_TABLES and name in tables and len(tables[name]) != expected:
+                raise ValueError(f"detail calculation requires complete candidate table: {name}")
+
+        def numeric_values(key: str) -> List[float]:
+            return finite_column(equity_frame, key) if key in equity_frame else []
+
+        contribution_columns = sorted(
+            {
+                str(key)
+                for row in equity_rows
+                for key in row
+                if str(key).startswith("Contribution_")
+            }
+        )
+        weight_columns = sorted(
+            {
+                str(key)
+                for row in equity_rows
+                for key in row
+                if str(key).startswith("Weight_")
+            }
+        )
+        metrics_matrix = _DetailProjectionMixin._detail_metrics_matrix({}, matrix_row)
+
+        equity = numeric_values("Equity_value")
+        payload = run_backtest_detail_bundle_via_cli(
+            {
+                "run_id": run_id,
+                "backtest_id": candidate_id,
+                "label": str(matrix_row.get("label") or candidate_id),
+                "asset": "PORTFOLIO_NAV",
+                "result_type": "portfolio",
+                "time": [str(row["Time"]) for row in equity_rows],
+                "session_labels": [
+                    str(row.get("Session_label") or row["Time"]) for row in equity_rows
+                ],
+                # A portfolio has no single tradable OHLC stream.  Its NAV is
+                # the canonical price-like series for detail diagnostics.
+                "open": equity,
+                "high": equity,
+                "low": equity,
+                "close": equity,
+                "equity": equity,
+                "benchmark_equity": [],
+                "trade_action": [],
+                "portfolio_returns": numeric_values("Portfolio_return"),
+                "turnover": numeric_values("Turnover"),
+                "trade_cost": numeric_values("Trade_cost"),
+                "gross_exposure": numeric_values("Gross_exposure"),
+                "selected_count": numeric_values("Selected_count"),
+                "contribution_series": {
+                    column.removeprefix("Contribution_"): numeric_values(column)
+                    for column in contribution_columns
+                },
+                "weight_series": {
+                    column.removeprefix("Weight_"): numeric_values(column)
+                    for column in weight_columns
+                },
+                **session_asset_input(session_frame),
+                "holding_rows": [
+                    row for row in tables.get("holdings", []) if isinstance(row, dict)
+                ],
+                "rebalance_rows": [
+                    row
+                    for row in tables.get("rebalance_audit", [])
+                    if isinstance(row, dict)
+                ],
+                "allocation_change_rows": [
+                    row
+                    for row in tables.get("rebalance_trades", [])
+                    if isinstance(row, dict)
+                ],
+                "strategy_summary": dict(strategy_summary),
+                "parameter_summary": dict(matrix_row.get("semantic_combo") or {}),
+                "semantic_fields": list(matrix_row.get("semantic_fields") or []),
+                "data_quality": {
+                    "status": "valid",
+                    "expected_symbols": [],
+                    "loaded_symbols": [],
+                    "missing_symbols": [],
+                    "source": "candidate_detail_artifact",
+                },
+                "risk_gate_rows": [
+                    row
+                    for row in tables.get("risk_gate_events", [])
+                    if isinstance(row, dict)
+                ],
+                "risk_gate_summary": {
+                    "event_count": len(tables.get("risk_gate_events", [])),
+                    "enabled": bool(tables.get("risk_gate_events")),
+                },
+                "ohlc_by_asset": {},
+                "benchmark_label": str(
+                    strategy_summary.get("benchmark_label") or "Benchmark"
+                ),
+                "metrics_matrix": metrics_matrix,
+                "source_hashes": list(source_hashes),
+                "artifact_source_refs": list(artifact_source_refs),
+                "generated_at": generated_at,
+            },
+            timeout=120,
+        )
+        if payload.get("schema_version") != "backtest_detail_bundle.v3":
+            raise ValueError("Rust selected-candidate detail contract is invalid")
+        return complete_projection(
+            payload, table_counts={name: len(rows) for name, rows in tables.items() if name in DETAIL_TABLES},
+            attribution_assets={str(key).removeprefix("Contribution_") for key in session_frame if str(key).startswith("Contribution_")},
+        )
+
     def _write_backtest_chart_payloads(
         self,
         run_id: str,
@@ -57,6 +215,13 @@ class _DetailProjectionMixin:
         metrics_projection = pd.read_parquet(metrics_path)
         if metrics_projection.empty:
             return rows
+        strategy_path = (
+            self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+            / "strategy_run.json"
+        )
+        strategy_config = (
+            self._read_json_artifact(strategy_path) if strategy_path.is_file() else {}
+        )
         required_columns = ["Time", "Equity_value"]
         if any(column not in metrics_projection.columns for column in required_columns):
             raise ValueError("metricstracker output is missing Time or Equity_value")
@@ -125,15 +290,17 @@ class _DetailProjectionMixin:
         if "BAH_Equity" in benchmark_group.columns:
             benchmark_group = benchmark_group.dropna(subset=["Time", "BAH_Equity"])
         if "BAH_Equity" in benchmark_group.columns and not benchmark_group.empty:
+            benchmark_item = {
+                "series_id": "benchmark",
+                "label": "Buy and Hold",
+                "x": [str(value) for value in benchmark_group["Time"].tolist()],
+                "y": [float(value) for value in benchmark_group["BAH_Equity"].tolist()],
+            }
+            benchmark_projection = build_benchmark_projection(
+                strategy_config, [benchmark_item]
+            )
             plot_series.append(
-                {
-                    "series_id": "benchmark",
-                    "label": "Buy and Hold",
-                    "x": [str(value) for value in benchmark_group["Time"].tolist()],
-                    "y": [
-                        float(value) for value in benchmark_group["BAH_Equity"].tolist()
-                    ],
-                }
+                benchmark_projection["benchmark_series"] or benchmark_item
             )
 
         payload = run_plot_bundle_via_cli(
@@ -263,6 +430,8 @@ class _DetailProjectionMixin:
         artifacts: List[Path],
         *,
         target_backtest_id: Optional[str] = None,
+        verify_source: Any = None,
+        versioned: bool = False,
     ) -> List[Dict[str, Any]]:
         backtest_path = self._select_primary_artifact(artifacts, "backtester_parquet")
         portfolio_mode = backtest_path is None
@@ -410,6 +579,17 @@ class _DetailProjectionMixin:
             detail_group = backtest[
                 backtest["Backtest_id"].astype(str) == str(backtest_id)
             ].copy()
+            indexed_frames: Dict[str, pd.DataFrame] = {}
+            indexed_sources: List[Path] = []
+            shared_metadata = self._dict_or_empty(matrix_summary).get("shared_artifact_metadata")
+            if portfolio_mode and isinstance(shared_metadata, dict):
+                indexed_frames, indexed_sources = load_indexed_detail_frames(
+                    shared_metadata,
+                    managed_root=self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "managed_artifacts",
+                    candidate_id=str(backtest_id), verify_path=verify_source,
+                )
+                source_name = "execution_equity_curve" if "execution_equity_curve" in indexed_frames else "equity_curve"
+                detail_group = indexed_frames[source_name].copy()
             if detail_group.empty:
                 continue
             if portfolio_mode:
@@ -418,8 +598,10 @@ class _DetailProjectionMixin:
                     detail_group[column] = nav
                 detail_group["Trading_instrument"] = "PORTFOLIO_NAV"
             metric_group = metric_group.copy()
-            detail_group["__time_key"] = detail_group["Time"].astype(str)
-            metric_group["__time_key"] = metric_group["Time"].astype(str)
+            (
+                detail_group["__time_key"],
+                metric_group["__time_key"],
+            ) = self._detail_alignment_keys(detail_group, metric_group)
             raw_columns = [
                 "__time_key",
                 "Time",
@@ -435,7 +617,7 @@ class _DetailProjectionMixin:
                     column
                     for column in detail_group.columns
                     if column
-                    in {"Portfolio_return", "Turnover", "Trade_cost", "Gross_exposure"}
+                    in {"Portfolio_return", "Turnover", "Trade_cost", "Gross_exposure", "Selected_count"}
                     or str(column).startswith(("Contribution_", "Weight_"))
                 )
             raw_columns = [
@@ -445,9 +627,9 @@ class _DetailProjectionMixin:
             if "BAH_Equity" in metric_group.columns:
                 metric_columns.append("BAH_Equity")
             joined = detail_group[raw_columns].merge(
-                metric_group[metric_columns], on="__time_key", how="inner"
+                metric_group[metric_columns], on="__time_key", how="inner", validate="one_to_one"
             )
-            if joined.empty:
+            if joined.empty or len(joined) != len(detail_group) or len(joined) != len(metric_group):
                 raise ValueError(
                     f"backtest detail time alignment failed for {backtest_id}"
                 )
@@ -470,10 +652,9 @@ class _DetailProjectionMixin:
                     numeric_required.append("BAH_Equity")
                 else:
                     joined = joined.drop(columns=["BAH_Equity"])
-            joined = joined.dropna(subset=numeric_required)
-            if joined.empty:
+            if joined[numeric_required].isna().any().any() or not np.isfinite(joined[numeric_required].to_numpy()).all():
                 raise ValueError(
-                    f"backtest detail has no finite rows for {backtest_id}"
+                    f"backtest detail contains non-finite source rows for {backtest_id}"
                 )
             asset = (
                 str(joined["Trading_instrument"].dropna().iloc[0])
@@ -485,6 +666,10 @@ class _DetailProjectionMixin:
             candidate_holdings = self._candidate_rows(holdings, backtest_id)
             candidate_rebalances = self._candidate_rows(rebalance_audit, backtest_id)
             candidate_trades = self._candidate_rows(rebalance_trades, backtest_id)
+            if indexed_frames:
+                candidate_holdings = indexed_frames.get("holdings", pd.DataFrame()).copy()
+                candidate_rebalances = indexed_frames.get("rebalance_audit", pd.DataFrame()).copy()
+                candidate_trades = indexed_frames.get("rebalance_trades", pd.DataFrame()).copy()
             contribution_series = {
                 str(column).removeprefix("Contribution_"): self._finite_series(
                     joined[column]
@@ -563,8 +748,10 @@ class _DetailProjectionMixin:
                     "turnover": self._finite_series(joined.get("Turnover")),
                     "trade_cost": self._finite_series(joined.get("Trade_cost")),
                     "gross_exposure": self._finite_series(joined.get("Gross_exposure")),
+                    "selected_count": finite_column(joined, "Selected_count") if "Selected_count" in joined else [],
                     "contribution_series": contribution_series,
                     "weight_series": weight_series,
+                    **(session_asset_input(indexed_frames["equity_curve"]) if indexed_frames else {}),
                     "holding_rows": self._json_records(candidate_holdings),
                     "rebalance_rows": self._json_records(candidate_rebalances),
                     "allocation_change_rows": self._json_records(candidate_trades),
@@ -582,8 +769,11 @@ class _DetailProjectionMixin:
                             set(expected_symbols) - set(loaded_symbols)
                         ),
                     },
-                    "risk_gate_rows": [],
-                    "risk_gate_summary": {"enabled": False, "event_count": 0},
+                    "risk_gate_rows": self._json_records(indexed_frames.get("risk_gate_events", pd.DataFrame())),
+                    "risk_gate_summary": {
+                        "enabled": not indexed_frames.get("risk_gate_events", pd.DataFrame()).empty,
+                        "event_count": len(indexed_frames.get("risk_gate_events", [])),
+                    },
                     "ohlc_by_asset": ohlc_by_asset,
                     "benchmark_label": str(
                         strategy_summary.get("benchmark_label") or "Benchmark"
@@ -595,12 +785,20 @@ class _DetailProjectionMixin:
                         str(backtest_path),
                         str(metrics_path),
                         str(metadata_path),
+                        *[str(path) for path in indexed_sources],
                     ],
                     "generated_at": self._now_iso(),
                 },
                 timeout=60,
             )
+            payload = complete_projection(
+                payload, table_counts={name: len(frame) for name, frame in indexed_frames.items()},
+                attribution_assets={str(key).removeprefix("Contribution_") for key in indexed_frames["equity_curve"] if str(key).startswith("Contribution_")} if indexed_frames else None,
+            )
             safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(backtest_id)).strip("._-")
+            if versioned:
+                from uuid import uuid4
+                safe_id += "_" + uuid4().hex
             detail_path = (
                 self.registry.build_run_paths(run_id)["chart_payload_dir"]
                 / f"backtest_detail_{safe_id or 'result'}.json"
@@ -621,9 +819,52 @@ class _DetailProjectionMixin:
                     "source_stage": "app_export",
                     "optional": False,
                     "notes": "Rust-projected detail with shared series stored by content hash.",
+                    "candidate_id": str(backtest_id),
                 }
             )
         return rows
+
+    @staticmethod
+    def _detail_alignment_keys(
+        detail_group: pd.DataFrame, metric_group: pd.DataFrame
+    ) -> tuple[pd.Series, pd.Series]:
+        """Build a lossless detail/metrics join key.
+
+        Legacy matrix exports may encode the same exchange session as a plain
+        session date in the equity table and as the UTC session-close instant
+        in metricstracker.  ``Session_label`` is the canonical one-to-one
+        session identity, so it is safe only when both sides are complete,
+        unique, and have exactly the same label set.  Otherwise fail closed;
+        never truncate timestamps, fill rows, or borrow a different source.
+        """
+        if "Time" in detail_group.columns and "Time" in metric_group.columns:
+            detail_times = detail_group["Time"].astype("string")
+            metric_times = metric_group["Time"].astype("string")
+            if (
+                not detail_times.isna().any()
+                and not metric_times.isna().any()
+                and not detail_times.duplicated().any()
+                and not metric_times.duplicated().any()
+                and set(detail_times.tolist()) == set(metric_times.tolist())
+            ):
+                return "time:" + detail_times, "time:" + metric_times
+
+        if (
+            "Session_label" in detail_group.columns
+            and "Session_label" in metric_group.columns
+        ):
+            detail_labels = detail_group["Session_label"].astype("string")
+            metric_labels = metric_group["Session_label"].astype("string")
+            if (
+                not detail_labels.isna().any()
+                and not metric_labels.isna().any()
+                and not detail_labels.duplicated().any()
+                and not metric_labels.duplicated().any()
+                and set(detail_labels.tolist()) == set(metric_labels.tolist())
+            ):
+                return "session:" + detail_labels, "session:" + metric_labels
+            raise ValueError("backtest detail session label alignment failed")
+        raise ValueError("backtest detail time alignment is not lossless")
 
     @staticmethod
     def _read_optional_parquet(path: Optional[Path]) -> pd.DataFrame:
@@ -784,7 +1025,12 @@ class _DetailProjectionMixin:
             "bah_max_drawdown": "BAH_Max_drawdown",
         }
         metrics = {
-            key: raw_metrics.get(source_key) for key, source_key in raw_mapping.items()
+            key: (
+                raw_metrics.get(source_key)
+                if raw_metrics.get(source_key) is not None
+                else matrix_row.get(key)
+            )
+            for key, source_key in raw_mapping.items()
         }
         metrics.update(
             {
@@ -798,24 +1044,138 @@ class _DetailProjectionMixin:
                 "avg_gross_exposure": matrix_row.get("avg_gross_exposure"),
             }
         )
+        # Older portfolio exports legitimately stored ``None`` for metrics
+        # that cannot be calculated (for example Calmar when drawdown is zero),
+        # but they did not carry the keys at all.  Keep the values unavailable
+        # instead of inventing them; the Rust detail projector and API reader
+        # can now expose the complete, stable metric shape with explicit nulls.
+        legacy_metric_sources = {
+            "average_loss": ("Average_loss", "average_loss"),
+            "average_win": ("Average_win", "average_win"),
+            "avg_holdings": ("Average_holdings", "avg_holdings"),
+            "calmar": ("Calmar", "calmar"),
+            "gross_loss": ("Gross_loss", "gross_loss"),
+            "gross_profit": ("Gross_profit", "gross_profit"),
+            "kurtosis": ("Kurtosis", "kurtosis"),
+            "max_consecutive_wins": (
+                "Max_consecutive_wins",
+                "max_consecutive_wins",
+            ),
+            "recovery_factor": ("Recovery_factor", "recovery_factor"),
+            "skewness": ("Skewness", "skewness"),
+            "win_rate": ("Win_rate", "win_rate"),
+        }
+        for metric_key, (raw_key, matrix_key) in legacy_metric_sources.items():
+            value = raw_metrics.get(raw_key)
+            if value is None:
+                value = matrix_row.get(matrix_key)
+            metrics.setdefault(metric_key, value)
         return metrics
 
     def materialize_backtest_detail(self, run_id: str, backtest_id: str) -> Path:
-        manifest = self.registry.load_artifact_manifest(run_id)
-        artifacts = [
-            Path(str(item.get("path") or ""))
-            for item in manifest.get("artifacts", [])
-            if isinstance(item, dict)
-            and str(item.get("status") or "") == "ready"
-            and Path(str(item.get("path") or "")).is_file()
-        ]
+        # Serialize CPU-heavy repair and publication in this local app process.
+        with _DETAIL_MATERIALIZATION_LOCK:
+            from app.api.backtest_detail_contract import BacktestDetailContractService
+            contract = BacktestDetailContractService(self.registry)
+            try:
+                contract.load_initial(run_id, backtest_id)
+                _, current_path = self.registry.result_packages.require_candidate_artifact(
+                    run_id, backtest_id, ("backtest_detail_bundle_json", "backtest_detail_index")
+                )
+                return current_path
+            except (FileNotFoundError, ValueError):
+                pass
+            return self._materialize_backtest_detail_locked(run_id, backtest_id)
+
+    def _materialize_backtest_detail_locked(self, run_id: str, backtest_id: str) -> Path:
+        try:
+            manifest = self.registry.load_artifact_manifest(run_id)
+        except ResultPackageError as exc:
+            if exc.is_preverification_absence:
+                raise FileNotFoundError(
+                    f"Committed result package is unavailable for run {run_id}"
+                ) from exc
+            raise
+        artifacts = []
+        source_types = {
+            "backtester_parquet", "portfolio_equity_curve_parquet",
+            "portfolio_execution_equity_curve_parquet", "metricstracker_parquet",
+            "metricstracker_metadata", "portfolio_matrix_summary_json",
+            "portfolio_holdings_parquet", "portfolio_rebalance_audit_parquet",
+            "portfolio_rebalance_trades_parquet",
+        }
+        for item in manifest.get("artifacts", []):
+            if not isinstance(item, dict) or str(item.get("status") or "") != "ready":
+                continue
+            if item.get("artifact_type") not in source_types and item.get("schema_version") != "canonical_result_bundle.v1":
+                continue
+            try:
+                artifacts.append(self.registry.verified_artifact_path(run_id, item))
+            except ResultPackageError as exc:
+                if exc.is_preverification_absence:
+                    raise FileNotFoundError(
+                        f"Committed result package is unavailable for run {run_id}"
+                    ) from exc
+                raise
+            except ValueError:
+                continue
         generated = self._write_backtest_detail_payloads(
             run_id,
             artifacts,
             target_backtest_id=backtest_id,
+            verify_source=lambda path: self.registry.result_packages.verify_artifact_path(run_id, path),
+            versioned=True,
         )
         if not generated:
             raise FileNotFoundError(
                 f"Full detail artifacts are unavailable for backtest {backtest_id}"
             )
-        return Path(str(generated[0]["path"]))
+        detail_path = Path(str(generated[0]["path"]))
+        index = self._read_json_artifact(detail_path)
+        store = self.registry.result_packages
+        shared = SharedChartSeriesStore(self.registry)
+        existing_details = [
+            item for item in manifest.get("artifacts", [])
+            if item.get("candidate_id") == backtest_id
+            and item.get("artifact_type") in {"backtest_detail_bundle_json", "backtest_detail_index"}
+        ]
+        if len(existing_details) > 1:
+            raise ValueError("candidate detail artifact is not uniquely published")
+        detail_type = (
+            existing_details[0]["artifact_type"]
+            if existing_details else "backtest_detail_bundle_json"
+        )
+        specs = [{
+            "path": detail_path, "artifact_type": detail_type,
+            "candidate_id": backtest_id, "schema_version": index["schema_version"], "row_count": 1,
+        }]
+        seen: set[Path] = set()
+        retained_paths = {
+            Path(item["path"]).resolve() for item in manifest.get("artifacts", [])
+        }
+
+        def collect_refs(value: Any) -> None:
+            if isinstance(value, dict):
+                if value.get("schema_version") == "chart_shared_series_ref.v1":
+                    path = shared._path(run_id, value["series_id"]).resolve()
+                    if path in seen:
+                        return
+                    seen.add(path)
+                    if path not in retained_paths:
+                        specs.append({
+                            "path": path, "artifact_type": "chart_shared_series_json",
+                            "schema_version": "chart_shared_series.v1", "row_count": 1,
+                        })
+                else:
+                    for child in value.values():
+                        collect_refs(child)
+            elif isinstance(value, list):
+                for child in value:
+                    collect_refs(child)
+
+        collect_refs(index)
+        store.append_artifacts(
+            run_id=run_id, artifacts=specs,
+            replace_candidate_artifacts=[(backtest_id, detail_type)],
+        )
+        return detail_path

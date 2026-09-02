@@ -1,4 +1,5 @@
-use arrow_array::{ArrayRef, RecordBatch, StringArray};
+use arrow_array::{ArrayRef, RecordBatch, StringArray, TimestampNanosecondArray};
+use chrono::DateTime;
 use lo2cin4bt_core::market_data_kernel::{
     replay_market_data_bundle_v3, seal_market_data_bundle_v3, AvailabilityIdentity,
     ExternalFeatureSourceIdentity, MarketDataBundleV3, MarketDataBundleV3ReplayInput,
@@ -40,6 +41,69 @@ fn raw_ingress() -> TempDir {
     ingress
 }
 
+fn rewrite_reference_as_intraday_same_symbol(ingress: &TempDir) {
+    let source = ingress
+        .path()
+        .join("tables/reference_market_direction.parquet");
+    let staged = ingress
+        .path()
+        .join("tables/reference_market_direction.intraday.parquet");
+    let builder = ParquetRecordBatchReaderBuilder::try_new(
+        File::open(&source).expect("intraday reference source"),
+    )
+    .expect("intraday reference reader");
+    let schema = builder.schema().clone();
+    let reader = builder.build().expect("intraday reference batches");
+    let opens = [
+        "2024-03-08T00:00:00Z",
+        "2024-03-11T00:00:00Z",
+        "2024-07-03T00:00:00Z",
+        "2024-07-04T00:00:00Z",
+        "2024-07-05T00:00:00Z",
+    ];
+    let event_ns = opens
+        .iter()
+        .map(|value| {
+            DateTime::parse_from_rfc3339(value)
+                .expect("intraday open timestamp")
+                .timestamp_nanos_opt()
+                .expect("intraday open nanoseconds")
+                + 60_000_000_000
+        })
+        .collect::<Vec<_>>();
+    let available_ns = event_ns
+        .iter()
+        .map(|value| value + 1_000_000_000)
+        .collect::<Vec<_>>();
+    let mut writer = ArrowWriter::try_new(
+        File::create(&staged).expect("intraday reference target"),
+        Arc::clone(&schema),
+        None,
+    )
+    .expect("intraday reference writer");
+    for batch in reader {
+        let batch = batch.expect("intraday reference batch");
+        let mut columns = batch.columns().to_vec();
+        columns[1] = Arc::new(StringArray::from_iter_values(
+            (0..batch.num_rows()).map(|_| "SNDK"),
+        )) as ArrayRef;
+        columns[3] = Arc::new(
+            TimestampNanosecondArray::from_iter_values(event_ns.iter().copied())
+                .with_timezone("UTC"),
+        ) as ArrayRef;
+        columns[4] = Arc::new(
+            TimestampNanosecondArray::from_iter_values(available_ns.iter().copied())
+                .with_timezone("UTC"),
+        ) as ArrayRef;
+        writer
+            .write(&RecordBatch::try_new(Arc::clone(&schema), columns).expect("intraday batch"))
+            .expect("write intraday reference batch");
+    }
+    writer.close().expect("close intraday reference writer");
+    std::fs::remove_file(&source).expect("remove original reference fixture");
+    std::fs::rename(staged, source).expect("publish intraday reference fixture");
+}
+
 fn draft_manifest() -> MarketDataBundleV3 {
     let mut manifest: MarketDataBundleV3 =
         serde_json::from_str(MANIFEST_FIXTURE).expect("v3 draft manifest");
@@ -55,6 +119,7 @@ fn draft_manifest() -> MarketDataBundleV3 {
 fn set_max_age(identity: &mut AvailabilityIdentity, value: &str) {
     match identity {
         AvailabilityIdentity::ProviderSessionClosePlusAssumedLag { max_age, .. }
+        | AvailabilityIdentity::ProviderBarClosePlusAssumedLag { max_age, .. }
         | AvailabilityIdentity::ExplicitColumn { max_age, .. } => {
             *max_age = value.to_string();
         }
@@ -161,6 +226,89 @@ fn atomic_seal_derives_reference_eligibility_from_raw_tables_in_bounded_batches(
     .expect("derived bundle replay");
     assert_eq!(replay.status, "pass");
     assert!(replay.peak_batch_rows <= 2);
+}
+
+#[test]
+fn atomic_seal_accepts_intraday_provider_reference_for_same_symbol() {
+    let ingress = raw_ingress();
+    rewrite_reference_as_intraday_same_symbol(&ingress);
+    let output = tempfile::tempdir().expect("intraday seal output");
+    let mut manifest = draft_manifest();
+    let stream = &mut manifest.reference_streams[0];
+    stream.source = ReferenceSource::ProviderBars {
+        provider_id: "yfinance".to_string(),
+        symbol: "SNDK".to_string(),
+    };
+    if let ExternalFeatureSourceIdentity::ProviderBars { symbol, .. } =
+        &mut stream.feature_identity.source
+    {
+        *symbol = "SNDK".to_string();
+    } else {
+        panic!("fixture reference must use provider bars");
+    }
+    stream.bar_spec.unit = "minute".to_string();
+    stream.feature_identity.bar_spec = stream.bar_spec.clone();
+    stream.availability_identity = AvailabilityIdentity::ProviderBarClosePlusAssumedLag {
+        lag: "PT1S".to_string(),
+        lag_semantics: "fixture_assumption_not_historical_provider_fact".to_string(),
+        identity_component: "benchmark_bar_close".to_string(),
+        event_time_field: "event_timestamp".to_string(),
+        available_time_field: "available_timestamp".to_string(),
+        max_age: "PT1M".to_string(),
+    };
+    stream.feature_identity.availability = stream.availability_identity.clone();
+    manifest
+        .lineage
+        .references
+        .get_mut("reference_market_direction")
+        .expect("reference lineage")
+        .availability_model =
+        "provider_bar_close_plus_assumed_lag:PT1S:benchmark_bar_close".to_string();
+
+    let report = seal_market_data_bundle_v3(MarketDataBundleV3SealInput {
+        draft_manifest: manifest,
+        ingress_root: ingress.path().to_string_lossy().into_owned(),
+        output_root: output.path().to_string_lossy().into_owned(),
+        batch_rows: 2,
+    })
+    .expect("intraday same-symbol provider reference must seal");
+
+    assert_eq!(report.status, "pass");
+}
+
+#[test]
+fn atomic_seal_rejects_intraday_rows_disguised_as_session_close() {
+    let ingress = raw_ingress();
+    rewrite_reference_as_intraday_same_symbol(&ingress);
+    let output = tempfile::tempdir().expect("intraday session-close output");
+    let mut manifest = draft_manifest();
+    let stream = &mut manifest.reference_streams[0];
+    stream.source = ReferenceSource::ProviderBars {
+        provider_id: "yfinance".to_string(),
+        symbol: "SNDK".to_string(),
+    };
+    if let ExternalFeatureSourceIdentity::ProviderBars { symbol, .. } =
+        &mut stream.feature_identity.source
+    {
+        *symbol = "SNDK".to_string();
+    } else {
+        panic!("fixture reference must use provider bars");
+    }
+    stream.bar_spec.unit = "minute".to_string();
+    stream.feature_identity.bar_spec = stream.bar_spec.clone();
+
+    let error = seal_market_data_bundle_v3(MarketDataBundleV3SealInput {
+        draft_manifest: manifest,
+        ingress_root: ingress.path().to_string_lossy().into_owned(),
+        output_root: output.path().to_string_lossy().into_owned(),
+        batch_rows: 2,
+    })
+    .expect_err("session-close identity must reject intraday rows");
+
+    assert!(
+        error.contains("session-close availability cannot label minute or hour bars")
+            || error.contains("session/availability evidence is invalid")
+    );
 }
 
 #[test]

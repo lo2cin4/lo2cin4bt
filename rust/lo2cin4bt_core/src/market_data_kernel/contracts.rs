@@ -268,6 +268,15 @@ pub enum AvailabilityIdentity {
         available_time_field: String,
         max_age: String,
     },
+    #[serde(rename = "provider_bar_close_plus_assumed_lag")]
+    ProviderBarClosePlusAssumedLag {
+        lag: String,
+        lag_semantics: String,
+        identity_component: String,
+        event_time_field: String,
+        available_time_field: String,
+        max_age: String,
+    },
     #[serde(rename = "explicit_column")]
     ExplicitColumn {
         lag: String,
@@ -496,18 +505,23 @@ impl AvailabilityIdentity {
             Self::ProviderSessionClosePlusAssumedLag { .. } => {
                 "provider_session_close_plus_assumed_lag"
             }
+            Self::ProviderBarClosePlusAssumedLag { .. } => "provider_bar_close_plus_assumed_lag",
             Self::ExplicitColumn { .. } => "explicit_column",
         }
     }
     pub(super) fn lag(&self) -> &str {
         match self {
             Self::ProviderSessionClosePlusAssumedLag { lag, .. }
+            | Self::ProviderBarClosePlusAssumedLag { lag, .. }
             | Self::ExplicitColumn { lag, .. } => lag,
         }
     }
     pub(super) fn identity_component(&self) -> &str {
         match self {
             Self::ProviderSessionClosePlusAssumedLag {
+                identity_component, ..
+            }
+            | Self::ProviderBarClosePlusAssumedLag {
                 identity_component, ..
             }
             | Self::ExplicitColumn {
@@ -519,6 +533,7 @@ impl AvailabilityIdentity {
     pub(crate) fn max_age(&self) -> &str {
         match self {
             Self::ProviderSessionClosePlusAssumedLag { max_age, .. }
+            | Self::ProviderBarClosePlusAssumedLag { max_age, .. }
             | Self::ExplicitColumn { max_age, .. } => max_age,
         }
     }

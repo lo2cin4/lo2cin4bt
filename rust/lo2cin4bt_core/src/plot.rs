@@ -21,6 +21,8 @@ pub struct PlotProjectionInput {
 #[serde(deny_unknown_fields)]
 pub struct PlotInputSeries {
     pub series_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_id: Option<String>,
     pub label: String,
     pub x: Vec<String>,
     pub y: Vec<f64>,
@@ -29,6 +31,8 @@ pub struct PlotInputSeries {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlotSeries {
     pub series_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_id: Option<String>,
     pub label: String,
     pub x: Vec<String>,
     pub y: Vec<f64>,
@@ -120,6 +124,7 @@ pub fn project_plot_bundle(input: PlotProjectionInput) -> Result<PlotBundle, Plo
         .into_iter()
         .map(|series| PlotSeries {
             series_id: series.series_id,
+            reference_id: series.reference_id,
             label: series.label,
             x: series.x,
             y: series.y,
@@ -157,12 +162,14 @@ mod tests {
             series: vec![
                 PlotInputSeries {
                     series_id: "strategy".to_string(),
+                    reference_id: None,
                     label: "Strategy".to_string(),
                     x: vec!["2024-01-02".to_string(), "2024-01-03".to_string()],
                     y: vec![100.0, 101.0],
                 },
                 PlotInputSeries {
                     series_id: "benchmark".to_string(),
+                    reference_id: Some("benchmark:binance:BTCUSDT".to_string()),
                     label: "Buy and Hold".to_string(),
                     x: vec!["2024-01-02".to_string(), "2024-01-03".to_string()],
                     y: vec![100.0, 100.5],
@@ -179,5 +186,9 @@ mod tests {
         assert_eq!(bundle.schema_version, PLOT_BUNDLE_SCHEMA_VERSION);
         assert_eq!(bundle.series[0].y, vec![100.0, 101.0]);
         assert_eq!(bundle.series[1].y, vec![100.0, 100.5]);
+        assert_eq!(
+            bundle.series[1].reference_id.as_deref(),
+            Some("benchmark:binance:BTCUSDT")
+        );
     }
 }

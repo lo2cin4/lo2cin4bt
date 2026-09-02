@@ -12,6 +12,7 @@ use crate::simulation::{
     SettlementInstruction, SettlementLedger, SimulatedAccountConfig, SimulatedOrderEvent,
     SimulatedVenueConfig, SimulationError,
 };
+use crate::trade_ledger::{short_costs, AssetTradeLedger, LedgerError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum TimelineAccountingError {
+    #[error(transparent)]
+    TradeLedger(#[from] LedgerError),
     #[error("starting equity must be positive")]
     InvalidStartingEquity,
     #[error("cost rate cannot be negative")]
@@ -37,6 +40,8 @@ pub enum TimelineAccountingError {
     InvalidAction(String),
     #[error("position policy must be ignore_new_signal, add_position, or reset_timer: {0}")]
     InvalidPositionPolicy(String),
+    #[error("simultaneous signal policy must be reject, entry_priority, or exit_priority: {0}")]
+    InvalidSimultaneousSignalPolicy(String),
     #[error("non-finite value in {field} for {asset}")]
     NonFiniteValue { field: &'static str, asset: String },
     #[error("missing return for held asset {0}")]
@@ -119,18 +124,25 @@ fn default_metric_time_unit() -> usize {
 pub struct TimelinePositionPolicy {
     #[serde(default = "default_overlap_policy")]
     pub on_entry_signal_while_holding: String,
+    #[serde(default = "default_simultaneous_signal_policy")]
+    pub simultaneous_signal_policy: String,
 }
 
 impl Default for TimelinePositionPolicy {
     fn default() -> Self {
         Self {
             on_entry_signal_while_holding: default_overlap_policy(),
+            simultaneous_signal_policy: default_simultaneous_signal_policy(),
         }
     }
 }
 
 fn default_overlap_policy() -> String {
     "ignore_new_signal".to_string()
+}
+
+fn default_simultaneous_signal_policy() -> String {
+    "reject".to_string()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -267,6 +279,13 @@ pub struct TimelineResultTables {
     pub rebalance_trades: Vec<BTreeMap<String, Value>>,
     pub risk_gate_events: Vec<BTreeMap<String, Value>>,
     pub settlements: Vec<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub asset_trade_ledger: Vec<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub asset_fill_ledger: Vec<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub asset_ledger_summary: Vec<BTreeMap<String, Value>>,
+    pub asset_pnl_ledger: Vec<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -298,6 +317,7 @@ pub fn run_timeline_accounting(
 
     let mut equity = input.config.starting_equity;
     let start_equity = equity;
+    let mut trade_ledger = AssetTradeLedger::new(start_equity)?;
     let mut previous_weights: BTreeMap<String, f64> = BTreeMap::new();
     let mut previous_cash_weight = 1.0;
     let mut events = Vec::with_capacity(checkpoints.len());
@@ -378,6 +398,16 @@ pub fn run_timeline_accounting(
         };
 
         let mut current_weights = drift_weights.clone();
+        let pnl = contribution
+            .iter()
+            .map(|(asset, value)| (asset.clone(), equity_before_return * value))
+            .collect();
+        trade_ledger.accrue(
+            &pnl,
+            &short_costs(&previous_weights, borrow_cost)?,
+            None,
+            pre_trade_equity,
+        )?;
         let mut checkpoint_turnover = 0.0;
         let mut checkpoint_trade_cost = 0.0;
         let mut action_events = Vec::with_capacity(checkpoint.actions.len());
@@ -520,6 +550,7 @@ pub fn run_timeline_accounting(
                 settlement_ledger.submit(settlement.clone());
             }
             let turnover = execution.turnover;
+            let ledger_equity_before = equity;
             let trade_cost = if turnover > 0.0 && input.config.cost_rate > 0.0 {
                 let cost = equity * turnover * input.config.cost_rate;
                 equity *= (1.0 - turnover * input.config.cost_rate).max(0.0);
@@ -532,6 +563,15 @@ pub fn run_timeline_accounting(
             }
             checkpoint_turnover += turnover;
             checkpoint_trade_cost += trade_cost;
+            trade_ledger.execute(
+                &checkpoint.date,
+                &checkpoint.phase,
+                ledger_equity_before,
+                equity,
+                &before_weights,
+                &execution.resulting_weights,
+                &execution.orders,
+            )?;
             current_weights = execution.resulting_weights.clone();
             action_events.push(TimelineActionEvent {
                 action: action_name,
@@ -568,6 +608,7 @@ pub fn run_timeline_accounting(
             add_contribution(&mut daily.contribution, &contribution);
         }
 
+        trade_ledger.checkpoint(&checkpoint.date, equity)?;
         events.push(TimelineCheckpointEvent {
             date: checkpoint.date,
             phase: normalize_phase(&checkpoint.phase)?,
@@ -595,13 +636,18 @@ pub fn run_timeline_accounting(
 
     let checkpoints = events.len();
     let settlement_events = settlement_ledger.events().to_vec();
-    let result_tables = build_result_tables(
+    let mut result_tables = build_result_tables(
         &events,
         &daily_events,
         &risk_gate_events,
         &settlement_events,
         &input.config.session_label_by_event_time,
     );
+    let ledger = trade_ledger.finish(equity)?;
+    result_tables.asset_trade_ledger = ledger.cycles;
+    result_tables.asset_fill_ledger = ledger.fills;
+    result_tables.asset_ledger_summary = ledger.summary;
+    result_tables.asset_pnl_ledger = ledger.pnl;
     let result_validation = validate_result_tables(ResultTableView {
         result_schema_version: &result_tables.schema_version,
         equity_curve: &result_tables.equity_curve,
@@ -611,6 +657,12 @@ pub fn run_timeline_accounting(
         rebalance_trades: &result_tables.rebalance_trades,
         risk_gate_events: &result_tables.risk_gate_events,
         settlements: &result_tables.settlements,
+        asset_ledger: Some(crate::trade_ledger::LedgerTableView {
+            cycles: &result_tables.asset_trade_ledger,
+            fills: &result_tables.asset_fill_ledger,
+            summary: &result_tables.asset_ledger_summary,
+            pnl: Some(&result_tables.asset_pnl_ledger),
+        }),
     })?;
     Ok(TimelineAccountingSummary {
         start_equity,
@@ -647,6 +699,7 @@ fn build_result_tables(
         rebalance_trades: build_trade_rows(events),
         risk_gate_events: build_risk_gate_rows(risk_gate_events),
         settlements: build_settlement_rows(settlement_events),
+        ..TimelineResultTables::default()
     }
 }
 
@@ -654,6 +707,16 @@ fn build_execution_equity_rows(
     events: &[TimelineCheckpointEvent],
     session_label_by_event_time: &BTreeMap<String, String>,
 ) -> Vec<BTreeMap<String, Value>> {
+    let assets = events
+        .iter()
+        .flat_map(|event| {
+            event
+                .target_weights
+                .keys()
+                .chain(event.contribution.keys())
+                .cloned()
+        })
+        .collect::<BTreeSet<_>>();
     let mut rows: Vec<BTreeMap<String, Value>> = Vec::new();
     for event in events {
         let mut row = BTreeMap::new();
@@ -677,6 +740,7 @@ fn build_execution_equity_rows(
         row.insert("Selected_count".to_string(), json!(event.active_positions));
         row.insert("Gross_exposure".to_string(), json!(event.gross_exposure));
         row.insert("Cash_weight".to_string(), json!(event.cash_weight));
+        crate::artifact_tables::append_actual_position(&mut row, &event.target_weights, &assets);
         if rows.last().and_then(|prior| prior.get("Time")) == row.get("Time") {
             rows.pop();
         }
@@ -858,7 +922,10 @@ fn build_trade_rows(events: &[TimelineCheckpointEvent]) -> Vec<BTreeMap<String, 
                 row.insert("Trade_delta".to_string(), json!(delta));
                 row.insert("Action".to_string(), json!(trade_action));
                 row.insert("Trade_turnover".to_string(), json!(delta.abs()));
-                row.insert("Allocated_cost".to_string(), json!(action.trade_cost));
+                row.insert(
+                    "Allocated_cost".to_string(),
+                    json!(action.trade_cost * delta.abs() / action.turnover),
+                );
                 row.insert("Selected".to_string(), json!(selected));
                 row.insert("Eligible".to_string(), json!(true));
                 row.insert("Rank".to_string(), json!(1));
@@ -1008,6 +1075,14 @@ fn validate_config(config: &TimelineAccountingConfig) -> Result<(), TimelineAcco
         return Err(TimelineAccountingError::InvalidMaxGrossExposure);
     }
     validate_policy(&config.position_policy.on_entry_signal_while_holding)?;
+    match config.position_policy.simultaneous_signal_policy.as_str() {
+        "reject" | "entry_priority" | "exit_priority" => {}
+        other => {
+            return Err(TimelineAccountingError::InvalidSimultaneousSignalPolicy(
+                format!("simultaneous_signal_policy {other} is unsupported"),
+            ))
+        }
+    }
     validate_risk_gates(&config.risk_gates)?;
     Ok(())
 }

@@ -1,6 +1,7 @@
 // Generated contract surface from chart-payload-v1 and metrics overview schemas.
 export interface PlotSeriesV1 {
   series_id: string
+  reference_id?: string
   label: string
   x: string[]
   y: number[]
@@ -108,8 +109,15 @@ export interface MetricsOverviewPayloadV1 {
   default_category: string
   available_categories: Array<{ id: string; label: string }>
   rows: MetricsOverviewRowV1[]
-  series: Array<{ backtest_id: string; label: string; x: string[]; y: number[] }>
-  benchmark_series: { series_id: string; label: string; x: string[]; y: number[] } | null
+  series: Array<{ backtest_id: string; label: string; x?: string[]; y?: number[]; data_ref?: unknown }>
+  benchmark_series: { series_id?: string; reference_id?: string; label?: string; x?: string[]; y?: number[]; data_ref?: unknown } | null
+  data_delivery?: {
+    schema_version: string
+    mode: string
+    full_series_included: boolean
+    series_count?: number
+    series_endpoint?: string
+  }
   categories: Record<string, string[]>
   generated_at: string
   source_hashes: string[]

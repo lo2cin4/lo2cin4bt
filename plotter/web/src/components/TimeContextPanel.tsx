@@ -36,7 +36,6 @@ export function TimeContextPanel({ summary = {} }: TimeContextPanelProps) {
   const copy = language === 'zh-Hant'
     ? {
         title: '周期、時間與績效口徑',
-        subtitle: '直接顯示正式 typed contract；不由前端推斷周期或年化方式。',
         execution: '執行 K 線',
         decision: '決策 K 線',
         timestamp: '時間戳語義',
@@ -47,7 +46,6 @@ export function TimeContextPanel({ summary = {} }: TimeContextPanelProps) {
       }
     : {
         title: 'Timeframe, Time, and Performance Basis',
-        subtitle: 'Projected from the typed contract; the frontend does not infer timeframe or annualization.',
         execution: 'Execution Bars',
         decision: 'Decision Bars',
         timestamp: 'Timestamp Semantics',
@@ -98,7 +96,7 @@ export function TimeContextPanel({ summary = {} }: TimeContextPanelProps) {
   ]
 
   return (
-    <SectionCard title={copy.title} subtitle={copy.subtitle}>
+    <SectionCard title={copy.title}>
       <div className="metrics-strategy-summary time-context-panel" data-testid="time-context-panel">
         {rows.map((row) => (
           <div className="metrics-strategy-line" key={row.label}>

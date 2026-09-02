@@ -1,0 +1,386 @@
+"""Committed composition views: verified I/O only, never financial calculations.
+
+Catalogs enumerate every committed candidate, not the overview top-N. Tables
+are scanned in bounded Arrow batches; browser projections never feed metrics.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from contextlib import contextmanager
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from app.runtime.composition_service import OUTPUT_ROLES
+from app.runtime.composition_sources import (
+    CompositionSources,
+    validate_composition_run_id,
+)
+from app.runtime.registry import AppRegistry
+from app.runtime.strategy_series import load_strategy_series_identity
+from .candidate_parameter_catalog import (
+    candidate_parameter_rows,
+    matches_candidate_query,
+    matches_text_query,
+)
+
+
+def page_result(rows, page: int, page_size: int) -> dict[str, Any]:
+    if type(page) is not int or page < 1 or page_size not in {10, 20, 50}:
+        raise ValueError("Invalid pagination")
+    start = (page - 1) * page_size
+    result = {
+        "rows": rows[start : start + page_size],
+        "page": page,
+        "page_size": page_size,
+        "total_rows": len(rows),
+    }
+    if len(json.dumps(result, allow_nan=False).encode()) > 512 * 1024:
+        raise ValueError("Composition catalog page exceeds response budget")
+    return result
+
+
+class CompositionQueries:
+    def __init__(self, registry: AppRegistry):
+        self.registry = registry
+        self.packages = registry.result_packages
+        self.sources = CompositionSources(self.packages)
+
+    @staticmethod
+    def _run_order(row: dict[str, Any]) -> tuple[str, str]:
+        return (str(row.get("created_at") or ""), str(row.get("run_id") or ""))
+
+    def _source_run_projection(
+        self,
+        rows: list[dict[str, Any]],
+        query: str,
+        include_history: bool,
+    ) -> list[dict[str, Any]]:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            grouped.setdefault(str(row["series_id"]), []).append(row)
+        groups = []
+        for members in grouped.values():
+            members.sort(key=self._run_order, reverse=True)
+            count = len(members)
+            projected = [
+                {
+                    **member,
+                    "history_count": count,
+                    "is_latest": index == 0,
+                    "series_rank": index + 1,
+                    "latest_run_id": members[0]["run_id"],
+                }
+                for index, member in enumerate(members)
+            ]
+            groups.append(projected)
+        groups.sort(key=lambda group: self._run_order(group[0]), reverse=True)
+
+        if include_history:
+            return [
+                row
+                for group in groups
+                for row in group
+                if matches_text_query((row["label"], row["run_id"]), query)
+            ]
+        return [
+            group[0]
+            for group in groups
+            if any(
+                matches_text_query((row["label"], row["run_id"]), query)
+                for row in group
+            )
+        ]
+
+    def runs(
+        self,
+        kind: str,
+        query: str,
+        page: int,
+        page_size: int,
+        include_history: bool = False,
+    ):
+        if kind not in {"sources", "results"}:
+            raise ValueError("Unknown composition catalog")
+        if type(include_history) is not bool:
+            raise ValueError("Invalid history selection")
+        allowed = (
+            {"single_backtest", "parameter_matrix"}
+            if kind == "sources"
+            else {"strategy_composition"}
+        )
+        rows = []
+        # The ordinary registry's recent-100 cache must not restrict this catalog.
+        for path in self.packages.package_root.glob("*.json"):
+            validate_composition_run_id(path.stem)
+            package = self.packages.load_committed(path.stem)
+            if package["workflow"] not in allowed:
+                continue
+            entry = self.registry.load_registry_entry(path.stem)
+            label = str(
+                entry.get("display_label") or entry.get("semantic_label") or path.stem
+            )
+            if kind == "results" and not matches_text_query((label, path.stem), query):
+                continue
+            series = load_strategy_series_identity(self.registry, path.stem)
+            series_id = series.series_id
+            series_status = series.status
+            if kind == "sources" and (
+                series.status != "verified" or series.workflow != package["workflow"]
+            ):
+                # A mismatched snapshot is never allowed to merge two runs.
+                series_id = "isolated-package-sha256:" + hashlib.sha256(
+                    path.stem.encode("utf-8")
+                ).hexdigest()
+                series_status = "isolated"
+            rows.append(
+                {
+                    "run_id": path.stem,
+                    "label": label,
+                    "created_at": entry.get("created_at", ""),
+                    "candidate_count": len(package["candidates"]),
+                    "series_id": series_id,
+                    "series_status": series_status,
+                }
+            )
+        if kind == "sources":
+            rows = self._source_run_projection(rows, query, include_history)
+        else:
+            rows.sort(key=self._run_order, reverse=True)
+            rows = [
+                {
+                    **row,
+                    "history_count": 1,
+                    "is_latest": True,
+                    "series_rank": 1,
+                    "latest_run_id": row["run_id"],
+                }
+                for row in rows
+            ]
+        return page_result(rows, page, page_size)
+
+    def candidates(self, run_id: str, query: str, page: int, page_size: int):
+        validate_composition_run_id(run_id)
+        page_result([], page, page_size)
+        package = self.packages.load_committed(run_id)
+        if package["workflow"] not in {"single_backtest", "parameter_matrix"}:
+            raise ValueError("Only saved backtest candidates can be selected")
+        entry = self.registry.load_registry_entry(run_id)
+        rows = candidate_parameter_rows(
+            package,
+            lambda record: self.sources._json(run_id, record),
+            str(entry.get("display_label") or entry.get("semantic_label") or ""),
+        )
+        return page_result(
+            [row for row in rows if matches_candidate_query(row, query)],
+            page,
+            page_size,
+        )
+
+    def selection(self, run_id: str, candidate_id: str):
+        source = self.sources.describe(run_id, candidate_id, 10000)
+        return {
+            key: source[key]
+            for key in (
+                "identity",
+                "valuation_currency",
+                "period_seconds",
+                "daily",
+                "calendar_id",
+                "symbols",
+            )
+        }
+
+    def manifest(self, run_id: str):
+        validate_composition_run_id(run_id)
+        package = self.packages.load_committed(run_id)
+        if package["workflow"] != "strategy_composition":
+            raise ValueError("Not a committed composition")
+        record, _ = self.packages.require_candidate_artifact(
+            run_id, "composition", {"composition_manifest"}
+        )
+        if record["size_bytes"] > 128 * 1024:
+            raise ValueError("Composition metadata exceeds budget")
+        manifest = self.sources._json(run_id, record)
+        if (
+            manifest.get("schema_version") != "strategy_composition_bundle.v1"
+            or manifest.get("run_id") != run_id
+            or manifest.get("validation", {}).get("status") != "valid"
+            or set(manifest.get("artifacts", {})) != OUTPUT_ROLES
+        ):
+            raise ValueError("Invalid composition result manifest")
+        return manifest
+
+    def overview(self, run_id: str):
+        manifest = self.manifest(run_id)
+        # Do not send filesystem paths or source-file hash lists to the browser.
+        output = {
+            key: value
+            for key, value in manifest.items()
+            if key not in {"artifacts", "source_file_hashes", "status"}
+        }
+        output["status"] = "completed"
+        output["tables"] = {
+            role: {"row_count": record["row_count"]}
+            for role, record in manifest["artifacts"].items()
+        }
+        output["sources"] = [
+            dict(
+                identity=identity,
+                label=str(
+                    self.registry.load_registry_entry(identity["run_id"]).get(
+                        "display_label"
+                    )
+                    or identity["candidate_id"]
+                ),
+            )
+            for identity in manifest["identities"]
+        ]
+        output["name"] = self.registry.load_registry_entry(run_id).get(
+            "semantic_label", run_id
+        )
+        return output
+
+    def _record(self, run_id: str, role: str):
+        if role not in OUTPUT_ROLES:
+            raise ValueError("Unknown composition table")
+        manifest = self.manifest(run_id)
+        record, path = self.packages.require_candidate_artifact(
+            run_id, "composition", {role}
+        )
+        declared = manifest["artifacts"][role]
+        if any(
+            record[key] != declared[key]
+            for key in ("row_count", "size_bytes", "content_hash")
+        ):
+            raise ValueError("Composition table and commit disagree")
+        if path.name != declared["file"] or record["size_bytes"] > 2 * 1024**3:
+            raise ValueError("Composition table exceeds read contract")
+        path = self.sources._path(run_id, path)
+        return record, path
+
+    @contextmanager
+    def _table(self, run_id: str, role: str):
+        record, path = self._record(run_id, role)
+        with path.open("rb") as handle:
+            # Hash the same descriptor used for Arrow reads, not another path.
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            if (
+                "sha256:" + digest != record["content_hash"]
+                or handle.tell() != record["size_bytes"]
+            ):
+                raise ValueError("Composition table integrity check failed")
+            handle.seek(0)
+            table = pq.ParquetFile(handle)
+            meta = table.metadata
+            if meta.num_rows != record["row_count"] or meta.num_rows > 10_000_000:
+                raise ValueError("Composition table row count is invalid")
+            if any(
+                meta.row_group(i).total_byte_size > 64 * 1024**2
+                for i in range(meta.num_row_groups)
+            ):
+                raise ValueError("Composition row group exceeds browser read budget")
+            if any(pa.types.is_nested(field.type) for field in table.schema_arrow):
+                raise ValueError("Composition tables must be flat")
+            yield table, record
+
+    def table_page(self, run_id: str, role: str, page: int, page_size: int):
+        page_result([], page, page_size)
+        start, end = (page - 1) * page_size, page * page_size
+        rows, offset = [], 0
+        with self._table(run_id, role) as (table, record):
+            groups = []
+            for group in range(table.metadata.num_row_groups):
+                next_offset = offset + table.metadata.row_group(group).num_rows
+                if next_offset > start and offset < end:
+                    groups.append(group)
+                if next_offset >= end:
+                    break
+                offset = next_offset
+            offset = (
+                sum(table.metadata.row_group(i).num_rows for i in range(groups[0]))
+                if groups
+                else 0
+            )
+            for batch in table.iter_batches(batch_size=512, row_groups=groups):
+                next_offset = offset + batch.num_rows
+                if next_offset > start and offset < end:
+                    left = max(0, start - offset)
+                    rows.extend(
+                        batch.slice(
+                            left, min(batch.num_rows, end - offset) - left
+                        ).to_pylist()
+                    )
+                offset = next_offset
+                if offset >= end:
+                    break
+            result = {
+                "role": role,
+                "columns": table.schema_arrow.names,
+                "rows": rows,
+                "page": page,
+                "page_size": page_size,
+                "total_rows": record["row_count"],
+            }
+        if len(json.dumps(result, allow_nan=False).encode()) > 512 * 1024:
+            raise ValueError("Composition page exceeds response budget")
+        return result
+
+    def charts(self, run_id: str):
+        manifest = self.manifest(run_id)
+        # Complete timestamp groups, bounded across all selected strategies.
+        limit = min(1500, 6000 // (len(manifest["identities"]) + 1))
+        count = manifest["observation_count"]
+        if type(count) is not int or not 2 <= count <= 250000:
+            raise ValueError("Invalid composition observation count")
+        indices = {
+            i * (count - 1) // (min(count, limit) - 1) for i in range(min(count, limit))
+        }
+        equity, offset = [], 0
+        with self._table(run_id, "composition_equity") as (table, _):
+            for batch in table.iter_batches(batch_size=512):
+                equity.extend(
+                    row
+                    for i, row in enumerate(batch.to_pylist(), offset)
+                    if i in indices
+                )
+                offset += batch.num_rows
+        times = {row["time_ms"] for row in equity}
+        sleeves = []
+        with self._table(run_id, "composition_sleeves") as (table, _):
+            for batch in table.iter_batches(batch_size=512):
+                sleeves.extend(
+                    row for row in batch.to_pylist() if row["time_ms"] in times
+                )
+                if len(sleeves) > 6000:
+                    raise ValueError("Composition chart exceeds point budget")
+        correlations, rolling = [], []
+        with self._table(run_id, "composition_correlations") as (table, record):
+            if record["row_count"] > 528:
+                raise ValueError("Correlation matrix exceeds source limit")
+            for batch in table.iter_batches(batch_size=512):
+                correlations.extend(batch.to_pylist())
+        with self._table(run_id, "composition_rolling") as (table, _):
+            for batch in table.iter_batches(batch_size=512):
+                rolling.extend(
+                    row for row in batch.to_pylist() if row["time_ms"] in times
+                )
+                if len(rolling) > 6000:
+                    raise ValueError("Rolling chart exceeds point budget")
+        return {
+            "equity": equity,
+            "sleeves": sleeves,
+            "correlations": correlations,
+            "rolling": rolling,
+            "source_observations": count,
+            "display_observations": len(equity),
+            "sampled": len(equity) < count,
+        }
+
+    def download(self, run_id: str, role: str):
+        record, path = self._record(run_id, role)
+        self.packages.verify_artifact_path(run_id, path)
+        return path

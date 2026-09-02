@@ -26,6 +26,26 @@ PRODUCTION_BATCH_ROWS = 8_192
 PRODUCTION_MAX_LIVE_BYTES = 64 * 1024 * 1024
 
 
+def reference_availability_evidence(request: Mapping[str, Any]) -> str:
+    """Select the single declared provider evidence label for a reference row."""
+
+    model = str(
+        (request.get("availability_assumption") or {}).get("model") or ""
+    )
+    evidence = {
+        "source_session_close_plus_lag": "source_session_close",
+        "source_bar_close_plus_lag": "source_bar_close",
+    }.get(model)
+    if evidence is None:
+        raise MarketDataContractError(
+            "python_connector_availability_invalid",
+            "provider reference availability model is unsupported",
+            provider=str(request.get("provider_id") or ""),
+            details={"model": model},
+        )
+    return evidence
+
+
 def normalize_provider_event_key(value: Any, request: Mapping[str, Any]) -> str:
     """Return a canonical UTC bar-close key for Python provider transports."""
 

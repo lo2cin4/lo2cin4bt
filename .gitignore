@@ -132,6 +132,7 @@ workspace/features/**
 workspace/features/*.json
 workspace/runs/**
 workspace/wfa/**
+workspace/compositions/**
 workspace/strategies/**
 workspace/strategies/*.json
 workspace/statanalyser/**

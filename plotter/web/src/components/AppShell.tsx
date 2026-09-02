@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { to: '/run-center', labelKey: 'nav.runCenter' },
   { to: '/metrics', labelKey: 'nav.metrics' },
   { to: '/wfa', labelKey: 'nav.walkForward' },
+  { to: '/compositions', labelKey: 'nav.compositions' },
 ] as const
 
 export function AppShell({ children }: PropsWithChildren) {

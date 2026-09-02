@@ -72,7 +72,43 @@ Check:
 - `outputs/app/chart_payloads/{run_id}/`
 - Run Center batch result status.
 
-If artifacts are from an older contract and missing required fields, rerun with the current app.
+Distinguish original result artifacts from derived display caches. If the saved
+formal index and source tables are intact but a display projection is old, the
+detail service regenerates only that view from verified sources. A backtest rerun
+is not required. If the original result contract really lacks required evidence,
+report the precise missing table/field before proposing a rerun; do not alter a
+strategy config or delete results to hide a reader failure.
+
+For missing holdings, signals, contribution or N/A metrics:
+
+- Compare `candidate_detail_index.v1` roles and per-candidate row counts with
+  `data_quality.source_table_counts` and full pageable output totals.
+- Check `projection_revision`, exact candidate identity and committed hashes.
+  A stale view may be reprojected; corrupt original data must fail closed.
+- Keep execution observations and session-close data separate. An intraday
+  result can have tens of thousands of bars but only a few dozen session dates.
+- Allocation charts must span the entire history, not only the first page of
+  holdings. All event rows remain available through the existing table pages.
+- Check whether outcome metrics describe closed asset trades or portfolio NAV
+  intervals, and whether N/A is mathematically legitimate, before calling it loss.
+
+## Strategy Composition Shows Parameters Unavailable
+
+- Inspect the committed `canonical_result_bundle.v1` and
+  `portfolio_matrix_summary.v1`, not the candidate slug or current workspace config.
+- Compact envelopes can omit configs while the full parameter values remain in
+  summary `rows[].semantic_combo`. The candidate catalog reconciles this with
+  canonical `config.resolved_params` through `app/api/candidate_parameter_catalog.py`.
+- Intact saved summary evidence needs a reader correction, not a backtest rerun.
+  Verify exact candidate identity, managed path, schema, size and committed hash;
+  never silently accept conflicting values or parse numbers out of IDs.
+- A fixed configuration means no parameter sweep, not a strategy without settings.
+  Truly missing parameter evidence must remain unavailable, not labelled fixed.
+- Catalog display is separate from source admission: missing asset ledgers or
+  full provenance can still make an old result ineligible for composition.
+- Regression coverage: `tests/test_candidate_parameter_catalog.py`,
+  `tests/test_composition_api.py`, and the real API picker scenario in
+  `plotter/web/e2e/composition.spec.ts`.
 
 ## Deleted Config Still Shows Somewhere
 
@@ -135,3 +171,21 @@ Inspect in order:
 12. Frontend component.
 
 Never decide from a screenshot alone.
+
+## WFA Admission Versus Window Execution
+
+- Before data is loaded and windows are planned, app admission builds a
+  structural request with `run_scope="single"`, retaining the declared
+  `walk_forward_analysis` or `rolling_validation` workflow identity. This
+  request is only checked for capabilities; it is not executed as a backtest.
+- The actual train/test requests must still use `validation_train_window` /
+  `validation_test_window` and explicit `workflow.window`. Never bypass that
+  validation or invent date bounds to make preflight pass.
+- `Validation window requests require workflow.window` at app startup usually
+  indicates that admission was mistakenly compiled as window execution. Check
+  the app entrypoint, not just the strategy's config or the lower-level runner.
+- Preserve the underlying failure reason in the failed run, not only a generic
+  `validation_workflow failed` message.
+- Regression coverage: `tests/test_wfa_admission_boundary.py` exercises public
+  config loading and app admission separately from real window execution tests
+  in `tests/test_unified_portfolio_wfa_runner.py`.

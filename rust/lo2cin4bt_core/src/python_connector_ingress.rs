@@ -62,6 +62,7 @@ fn ohlcv_less_than(actual: f64, minimum: f64) -> bool {
 #[derive(Clone, Copy)]
 enum ReferenceAvailability {
     SourceSessionClosePlusLag(i64),
+    SourceBarClosePlusLag(i64),
     ExplicitColumn,
 }
 
@@ -853,10 +854,10 @@ fn decode_reference_batch(
                 ));
             }
         }
-        let expected_evidence = if explicit {
-            "explicit_available_time"
-        } else {
-            "source_session_close"
+        let expected_evidence = match availability {
+            ReferenceAvailability::ExplicitColumn => "explicit_available_time",
+            ReferenceAvailability::SourceSessionClosePlusLag(_) => "source_session_close",
+            ReferenceAvailability::SourceBarClosePlusLag(_) => "source_bar_close",
         };
         if evidence.value(row) != expected_evidence || !values.value(row).is_finite() {
             return Err(PythonConnectorIngressError::new(
@@ -887,7 +888,8 @@ fn decode_reference_batch(
             (event_ns, date.to_string())
         };
         let available_ns = match availability {
-            ReferenceAvailability::SourceSessionClosePlusLag(lag_ns) => {
+            ReferenceAvailability::SourceSessionClosePlusLag(lag_ns)
+            | ReferenceAvailability::SourceBarClosePlusLag(lag_ns) => {
                 event_ns.checked_add(lag_ns).ok_or_else(|| {
                     PythonConnectorIngressError::new(
                         "python_connector_time_invalid",
@@ -956,14 +958,24 @@ fn reference_availability(manifest: &Value) -> IngressResult<ReferenceAvailabili
         }
         return Ok(ReferenceAvailability::ExplicitColumn);
     }
-    if model != "source_session_close_plus_lag"
-        || text(assumption, "lag_semantics")? != "elapsed_after_source_session_close"
-    {
-        return Err(PythonConnectorIngressError::new(
-            "python_connector_availability_invalid",
-            "reference availability model is unsupported",
-        ));
-    }
+    let bar_close = match model {
+        "source_session_close_plus_lag"
+            if text(assumption, "lag_semantics")? == "elapsed_after_source_session_close" =>
+        {
+            false
+        }
+        "source_bar_close_plus_lag"
+            if text(assumption, "lag_semantics")? == "elapsed_after_source_bar_close" =>
+        {
+            true
+        }
+        _ => {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_availability_invalid",
+                "reference availability model is unsupported",
+            ));
+        }
+    };
     let value = assumption
         .pointer("/lag/value")
         .and_then(Value::as_i64)
@@ -987,7 +999,13 @@ fn reference_availability(manifest: &Value) -> IngressResult<ReferenceAvailabili
     };
     value
         .checked_mul(multiplier)
-        .map(ReferenceAvailability::SourceSessionClosePlusLag)
+        .map(|lag_ns| {
+            if bar_close {
+                ReferenceAvailability::SourceBarClosePlusLag(lag_ns)
+            } else {
+                ReferenceAvailability::SourceSessionClosePlusLag(lag_ns)
+            }
+        })
         .ok_or_else(|| {
             PythonConnectorIngressError::new(
                 "python_connector_availability_invalid",

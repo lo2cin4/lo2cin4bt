@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
@@ -17,12 +18,30 @@ from urllib.parse import urlparse
 
 import pandas as pd
 from app.runtime.registry import AppRegistry
+from app.runtime.strategy_series import load_strategy_series_identity
+from app.runtime.result_package import ResultPackageError
 from app.runtime.runtime import AppRuntimeService
 from app.runtime.module_identity import VALIDATION_WORKFLOW_CANONICAL, module_matches
+from backtester.EngineRequest_backtester import validate_canonical_candidate_id
+from runtime_contracts.candidate_detail_locator import (
+    CandidateDetailLocatorError,
+    validate_candidate_detail_locator,
+)
 
 from .labels import decorate_run_label
-from .backtest_detail_contract import BacktestDetailContractService
+from .backtest_detail_contract import (
+    BacktestDetailContractService,
+    BacktestDetailUnavailableError,
+)
+from .candidate_detail_contract import (
+    CandidateDetailContractError,
+    CandidateDetailContractService,
+)
 from .metrics_contract_payload import MetricsContractPayloadService
+from .static_result_projections import (
+    build_benchmark_projection,
+    project_candidate_artifact_detail,
+)
 from .payloads import AppPayloadService
 from .scheduler import AppBatchScheduler
 
@@ -46,6 +65,7 @@ class AppAPIService:
         self.payloads = AppPayloadService(self.repo_root, self.registry)
         self.metrics_contract_payload = MetricsContractPayloadService(self.registry)
         self.backtest_detail_contract = BacktestDetailContractService(self.registry)
+        self.candidate_detail_contract = CandidateDetailContractService(self.registry)
         self.scheduler = AppBatchScheduler(
             self.runtime,
             self.registry,
@@ -111,9 +131,7 @@ class AppAPIService:
             "server_started_at": self.server_started_at,
             "rust_batch_services": self.rust_batch_services,
             "active_batches": active_batches,
-            "successful_runs": [
-                self._decorate_run(row) for row in completed_runs
-            ],
+            "successful_runs": [self._decorate_run(row) for row in completed_runs],
             "resource_snapshot": {
                 "cpu_count": os.cpu_count() or 1,
                 "scheduler_capacity": self.scheduler.capacity,
@@ -317,7 +335,9 @@ class AppAPIService:
         return snapshots_root
 
     def _preferred_artifact_folder(self, run_id: str, module: str) -> Path | None:
-        manifest = self.registry.load_artifact_manifest(run_id)
+        manifest = self._artifact_manifest_if_published(run_id)
+        if manifest is None:
+            return None
         if not isinstance(manifest, dict):
             raise ValueError(f"Artifact manifest must contain a JSON object: {run_id}")
         artifacts = manifest.get("artifacts", [])
@@ -435,17 +455,105 @@ class AppAPIService:
         return "xdg-open"
 
     def metrics_runs(self) -> List[Dict[str, Any]]:
-        autorunner_runs = [
-            self._decorate_run(row)
-            for row in self.registry.list_runs(module="autorunner")
-            if row.get("status") in {"completed", "partial"}
-            and str(row.get("config_filename", "")).strip()
-            and not self._is_hidden_sample_run(row)
-            and self._has_metrics_renderable_output(str(row.get("run_id", "")))
-            and self._has_current_time_context(str(row.get("run_id", "")))
-            and self._has_current_metrics_annualization(str(row.get("run_id", "")))
-        ]
+        autorunner_runs: List[Dict[str, Any]] = []
+        for row in self.registry.list_runs(module="autorunner"):
+            if (
+                row.get("status") not in {"completed", "partial"}
+                or not str(row.get("config_filename", "")).strip()
+                or self._is_hidden_sample_run(row)
+            ):
+                continue
+            current = self._current_metrics_run_projection(row)
+            if current is not None:
+                autorunner_runs.append(current)
+                continue
+            run_id = str(row.get("run_id", ""))
+            try:
+                overview = self.metrics_contract_payload.load(run_id)
+            except (FileNotFoundError, OSError, TypeError, ValueError):
+                continue
+            strategy_summary = overview.get("strategy_summary")
+            annualization = overview.get("annualization")
+            if not self._metrics_header_is_current(strategy_summary, annualization):
+                continue
+            manifest = self._artifact_manifest_if_published(run_id)
+            autorunner_runs.append(
+                self._metrics_selector_run(
+                    row,
+                    strategy_summary=strategy_summary,
+                    manifest=manifest,
+                )
+            )
         return self._dedupe_preferred_runs(autorunner_runs)
+
+    def _current_metrics_run_projection(
+        self, row: Dict[str, Any]
+    ) -> Dict[str, Any] | None:
+        """Build a selector row from one validated overview header and manifest."""
+
+        run_id = str(row.get("run_id", ""))
+        if not run_id:
+            return None
+        manifest = self._artifact_manifest_if_published(run_id)
+        if manifest is None:
+            return None
+        path = self._verified_artifact_named_from_manifest(
+            run_id, manifest, "metrics_overview_payload.json"
+        )
+        if path is None:
+            return None
+        index = AppPayloadService._load_json(path, {})
+        header = self.metrics_contract_payload.shared_series.materialize_metrics_overview_header(
+            run_id, index
+        )
+        strategy_summary = header.get("strategy_summary")
+        annualization = header.get("annualization")
+        if not self._metrics_header_is_current(strategy_summary, annualization):
+            return None
+        return self._metrics_selector_run(
+            row,
+            strategy_summary=strategy_summary,
+            manifest=manifest,
+        )
+
+    @staticmethod
+    def _metrics_header_is_current(strategy_summary: Any, annualization: Any) -> bool:
+        time_context = (
+            strategy_summary.get("time_context")
+            if isinstance(strategy_summary, dict)
+            else None
+        )
+        if not (
+            isinstance(strategy_summary, dict)
+            and isinstance(time_context, dict)
+            and isinstance(time_context.get("execution"), dict)
+            and isinstance(time_context.get("decision"), dict)
+            and isinstance(annualization, dict)
+        ):
+            return False
+        try:
+            MetricsContractPayloadService._annualization_contract(
+                [{"Annualization": annualization}]
+            )
+        except ValueError:
+            return False
+        return True
+
+    def _metrics_selector_run(
+        self,
+        row: Dict[str, Any],
+        *,
+        strategy_summary: Dict[str, Any],
+        manifest: Dict[str, Any] | None,
+    ) -> Dict[str, Any]:
+        decorated = self._decorate_run(
+            row,
+            strategy_summary=strategy_summary,
+            manifest=manifest,
+        )
+        for key in ("dataloader_config", "backtester_config", "wfa_config"):
+            decorated.pop(key, None)
+        return decorated
 
     def wfa_runs(self) -> List[Dict[str, Any]]:
         return [
@@ -497,7 +605,104 @@ class AppAPIService:
         ]
 
     def metrics_overview(self, run_id: str) -> Dict[str, Any]:
-        return self.metrics_contract_payload.load(run_id)
+        return self._metrics_overview_api_projection(
+            self.metrics_contract_payload.load(run_id)
+        )
+
+    def metrics_portfolio_run(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
+        payload = self.metrics_contract_payload.load(run_id)
+        portfolio = payload.get("portfolio")
+        runs = portfolio.get("runs") if isinstance(portfolio, dict) else None
+        if not isinstance(runs, list):
+            raise FileNotFoundError(
+                f"Portfolio details are unavailable for run {run_id}"
+            )
+        selected = next(
+            (
+                item
+                for item in runs
+                if isinstance(item, dict)
+                and str(item.get("summary", {}).get("backtest_id") or "")
+                == str(candidate_id)
+            ),
+            None,
+        )
+        if selected is None:
+            raise FileNotFoundError(
+                f"Portfolio candidate {candidate_id} was not found for run {run_id}"
+            )
+        return {
+            "schema_version": "metrics_portfolio_run.v1",
+            "contract_id": "lo2cin4bt.metrics_portfolio_run.v1",
+            "run_id": run_id,
+            "portfolio_run": selected,
+        }
+
+    @staticmethod
+    def _metrics_overview_api_projection(payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Return the complete ranking with candidate-only details loaded on demand."""
+
+        internal_row_fields = {
+            "result_validation",
+            "candidate_detail_artifact",
+            "candidate_detail_locator",
+        }
+        rows = [
+            {key: value for key, value in row.items() if key not in internal_row_fields}
+            for row in payload.get("rows", [])
+            if isinstance(row, dict)
+        ]
+        projected = {
+            key: value
+            for key, value in payload.items()
+            if key not in {"rows", "portfolio"}
+        }
+        projected["rows"] = rows
+        portfolio = payload.get("portfolio")
+        if isinstance(portfolio, dict):
+            runs = portfolio.get("runs")
+            projected_portfolio = {
+                key: value for key, value in portfolio.items() if key != "runs"
+            }
+            summary_id = str(
+                projected_portfolio.get("summary", {}).get("backtest_id") or ""
+            )
+            projected_portfolio["summary"] = next(
+                (
+                    row
+                    for row in rows
+                    if str(row.get("backtest_id") or "") == summary_id
+                ),
+                rows[0] if rows else {},
+            )
+            projected_portfolio["run_count"] = (
+                len(runs) if isinstance(runs, list) else len(rows)
+            )
+            projected_portfolio["run_detail_endpoint_template"] = (
+                f"/api/app/metrics/{payload.get('run_id', '')}"
+                "/portfolio-runs/{candidate_id}"
+            )
+            projected["portfolio"] = projected_portfolio
+        delivery = dict(projected.get("data_delivery") or {})
+        delivery["candidate_details_included"] = False
+        delivery["candidate_details_available"] = isinstance(portfolio, dict)
+        projected["data_delivery"] = delivery
+        return projected
+
+    def metrics_series(
+        self,
+        run_id: str,
+        *,
+        candidate_ids: list[str] | None = None,
+        include_benchmark: bool = True,
+        point_limit: int = 2000,
+    ) -> Dict[str, Any]:
+        return self.metrics_contract_payload.load_series(
+            run_id,
+            candidate_ids=candidate_ids,
+            include_benchmark=include_benchmark,
+            point_limit=point_limit,
+        )
 
     def parameter_matrix(self, run_id: str) -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()
@@ -507,6 +712,50 @@ class AppAPIService:
             ranking_config_override=default_overrides["ranking"],
             acceptance_config_override=default_overrides["acceptance"],
         )
+
+    def parameter_matrix_candidate_detail(
+        self, run_id: str, candidate_id: str
+    ) -> Dict[str, Any]:
+        matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+        locator = next(
+            (
+                row.get("candidate_detail_locator")
+                for row in matrix.get("rows", [])
+                if isinstance(row, dict)
+                and str(row.get("backtest_id") or "") == str(candidate_id)
+            ),
+            None,
+        )
+        if locator is not None:
+            try:
+                validate_candidate_detail_locator(
+                    locator,
+                    run_id=run_id,
+                    candidate_id=candidate_id,
+                )
+            except CandidateDetailLocatorError as exc:
+                raise CandidateDetailContractError(exc.code, str(exc)) from exc
+        try:
+            return self.candidate_detail_contract.load(run_id, candidate_id, matrix)
+        except CandidateDetailContractError as exc:
+            raise CandidateDetailContractError(
+                "result_package_required",
+                "candidate detail is unavailable until its committed result package is published",
+            ) from exc
+
+    def parameter_matrix_candidate_detail_download(
+        self, run_id: str, candidate_id: str
+    ) -> tuple[Path, Dict[str, Any]]:
+        matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+        try:
+            return self.candidate_detail_contract.resolve_download(
+                run_id, candidate_id, matrix
+            )
+        except CandidateDetailContractError as exc:
+            raise CandidateDetailContractError(
+                "result_package_required",
+                "candidate detail download requires a committed result package",
+            ) from exc
 
     def parameter_matrix_review_preview(
         self,
@@ -636,8 +885,389 @@ class AppAPIService:
             "template_count": len(templates),
         }
 
+    def _candidate_backtest_detail(
+        self, run_id: str, backtest_id: str
+    ) -> Dict[str, Any]:
+        matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+        candidate_payload = self.candidate_detail_contract.load(
+            run_id, backtest_id, matrix
+        )
+        return self._project_candidate_detail_payload(
+            run_id, backtest_id, matrix, candidate_payload
+        )
+
+    def _candidate_benchmark_projection(
+        self, run_id: str, strategy_config: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Load the bounded, persisted benchmark used by the metrics page."""
+
+        series_payload = self.metrics_contract_payload.load_series(
+            run_id,
+            candidate_ids=[],
+            include_benchmark=True,
+            point_limit=2000,
+        )
+        benchmark_series = series_payload.get("benchmark_series")
+        plot_series = []
+        if isinstance(benchmark_series, dict):
+            plot_series.append({**benchmark_series, "series_id": "benchmark"})
+        return build_benchmark_projection(strategy_config, plot_series)
+
+    def _candidate_backtest_detail_initial(
+        self, run_id: str, backtest_id: str,
+        *, section_page: tuple[str, int, int] | None = None,
+    ) -> Dict[str, Any]:
+        matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+        candidate_payload = self.candidate_detail_contract.load_sections(
+            run_id,
+            backtest_id,
+            matrix,
+            section_limits={
+                # Rust produces the rich scalar/calendar/contribution contract
+                # from the complete selected curve.  The response is bounded
+                # again before it reaches the browser.
+                "equity_curve": None,
+                "execution_equity_curve": None,
+                "holdings": None,
+                "rebalance_audit": None,
+                "rebalance_trades": None,
+                "risk_gate_events": None,
+            },
+        )
+        return self._project_candidate_detail_payload(
+            run_id, backtest_id, matrix, candidate_payload, section_page=section_page
+        )
+
+    def _candidate_backtest_detail_section(
+        self,
+        run_id: str,
+        backtest_id: str,
+        section: str,
+        *,
+        page: int,
+        page_size: int,
+    ) -> Dict[str, Any]:
+        matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+        table_by_section = {
+            "equity_series": "equity_curve",
+            "execution_equity_series": "execution_equity_curve",
+            "holding_rows": "holdings",
+            "rebalance_rows": "rebalance_audit",
+            "allocation_change_rows": "rebalance_trades",
+            "risk_gate_rows": "risk_gate_events",
+        }
+        table_name = table_by_section.get(section)
+        if table_name is None:
+            # Derived rows must use the same selected-candidate Rust projection
+            # as the initial view, never a different source or a strategy rerun.
+            return self._candidate_backtest_detail_initial(
+                run_id, backtest_id, section_page=(section, page, page_size)
+            )
+        start = (page - 1) * page_size
+        candidate_payload = self.candidate_detail_contract.load_sections(
+            run_id,
+            backtest_id,
+            matrix,
+            section_ranges={table_name: (start, start + page_size)},
+        )
+        projected = self._project_candidate_detail_payload(
+            run_id,
+            backtest_id,
+            matrix,
+            candidate_payload,
+            include_rich=False,
+        )
+        values = projected.get(section)
+        if not isinstance(values, list):
+            raise ValueError(f"detail section is unavailable: {section}")
+        total_rows = candidate_payload.get("table_row_counts", {}).get(table_name)
+        if total_rows is None:
+            return self._candidate_backtest_detail_initial(
+                run_id, backtest_id, section_page=(section, page, page_size)
+            )
+        return {
+            "rows": values,
+            "total_rows": total_rows,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": max(1, (total_rows + page_size - 1) // page_size),
+            "has_next": start + len(values) < total_rows,
+        }
+
+    def _project_candidate_detail_payload(
+        self,
+        run_id: str,
+        backtest_id: str,
+        matrix: Dict[str, Any],
+        candidate_payload: Dict[str, Any],
+        *,
+        include_rich: bool = True,
+        section_page: tuple[str, int, int] | None = None,
+    ) -> Dict[str, Any]:
+        matching_row = next(
+            (
+                row
+                for row in matrix.get("rows", [])
+                if isinstance(row, dict)
+                and str(row.get("backtest_id") or "") == str(backtest_id)
+            ),
+            None,
+        )
+        if not isinstance(matching_row, dict):
+            raise FileNotFoundError(
+                f"Backtest {backtest_id} is not present in parameter matrix {run_id}"
+            )
+        registry_entry = self.registry.load_registry_entry(run_id)
+        strategy_summary = self.metrics_contract_payload._strategy_summary(
+            run_id, registry_entry
+        )
+        strategy_path = (
+            self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+            / "strategy_run.json"
+        )
+        strategy_config = self.metrics_contract_payload._read_json(strategy_path, {})
+        benchmark_projection = self._candidate_benchmark_projection(
+            run_id, strategy_config
+        )
+        rich_detail_payload = None
+        if include_rich:
+            overview = self.metrics_contract_payload.load(run_id)
+            overview_row = next(
+                (
+                    row
+                    for row in overview.get("rows", [])
+                    if isinstance(row, dict)
+                    and str(row.get("backtest_id") or "") == str(backtest_id)
+                ),
+                None,
+            )
+            enriched_row = dict(matching_row)
+            if isinstance(overview_row, dict):
+                enriched_row.update(overview_row)
+            rich_detail_payload = self.runtime.project_candidate_detail_bundle(
+                run_id=run_id,
+                candidate_id=backtest_id,
+                candidate_api_payload=candidate_payload,
+                matrix_row=enriched_row,
+                strategy_summary=strategy_summary,
+                source_hashes=[
+                    str(value) for value in overview.get("source_hashes", [])
+                ],
+                artifact_source_refs=[
+                    str(value) for value in overview.get("artifact_source_refs", [])
+                ],
+                generated_at=str(
+                    overview.get("generated_at") or self.server_started_at
+                ),
+            )
+        return project_candidate_artifact_detail(
+            run_id=run_id,
+            candidate_id=backtest_id,
+            candidate_api_payload=candidate_payload,
+            matrix_row=matching_row,
+            strategy_summary=strategy_summary,
+            benchmark_series=benchmark_projection["benchmark_series"],
+            benchmark_status=benchmark_projection["benchmark_status"],
+            rich_detail_payload=rich_detail_payload,
+            section_page=section_page,
+        )
+
+    @staticmethod
+    def _read_identity_object(path: Path) -> Dict[str, Any]:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @classmethod
+    def _identity_values(cls, payload: Any, *, keys: frozenset[str]) -> list[str]:
+        values: list[str] = []
+        if isinstance(payload, dict):
+            for key, value in payload.items():
+                if key in keys and isinstance(value, str) and value.strip():
+                    values.append(value.strip())
+                values.extend(cls._identity_values(value, keys=keys))
+        elif isinstance(payload, list):
+            for item in payload:
+                values.extend(cls._identity_values(item, keys=keys))
+        return values
+
+    def _canonical_backtest_id(self, run_id: str, backtest_id: str) -> str:
+        """Resolve a legacy result ID only through one run's stored identities.
+
+        Older snapshots kept ``Backtest_id`` as the base strategy ID while the
+        result index and metrics row stored the canonical candidate ID.  This
+        resolver accepts that mismatch only when the same run has exactly one
+        canonical candidate and an authoritative snapshot/config field equals
+        the requested legacy ID.  It never edits the string or chooses a
+        candidate from another run.
+        """
+        requested = str(backtest_id or "").strip()
+        if not requested:
+            raise BacktestDetailUnavailableError.for_contract(
+                "identity_unavailable",
+                "detail_unavailable: requested backtest identity is empty",
+            )
+        try:
+            return validate_canonical_candidate_id(requested)
+        except ValueError:
+            pass
+
+        paths = self.registry.resolve_run_paths(run_id)
+        snapshot_dir = paths["snapshot_dir"]
+        result_index = self._read_identity_object(
+            snapshot_dir / "backtest_result_index.json"
+        )
+        run_snapshot = self._read_identity_object(snapshot_dir / "run_snapshot.json")
+        strategy_snapshot = self._read_identity_object(
+            snapshot_dir / "strategy_run.json"
+        )
+        backtester_snapshot = self._read_identity_object(
+            snapshot_dir / "backtester_config.json"
+        )
+        run_config = self._read_identity_object(snapshot_dir / "run_config.json")
+        metrics_payload = self._read_identity_object(
+            paths["chart_payload_dir"] / "metrics_overview_payload.json"
+        )
+
+        canonical_values = self._identity_values(
+            result_index, keys=frozenset({"backtest_id", "strategy_id"})
+        )
+        canonical_values.extend(
+            self._identity_values(
+                metrics_payload, keys=frozenset({"backtest_id", "strategy_id"})
+            )
+        )
+        canonical_ids: set[str] = set()
+        for value in canonical_values:
+            try:
+                canonical_ids.add(validate_canonical_candidate_id(value))
+            except ValueError:
+                continue
+
+        authoritative_aliases = set(
+            self._identity_values(
+                run_snapshot,
+                keys=frozenset({"Backtest_id", "backtest_id", "strategy_id"}),
+            )
+        )
+        authoritative_aliases.update(
+            self._identity_values(
+                strategy_snapshot,
+                keys=frozenset({"Backtest_id", "backtest_id", "strategy_id"}),
+            )
+        )
+        authoritative_aliases.update(
+            self._identity_values(
+                backtester_snapshot,
+                keys=frozenset({"Backtest_id", "backtest_id", "strategy_id"}),
+            )
+        )
+        authoritative_aliases.update(
+            self._identity_values(
+                run_config,
+                keys=frozenset({"Backtest_id", "backtest_id", "strategy_id"}),
+            )
+        )
+        strategy_summary = metrics_payload.get("payload", metrics_payload)
+        authoritative_aliases.update(
+            self._identity_values(
+                strategy_summary,
+                keys=frozenset({"strategy_id"}),
+            )
+        )
+        matches = {
+            candidate
+            for candidate in canonical_ids
+            if requested in authoritative_aliases
+            and candidate.split(":", 1)[0] in authoritative_aliases
+        }
+        if len(matches) == 1:
+            return next(iter(matches))
+        if len(matches) > 1:
+            raise BacktestDetailUnavailableError.for_contract(
+                "identity_ambiguous",
+                f"detail_unavailable: legacy backtest identity maps to multiple candidates: {requested}",
+            )
+        raise BacktestDetailUnavailableError.for_contract(
+            "identity_unavailable",
+            f"detail_unavailable: no verified canonical identity mapping for {requested}",
+        )
+
+    def _matrix_detail_state(self, run_id: str, backtest_id: str) -> tuple[bool, bool]:
+        """Return (is_matrix_candidate, has_persisted_candidate_descriptor)."""
+        try:
+            matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+        except ResultPackageError:
+            raise
+        except (FileNotFoundError, ValueError):
+            return False, False
+        rows = matrix.get("rows", []) if isinstance(matrix, dict) else []
+        row = next(
+            (
+                item
+                for item in rows
+                if isinstance(item, dict)
+                and str(item.get("backtest_id") or "") == str(backtest_id)
+            ),
+            None,
+        )
+        if not isinstance(row, dict):
+            return False, False
+        return True, isinstance(row.get("candidate_detail_artifact"), dict)
+
+    def _materialize_canonical_detail(
+        self, run_id: str, backtest_id: str
+    ) -> Dict[str, Any]:
+        """Materialize through the shared canonical runtime path.
+
+        This is also the migration point for old cached detail indexes: a
+        stale generated file is replaced atomically by the current Rust
+        projection from the immutable source artifacts.
+        """
+        try:
+            self.runtime.materialize_backtest_detail(run_id, backtest_id)
+            return self.backtest_detail_contract.load(run_id, backtest_id)
+        except ResultPackageError:
+            raise
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            raise BacktestDetailUnavailableError.for_contract(
+                "detail_unavailable",
+                f"detail_unavailable: Backtest detail is unavailable for {backtest_id}: {exc}",
+            ) from exc
+
     def backtest_detail(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
-        payload = self.backtest_detail_contract.load(run_id, backtest_id)
+        backtest_id = self._canonical_backtest_id(run_id, backtest_id)
+        try:
+            payload = self.backtest_detail_contract.load(run_id, backtest_id)
+        except ResultPackageError:
+            raise
+        except (FileNotFoundError, ValueError):
+            is_matrix_candidate, has_descriptor = self._matrix_detail_state(
+                run_id, backtest_id
+            )
+            if is_matrix_candidate and has_descriptor:
+                try:
+                    return self._candidate_backtest_detail(run_id, backtest_id)
+                except CandidateDetailContractError:
+                    raise
+            try:
+                payload = self._materialize_canonical_detail(run_id, backtest_id)
+            except ResultPackageError:
+                raise
+            except BacktestDetailUnavailableError:
+                raise
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                raise BacktestDetailUnavailableError.for_contract(
+                    "detail_unavailable",
+                    f"detail_unavailable: Backtest detail is unavailable for {backtest_id}: {exc}",
+                ) from exc
+        return self._decorate_backtest_detail(run_id, backtest_id, payload)
+
+    def _decorate_backtest_detail(
+        self, run_id: str, backtest_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
         overview = self.metrics_contract_payload.load(run_id)
         matching_row = next(
             (
@@ -678,12 +1308,191 @@ class AppAPIService:
         )
         return payload
 
+    def backtest_detail_initial(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        """Serve a bounded selected-candidate view without loading all sections."""
+
+        canonical_id = self._canonical_backtest_id(run_id, backtest_id)
+        try:
+            payload = self.backtest_detail_contract.load_initial(run_id, canonical_id)
+        except ResultPackageError:
+            raise
+        except (FileNotFoundError, ValueError):
+            is_matrix_candidate, has_descriptor = self._matrix_detail_state(
+                run_id, canonical_id
+            )
+            if not (is_matrix_candidate and has_descriptor):
+                try:
+                    self.runtime.materialize_backtest_detail(run_id, canonical_id)
+                    payload = self.backtest_detail_contract.load_initial(
+                        run_id, canonical_id
+                    )
+                except ResultPackageError:
+                    raise
+                except (
+                    BacktestDetailUnavailableError,
+                    FileNotFoundError,
+                    ValueError,
+                    OSError,
+                ) as exc:
+                    if isinstance(exc, BacktestDetailUnavailableError):
+                        raise
+                    raise BacktestDetailUnavailableError.for_contract(
+                        "detail_unavailable",
+                        f"detail_unavailable: Backtest detail is unavailable for {canonical_id}: {exc}",
+                    ) from exc
+            else:
+                payload = self._candidate_backtest_detail_initial(run_id, canonical_id)
+        return self._decorate_backtest_detail(run_id, canonical_id, payload)
+
+    def backtest_detail_section(
+        self,
+        run_id: str,
+        backtest_id: str,
+        section: str,
+        *,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """Read one heavy section explicitly, with stable page metadata."""
+
+        if page < 1 or page_size < 1 or page_size > 500:
+            raise ValueError(
+                "detail section page must be positive and page_size <= 500"
+            )
+        canonical_id = self._canonical_backtest_id(run_id, backtest_id)
+        try:
+            page_payload = self.backtest_detail_contract.load_section_page(
+                run_id,
+                canonical_id,
+                section,
+                page=page,
+                page_size=page_size,
+            )
+        except ResultPackageError:
+            raise
+        except (FileNotFoundError, ValueError):
+            is_matrix_candidate, has_descriptor = self._matrix_detail_state(
+                run_id, canonical_id
+            )
+            if not (is_matrix_candidate and has_descriptor):
+                self.runtime.materialize_backtest_detail(run_id, canonical_id)
+                page_payload = self.backtest_detail_contract.load_section_page(
+                    run_id, canonical_id, section, page=page, page_size=page_size,
+                )
+            else:
+                page_payload = self._candidate_backtest_detail_section(
+                    run_id, canonical_id, section, page=page, page_size=page_size,
+                )
+        return {
+            "schema_version": "backtest_detail_section.v1",
+            "contract_id": "lo2cin4bt.backtest_detail_section.v1",
+            "run_id": run_id,
+            "backtest_id": canonical_id,
+            "section": section,
+            "rows": page_payload["rows"],
+            "pagination": {
+                "page": page,
+                "page_size": page_size,
+                "total_rows": page_payload["total_rows"],
+                "total_pages": page_payload["total_pages"],
+                "has_next": page_payload["has_next"],
+            },
+            "data_delivery": {
+                "schema_version": "metrics_response_budget.v1",
+                "mode": "section_page",
+                "raw_data_available": True,
+            },
+        }
+
+    def backtest_detail_raw_download(
+        self, run_id: str, backtest_id: str
+    ) -> tuple[Path, str, bool]:
+        """Return a file bundle for download without parsing it in the browser."""
+
+        canonical_id = self._canonical_backtest_id(run_id, backtest_id)
+        detail_path = self.backtest_detail_contract.artifact_path(run_id, canonical_id)
+        if detail_path.is_file():
+            index = self.backtest_detail_contract._read_json(detail_path)
+            if index.get("schema_version") != "backtest_detail_index.v2":
+                return detail_path, f"{canonical_id}.detail.json", False
+            download_dir = (
+                self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "downloads"
+            )
+            download_dir.mkdir(parents=True, exist_ok=True)
+            bundle_path = download_dir / f"{canonical_id}.detail.bundle.zip"
+            with zipfile.ZipFile(
+                bundle_path, "w", compression=zipfile.ZIP_DEFLATED
+            ) as bundle:
+                bundle.write(detail_path, "backtest_detail.index.json")
+                refs: list[tuple[str, dict[str, Any]]] = []
+
+                def collect(value: Any, label: str) -> None:
+                    if isinstance(value, dict) and value.get("series_id"):
+                        refs.append((label, value))
+                        return
+                    if isinstance(value, dict):
+                        for child_label, child in value.items():
+                            collect(child, f"{label}-{child_label}")
+
+                collect(index.get("shared_series_refs", {}), "shared")
+                collect(index.get("section_refs", {}), "sections")
+                for field, descriptor in refs:
+                    series_id = str(descriptor.get("series_id") or "")
+                    if not re.fullmatch(r"[0-9a-f]{64}", series_id):
+                        raise ValueError(
+                            f"detail download reference is invalid: {field}"
+                        )
+                    source = (
+                        self.registry.resolve_run_paths(run_id)["shared_series_dir"]
+                        / f"{series_id}.json"
+                    )
+                    if not source.is_file():
+                        raise FileNotFoundError(
+                            f"detail download section is missing: {field}"
+                        )
+                    bundle.write(source, f"sections/{field}-{series_id}.json")
+            return bundle_path, f"{canonical_id}.detail.bundle.zip", True
+
+        is_matrix_candidate, has_descriptor = self._matrix_detail_state(
+            run_id, canonical_id
+        )
+        if is_matrix_candidate and has_descriptor:
+            matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+            path, _descriptor = self.candidate_detail_contract.resolve_download(
+                run_id, canonical_id, matrix
+            )
+            return path, f"{canonical_id}.detail.json", False
+        raise FileNotFoundError(f"backtest detail artifact not found: {canonical_id}")
+
     def backtest_detail_path(self, run_id: str, backtest_id: str) -> Path:
+        backtest_id = self._canonical_backtest_id(run_id, backtest_id)
         try:
             return self.backtest_detail_contract.path(run_id, backtest_id)
+        except ResultPackageError:
+            raise
         except (FileNotFoundError, ValueError):
-            self.runtime.materialize_backtest_detail(run_id, backtest_id)
-            return self.backtest_detail_contract.path(run_id, backtest_id)
+            is_matrix_candidate, has_descriptor = self._matrix_detail_state(
+                run_id, backtest_id
+            )
+            if is_matrix_candidate and has_descriptor:
+                matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
+                try:
+                    path, _descriptor = self.candidate_detail_contract.resolve_download(
+                        run_id, backtest_id, matrix
+                    )
+                    return path
+                except CandidateDetailContractError:
+                    raise
+            self._materialize_canonical_detail(run_id, backtest_id)
+            try:
+                return self.backtest_detail_contract.path(run_id, backtest_id)
+            except ResultPackageError:
+                raise
+            except (FileNotFoundError, ValueError) as exc:
+                raise BacktestDetailUnavailableError.for_contract(
+                    "detail_unavailable",
+                    f"detail_unavailable: Backtest detail is unavailable for {backtest_id}: {exc}",
+                ) from exc
 
     def export_backtest_csv(
         self, run_id: str, backtest_id: str
@@ -730,22 +1539,35 @@ class AppAPIService:
     ) -> List[Dict[str, Any]]:
         grouped: Dict[str, List[Dict[str, Any]]] = {}
         for row in rows:
-            key = str(row.get("config_filename", "")).strip() or str(
-                row.get("run_id", "")
+            run_id = str(row.get("run_id", ""))
+            identity = load_strategy_series_identity(self.registry, run_id)
+            grouped.setdefault(identity.series_id, []).append(
+                {**row, "series_id": identity.series_id, "series_status": identity.status}
             )
-            grouped.setdefault(key, []).append(row)
 
-        def score(item: Dict[str, Any]) -> tuple[int, int, str]:
-            metadata_complete = 1 if item.get("metadata_complete") else 0
-            semantic_complete = 1 if item.get("semantic_index_complete", True) else 0
-            created_at = str(item.get("created_at", ""))
-            return (metadata_complete, semantic_complete, created_at)
+        def score(item: Dict[str, Any]) -> tuple[str, str]:
+            return (str(item.get("created_at", "")), str(item.get("run_id", "")))
 
-        selected = [max(group, key=score) for group in grouped.values()]
+        selected = []
+        for group in grouped.values():
+            latest = max(group, key=score)
+            selected.append(
+                {
+                    **latest,
+                    "history_count": len(group),
+                    "is_latest": True,
+                }
+            )
         selected.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
         return selected
 
-    def _decorate_run(self, row: Dict[str, Any]) -> Dict[str, Any]:
+    def _decorate_run(
+        self,
+        row: Dict[str, Any],
+        *,
+        strategy_summary: Dict[str, Any] | None = None,
+        manifest: Dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
         payload = dict(row)
         run_id = str(row.get("run_id", ""))
         snapshot_dir = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
@@ -795,16 +1617,36 @@ class AppAPIService:
             payload["semantic_index_complete"] = index_path.exists()
             if not index_path.exists():
                 payload["strategy_label_mode"] = "internal_id_fallback"
-            payload["strategy_summary"] = self.payloads._strategy_summary(run_id)
+            payload["strategy_summary"] = (
+                copy.deepcopy(strategy_summary)
+                if strategy_summary is not None
+                else self.payloads._strategy_summary(run_id)
+            )
         payload = decorate_run_label(payload)
-        manifest = self.registry.load_artifact_manifest(run_id)
-        artifacts = manifest.get("artifacts", []) if isinstance(manifest, dict) else []
-        if str(row.get("module", "")) == "autorunner":
+        resolved_manifest = (
+            manifest
+            or self._artifact_manifest_if_published(run_id)
+            or {"artifacts": []}
+        )
+        artifacts = (
+            resolved_manifest.get("artifacts", [])
+            if isinstance(resolved_manifest, dict)
+            else []
+        )
+        if str(row.get("module", "")) == "autorunner" and strategy_summary is None:
             for artifact in artifacts:
                 if artifact.get("artifact_type") != "portfolio_metadata_json":
                     continue
-                metadata_path = Path(str(artifact.get("path", "")))
-                if metadata_path.exists():
+                try:
+                    metadata_path = self.registry.verified_artifact_path(
+                        run_id, artifact
+                    )
+                except ResultPackageError as exc:
+                    if not exc.is_preverification_absence:
+                        raise
+                except ValueError:
+                    continue
+                if metadata_path.is_file():
                     metadata = AppPayloadService._load_json(metadata_path, {})
                     if isinstance(metadata, dict):
                         payload["strategy_summary"] = (
@@ -849,21 +1691,29 @@ class AppAPIService:
     def _has_artifact_type(self, run_id: str, artifact_type: str) -> bool:
         if not run_id:
             return False
-        manifest = self.registry.load_artifact_manifest(run_id)
+        manifest = self._artifact_manifest_if_published(run_id)
+        if manifest is None:
+            return False
         artifacts = manifest.get("artifacts", []) if isinstance(manifest, dict) else []
         for artifact in artifacts:
             if artifact.get("artifact_type") != artifact_type:
                 continue
-            path = Path(str(artifact.get("path", "")))
-            if path.exists():
+            try:
+                self.registry.verified_artifact_path(run_id, artifact)
                 return True
+            except ResultPackageError as exc:
+                if not exc.is_preverification_absence:
+                    raise
+            except ValueError:
+                continue
         return False
 
     def _has_metrics_renderable_output(self, run_id: str) -> bool:
         if not run_id:
             return False
-        paths = self.registry.resolve_run_paths(run_id)
-        projected = paths["chart_payload_dir"] / "metrics_overview_payload.json"
+        projected = self._verified_artifact_named(
+            run_id, "metrics_overview_payload.json"
+        )
         if self._json_header_has_contract(
             projected,
             '"schema_version":"metrics_overview_index.v1"',
@@ -871,7 +1721,7 @@ class AppAPIService:
         ):
             return True
 
-        plot_bundle = paths["chart_payload_dir"] / "asset_curve_compare.json"
+        plot_bundle = self._verified_artifact_named(run_id, "asset_curve_compare.json")
         return self._json_header_has_contract(
             plot_bundle,
             '"schema_version":"plot_bundle_index.v1"',
@@ -879,8 +1729,8 @@ class AppAPIService:
         ) and self._has_artifact_type(run_id, "metricstracker_parquet")
 
     @staticmethod
-    def _json_header_has_contract(path: Path, *markers: str) -> bool:
-        if not path.is_file():
+    def _json_header_has_contract(path: Path | None, *markers: str) -> bool:
+        if path is None or not path.is_file():
             return False
         try:
             with path.open("r", encoding="utf-8-sig") as handle:
@@ -888,6 +1738,32 @@ class AppAPIService:
         except (OSError, UnicodeError):
             return False
         return all(marker in header for marker in markers)
+
+    def _verified_artifact_named(self, run_id: str, filename: str) -> Path | None:
+        manifest = self._artifact_manifest_if_published(run_id)
+        if manifest is None:
+            return None
+        return self._verified_artifact_named_from_manifest(run_id, manifest, filename)
+
+    def _verified_artifact_named_from_manifest(
+        self,
+        run_id: str,
+        manifest: Dict[str, Any],
+        filename: str,
+    ) -> Path | None:
+        for artifact in manifest.get("artifacts", []):
+            if not isinstance(artifact, dict):
+                continue
+            if Path(str(artifact.get("path") or "")).name != filename:
+                continue
+            try:
+                return self.registry.verified_artifact_path(run_id, artifact)
+            except ResultPackageError as exc:
+                if not exc.is_preverification_absence:
+                    raise
+            except ValueError:
+                return None
+        return None
 
     @staticmethod
     def _is_hidden_sample_run(row: Dict[str, Any]) -> bool:
@@ -904,15 +1780,31 @@ class AppAPIService:
     def _artifact_existing_path(self, run_id: str, artifact_type: str) -> Path | None:
         if not run_id:
             return None
-        manifest = self.registry.load_artifact_manifest(run_id)
+        manifest = self._artifact_manifest_if_published(run_id)
+        if manifest is None:
+            return None
         artifacts = manifest.get("artifacts", []) if isinstance(manifest, dict) else []
         for artifact in artifacts:
             if artifact.get("artifact_type") != artifact_type:
                 continue
-            path = Path(str(artifact.get("path", "")))
-            if path.exists():
-                return path
+            try:
+                return self.registry.verified_artifact_path(run_id, artifact)
+            except ResultPackageError as exc:
+                if not exc.is_preverification_absence:
+                    raise
+            except ValueError:
+                continue
         return None
+
+    def _artifact_manifest_if_published(self, run_id: str) -> Dict[str, Any] | None:
+        """Return absence only before a committed package exists; propagate damage."""
+
+        try:
+            return self.registry.load_artifact_manifest(run_id)
+        except ResultPackageError as exc:
+            if exc.is_preverification_absence:
+                return None
+            raise
 
     @staticmethod
     def _sanitize_generated_config_block(payload: Dict[str, Any]) -> Dict[str, Any]:

@@ -61,7 +61,8 @@
       "ensure_run_payloads": [
         {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
         {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "module", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"}
+        {"name": "module", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"},
+        {"name": "on_step", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"}
       ],
       "ensure_parameter_matrix_payload": [
         {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
@@ -89,7 +90,7 @@
         {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
         {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
         {"name": "module", "kind": "KEYWORD_ONLY", "default": "None"},
-        {"name": "force", "kind": "KEYWORD_ONLY", "default": "True"}
+        {"name": "force", "kind": "KEYWORD_ONLY", "default": "False"}
       ]
     },
     "dataloader.market_data_loader.MultiAssetMarketDataLoader": {
@@ -101,7 +102,8 @@
         {"name": "spec", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
         {"name": "output_root", "kind": "KEYWORD_ONLY", "default": null},
         {"name": "config_file_path", "kind": "KEYWORD_ONLY", "default": "None"},
-        {"name": "cancellation_check", "kind": "KEYWORD_ONLY", "default": "None"}
+        {"name": "cancellation_check", "kind": "KEYWORD_ONLY", "default": "None"},
+        {"name": "progress_callback", "kind": "KEYWORD_ONLY", "default": "None"}
       ]
     }
   },

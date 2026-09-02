@@ -33,6 +33,18 @@ from .market_data_loader_support import (
 # mypy: disable-error-code="attr-defined"
 
 
+def classify_atomic_seal_failure_progress_kind(exc: Exception) -> str:
+    """Keep reference-evidence failures distinct from other atomic-seal errors."""
+
+    message = str(exc).lower()
+    if (
+        "reference " in message
+        and "session/availability evidence is invalid" in message
+    ):
+        return "bundle_reference_evidence_validation_failed"
+    return "bundle_seal_failed"
+
+
 class _BundleLoaderMixin:
     def _collect_v3_atomic_ingress_handoff(
         self,
@@ -41,6 +53,7 @@ class _BundleLoaderMixin:
         output_root: Path,
         config_file_path: Optional[str],
         cancellation_check: Callable[[], bool],
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]],
     ) -> Any:
         observer = IngressHandoffMetadataBudget(
             max_rows=_V3_HANDOFF_METADATA_MAX_ROWS,
@@ -68,6 +81,7 @@ class _BundleLoaderMixin:
                     observer=observer,
                     owned_roots=owned_roots,
                     cancellation_check=cancellation_check,
+                    progress_callback=progress_callback,
                 )
                 execution_window = execution_request["window"]
             else:
@@ -77,6 +91,7 @@ class _BundleLoaderMixin:
                     cancellation_check=cancellation_check,
                     observer=observer,
                     owned_roots=owned_roots,
+                    progress_callback=progress_callback,
                 )
                 execution_window = self._file_execution_window(spec)
             references: list[Dict[str, Any]] = []
@@ -99,6 +114,7 @@ class _BundleLoaderMixin:
                             observer=observer,
                             owned_roots=owned_roots,
                             cancellation_check=cancellation_check,
+                            progress_callback=progress_callback,
                         )
                     )
                 elif source.get("kind") == "local_file":
@@ -116,6 +132,7 @@ class _BundleLoaderMixin:
                             cancellation_check=cancellation_check,
                             observer=observer,
                             owned_roots=owned_roots,
+                            progress_callback=progress_callback,
                         )
                     )
                 else:
@@ -124,6 +141,8 @@ class _BundleLoaderMixin:
                         "v3 raw handoff supports provider_bars and local_file only",
                         provider="external_feature",
                     )
+            if progress_callback is not None:
+                progress_callback({"kind": "bundle_prepare", "subject": "market_data_bundle"})
             if cancellation_check():
                 raise MarketDataContractError(
                     "canceled_before_bundle_seal",
@@ -150,6 +169,10 @@ class _BundleLoaderMixin:
             }
             request = build_v3_atomic_ingress_seal_request(raw_request)
             materialized = materialize_v3_atomic_ingress_seal_request(request)
+            if progress_callback is not None:
+                progress_callback({"kind": "bundle_prepare_completed", "subject": "market_data_bundle"})
+                progress_callback({"kind": "bundle_validate", "subject": "market_data_bundle"})
+            payload_valid = True
             try:
                 _validate_v3_atomic_ingress_payload(materialized)
             except ValidationError:
@@ -157,18 +180,56 @@ class _BundleLoaderMixin:
                 # An empty draft cannot be published and avoids interpreting an
                 # invalid descriptor in Python before Rust validates the request.
                 draft_manifest: Dict[str, Any] = {}
+                payload_valid = False
             else:
                 draft_manifest = build_v3_atomic_draft_manifest(spec, materialized)
+            if progress_callback is not None and payload_valid:
+                progress_callback({"kind": "bundle_validate_completed", "subject": "market_data_bundle"})
             from runtime_transport import rust_core_bridge as rust_bridge
 
-            sealed = rust_bridge.run_market_data_bundle_v3_atomic_ingress_seal_via_cli(
-                materialized,
-                draft_manifest=draft_manifest,
-                output_root=output_root,
-            )
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "kind": "bundle_reference_evidence_validation_started",
+                        "subject": "market_data_bundle",
+                    }
+                )
+            try:
+                sealed = rust_bridge.run_market_data_bundle_v3_atomic_ingress_seal_via_cli(
+                    materialized,
+                    draft_manifest=draft_manifest,
+                    output_root=output_root,
+                )
+            except Exception as exc:
+                if progress_callback is not None:
+                    progress_callback(
+                        {
+                            "kind": classify_atomic_seal_failure_progress_kind(exc),
+                            "subject": "market_data_bundle",
+                            "message": str(exc),
+                        }
+                    )
+                raise
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "kind": "bundle_reference_evidence_validation_completed",
+                        "subject": "market_data_bundle",
+                    }
+                )
             bundle_root = Path(str(sealed.get("bundle_root") or "")).resolve()
             manifest_path = bundle_root / "manifest.json"
-            return MarketDataBundleV3.open(manifest_path)
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "kind": "bundle_seal_finalize_started",
+                        "subject": "market_data_bundle",
+                    }
+                )
+            bundle = MarketDataBundleV3.open(manifest_path)
+            if progress_callback is not None:
+                progress_callback({"kind": "bundle_sealed", "subject": str(sealed.get("bundle_id") or "market_data_bundle")})
+            return bundle
         finally:
             self._cleanup_v3_ingress_roots(owned_roots)
 
@@ -179,6 +240,7 @@ class _BundleLoaderMixin:
         output_root: Path,
         config_file_path: Optional[str] = None,
         cancellation_check: Callable[[], bool] | None = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> MarketDataBundleV3:
         """Fetch provider data and seal it behind the canonical bundle boundary."""
 
@@ -206,4 +268,5 @@ class _BundleLoaderMixin:
             output_root=Path(output_root),
             config_file_path=config_file_path,
             cancellation_check=cancellation_check or (lambda: False),
+            progress_callback=progress_callback,
         )

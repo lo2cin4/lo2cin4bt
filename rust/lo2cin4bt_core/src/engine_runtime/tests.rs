@@ -1,5 +1,8 @@
 use super::*;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs::File;
+use std::time::Instant;
 
 const REQUEST_FIXTURE: &str = include_str!(
     "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
@@ -186,6 +189,53 @@ fn next_open_signal_request(request: EngineRequestV2) -> EngineRequestV2 {
     serde_json::from_value(value).unwrap()
 }
 
+fn next_open_position_decision_request(request: EngineRequestV2) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(request).unwrap();
+    value["strategy"]["decision_plan"] = serde_json::json!({
+        "factor_pipeline": {},
+        "computed_fields": [
+            {"name": "price_minus_sma", "op": "math.subtract", "source": "close", "value": 105.0}
+        ],
+        "signals": {
+            "position_decision": {
+                "kind": "long_short_flat",
+                "field": "price_minus_sma",
+                "positive": "long",
+                "negative": "short",
+                "zero": "flat",
+                "missing": "no_action"
+            }
+        },
+        "selection": {},
+        "allocation": {
+            "method": "position_state",
+            "long_weight": 1.0,
+            "short_weight": -1.0,
+            "flat_weight": 0.0,
+            "target_weight": 1.0,
+            "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {},
+        "required_operations": ["math.subtract"],
+        "required_actions": ["apply_position_decision"]
+    });
+    value["strategy"]["profile_contract"]["allow_short"] = serde_json::json!(true);
+    value["simulation"]["account"]["account_type"] = serde_json::json!("margin");
+    value["simulation"]["risk"]["allow_short"] = serde_json::json!(true);
+    value["simulation"]["fill_model"]["timing"] = serde_json::json!("timeline");
+    value["simulation"]["fill_model"]["actions"] = serde_json::json!([
+        {
+            "signal": "position_decision",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "apply_position_decision"
+        }
+    ]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
 fn multi_level_session_request() -> EngineRequestV2 {
     let mut value = serde_json::to_value(direct_daily_request()).unwrap();
     let provider_id = value["data_requirements"]["provider"]
@@ -247,6 +297,12 @@ fn multi_level_session_request() -> EngineRequestV2 {
         "execution_stream_id": "execution_1m",
         "decision_stream_id": "decision_session"
     });
+    for feature in value["data_requirements"]["external_features"]
+        .as_array_mut()
+        .unwrap()
+    {
+        feature["alignment"]["destination_execution_stream_id"] = serde_json::json!("execution_1m");
+    }
     let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
     request = next_open_signal_request(request);
     request.simulation.fill_model["cost"]["transaction_cost"] = serde_json::json!(0.001);
@@ -453,6 +509,43 @@ fn two_session_daily_frames() -> BTreeMap<String, DataFrame> {
                     "2024-07-05T20:00:00Z",
                 ],
                 "session_label" => &["2024-07-03", "2024-07-05"],
+            )
+            .unwrap(),
+        ),
+    ])
+}
+
+fn three_session_daily_frames() -> BTreeMap<String, DataFrame> {
+    BTreeMap::from([
+        (
+            "open".to_string(),
+            df!("Time" => &["2024-07-03", "2024-07-05", "2024-07-08"], "QQQ" => &[100.0, 110.0, 120.0]).unwrap(),
+        ),
+        (
+            "high".to_string(),
+            df!("Time" => &["2024-07-03", "2024-07-05", "2024-07-08"], "QQQ" => &[102.0, 112.0, 122.0]).unwrap(),
+        ),
+        (
+            "low".to_string(),
+            df!("Time" => &["2024-07-03", "2024-07-05", "2024-07-08"], "QQQ" => &[99.0, 109.0, 119.0]).unwrap(),
+        ),
+        (
+            "close".to_string(),
+            df!("Time" => &["2024-07-03", "2024-07-05", "2024-07-08"], "QQQ" => &[101.0, 111.0, 121.0]).unwrap(),
+        ),
+        (
+            "volume".to_string(),
+            df!("Time" => &["2024-07-03", "2024-07-05", "2024-07-08"], "QQQ" => &[1_000.0, 1_100.0, 1_200.0]).unwrap(),
+        ),
+        (
+            "execution_timeline".to_string(),
+            df!(
+                "Time" => &["2024-07-03", "2024-07-05", "2024-07-08"],
+                "external_execution_sequence" => &[1_u64, 2, 3],
+                "bar_open_timestamp" => &["2024-07-03T13:30:00Z", "2024-07-05T13:30:00Z", "2024-07-08T13:30:00Z"],
+                "bar_close_timestamp" => &["2024-07-03T17:00:00Z", "2024-07-05T20:00:00Z", "2024-07-08T20:00:00Z"],
+                "available_timestamp" => &["2024-07-03T17:00:00Z", "2024-07-05T20:00:00Z", "2024-07-08T20:00:00Z"],
+                "session_label" => &["2024-07-03", "2024-07-05", "2024-07-08"]
             )
             .unwrap(),
         ),
@@ -696,6 +789,127 @@ fn direct_daily_active_signal_uses_validated_next_execution_open_audit() {
 }
 
 #[test]
+fn simultaneous_signal_exit_priority_resolves_conflict_without_lookahead() {
+    let mut request = next_open_signal_request(direct_daily_request());
+    request.strategy.decision_plan.signals["exit"] = serde_json::json!({
+        "field": "close",
+        "op": "gt",
+        "right": 0.0
+    });
+    request.simulation.fill_model["position_policy"]["simultaneous_signal_policy"] =
+        serde_json::json!("exit_priority");
+
+    let mut bundle = direct_daily_bundle();
+    bundle.row_count = 2;
+    for table in bundle.tables.values_mut() {
+        table.row_count = 2;
+    }
+    let mut second_session = bundle.session_windows[0].clone();
+    second_session.session_label = "2024-07-05".to_string();
+    second_session.open_timestamp = "2024-07-05T13:30:00Z".to_string();
+    second_session.close_timestamp = "2024-07-05T20:00:00Z".to_string();
+    bundle.session_windows.push(second_session);
+    let runtime_bundle = RuntimeMarketDataBundle::from_v2(&bundle);
+    let prepared =
+        prepare_runtime_streams_from_frames(&request, &runtime_bundle, &two_session_daily_frames())
+            .unwrap();
+
+    let result = execute_single_asset_signal(
+        RuntimeEngineRequestExecutionInput {
+            engine_request: request,
+            market_data_bundle: runtime_bundle,
+            artifact_output_dir: None,
+            artifact_run_id: None,
+        },
+        &prepared,
+    )
+    .expect("explicit exit_priority should resolve the same-bar conflict");
+
+    assert_eq!(result["results"][0]["active_rebalances"], 0);
+    assert_eq!(
+        result["bar_time_audit"]["mappings"][0]["signal_action"],
+        "exit"
+    );
+    assert_eq!(
+        result["bar_time_audit"]["mappings"][0]["action_status"],
+        "no_op"
+    );
+    let check = result["results"][0]["result_validation"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["check_id"] == "bar_time_no_look_ahead")
+        .unwrap();
+    assert_eq!(check["status"], "passed");
+}
+
+#[test]
+fn unspecified_simultaneous_signal_policy_preserves_reject_semantics() {
+    let (entry, exit) = super::position_decision::resolve_simultaneous_signal_policy(
+        vec![true],
+        vec![true],
+        "reject",
+    )
+    .expect("reject is the canonical unspecified-policy behavior");
+
+    assert_eq!(entry, vec![true]);
+    assert_eq!(exit, vec![true]);
+}
+
+#[test]
+fn signed_position_decision_executes_at_next_open_and_holds_direction() {
+    let request = next_open_position_decision_request(direct_daily_request());
+    let mut bundle = direct_daily_bundle();
+    bundle.row_count = 3;
+    bundle.time_range.start = "2024-07-03".to_string();
+    bundle.time_range.end = "2024-07-08".to_string();
+    for table in bundle.tables.values_mut() {
+        table.row_count = 3;
+    }
+    let mut second_session = bundle.session_windows[0].clone();
+    second_session.session_label = "2024-07-05".to_string();
+    second_session.open_timestamp = "2024-07-05T13:30:00Z".to_string();
+    second_session.close_timestamp = "2024-07-05T20:00:00Z".to_string();
+    bundle.session_windows.push(second_session);
+    let mut third_session = bundle.session_windows[1].clone();
+    third_session.session_label = "2024-07-08".to_string();
+    third_session.open_timestamp = "2024-07-08T13:30:00Z".to_string();
+    third_session.close_timestamp = "2024-07-08T20:00:00Z".to_string();
+    bundle.session_windows.push(third_session);
+    let temp = std::env::temp_dir().join(format!(
+        "lo2cin4bt-next-open-position-decision-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&temp).unwrap();
+    for (name, frame) in three_session_daily_frames() {
+        let path = temp.join(format!("{name}.parquet"));
+        let mut frame = frame;
+        ParquetWriter::new(File::create(&path).unwrap())
+            .finish(&mut frame)
+            .unwrap();
+        bundle.tables.get_mut(&name).unwrap().path = Some(path.to_string_lossy().to_string());
+    }
+    bundle.content_hash = bundle.computed_content_hash().unwrap();
+    bundle.bundle_id = format!("mdb-{}", &bundle.content_hash[..16]);
+    let runtime_bundle = RuntimeMarketDataBundle::from_v2(&bundle);
+    let result = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        engine_request: request,
+        market_data_bundle: runtime_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("signed position decision should execute");
+
+    let events = &result["results"][0]["timeline"]["events"];
+    assert!(events[0]["actions"].as_array().unwrap().is_empty());
+    assert_eq!(events[2]["actions"][0]["action"], "apply_position_decision");
+    assert_eq!(events[2]["actions"][0]["target_weights"]["QQQ"], -1.0);
+    assert_eq!(events[2]["active_positions"], 1);
+    assert_eq!(events[4]["actions"][0]["target_weights"]["QQQ"], 1.0);
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn grouped_signal_batch_keeps_candidate_specific_audits_and_validation() {
     let mut first = next_open_signal_request(direct_daily_request());
     first.request_id = "request-active".to_string();
@@ -789,7 +1003,219 @@ fn grouped_signal_batch_keeps_candidate_specific_audits_and_validation() {
             .filter(|check| check["check_id"] == "bar_time_no_look_ahead")
             .count();
         assert_eq!(checks, 1);
+        assert_eq!(
+            candidate["result_validation"],
+            candidate["timeline"]["result_validation"]
+        );
     }
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn summary_only_signal_batch_artifact_hashes_are_order_independent() {
+    let mut first = next_open_signal_request(direct_daily_request());
+    first.request_id = "request-summary-only-active".to_string();
+    first.strategy.base_strategy_id = "candidate-summary-only-active".to_string();
+    first.strategy.strategy_id = "candidate-summary-only-active:single_backtest:fixed".to_string();
+    first.request_hash = first.computed_hash().unwrap();
+    let mut second = first.clone();
+    second.request_id = "request-summary-only-inactive".to_string();
+    second.strategy.base_strategy_id = "candidate-summary-only-inactive".to_string();
+    second.strategy.strategy_id =
+        "candidate-summary-only-inactive:single_backtest:fixed".to_string();
+    second.request_hash = second.computed_hash().unwrap();
+
+    let mut bundle = direct_daily_bundle();
+    bundle.row_count = 2;
+    bundle.time_range.start = "2024-07-03".to_string();
+    bundle.time_range.end = "2024-07-05".to_string();
+    for table in bundle.tables.values_mut() {
+        table.row_count = 2;
+    }
+    let mut second_session = bundle.session_windows[0].clone();
+    second_session.session_label = "2024-07-05".to_string();
+    second_session.open_timestamp = "2024-07-05T13:30:00Z".to_string();
+    second_session.close_timestamp = "2024-07-05T20:00:00Z".to_string();
+    bundle.session_windows.push(second_session);
+    let temp = std::env::temp_dir().join(format!(
+        "lo2cin4bt-summary-only-artifacts-{}",
+        std::process::id()
+    ));
+    let forward_artifacts = temp.join("forward");
+    let reverse_artifacts = temp.join("reverse");
+    std::fs::create_dir_all(&temp).unwrap();
+    for (name, frame) in two_session_daily_frames() {
+        let path = temp.join(format!("{name}.parquet"));
+        let mut frame = frame;
+        ParquetWriter::new(File::create(&path).unwrap())
+            .finish(&mut frame)
+            .unwrap();
+        bundle.tables.get_mut(&name).unwrap().path = Some(path.to_string_lossy().to_string());
+    }
+    bundle.content_hash = bundle.computed_content_hash().unwrap();
+    bundle.bundle_id = format!("mdb-{}", &bundle.content_hash[..16]);
+    let mut runtime_bundle = RuntimeMarketDataBundle::from_v2(&bundle);
+    apply_workflow_history_window(&first, &mut runtime_bundle).unwrap();
+    let reverse_runtime_bundle = runtime_bundle.clone();
+    let control = BatchExecutionControl::disabled(2, runtime_bundle.row_count);
+
+    let result = execute_signal_request_batch_with_control(
+        RuntimeEngineRequestBatchExecutionInput {
+            engine_requests: vec![first.clone(), second.clone()],
+            market_data_bundle: runtime_bundle,
+            source_domain: None,
+            artifact_output_dir: Some(forward_artifacts.to_string_lossy().to_string()),
+            artifact_run_id: Some("summary-only-test".to_string()),
+            result_materialization: ResultMaterializationV1::SummaryOnly,
+        },
+        &control,
+    )
+    .unwrap();
+
+    assert!(result.get("bar_time_audits").is_none());
+    assert!(result.get("artifact_bundle").is_none());
+    let output_entries = std::fs::read_dir(&forward_artifacts)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert!(!output_entries
+        .iter()
+        .any(|name| name == "candidate_artifacts"));
+    let descriptors = result["candidate_artifact_index"].as_array().unwrap();
+    assert_eq!(descriptors.len(), 2);
+    let locator_path = descriptors[0]["locator_path"].as_str().unwrap();
+    assert!(std::path::Path::new(locator_path).is_file());
+    assert_eq!(descriptors[0]["storage_mode"], "shared_columnar");
+    assert_eq!(
+        descriptors[0]["locator_schema"],
+        "candidate_detail_locator_manifest.v1"
+    );
+    assert!(descriptors[0]["bundle_paths"].is_null());
+    assert!(descriptors[0]["bundle_parts"].is_null());
+    let forward_manifest: Value =
+        serde_json::from_slice(&std::fs::read(locator_path).unwrap()).unwrap();
+    assert_eq!(
+        forward_manifest["table_paths"].as_object().unwrap().len(),
+        12
+    );
+    assert_eq!(
+        std::fs::read_dir(std::path::Path::new(locator_path).parent().unwrap())
+            .unwrap()
+            .count(),
+        13,
+        "twelve shared Parquet tables plus one locator must be published"
+    );
+    let mut forward_table_bytes = BTreeMap::new();
+    for (table_name, table_paths) in forward_manifest["table_paths"].as_object().unwrap() {
+        assert_eq!(table_paths.as_array().unwrap().len(), 1);
+        let table_path = table_paths.as_array().unwrap()[0].as_str().unwrap();
+        let bytes = std::fs::read(table_path).unwrap();
+        assert!(!bytes.is_empty());
+        forward_table_bytes.insert(table_name.clone(), bytes);
+    }
+    for descriptor in descriptors {
+        assert_eq!(
+            descriptor["schema_version"],
+            "candidate_artifact_descriptor.v1"
+        );
+        assert_eq!(descriptor["artifact_type"], "backtest_candidate_detail");
+        assert_eq!(descriptor["storage_mode"], "shared_columnar");
+        assert!(descriptor["candidate_id"].as_str().is_some());
+        assert!(descriptor["request_id"].as_str().is_some());
+        assert!(descriptor["request_hash"].as_str().is_some());
+        assert!(descriptor["bundle_paths"].is_null());
+        assert!(descriptor["bundle_parts"].is_null());
+    }
+    for candidate in result["result"]["results"].as_array().unwrap() {
+        let checks = candidate["result_validation"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|check| check["check_id"] == "bar_time_no_look_ahead")
+            .count();
+        assert_eq!(checks, 1);
+    }
+
+    let reverse_control = BatchExecutionControl::disabled(2, reverse_runtime_bundle.row_count);
+    let reverse_result = execute_signal_request_batch_with_control(
+        RuntimeEngineRequestBatchExecutionInput {
+            engine_requests: vec![second, first],
+            market_data_bundle: reverse_runtime_bundle,
+            source_domain: None,
+            artifact_output_dir: Some(reverse_artifacts.to_string_lossy().to_string()),
+            artifact_run_id: Some("summary-only-test".to_string()),
+            result_materialization: ResultMaterializationV1::SummaryOnly,
+        },
+        &reverse_control,
+    )
+    .unwrap();
+    let reverse_descriptors = reverse_result["candidate_artifact_index"]
+        .as_array()
+        .unwrap();
+    assert_eq!(reverse_descriptors.len(), 2);
+    let reverse_manifest: Value = serde_json::from_slice(
+        &std::fs::read(reverse_descriptors[0]["locator_path"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    for (table_name, forward_bytes) in forward_table_bytes {
+        let reverse_path = reverse_manifest["table_paths"][&table_name]
+            .as_array()
+            .unwrap()[0]
+            .as_str()
+            .unwrap();
+        assert_eq!(forward_bytes, std::fs::read(reverse_path).unwrap());
+    }
+    assert_eq!(
+        forward_manifest["schema_version"],
+        reverse_manifest["schema_version"]
+    );
+    let normalized_candidates = |manifest: &Value| {
+        let mut candidates = manifest["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|candidate| {
+                let tables = candidate["tables"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(table_name, table)| {
+                        let filename = std::path::Path::new(table["path"].as_str().unwrap())
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned();
+                        (
+                            table_name.clone(),
+                            serde_json::json!({
+                                "filename": filename,
+                                "row_count": table["row_count"],
+                            }),
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                serde_json::json!({
+                    "candidate_id": candidate["candidate_id"],
+                    "candidate_index": candidate["candidate_index"],
+                    "tables": tables,
+                })
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|left, right| {
+            left["candidate_id"]
+                .as_str()
+                .cmp(&right["candidate_id"].as_str())
+        });
+        candidates
+    };
+    assert_eq!(
+        normalized_candidates(&forward_manifest),
+        normalized_candidates(&reverse_manifest)
+    );
+    assert_eq!(
+        forward_manifest["result_table_kernel"],
+        reverse_manifest["result_table_kernel"]
+    );
     std::fs::remove_dir_all(temp).unwrap();
 }
 
@@ -1569,4 +1995,146 @@ fn event_availability_must_be_utc_ordered_and_not_precede_the_event() {
         MarketDataIndexKind::EventTimestamp,
     )
     .is_err());
+}
+
+#[test]
+fn phase2b_workload_plan_enforces_recommended_chunk_size_and_typed_progress() {
+    let plan = serde_json::json!({"recommended_chunk_size": 2});
+    assert_eq!(recommended_chunk_size(Some(&plan), 5).unwrap(), 2);
+    assert!(recommended_chunk_size(Some(&serde_json::json!({})), 5).is_err());
+
+    let events = RefCell::new(Vec::new());
+    let control = BatchExecutionControl {
+        request_id: "phase2b-test",
+        candidate_total: 5,
+        row_count: 7,
+        chunk_size: 2,
+        started: Instant::now(),
+        canceled: &|| false,
+        progress: &|value| events.borrow_mut().push(value),
+        phase_timing_enabled: false,
+    };
+    control.emit_candidate_progress(2);
+    let event = events.borrow().first().cloned().unwrap();
+    for key in [
+        "request_id",
+        "stage",
+        "candidate_completed",
+        "candidate_total",
+        "rows_processed",
+        "elapsed_ms",
+        "last_heartbeat_at",
+        "chunk_index",
+        "chunk_total",
+    ] {
+        assert!(event.get(key).is_some(), "missing progress key: {key}");
+    }
+    assert_eq!(event["candidate_completed"], 2);
+    assert_eq!(event["rows_processed"], 14);
+    assert_eq!(event["chunk_index"], 1);
+    assert_eq!(event["chunk_total"], 3);
+}
+
+#[test]
+fn grouped_signal_preparation_progress_is_typed_and_distinct_from_completion() {
+    let events = RefCell::new(Vec::new());
+    let control = BatchExecutionControl {
+        request_id: "signal-preparation-test",
+        candidate_total: 5,
+        row_count: 7,
+        chunk_size: 2,
+        started: Instant::now(),
+        canceled: &|| false,
+        progress: &|value| events.borrow_mut().push(value),
+        phase_timing_enabled: false,
+    };
+
+    control.emit_signal_preparation_progress(2);
+    let event = events.borrow().first().cloned().unwrap();
+    assert_eq!(event["phase"], "computed_signals");
+    assert_eq!(event["candidate_evaluated"], 2);
+    assert_eq!(event["candidate_total"], 5);
+    assert_eq!(event["rows_processed"], 14);
+    assert_eq!(event["chunk_index"], 1);
+    assert_eq!(event["chunk_total"], 3);
+    assert!(event.get("candidate_completed").is_none());
+}
+
+#[test]
+fn post_candidate_phase_timing_is_bounded_and_typed() {
+    let events = RefCell::new(Vec::new());
+    let control = BatchExecutionControl {
+        request_id: "post-candidate-phase-test",
+        candidate_total: 4,
+        row_count: 7,
+        chunk_size: 2,
+        started: Instant::now(),
+        canceled: &|| false,
+        progress: &|value| events.borrow_mut().push(value),
+        phase_timing_enabled: true,
+    };
+
+    control.emit_post_candidate_phase_timing("validation", 12);
+    let event = events.borrow().first().cloned().unwrap();
+    assert_eq!(event["stage"], "backtester");
+    assert_eq!(event["phase"], "validation");
+    assert_eq!(event["candidate_completed"], 4);
+    assert_eq!(event["candidate_total"], 4);
+    assert_eq!(event["rows_processed"], 28);
+    assert_eq!(event["phase_elapsed_ms"], 12);
+    assert!(event["elapsed_ms"].as_u64().is_some());
+    assert!(event["last_heartbeat_at"].as_str().is_some());
+}
+
+#[test]
+fn grouped_signal_preparation_reuses_identical_computed_field_specs() {
+    let spec = DailyRankFeatureSpec {
+        name: "sma_10".to_string(),
+        op: "indicator.sma".to_string(),
+        source: Some("close".to_string()),
+        period: Some(2),
+        ..Default::default()
+    };
+    let close = vec![1.0, 2.0, 3.0, 4.0];
+    let market_fields = BTreeMap::new();
+    let mut cache = BTreeMap::new();
+
+    let first = cached_feature_fields(
+        &close,
+        &market_fields,
+        std::slice::from_ref(&spec),
+        &mut cache,
+    )
+    .expect("first computed-field evaluation should succeed");
+    let cache_size_after_first = cache.len();
+    let second = cached_feature_fields(&close, &market_fields, &[spec], &mut cache)
+        .expect("cached computed-field evaluation should succeed");
+
+    assert_eq!(cache_size_after_first, 1);
+    assert_eq!(cache.len(), cache_size_after_first);
+    let first_values = &first["sma_10"];
+    let second_values = &second["sma_10"];
+    assert_eq!(first_values.len(), second_values.len());
+    assert!(first_values
+        .iter()
+        .zip(second_values)
+        .all(|(left, right)| (left.is_nan() && right.is_nan()) || left == right));
+}
+
+#[test]
+fn phase2b_cancel_control_is_checked_before_batch_work() {
+    let control = BatchExecutionControl {
+        request_id: "phase2b-cancel",
+        candidate_total: 2,
+        row_count: 3,
+        chunk_size: 1,
+        started: Instant::now(),
+        canceled: &|| true,
+        progress: &|_| {},
+        phase_timing_enabled: false,
+    };
+    assert!(matches!(
+        control.check_canceled(),
+        Err(EngineRuntimeError::Canceled)
+    ));
 }

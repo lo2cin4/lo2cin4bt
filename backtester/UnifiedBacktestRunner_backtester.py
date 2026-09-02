@@ -19,6 +19,11 @@ from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from runtime_contracts.candidate_detail_locator import (
+    CandidateDetailLocatorError,
+    load_validated_shared_locator,
+    write_candidate_detail_index,
+)
 from backtester.EngineRequest_backtester import (
     CANDIDATE_ID_FIXED_SUFFIX,
     canonical_candidate_id,
@@ -29,6 +34,9 @@ from backtester.EngineRequest_backtester import (
     validate_canonical_candidate_id,
     validate_engine_request,
 )
+from backtester.ExecutionCapabilityPreflight_backtester import (
+    preflight_execution_capability,
+)
 from backtester.BacktestResult_backtester import MultiAssetBacktestResult
 from backtester.MultiAssetPortfolioExporter_backtester import (
     MultiAssetPortfolioExporterBacktester,
@@ -37,15 +45,21 @@ from backtester.MultiAssetPortfolioBundleExporter_backtester import (
     MultiAssetPortfolioBundleExporterBacktester,
 )
 from backtester.RuntimeContracts_backtester import build_canonical_result_bundle
+from runtime_contracts.asset_ledger import load_asset_ledger_frames
 from backtester.StrategyRunConfig_backtester import (
     expand_parameter_combinations,
     normalize_strategy_run_config,
     plan_strategy_execution,
 )
+from runtime_transport.matrix_workload_planner import build_matrix_workload_plan
 from dataloader.market_data_bundle import MarketDataBundleV3
 from metricstracker.MetricConfig_metricstracker import resolve_metric_config
 from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame
-from utils.filename_utils import bounded_filename_stem
+from utils.filename_utils import (
+    artifact_run_id_from_canonical_id,
+    bounded_filename_stem,
+    validate_artifact_run_identity,
+)
 
 
 PortfolioVariantExpander = Callable[[Dict[str, Any]], List[Dict[str, Any]]]
@@ -75,6 +89,7 @@ class UnifiedBacktestRunnerBacktester:
             portfolio_variant_expander or self._default_variant_expander
         )
         self.path_resolver = path_resolver
+        self._last_shared_artifact_metadata: Optional[Dict[str, Any]] = None
 
     def run(
         self,
@@ -83,8 +98,10 @@ class UnifiedBacktestRunnerBacktester:
         engine_request: Dict[str, Any],
         config_file_path: Optional[str] = None,
         export_config: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         validate_engine_request(engine_request)
+        preflight_execution_capability(engine_request)
         if not isinstance(market_data_bundle, MarketDataBundleV3):
             raise TypeError("UnifiedBacktestRunner requires a MarketDataBundleV3")
         market_data_bundle.validate_against_engine_request(engine_request)
@@ -97,6 +114,7 @@ class UnifiedBacktestRunnerBacktester:
             strategy_config=strategy_config,
             config_file_path=config_file_path,
             export_config=export_config or {},
+            progress_callback=progress_callback,
         )
 
     def _run_engine_request(
@@ -108,6 +126,7 @@ class UnifiedBacktestRunnerBacktester:
         strategy_config: Dict[str, Any],
         config_file_path: Optional[str],
         export_config: Dict[str, Any],
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]],
     ) -> Dict[str, Any]:
         strategy = _dict_or_empty(engine_request.get("strategy"))
         workflow = _dict_or_empty(engine_request.get("workflow"))
@@ -133,6 +152,13 @@ class UnifiedBacktestRunnerBacktester:
             portfolio_config=portfolio_config,
             raw_config=strategy_config,
         )
+        portfolio_config["workload_plan"] = self._build_workload_plan(
+            variants=variants,
+            market_data=market_data,
+            engine_request=engine_request,
+            portfolio_config=portfolio_config,
+            result_materialization="full",
+        )
         portfolio_results, exported_files, portfolio_matrix_summary = (
             self._run_portfolio_variant_batch(
                 variants=variants,
@@ -143,6 +169,7 @@ class UnifiedBacktestRunnerBacktester:
                 run_id_base=strategy_id,
                 cache_dir=cache_dir,
                 portfolio_config=portfolio_config,
+                progress_callback=progress_callback,
             )
         )
         if not portfolio_results and not int(
@@ -231,16 +258,31 @@ class UnifiedBacktestRunnerBacktester:
         portfolio_config: Dict[str, Any],
         market_data_bundle: Optional[MarketDataBundleV3] = None,
         engine_request: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> tuple[List[MultiAssetBacktestResult], List[str], Dict[str, Any]]:
         if not variants:
             return [], [], self._empty_portfolio_matrix_summary()
+        self._last_shared_artifact_metadata = None
         retention_limit = self._matrix_result_retention_limit(
             variants=variants,
             portfolio_config=portfolio_config,
         )
         rust_export_config = dict(export_config)
-        if retention_limit is not None and retention_limit < len(variants):
-            rust_export_config.pop("output_dir", None)
+        direct_artifacts_enabled, _ = self._direct_artifacts_request(
+            rust_export_config
+        )
+        matrix_result_materialization = self._select_result_materialization(
+            engine_request=engine_request,
+            candidate_count=len(variants),
+            direct_artifacts_enabled=direct_artifacts_enabled,
+        )
+        if matrix_result_materialization != "summary_only":
+            # Without managed, indexed artifacts, every full result is source
+            # evidence. A UI retention preference must not discard it.
+            retention_limit = None
+        # Summary-only matrix runs still retain every candidate's complete Rust
+        # artifact.  Retention controls the in-memory replay set; it must not
+        # remove the managed artifact root required by the lazy detail API.
 
         chunk_size = self._matrix_rust_batch_chunk_size(
             variants=variants,
@@ -259,7 +301,9 @@ class UnifiedBacktestRunnerBacktester:
             retention_limit is not None
             and retention_limit < len(variants)
             and chunk_size < len(variants)
+            and not bool(str(rust_export_config.get("output_dir") or "").strip())
         ):
+            workload_plan = _dict_or_empty(portfolio_config.get("workload_plan"))
             rust_full_batch = self._try_run_retained_portfolio_rust_batches(
                 variants=variants,
                 market_data=market_data,
@@ -271,8 +315,11 @@ class UnifiedBacktestRunnerBacktester:
                 run_id_base=run_id_base,
                 retention_limit=retention_limit,
                 chunk_size=chunk_size,
+                workload_plan=workload_plan,
+                progress_callback=progress_callback,
             )
         else:
+            workload_plan = _dict_or_empty(portfolio_config.get("workload_plan"))
             rust_full_batch = self._try_run_portfolio_rust_batch(
                 variants=variants,
                 market_data=market_data,
@@ -282,6 +329,9 @@ class UnifiedBacktestRunnerBacktester:
                 cache_dir=cache_dir,
                 export_config=rust_export_config,
                 run_id_base=run_id_base,
+                workload_plan=workload_plan,
+                progress_callback=progress_callback,
+                result_materialization=matrix_result_materialization,
             )
         if rust_full_batch is not None:
             rust_portfolio_results, rust_matrix_rows, direct_exported_files = (
@@ -294,7 +344,7 @@ class UnifiedBacktestRunnerBacktester:
                     retention_limit=retention_limit,
                 )
             )
-            if direct_exported_files and len(rust_portfolio_results) == len(variants):
+            if direct_exported_files:
                 rust_exported_files = direct_exported_files
             elif rust_portfolio_results:
                 rust_exported_files = self._export_portfolio_result_bundle(
@@ -316,7 +366,12 @@ class UnifiedBacktestRunnerBacktester:
                 compact_result_count=max(
                     0, len(rust_matrix_rows) - len(rust_portfolio_results)
                 ),
+                workload_plan=workload_plan,
             )
+            if self._last_shared_artifact_metadata is not None:
+                matrix_summary["shared_artifact_metadata"] = copy.deepcopy(
+                    self._last_shared_artifact_metadata
+                )
             return rust_portfolio_results, rust_exported_files, matrix_summary
 
         mode = str(
@@ -343,6 +398,8 @@ class UnifiedBacktestRunnerBacktester:
         run_id_base: str,
         retention_limit: int,
         chunk_size: int,
+        workload_plan: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Optional[
         tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
     ]:
@@ -367,6 +424,8 @@ class UnifiedBacktestRunnerBacktester:
                 export_config=export_config,
                 run_id_base=f"{run_id_base}_summary_{chunk_index + 1:03d}",
                 result_materialization="summary_only",
+                workload_plan=workload_plan,
+                progress_callback=progress_callback,
             )
             if batch is None:
                 return None
@@ -400,6 +459,8 @@ class UnifiedBacktestRunnerBacktester:
             export_config=export_config,
             run_id_base=f"{run_id_base}_retained",
             result_materialization="full",
+            workload_plan=workload_plan,
+            progress_callback=progress_callback,
         )
         if retained_batch is None:
             return None
@@ -466,10 +527,19 @@ class UnifiedBacktestRunnerBacktester:
         export_config: Optional[Dict[str, Any]] = None,
         run_id_base: str = "portfolio_matrix",
         result_materialization: str = "full",
+        workload_plan: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Optional[
         tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]]]
         | tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
     ]:
+        workload_plan = workload_plan or self._build_workload_plan(
+            variants=variants,
+            market_data=market_data,
+            engine_request=engine_request or {},
+            portfolio_config=portfolio_config,
+            result_materialization=result_materialization,
+        )
         grouped = self._try_run_grouped_engine_request_batch(
             variants=variants,
             market_data_bundle=market_data_bundle,
@@ -477,7 +547,9 @@ class UnifiedBacktestRunnerBacktester:
             cache_dir=cache_dir,
             export_config=export_config,
             run_id_base=run_id_base,
+            progress_callback=progress_callback,
             result_materialization=result_materialization,
+            workload_plan=workload_plan,
         )
         if grouped is not None:
             return grouped
@@ -548,17 +620,19 @@ class UnifiedBacktestRunnerBacktester:
         ]
         from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
 
+        candidate_id = self._required_config_candidate_id(variant_config)
+        storage_run_id = artifact_run_id_from_canonical_id(candidate_id)
+
         try:
             summary = _ENGINE_SERVICE_CLIENT.execute_engine_request(
                 resolved_engine_request,
                 market_data_bundle.read_manifest(),
                 market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
-                timeout=self._positive_int(fill_model.get("rust_timeout_seconds"))
-                or 180,
+                timeout=self._positive_int(fill_model.get("rust_timeout_seconds")),
                 artifact_output_dir=(
                     None if output_dir_raw is None else str(output_dir_raw)
                 ),
-                artifact_run_id=self._required_config_candidate_id(variant_config),
+                artifact_run_id=storage_run_id,
             )
             artifact_bundle = _dict_or_empty(summary.get("artifact_bundle"))
             if not artifact_bundle:
@@ -650,6 +724,14 @@ class UnifiedBacktestRunnerBacktester:
                 producer_fields["timeline_producer"] = (
                     "rust_engine_request_calendar_timeline_v1"
                 )
+            if not temporary_output and str(
+                artifact_bundle.get("locator_path") or ""
+            ).strip():
+                self._capture_shared_artifact_metadata(
+                    artifact_bundle=artifact_bundle,
+                    managed_root=Path(str(output_dir_raw)).resolve(),
+                    expected_candidate_ids={candidate_id},
+                )
             outputs = self._build_multi_asset_rust_direct_bundle_outputs(
                 artifact_bundle=artifact_bundle,
                 variants=variants,
@@ -684,6 +766,8 @@ class UnifiedBacktestRunnerBacktester:
         export_config: Optional[Dict[str, Any]],
         run_id_base: str,
         result_materialization: str = "full",
+        workload_plan: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Optional[
         tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
     ]:
@@ -743,6 +827,14 @@ class UnifiedBacktestRunnerBacktester:
         if not groupable:
             return None
 
+        workload_plan = workload_plan or self._build_workload_plan(
+            variants=variants,
+            market_data={},
+            engine_request=engine_request,
+            portfolio_config={},
+            result_materialization=result_materialization,
+        )
+
         if result_materialization not in {"full", "summary_only"}:
             raise ValueError("result_materialization must be full or summary_only")
         summary_only = result_materialization == "summary_only"
@@ -751,8 +843,11 @@ class UnifiedBacktestRunnerBacktester:
         )
         temporary_output = ""
         if summary_only:
-            direct_artifacts_enabled = False
-            output_dir_raw = None
+            if not direct_artifacts_enabled or not str(output_dir_raw or "").strip():
+                raise RuntimeError(
+                    "Rust summary-only matrix requires a managed output_dir so every "
+                    "candidate detail artifact remains available without rerun"
+                )
         elif not direct_artifacts_enabled:
             parent = Path(cache_dir) if isinstance(cache_dir, Path) else None
             if parent is not None:
@@ -777,19 +872,23 @@ class UnifiedBacktestRunnerBacktester:
             minimum=0.0,
         )
         from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+        storage_run_id = artifact_run_id_from_canonical_id(
+            str(run_id_base or "engine_request_batch")
+        )
 
         try:
             batch = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
                 requests,
                 market_data_bundle.read_manifest(),
                 market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
-                timeout=self._positive_int(fill_model.get("rust_timeout_seconds"))
-                or 300,
                 artifact_output_dir=(
                     None if output_dir_raw is None else str(output_dir_raw)
                 ),
-                artifact_run_id=str(run_id_base or "engine_request_batch"),
+                artifact_run_id=storage_run_id,
                 result_materialization=result_materialization,
+                timeout=self._positive_int(fill_model.get("rust_timeout_seconds")),
+                workload_plan=workload_plan or None,
+                progress_callback=progress_callback,
             )
             if batch.get("execution_mode") != "grouped":
                 return None
@@ -800,9 +899,18 @@ class UnifiedBacktestRunnerBacktester:
             if len(items) != len(variants):
                 return None
             if summary_only:
-                if artifact_bundle:
+                descriptors = _list_or_empty(summary.get("candidate_artifact_index"))
+                self._validate_summary_only_artifact_bundle(
+                    artifact_bundle=artifact_bundle,
+                    descriptors=descriptors,
+                    variants=variants,
+                    run_id_base=str(run_id_base or "engine_request_batch"),
+                    storage_run_id=storage_run_id,
+                    output_root=Path(str(output_dir_raw)).resolve(),
+                )
+                if len(descriptors) != len(variants):
                     raise RuntimeError(
-                        "Rust summary-only batch unexpectedly published artifacts"
+                        "Rust summary-only batch returned incomplete candidate artifact index"
                     )
                 rows: List[Dict[str, Any]] = []
                 if shape == "daily_rank":
@@ -815,21 +923,160 @@ class UnifiedBacktestRunnerBacktester:
                     raise RuntimeError(
                         f"unsupported Rust compact batch shape: {shape or '<missing>'}"
                     )
-                for item, variant in zip(items, variants):
+                exported_files: List[str] = []
+                output_root = Path(str(output_dir_raw)).resolve()
+                shared_locator_context: Optional[Dict[str, Any]] = None
+                approved_shared_paths: frozenset[Path] = frozenset()
+                shared_descriptors = [
+                    descriptor
+                    for descriptor in descriptors
+                    if isinstance(descriptor, dict)
+                    and str(descriptor.get("storage_mode") or "")
+                    == "shared_columnar"
+                ]
+                if shared_descriptors:
+                    first_locator_path = Path(
+                        str(shared_descriptors[0].get("locator_path") or "")
+                    )
+                    shared_locator_context = load_validated_shared_locator(
+                        first_locator_path,
+                        managed_root=output_root,
+                        expected_run_id=storage_run_id,
+                        expected_candidate_count=len(variants),
+                    )
+                    expected_candidate_ids = {
+                        str(
+                            variant.get("candidate_id")
+                            or _dict_or_empty(variant.get("config")).get(
+                                "candidate_id"
+                            )
+                            or _dict_or_empty(variant.get("config")).get(
+                                "strategy_id"
+                            )
+                            or ""
+                        ).strip()
+                        for variant in variants
+                    }
+                    if set(shared_locator_context["candidate_refs"]) != expected_candidate_ids:
+                        raise CandidateDetailLocatorError(
+                            "artifact_identity_mismatch",
+                            "Rust shared result locator candidate identity is invalid",
+                            details={"identity_field": "candidate_id"},
+                        )
+                    compact_index = write_candidate_detail_index(
+                        shared_locator_context, managed_root=output_root
+                    )
+                    self._last_shared_artifact_metadata = copy.deepcopy(compact_index)
+                    exported_files.extend(shared_locator_context["approved_paths"])
+                    exported_files.append(compact_index["index_path"])
+                    approved_shared_paths = self._build_shared_approved_path_set(
+                        shared_locator_context
+                    )
+                for item, variant, request, descriptor in zip(
+                    items, variants, requests, descriptors
+                ):
                     config = _dict_or_empty(variant.get("config"))
+                    if not isinstance(descriptor, dict):
+                        raise CandidateDetailLocatorError(
+                            "artifact_locator_invalid",
+                            "Rust candidate artifact descriptor must be an object",
+                        )
+                    candidate_id = str(_dict_or_empty(item).get("candidate_id") or "")
+                    if str(descriptor.get("schema_version") or "") != (
+                        "candidate_artifact_descriptor.v1"
+                    ):
+                        raise CandidateDetailLocatorError(
+                            "artifact_locator_invalid",
+                            "Rust candidate artifact descriptor schema is invalid",
+                        )
+                    if str(descriptor.get("candidate_id") or "") != candidate_id:
+                        raise CandidateDetailLocatorError(
+                            "artifact_identity_mismatch",
+                            "Rust candidate artifact candidate identity mismatch",
+                            details={"identity_field": "candidate_id"},
+                        )
+                    if str(descriptor.get("request_id") or "") != str(
+                        request.get("request_id") or ""
+                    ) or str(descriptor.get("request_hash") or "") != str(
+                        request.get("request_hash") or ""
+                    ):
+                        raise CandidateDetailLocatorError(
+                            "artifact_identity_mismatch",
+                            "Rust candidate artifact request identity mismatch",
+                            details={"identity_field": "request_id_or_hash"},
+                        )
+                    shared_columnar = str(descriptor.get("storage_mode") or "") == (
+                        "shared_columnar"
+                    )
+                    if shared_columnar:
+                        if shared_locator_context is None or str(
+                            descriptor.get("locator_schema") or ""
+                        ) != "candidate_detail_locator_manifest.v1":
+                            raise CandidateDetailLocatorError(
+                                "artifact_locator_invalid",
+                                "Rust shared result locator schema is invalid",
+                            )
+                        candidate_ref = shared_locator_context["candidate_refs"].get(
+                            candidate_id
+                        )
+                        self._validate_shared_candidate_table_refs(
+                            candidate_ref, approved_shared_paths
+                        )
+                        candidate_index = int(
+                            _dict_or_empty(candidate_ref).get("candidate_index") or 0
+                        )
+                    else:
+                        artifact_path = Path(str(descriptor.get("path") or ""))
+                        try:
+                            artifact_path.resolve().relative_to(output_root)
+                        except ValueError as exc:
+                            raise CandidateDetailLocatorError(
+                                "artifact_path_escape",
+                                "Rust candidate artifact path escapes managed output root",
+                            ) from exc
+                        if not artifact_path.is_file():
+                            raise CandidateDetailLocatorError(
+                                "artifact_unavailable",
+                                f"Rust candidate artifact does not exist: {artifact_path}",
+                            )
                     row = self._portfolio_matrix_row_from_rust_compact(
                         item=_dict_or_empty(item),
                         config=config,
                         metric_source="rust_engine_request_compact_batch",
                     )
                     row["result_materialization"] = "summary_only"
-                    row["artifact_available"] = False
+                    row["artifact_available"] = True
+                    if shared_columnar:
+                        sanitized_descriptor = {
+                            "schema_version": "candidate_artifact_descriptor.v1",
+                            "contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+                            "artifact_type": "backtest_candidate_detail",
+                            "storage_mode": "shared_columnar",
+                            "run_id": str(run_id_base or ""),
+                            "storage_run_id": storage_run_id,
+                            "candidate_id": candidate_id,
+                            "candidate_index": candidate_index,
+                            "request_id": str(request.get("request_id") or ""),
+                            "request_hash": str(request.get("request_hash") or ""),
+                            "index_schema": "candidate_detail_index.v1",
+                            "index_ref": {
+                                "candidate_id": candidate_id,
+                                "candidate_index": candidate_index,
+                            },
+                            "result_table_kernel": "rust_arrow_parquet_bundle.v1",
+                        }
+                        row["candidate_detail_artifact"] = sanitized_descriptor
+                    else:
+                        row["candidate_detail_artifact"] = copy.deepcopy(descriptor)
                     row["accounting_fast_path"] = compact_backend
                     derived_bar_cache = _dict_or_empty(batch.get("derived_bar_cache"))
                     if derived_bar_cache:
                         row["derived_bar_cache"] = derived_bar_cache
                     rows.append(row)
-                return [], rows, []
+                    if not shared_columnar:
+                        exported_files.append(str(artifact_path))
+                exported_files = list(dict.fromkeys(exported_files))
+                return [], rows, exported_files
             if not artifact_bundle:
                 return None
             producer_fields: Dict[str, Any]
@@ -910,6 +1157,17 @@ class UnifiedBacktestRunnerBacktester:
                 }
             else:
                 return None
+            if not temporary_output:
+                self._capture_shared_artifact_metadata(
+                    artifact_bundle=artifact_bundle,
+                    managed_root=Path(str(output_dir_raw)).resolve(),
+                    expected_candidate_ids={
+                        self._required_config_candidate_id(
+                            _dict_or_empty(variant.get("config"))
+                        )
+                        for variant in variants
+                    },
+                )
             outputs = self._build_multi_asset_rust_direct_bundle_outputs(
                 artifact_bundle=artifact_bundle,
                 variants=variants,
@@ -1294,6 +1552,13 @@ class UnifiedBacktestRunnerBacktester:
         )
         result_config = dict(config)
         result_config["strategy_id"] = strategy_id
+        asset_ledger = load_asset_ledger_frames(
+            candidate_id=strategy_id,
+            row_counts=validation_report["result_validation"].get("table_row_counts", {}),
+            read_table=lambda name: self._artifact_bundle_frame(
+                artifact_bundle, name, candidate_id=strategy_id, predicate_filter=True
+            ),
+        )
         artifact_equity_curve = self._artifact_bundle_frame(
             artifact_bundle, "equity_curve", candidate_id=strategy_id
         )
@@ -1319,6 +1584,7 @@ class UnifiedBacktestRunnerBacktester:
                 "rust_direct_artifacts": 1,
             },
             config=result_config,
+            asset_ledger=asset_ledger,
             validation_report=validation_report,
             risk_gate_events=self._artifact_bundle_frame(
                 artifact_bundle, "risk_gate_events", candidate_id=strategy_id
@@ -1356,6 +1622,13 @@ class UnifiedBacktestRunnerBacktester:
         )
         result_config = dict(config)
         result_config["strategy_id"] = strategy_id
+        asset_ledger = load_asset_ledger_frames(
+            candidate_id=strategy_id,
+            row_counts=validation_report["result_validation"].get("table_row_counts", {}),
+            read_table=lambda name: self._artifact_bundle_frame(
+                artifact_bundle, name, candidate_id=strategy_id, predicate_filter=True
+            ),
+        )
         artifact_equity_curve = self._artifact_bundle_frame(
             artifact_bundle, "equity_curve", candidate_id=strategy_id
         )
@@ -1381,6 +1654,7 @@ class UnifiedBacktestRunnerBacktester:
                 "rust_direct_artifacts": 1,
             },
             config=result_config,
+            asset_ledger=asset_ledger,
             validation_report=validation_report,
             risk_gate_events=self._artifact_bundle_frame(
                 artifact_bundle, "risk_gate_events", candidate_id=strategy_id
@@ -1444,6 +1718,20 @@ class UnifiedBacktestRunnerBacktester:
         result_validation = self._required_result_validation(
             item.get("result_validation")
         )
+        bounded_artifact_reference = {
+            key: artifact_bundle.get(key)
+            for key in (
+                "schema_version",
+                "artifact_type",
+                "run_id",
+                "candidate_count",
+                "candidate_index_schema",
+                "candidate_index_path",
+                "candidate_index_content_hash",
+                "candidate_index_hash_algorithm",
+            )
+            if artifact_bundle.get(key) is not None
+        }
         validation_report = {
             "schema_version": "multi_asset_run_validation.v1",
             "status": "valid",
@@ -1452,7 +1740,10 @@ class UnifiedBacktestRunnerBacktester:
             "accounting_fast_path": accounting_fast_path,
             "accounting_kernel": accounting_kernel,
             "result_table_kernel": result_table_kernel,
-            "rust_artifact_bundle": artifact_bundle,
+            # Keep validation reports bounded.  Candidate table paths are resolved
+            # server-side through the canonical Parquet index, never copied into
+            # every candidate's JSON report.
+            "rust_artifact_bundle": bounded_artifact_reference,
             "result_validation": result_validation,
             "rust_timeline_accounting_summary": {
                 "schema_version": "rust_timeline_accounting_summary.v1",
@@ -1580,13 +1871,14 @@ class UnifiedBacktestRunnerBacktester:
         accounting_kernel: str = "rust_timeline_v1",
         result_table_kernel: str = "rust_arrow_parquet_bundle.v1",
     ) -> List[str]:
-        bundle_paths = {
-            str(key): str(value)
-            for key, value in _dict_or_empty(
-                artifact_bundle.get("bundle_paths")
-            ).items()
-            if str(value).strip()
-        }
+        bundle_parts = _dict_or_empty(artifact_bundle.get("bundle_parts"))
+        bundle_paths: Dict[str, Any] = {}
+        for key, value in _dict_or_empty(artifact_bundle.get("bundle_paths")).items():
+            parts = bundle_parts.get(key)
+            if isinstance(parts, list) and parts:
+                bundle_paths[str(key)] = [str(item) for item in parts if str(item).strip()]
+            elif str(value).strip():
+                bundle_paths[str(key)] = str(value)
         output_dir = self._rust_bundle_output_dir(bundle_paths)
         run_id = str(artifact_bundle.get("run_id") or "portfolio_matrix")
         output_stem = bounded_filename_stem(
@@ -1645,9 +1937,26 @@ class UnifiedBacktestRunnerBacktester:
                 "rebalance_audit",
                 "rebalance_trades",
                 "risk_gate_events",
+                "asset_trade_ledger",
+                "asset_fill_ledger",
+                "asset_ledger_summary",
+                "asset_pnl_ledger",
             }
         }
-        artifact_paths = [str(path) for path in table_paths.values()]
+        artifact_paths = [
+            str(path)
+            for value in table_paths.values()
+            for path in (value if isinstance(value, list) else [value])
+        ]
+        candidate_index_path = str(
+            artifact_bundle.get("candidate_index_path") or ""
+        ).strip()
+        if candidate_index_path:
+            # The compact index is the sole shared-detail reference in JSON.
+            # Avoid repeating every candidate table path in metadata and
+            # validation reports.
+            table_paths = {}
+            artifact_paths = [candidate_index_path]
         metadata_path = output_dir / f"{output_stem}_portfolio_matrix_metadata.json"
         metadata_payload = build_canonical_result_bundle(
             run_id=run_id,
@@ -1705,8 +2014,194 @@ class UnifiedBacktestRunnerBacktester:
         return enabled, output_dir_raw
 
     @staticmethod
-    def _rust_bundle_output_dir(bundle_paths: Dict[str, str]) -> Path:
-        for raw_path in bundle_paths.values():
+    def _build_shared_approved_path_set(
+        shared_locator_context: Dict[str, Any],
+    ) -> frozenset[Path]:
+        """Resolve the run-wide approved table set once per grouped batch."""
+
+        return frozenset(
+            Path(str(path)).resolve()
+            for path in shared_locator_context.get("approved_paths", [])
+            if str(path).strip()
+        )
+
+    def _capture_shared_artifact_metadata(
+        self,
+        *,
+        artifact_bundle: Dict[str, Any],
+        managed_root: Path,
+        expected_candidate_ids: set[str],
+    ) -> Dict[str, Any]:
+        """Capture one validated, bounded reference to Rust-owned detail tables."""
+
+        raw_locator_path = str(artifact_bundle.get("locator_path") or "").strip()
+        expected_run_id = str(artifact_bundle.get("run_id") or "").strip()
+        if not raw_locator_path or not expected_run_id:
+            raise CandidateDetailLocatorError(
+                "artifact_locator_missing",
+                "Rust result bundle is missing its shared artifact locator",
+            )
+        locator_path = Path(raw_locator_path)
+        context = load_validated_shared_locator(
+            locator_path,
+            managed_root=managed_root,
+            expected_run_id=expected_run_id,
+            expected_candidate_count=len(expected_candidate_ids),
+        )
+        if set(context["candidate_refs"]) != expected_candidate_ids:
+            raise CandidateDetailLocatorError(
+                "artifact_identity_mismatch",
+                "Rust shared result locator candidate identity is invalid",
+            )
+        metadata = write_candidate_detail_index(context, managed_root=managed_root)
+        artifact_bundle.pop("locator_path", None)
+        artifact_bundle["candidate_index_schema"] = metadata["index_schema"]
+        artifact_bundle["candidate_index_path"] = metadata["index_path"]
+        artifact_bundle["candidate_index_content_hash"] = metadata[
+            "index_content_hash"
+        ]
+        self._last_shared_artifact_metadata = metadata
+        return copy.deepcopy(metadata)
+
+    @staticmethod
+    def _validate_shared_candidate_table_refs(
+        candidate_ref: Any,
+        approved_paths: frozenset[Path],
+    ) -> set[Path]:
+        """Resolve and validate only one candidate's table references."""
+
+        candidate_tables = (
+            _dict_or_empty(candidate_ref).get("tables")
+            if isinstance(candidate_ref, dict)
+            else {}
+        )
+        candidate_paths = {
+            Path(str(ref.get("path"))).resolve()
+            for ref in _dict_or_empty(candidate_tables).values()
+            if isinstance(ref, dict) and str(ref.get("path") or "").strip()
+        }
+        if not candidate_paths:
+            raise CandidateDetailLocatorError(
+                "artifact_locator_invalid",
+                "Rust shared result locator candidate has no table refs",
+            )
+        if not candidate_paths.issubset(approved_paths):
+            raise CandidateDetailLocatorError(
+                "artifact_path_escape",
+                "Rust shared result descriptor table is not declared by locator",
+            )
+        return candidate_paths
+
+    @staticmethod
+    def _validate_summary_only_artifact_bundle(
+        *,
+        artifact_bundle: Dict[str, Any],
+        descriptors: List[Any],
+        variants: List[Dict[str, Any]],
+        run_id_base: str,
+        storage_run_id: str,
+        output_root: Path,
+    ) -> None:
+        """Validate durable detail metadata without loading detail tables.
+
+        ``summary_only`` describes the transport payload, not the persistence
+        policy.  Rust therefore returns compact rows plus the bundle metadata
+        and per-candidate locator descriptors for the already-written tables.
+        """
+
+        if not artifact_bundle:
+            raise CandidateDetailLocatorError(
+                "artifact_locator_missing",
+                "Rust summary-only batch did not return durable artifact metadata",
+            )
+        if artifact_bundle.get("schema_version") != "rust_portfolio_result_bundle.v1":
+            raise CandidateDetailLocatorError(
+                "artifact_locator_invalid",
+                "Rust summary-only artifact bundle schema is invalid",
+            )
+        if artifact_bundle.get("artifact_type") != "rust_single_asset_signal_matrix_bundle":
+            raise CandidateDetailLocatorError(
+                "artifact_locator_invalid",
+                "Rust summary-only artifact bundle type is invalid",
+            )
+        known_canonical_ids: List[str] = []
+        for variant in variants:
+            if not isinstance(variant, dict):
+                continue
+            candidate_id = variant.get("candidate_id")
+            config = variant.get("config")
+            if not candidate_id and isinstance(config, dict):
+                candidate_id = config.get("candidate_id") or config.get("strategy_id")
+            if str(candidate_id or "").strip():
+                known_canonical_ids.append(str(candidate_id).strip())
+        try:
+            validate_artifact_run_identity(
+                run_id_base,
+                artifact_bundle.get("run_id"),
+                expected_storage_run_id=storage_run_id,
+                known_canonical_ids=known_canonical_ids,
+            )
+        except ValueError as exc:
+            raise CandidateDetailLocatorError(
+                "artifact_identity_mismatch", str(exc)
+            ) from exc
+        if artifact_bundle.get("candidate_count") != len(variants):
+            raise CandidateDetailLocatorError(
+                "artifact_identity_mismatch",
+                "Rust summary-only artifact bundle candidate count is invalid",
+            )
+        if len(descriptors) != len(variants):
+            raise CandidateDetailLocatorError(
+                "artifact_locator_invalid",
+                "Rust summary-only batch returned incomplete candidate artifact index",
+            )
+
+        bundle_paths = _dict_or_empty(artifact_bundle.get("bundle_paths"))
+        bundle_parts = _dict_or_empty(artifact_bundle.get("bundle_parts"))
+        listed_paths: List[str] = [str(path) for path in bundle_paths.values()]
+        for raw_paths in bundle_parts.values():
+            if not isinstance(raw_paths, list):
+                raise CandidateDetailLocatorError(
+                    "artifact_locator_invalid",
+                    "Rust summary-only artifact bundle parts are invalid",
+                )
+            listed_paths.extend(str(path) for path in raw_paths)
+        if not listed_paths:
+            raise CandidateDetailLocatorError(
+                "artifact_locator_invalid",
+                "Rust summary-only artifact bundle has no table paths",
+            )
+        if any(
+            isinstance(descriptor, dict)
+            and str(descriptor.get("storage_mode") or "") == "shared_columnar"
+            for descriptor in descriptors
+        ):
+            # The shared locator is the single source of truth for table path
+            # containment and existence.  Do not walk the same run-wide list
+            # here and then walk it again while loading the locator.
+            return
+        for raw_path in listed_paths:
+            path = Path(raw_path)
+            try:
+                path.resolve().relative_to(output_root)
+            except ValueError as exc:
+                raise CandidateDetailLocatorError(
+                    "artifact_path_escape",
+                    "Rust summary-only artifact bundle path escapes managed output root",
+                ) from exc
+            if not path.is_file():
+                raise CandidateDetailLocatorError(
+                    "artifact_unavailable",
+                    f"Rust summary-only artifact bundle path does not exist: {path}",
+                )
+
+    @staticmethod
+    def _rust_bundle_output_dir(bundle_paths: Dict[str, Any]) -> Path:
+        for raw_value in bundle_paths.values():
+            raw_paths = raw_value if isinstance(raw_value, list) else [raw_value]
+            raw_path = next((item for item in raw_paths if str(item).strip()), None)
+            if raw_path is None:
+                continue
             path = Path(str(raw_path))
             if path.parent:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1993,6 +2488,7 @@ class UnifiedBacktestRunnerBacktester:
         variant_count: int,
         retained_result_count: int,
         compact_result_count: int,
+        workload_plan: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         return {
             "schema_version": "portfolio_matrix_summary.v1",
@@ -2007,7 +2503,62 @@ class UnifiedBacktestRunnerBacktester:
             if len(rows) == variant_count
             else "partial_candidates",
             "rows": rows,
+            "workload_plan": dict(workload_plan or {}),
         }
+
+    def _build_workload_plan(
+        self,
+        *,
+        variants: List[Dict[str, Any]],
+        market_data: Dict[str, pd.DataFrame],
+        engine_request: Dict[str, Any],
+        portfolio_config: Dict[str, Any],
+        result_materialization: str,
+    ) -> Dict[str, Any]:
+        data_requirements = _dict_or_empty(engine_request.get("data_requirements"))
+        symbols = _list_or_empty(data_requirements.get("symbols"))
+        symbol_count = len(symbols) or len(market_data) or 1
+        row_count = max(
+            (
+                len(frame)
+                for frame in market_data.values()
+                if isinstance(frame, pd.DataFrame)
+            ),
+            default=0,
+        )
+        simulation = _dict_or_empty(engine_request.get("simulation"))
+        fill_model = _dict_or_empty(simulation.get("fill_model"))
+        explicit_timeout = self._positive_int(fill_model.get("rust_timeout_seconds"))
+        return build_matrix_workload_plan(
+            candidate_count=len(variants),
+            row_count=row_count,
+            symbol_count=symbol_count,
+            route="rust_runtime_route_authority",
+            result_materialization=result_materialization,
+            artifact_retention=self._matrix_result_retention_limit(
+                variants=variants,
+                portfolio_config=portfolio_config,
+            ),
+            explicit_timeout_seconds=explicit_timeout,
+        ).to_dict()
+
+    @classmethod
+    def _select_result_materialization(
+        cls,
+        *,
+        engine_request: Optional[Dict[str, Any]],
+        candidate_count: int,
+        direct_artifacts_enabled: bool,
+    ) -> str:
+        """Reuse the central admission gate; Rust still owns route selection."""
+
+        if not isinstance(engine_request, dict):
+            return "full"
+        return preflight_execution_capability(
+            engine_request,
+            candidate_count=candidate_count,
+            direct_artifacts_enabled=direct_artifacts_enabled,
+        ).result_materialization
 
     @staticmethod
     def _empty_portfolio_matrix_summary() -> Dict[str, Any]:
@@ -2329,42 +2880,55 @@ class UnifiedBacktestRunnerBacktester:
         table_name: str,
         *,
         candidate_id: str = "",
+        predicate_filter: bool = False,
     ) -> pd.DataFrame:
-        bundle_paths = _dict_or_empty(artifact_bundle.get("bundle_paths"))
-        raw_path = str(bundle_paths.get(table_name) or "").strip()
-        if not raw_path:
+        bundle_parts = _dict_or_empty(artifact_bundle.get("bundle_parts"))
+        raw_value = bundle_parts.get(table_name)
+        if not raw_value:
+            raw_value = _dict_or_empty(artifact_bundle.get("bundle_paths")).get(table_name)
+        raw_paths = raw_value if isinstance(raw_value, list) else [raw_value]
+        paths = [
+            Path(str(item))
+            for item in raw_paths
+            if item is not None and str(item).strip()
+        ]
+        if not paths:
             raise RuntimeError(
                 f"Rust artifact bundle is missing table path: {table_name}"
             )
-        path = Path(raw_path)
-        if not path.exists():
-            raise FileNotFoundError(f"Rust artifact table does not exist: {path}")
         try:
-            if path.suffix.lower() == ".parquet":
-                frame = pd.read_parquet(path)
-            elif path.suffix.lower() == ".csv":
-                frame = pd.read_csv(path)
-            else:
-                raise ValueError(
-                    f"Rust artifact table has unsupported format: {path.suffix}"
-                )
-            if candidate_id:
-                validate_canonical_candidate_id(candidate_id)
-                if "Backtest_id" not in frame.columns:
+            frames = []
+            for path in paths:
+                if not path.exists():
+                    raise FileNotFoundError(f"Rust artifact table does not exist: {path}")
+                if path.suffix.lower() == ".parquet":
+                    filters = [("Backtest_id", "==", candidate_id)] if predicate_filter and candidate_id else None
+                    frame = pd.read_parquet(path, filters=filters)
+                elif path.suffix.lower() == ".csv":
+                    frame = pd.read_csv(path)
+                else:
                     raise ValueError(
-                        f"Rust artifact table {table_name} is missing Backtest_id"
+                        f"Rust artifact table has unsupported format: {path.suffix}"
                     )
-                for artifact_candidate_id in (
-                    frame["Backtest_id"].dropna().astype(str).unique()
-                ):
-                    validate_canonical_candidate_id(artifact_candidate_id)
-                frame = frame.loc[
-                    frame["Backtest_id"].astype(str) == str(candidate_id)
-                ].copy()
+                if candidate_id:
+                    validate_canonical_candidate_id(candidate_id)
+                    if "Backtest_id" not in frame.columns:
+                        raise ValueError(
+                            f"Rust artifact table {table_name} is missing Backtest_id"
+                        )
+                    for artifact_candidate_id in (
+                        frame["Backtest_id"].dropna().astype(str).unique()
+                    ):
+                        validate_canonical_candidate_id(artifact_candidate_id)
+                    frame = frame.loc[
+                        frame["Backtest_id"].astype(str) == str(candidate_id)
+                    ].copy()
+                frames.append(frame)
+            frame = pd.concat(frames, ignore_index=True, sort=False) if len(frames) > 1 else frames[0]
             return frame
         except Exception as exc:
             raise RuntimeError(
-                f"Unable to read Rust artifact table {path}: {exc}"
+                f"Unable to read Rust artifact table {paths[0]}: {exc}"
             ) from exc
 
     def _supports_single_asset_calendar_same_session_full_batch(

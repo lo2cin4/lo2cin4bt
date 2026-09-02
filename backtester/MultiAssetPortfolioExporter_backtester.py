@@ -44,6 +44,7 @@ class MultiAssetPortfolioExporterBacktester:
         base = f"{date_prefix}_portfolio_{strategy_slug}_{run_slug}"
 
         artifacts = {
+            **self.result.asset_ledger,
             "equity_curve": self.result.equity_curve,
             "execution_equity_curve": self.result.execution_equity_curve,
             "holdings": self.result.holdings,
@@ -54,7 +55,7 @@ class MultiAssetPortfolioExporterBacktester:
             ),
         }
         for name, frame in artifacts.items():
-            if not isinstance(frame, pd.DataFrame) or frame.empty:
+            if not isinstance(frame, pd.DataFrame) or (frame.empty and name not in self.result.asset_ledger):
                 continue
             parquet_path = self.output_dir / f"{base}_{name}.parquet"
             frame.to_parquet(parquet_path, index=False, compression="zstd")
@@ -118,6 +119,7 @@ class MultiAssetPortfolioExporterBacktester:
             "run_id": self.run_id,
             "generated_at": datetime.now().isoformat(),
             "row_counts": {
+                **{name: len(frame) for name, frame in self.result.asset_ledger.items()},
                 "equity_curve": int(len(self.result.equity_curve)),
                 "execution_equity_curve": int(len(self.result.execution_equity_curve)),
                 "holdings": int(len(self.result.holdings)),

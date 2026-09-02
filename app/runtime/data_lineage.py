@@ -377,11 +377,13 @@ class _DataLineageMixin:
             for item in updated.get("linked_artifacts", [])
             if isinstance(item, dict)
         }
-        manifest_path = self.registry.build_run_paths(run_id)["artifact_manifest"]
-        existing["artifact_manifest"] = self._lineage_artifact_ref(
-            "artifact_manifest",
-            manifest_path,
-        )
+        package_path = self.registry.build_run_paths(run_id)["result_package"]
+        existing["result_package"] = {
+            "artifact_type": "result_package",
+            "path": self._lineage_display_path(package_path),
+            "content_hash": None,
+            "status": "commit_authority",
+        }
         updated["linked_artifacts"] = list(existing.values())
         self.registry.write_snapshot_file(run_id, "data_lineage_manifest.json", updated)
         return updated

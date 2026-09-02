@@ -9,6 +9,27 @@ from typing import Any, Dict
 
 from app.runtime.registry import AppRegistry
 from .shared_chart_series import SharedChartSeriesStore
+from app.runtime.result_package import ResultPackageError
+from app.runtime.detail_sources import DETAIL_PROJECTION_REVISION
+
+
+class BacktestDetailUnavailableError(FileNotFoundError):
+    """A typed, user-facing reason when detail cannot be materialized."""
+
+    LEGACY_CONTRACT_PREFIX = "backtest detail contract is unavailable"
+
+    def __init__(self, reason_code: str, message: str):
+        super().__init__(message)
+        self.reason_code = reason_code
+
+    @classmethod
+    def for_contract(cls, reason_code: str, detail: str) -> "BacktestDetailUnavailableError":
+        """Keep the legacy readable prefix without losing the structured reason."""
+
+        return cls(
+            reason_code,
+            f"{cls.LEGACY_CONTRACT_PREFIX}: {detail}",
+        )
 
 
 class BacktestDetailContractService:
@@ -16,13 +37,31 @@ class BacktestDetailContractService:
         self.registry = registry
         self.shared_series = SharedChartSeriesStore(registry)
 
-    def path(self, run_id: str, backtest_id: str) -> Path:
-        safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(backtest_id)).strip("._-")
-        path = (
+    @staticmethod
+    def _safe_id(backtest_id: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]+", "_", str(backtest_id)).strip("._-")
+
+    def artifact_path(self, run_id: str, backtest_id: str) -> Path:
+        safe_id = self._safe_id(backtest_id)
+        return (
             self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
             / f"backtest_detail_{safe_id or 'result'}.json"
         )
+
+    def path(self, run_id: str, backtest_id: str) -> Path:
+        try:
+            _, path = self.registry.result_packages.require_candidate_artifact(
+                run_id,
+                backtest_id,
+                ("backtest_detail_bundle_json", "backtest_detail_index"),
+            )
+            self.registry.result_packages.verify_artifact_path(run_id, path)
+        except ResultPackageError as exc:
+            raise BacktestDetailUnavailableError.for_contract(
+                exc.code, str(exc)
+            ) from exc
         index = self._read_json(path)
+        self._require_current_projection(index)
         payload = self.shared_series.materialize_backtest_detail(run_id, index)
         self._validate(payload, run_id=run_id, backtest_id=backtest_id)
         self._validate_canonical_source(payload)
@@ -35,8 +74,88 @@ class BacktestDetailContractService:
             self._read_json(path),
         )
 
+    def load_initial(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        """Load only the bounded initial view from a v2 detail index."""
+
+        try:
+            _, path = self.registry.result_packages.require_candidate_artifact(
+                run_id,
+                backtest_id,
+                ("backtest_detail_bundle_json", "backtest_detail_index"),
+            )
+            self.registry.result_packages.verify_artifact_path(run_id, path)
+        except ResultPackageError as exc:
+            raise BacktestDetailUnavailableError.for_contract(
+                exc.code, str(exc)
+            ) from exc
+        index = self._read_json(path)
+        self._require_current_projection(index)
+        if index.get("schema_version") != "backtest_detail_index.v2":
+            raise ValueError(
+                "legacy backtest detail index cannot serve bounded sections; regenerate or download the raw artifact"
+            )
+        payload = self.shared_series.materialize_backtest_detail_initial(run_id, index)
+        self._validate(
+            payload,
+            run_id=run_id,
+            backtest_id=backtest_id,
+            require_sections=False,
+        )
+        self._validate_canonical_source(payload)
+        return payload
+
+    def load_section_page(
+        self,
+        run_id: str,
+        backtest_id: str,
+        section: str,
+        *,
+        page: int,
+        page_size: int,
+    ) -> Dict[str, Any]:
+        """Read one section page without materializing unrelated sections."""
+
+        try:
+            _, path = self.registry.result_packages.require_candidate_artifact(
+                run_id,
+                backtest_id,
+                ("backtest_detail_bundle_json", "backtest_detail_index"),
+            )
+            self.registry.result_packages.verify_artifact_path(run_id, path)
+        except ResultPackageError as exc:
+            raise BacktestDetailUnavailableError.for_contract(
+                exc.code, str(exc)
+            ) from exc
+        index = self._read_json(path)
+        self._require_current_projection(index)
+        if index.get("schema_version") != "backtest_detail_index.v2":
+            raise ValueError(
+                "legacy backtest detail index has no bounded section references; regenerate or download the raw artifact"
+            )
+        return self.shared_series.materialize_backtest_detail_section_page(
+            run_id,
+            index,
+            section,
+            page=page,
+            page_size=page_size,
+        )
+
     @staticmethod
-    def _validate(payload: Dict[str, Any], *, run_id: str, backtest_id: str) -> None:
+    def _require_current_projection(index: Dict[str, Any]) -> None:
+        payload = index.get("payload", index)
+        if payload.get("result_type") == "portfolio" and payload.get("projection_revision") != DETAIL_PROJECTION_REVISION:
+            raise BacktestDetailUnavailableError.for_contract(
+                "projection_stale", "saved view requires indexed result reprojection"
+            )
+
+    @staticmethod
+    def _validate(
+        payload: Dict[str, Any],
+        *,
+        run_id: str,
+        backtest_id: str,
+        require_sections: bool = True,
+    ) -> None:
         if payload.get("schema_version") != "backtest_detail_bundle.v3":
             raise ValueError("backtest detail requires BacktestDetailBundle.v3")
         if payload.get("contract_id") != "lo2cin4bt.backtest_detail_bundle.v3":
@@ -93,7 +212,7 @@ class BacktestDetailContractService:
                 "yearly_return_rows",
                 "drawdown_series",
             ):
-                if not isinstance(payload.get(field), list):
+                if require_sections and not isinstance(payload.get(field), list):
                     raise ValueError(f"portfolio detail field is invalid: {field}")
             data_quality = payload.get("data_quality")
             if not isinstance(data_quality, dict) or not {

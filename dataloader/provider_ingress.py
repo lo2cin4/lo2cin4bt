@@ -41,6 +41,7 @@ class _ProviderIngressMixin:
         observer: IngressHandoffMetadataBudget,
         owned_roots: list[Path],
         cancellation_check: Callable[[], bool],
+        progress_callback: Callable[[Dict[str, Any]], None] | None = None,
     ) -> Dict[str, Any]:
         stream_role = "reference" if feature_spec is not None else "execution"
         source_id = str(request["canonical_source_id"])
@@ -61,13 +62,48 @@ class _ProviderIngressMixin:
             payload = self._native_provider_ingress_payload(
                 request, provider=provider, output_root=root
             )
-            result = getattr(
-                rust_bridge,
-                f"run_{provider}_market_data_ingress_via_cli",
-            )(
-                payload,
-                timeout=self._native_provider_timeout(request, provider=provider),
+            native_ingress = getattr(
+                rust_bridge, f"run_{provider}_market_data_ingress_via_cli"
             )
+            native_kwargs: Dict[str, Any] = {
+                "timeout": self._native_provider_timeout(request, provider=provider),
+            }
+            if progress_callback is not None:
+                def native_progress(raw: Dict[str, Any]) -> None:
+                    progress_callback(
+                        {
+                            "kind": "page",
+                            "provider": provider,
+                            "subject": source_id,
+                            "stream_role": stream_role,
+                            "pages": raw.get("pages_completed"),
+                            "total_pages": raw.get("total_pages"),
+                            "rows": raw.get("rows_completed"),
+                        }
+                    )
+
+                native_kwargs["progress_callback"] = native_progress
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "kind": "request_started",
+                        "provider": provider,
+                        "subject": source_id,
+                        "stream_role": stream_role,
+                    }
+                )
+            result = native_ingress(payload, **native_kwargs)
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "kind": "request_completed",
+                        "provider": provider,
+                        "subject": source_id,
+                        "stream_role": stream_role,
+                        "rows": result.get("rows_completed"),
+                        "pages": result.get("pages_completed"),
+                    }
+                )
             published_path = Path(str(result.get("ingress_path") or ""))
             try:
                 published_resolved = published_path.resolve(strict=True)
@@ -94,6 +130,15 @@ class _ProviderIngressMixin:
             module = importlib.import_module(
                 f"dataloader.connectors.{provider}_connector"
             )
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "kind": "request_started",
+                        "provider": provider,
+                        "subject": source_id,
+                        "stream_role": stream_role,
+                    }
+                )
             result = module.run_ingress(
                 request,
                 scratch_root=root / "scratch",
@@ -101,6 +146,17 @@ class _ProviderIngressMixin:
                 cancellation_check=cancellation_check,
                 metadata_observer=observer,
             )
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "kind": "request_completed",
+                        "provider": provider,
+                        "subject": source_id,
+                        "stream_role": stream_role,
+                        "rows": result.get("rows_completed") or result.get("row_count"),
+                        "pages": result.get("pages_completed"),
+                    }
+                )
         descriptor = self._result_descriptor(
             result,
             issued=issued,
@@ -122,6 +178,16 @@ class _ProviderIngressMixin:
             item_kind="artifact_descriptor",
             canonical_source_id=source_id,
         )
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "kind": "stream_validated",
+                    "provider": provider,
+                    "subject": source_id,
+                    "stream_role": stream_role,
+                    "rows": descriptor.get("row_count"),
+                }
+            )
         return descriptor
 
     @staticmethod
@@ -162,6 +228,7 @@ class _ProviderIngressMixin:
             "schema_version": f"{provider}_market_data_ingress_request.v1",
             "provider_id": provider,
             "connector_id": str(request.get("connector_id") or ""),
+            "stream_role": str(request.get("stream_role") or "execution"),
             "symbols": symbols,
             "source_identity": str(request.get("canonical_source_id") or ""),
             "start": start,
@@ -172,6 +239,23 @@ class _ProviderIngressMixin:
             "cancellation": {"token_id": token, "checkpoint": "between_batches"},
             "output_path": str((output_root / f"{provider}-native.parquet").resolve()),
         }
+        if payload["stream_role"] == "reference":
+            feature_id = str(request.get("feature_id") or request.get("canonical_source_id") or "")
+            if not feature_id:
+                raise MarketDataContractError(
+                    "reference_feature_identity_missing",
+                    "native provider reference ingress requires feature_id",
+                    provider=provider,
+                )
+            payload["feature_id"] = feature_id
+            payload["reference"] = {
+                "feature_id": feature_id,
+                "symbol": symbols[0],
+                "source_calendar_id": str(request.get("source_calendar_id") or ""),
+                "timezone": str(request.get("native_timezone") or ""),
+                "field": "close",
+                "availability": dict(request.get("availability_assumption") or {}),
+            }
         if provider == "binance":
             payload["interval"] = interval
         else:

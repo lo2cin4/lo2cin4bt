@@ -167,7 +167,11 @@
             "event_time_field", "available_time_field", "max_age"
           ],
           "properties": {
-            "model": {"type": "string", "minLength": 1},
+            "model": {"enum": [
+              "provider_session_close_plus_assumed_lag",
+              "provider_bar_close_plus_assumed_lag",
+              "explicit_column"
+            ]},
             "lag": {"type": "string", "minLength": 1},
             "lag_semantics": {"type": "string", "minLength": 1},
             "identity_component": {"type": "string", "minLength": 1},

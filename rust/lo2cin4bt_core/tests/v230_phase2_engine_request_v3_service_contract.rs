@@ -103,6 +103,11 @@ fn matching_v3_engine_request() -> Value {
     request["data_requirements"]["bar_time"]["streams"][0]["stream_id"] = json!("execution_1d");
     request["strategy"]["stream_binding"]["execution_stream_id"] = json!("execution_1d");
     request["strategy"]["stream_binding"]["decision_stream_id"] = json!("execution_1d");
+    // This helper is paired with execution_only_v3_manifest(), which
+    // intentionally seals no reference streams or reference tables. The
+    // production fixture still carries the independently sealed benchmark
+    // contract; this execution-only contract must not claim one.
+    request["data_requirements"]["external_features"] = json!([]);
     request["strategy"]["profile_contract"]["symbol_count"] = json!(1);
     request["strategy"]["profile_contract"]["holdings_cap"] = json!(1);
     request["strategy"]["decision_plan"]["computed_fields"][0]["period"] = json!(1);

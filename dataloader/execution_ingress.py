@@ -72,6 +72,7 @@ class _ExecutionIngressMixin:
         cancellation_check: Callable[[], bool],
         observer: IngressHandoffMetadataBudget,
         owned_roots: list[Path],
+        progress_callback: Callable[[Dict[str, Any]], None] | None = None,
     ) -> Dict[str, Any]:
         symbols = spec.get("symbols")
         execution_stream = spec.get("execution_stream")
@@ -210,6 +211,7 @@ class _ExecutionIngressMixin:
                 observer=observer,
                 owned_roots=owned_roots,
                 cancellation_check=cancellation_check,
+                progress_callback=progress_callback,
             )
 
         if not isinstance(session_window_authority, dict):
@@ -255,7 +257,31 @@ class _ExecutionIngressMixin:
             if provider_id == "csv"
             else rust_bridge.run_parquet_market_data_ingress_via_cli
         )
-        result = run_ingress(payload, metadata_observer=observer)
+        if progress_callback is not None:
+            progress_callback({"kind": "request_started", "subject": stream_id, "stream_role": "execution"})
+        ingress_kwargs: Dict[str, Any] = {"metadata_observer": observer}
+        if progress_callback is not None:
+            ingress_kwargs["progress_callback"] = lambda raw: progress_callback(
+                {
+                    "kind": "page",
+                    "subject": stream_id,
+                    "stream_role": "execution",
+                    "pages": raw.get("pages_completed"),
+                    "total_pages": raw.get("total_pages"),
+                    "rows": raw.get("rows_completed"),
+                }
+            )
+        result = run_ingress(payload, **ingress_kwargs)
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "kind": "request_completed",
+                    "subject": stream_id,
+                    "stream_role": "execution",
+                    "rows": result.get("rows_completed") or result.get("row_count"),
+                    "pages": result.get("pages_completed"),
+                }
+            )
         descriptor = self._result_descriptor(
             result,
             issued=issued,
@@ -284,4 +310,13 @@ class _ExecutionIngressMixin:
             item_kind="artifact_descriptor",
             canonical_source_id=stream_id,
         )
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "kind": "stream_validated",
+                    "subject": stream_id,
+                    "stream_role": "execution",
+                    "rows": descriptor.get("row_count"),
+                }
+            )
         return descriptor
