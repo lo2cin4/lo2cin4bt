@@ -59,6 +59,15 @@ def test_rust_bridge_uses_release_profile_by_default(tmp_path):
     assert "--bin" in command
 
 
+def test_rust_bridge_resolves_external_and_relative_cargo_targets(tmp_path):
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
+
+    assert bridge._rust_target_root(str(tmp_path)) == tmp_path.resolve()
+    assert bridge._rust_target_root("cache-target") == (
+        bridge.rust_core_crate_dir() / "cache-target"
+    ).resolve()
+
+
 def test_rust_bridge_startup_timeout_env_is_fail_safe(monkeypatch):
     bridge = importlib.import_module("runtime_transport.rust_core_bridge")
 

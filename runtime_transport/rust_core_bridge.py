@@ -28,7 +28,23 @@ _RUST_PROFILE = (
 if _RUST_PROFILE not in {"debug", "release"}:
     _RUST_PROFILE = "release"
 _RUST_BIN_SUFFIX = ".exe" if os.name == "nt" else ""
-_RUST_TARGET_DIR = _CRATE_DIR / "target" / _RUST_PROFILE
+
+
+def _rust_target_root(value: Optional[str] = None) -> Path:
+    """Resolve Cargo's optional external target without changing its default."""
+
+    raw = value if value is not None else os.getenv("CARGO_TARGET_DIR", "")
+    if not raw.strip():
+        return _CRATE_DIR / "target"
+    target = Path(raw).expanduser()
+    # Cargo resolves a relative CARGO_TARGET_DIR from the command working
+    # directory. This bridge always invokes Cargo from the crate directory.
+    if not target.is_absolute():
+        target = _CRATE_DIR / target
+    return target.resolve()
+
+
+_RUST_TARGET_DIR = _rust_target_root() / _RUST_PROFILE
 
 
 def _positive_int_env(name: str, default: int) -> int:

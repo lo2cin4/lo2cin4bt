@@ -47,6 +47,19 @@ repo-local `.tools/`, and `PATH`. Do not commit `rust/**/target/`, host tool
 directories, or Cargo registry caches into this repository; they are local
 machine tools or rebuildable caches.
 
+Polars release and debug artifacts can grow to tens of GiB. To keep a working
+copy small, point Cargo and the Python bridge to the same cache outside the
+clone before building or launching the app:
+
+```powershell
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\lo2cin4bt\rust-target"
+cargo build --locked --release --manifest-path rust/lo2cin4bt_core/Cargo.toml --bin engine_service_cli
+```
+
+The value may also be a relative path; both Cargo and the bridge resolve it
+from `rust/lo2cin4bt_core`. Removing this rebuildable cache is equivalent to
+`cargo clean` and does not remove source code or saved backtest results.
+
 ## Why Not Rust 1.82
 
 Rust `1.82.0` cannot parse some modern transitive dependency manifests that use

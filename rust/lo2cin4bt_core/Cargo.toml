@@ -33,3 +33,8 @@ serde_jcs = { path = "vendor/serde_jcs-0.2.0" }
 
 [dev-dependencies]
 approx = "0.5"
+
+# Limit dependency debug information while keeping workspace debug settings.
+# https://doc.rust-lang.org/cargo/reference/profiles.html#overrides
+[profile.dev.package."*"]
+debug = 1
