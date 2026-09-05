@@ -41,7 +41,7 @@ def setup(tmp_path, monkeypatch):
         }
     )
     job = job_for(registry, ["source-a", "source-b"])
-    return TestClient(app), app.state.app_service, registry, job
+    return TestClient(app, headers={"Idempotency-Key": "api-test-intent"}), app.state.app_service, registry, job
 
 
 def test_catalog_selection_no_rows_and_no_paths(setup):

@@ -3,27 +3,36 @@
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
-from uuid import uuid4
+import sqlite3
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.runtime.composition_service import validate_composition_job
 from app.runtime.composition_sources import CompositionSourceError
 from app.runtime.result_package import ResultPackageError
 from .composition_queries import CompositionQueries
+from .composition_submission import CompositionSubmissionError, CompositionSubmissions
 
 
 def composition_router(service) -> APIRouter:
     router = APIRouter(prefix="/api/app/compositions")
     views = CompositionQueries(service.registry)
+    submissions = CompositionSubmissions(service, views.sources)
 
     def read(action):
         try:
             return action()
+        except CompositionSubmissionError as exc:
+            return JSONResponse(
+                status_code=exc.status,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
+        except sqlite3.Error:
+            return JSONResponse(
+                status_code=503,
+                content={"error": {"code": "composition_submission_storage", "message": "提交紀錄暫時無法讀寫，請保留同一提交稍後重試。"}},
+            )
         except (CompositionSourceError, ResultPackageError) as exc:
             return JSONResponse(
                 status_code=409,
@@ -62,35 +71,6 @@ def composition_router(service) -> APIRouter:
     def selection(run_id: str, candidate_id: str = Query(..., max_length=256)):
         return read(lambda: views.selection(run_id, candidate_id))
 
-    def submit(job):
-        validate_composition_job(job)
-        # Verify selected metadata before queueing; reservation + Rust validation
-        # repeats under the shared execution/deletion boundary at execution time.
-        for source in job["sources"]:
-            identity = source["identity"]
-            views.sources.describe(
-                identity["run_id"],
-                identity["candidate_id"],
-                source["weight_bps"],
-                expected_identity=identity,
-            )
-        root = Path(service.repo_root).resolve()
-        target = root
-        for part in ("workspace", "compositions"):
-            target = target / part
-            if service.registry.result_packages._is_directory_link(target):
-                raise ValueError("Composition config directory cannot be redirected")
-            target.mkdir(exist_ok=True)
-            if target.resolve() != target:
-                raise ValueError("Composition config directory escaped workspace")
-        path = target / ("composition-" + uuid4().hex + ".json")
-        data = json.dumps(job, ensure_ascii=False, allow_nan=False).encode()
-        with path.open("xb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        return service.scheduler.submit_batch("composition", [str(path)])
-
     @router.post("")
     async def create(request: Request):
         body = bytearray()
@@ -102,7 +82,9 @@ def composition_router(service) -> APIRouter:
             job = json.loads(body)
         except (ValueError, UnicodeError):
             raise HTTPException(422, "Invalid composition request JSON")
-        return await run_in_threadpool(read, lambda: submit(job))
+        return await run_in_threadpool(
+            read, lambda: submissions.submit(job, request.headers.get("Idempotency-Key"))
+        )
 
     @router.get("/{run_id}")
     def overview(run_id: str):

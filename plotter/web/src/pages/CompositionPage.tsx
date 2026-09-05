@@ -10,6 +10,8 @@ import { CompositionSourcePicker } from './CompositionSourcePicker'
 import { formatRunLogLine } from './runLogs'
 import { allocationTotal, equalAllocationPercents, percentBps, sourceKey, sourceSearch } from './compositionModel'
 import type { Allocation, CompositionJob } from './compositionModel'
+import { pendingComposition, prepareComposition, saveCompositionSubmission, clearCompositionSubmission } from './compositionSubmission'
+import type { CompositionSubmission } from './compositionSubmission'
 
 export const compositionError = (error: unknown) => error instanceof AppApiError ? error.detail : String(error instanceof Error ? error.message : error || '')
 
@@ -29,9 +31,22 @@ export function CompositionPage() {
   const [pairs, setPairs] = useState<string[]>([])
   const [acknowledged, setAcknowledged] = useState(false)
   const [confirmation, setConfirmation] = useState<CompositionJob | null>(null)
+  const submission = useRef<CompositionSubmission | null>(null)
+  const submitting = useRef(false)
+  const [submissionError, setSubmissionError] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    try {
+      const pending = pendingComposition(sessionStorage)
+      if (pending) {
+        submission.current = pending
+        setConfirmation(pending.job)
+        setSubmissionError(text('上次提交未收到確認。重試會核對同一次提交，不會自動另建組合。', 'The previous submission was not confirmed. Retry checks the same submission without creating another composition.'))
+      }
+    } catch (err) { setError(compositionError(err)) }
+  }, [])
   useEffect(() => {
     if (confirmation) dialog.current?.showModal()
     else dialog.current?.close()
@@ -79,14 +94,23 @@ export function CompositionPage() {
       sources: allocations.map(row => ({ identity: row.identity, weight_bps: percentBps(row.percent)! })) })
   }
   async function submit() {
-    if (!confirmation) return
-    setBusy(true); setError('')
+    if (!confirmation || submitting.current) return
+    submitting.current = true
+    setBusy(true); setError(''); setSubmissionError('')
     try {
-      const response = await api.createComposition(confirmation)
+      const intent = submission.current?.job === confirmation ? submission.current : prepareComposition(confirmation, sessionStorage)
+      submission.current = intent
+      saveCompositionSubmission(intent, sessionStorage)
+      const response = await api.createComposition(intent.job, intent.key)
+      if (typeof response.batch_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(response.batch_id)) {
+        throw new Error(text('伺服器未回傳有效批次，請保留原提交重試。', 'The server did not return a valid batch. Keep this submission and retry.'))
+      }
+      clearCompositionSubmission(intent.key, sessionStorage)
+      submission.current = null
       addBatch(response.batch_id)
       navigate({ to: '/compositions', search: { batchId: response.batch_id } })
       setConfirmation(null)
-    } catch (err) { setError(compositionError(err)); setConfirmation(null) } finally { setBusy(false) }
+    } catch (err) { setSubmissionError(compositionError(err)) } finally { submitting.current = false; setBusy(false) }
   }
 
   return <div className="page-stack composition-page">
@@ -156,10 +180,18 @@ export function CompositionPage() {
     <dialog ref={dialog} className="composition-modal" aria-label={text('確認策略組合', 'Confirm composition')} onCancel={event => { if (busy) event.preventDefault(); else setConfirmation(null) }}>
     {confirmation && <>
       <div><h2>{confirmation.name}</h2><p>{text('確認後會保存配置，加入現有逐一執行佇列。來源在執行時再次驗證，成功結果會保護其來源免被清除。', 'Confirmation saves the config and submits to the existing sequential queue. Sources are revalidated and protected from deletion after success.')}</p>
+        {submissionError && <p role="alert" className="composition-error">{submissionError}<br />{text('重試會沿用同一次提交。亦可到執行中心核對原工作。', 'Retry reuses the same submission. You can also check the original job in the Run Center.')}</p>}
         <ul>{confirmation.sources.map((row, i) => <li key={sourceKey(row.identity)}>{i + 1}. {row.identity.candidate_id} — {row.weight_bps / 100}%</li>)}</ul>
         <p>{text('配置方式', 'Mode')}：{confirmation.config.mode === 'initial_only' ? text('初始配置', 'Initial only') : `${text('定期再平衡', 'Periodic')} · ${confirmation.config.rebalance_schedule}`}</p>
         <button type="button" disabled={busy} onClick={() => setConfirmation(null)}>{text('返回修改', 'Back')}</button>
-        <button type="button" disabled={busy} onClick={() => void submit()}>{busy ? text('提交中…', 'Submitting…') : text('確定並建立組合', 'Confirm and create')}</button>
+        <button type="button" disabled={busy} onClick={() => void submit()}>{busy ? text('提交中…', 'Submitting…') : submissionError ? text('重試同一提交', 'Retry this submission') : text('確定並建立組合', 'Confirm and create')}</button>
+        {submissionError && <button type="button" disabled={busy} onClick={() => {
+          if (!window.confirm(text('原工作可能已建立，請先到執行中心核對。放棄重試不會停止原工作，之後另建可能產生另一份組合。確定放棄？', 'The original job may already exist. Check the Run Center first. Discarding this retry does not cancel that job; creating again may produce another composition. Discard?'))) return
+          try {
+            if (submission.current) clearCompositionSubmission(submission.current.key, sessionStorage)
+            submission.current = null; setSubmissionError(''); setConfirmation(null)
+          } catch (err) { setSubmissionError(compositionError(err)) }
+        }}>{text('放棄重試', 'Discard retry')}</button>}
       </div>
     </>}
     </dialog>

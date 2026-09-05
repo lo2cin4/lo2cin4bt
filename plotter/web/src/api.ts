@@ -51,10 +51,10 @@ async function postJson<T>(path: string, payload: unknown): Promise<T> {
   return requestJson<T>(path, 'POST', payload)
 }
 
-async function requestJson<T>(path: string, method: string, payload?: unknown): Promise<T> {
+async function requestJson<T>(path: string, method: string, payload?: unknown, headers?: Record<string, string>): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   })
   if (!response.ok) {
@@ -71,7 +71,7 @@ export const api = {
     getJson<Paged<Candidate>>(`/compositions/sources/${encodeURIComponent(runId)}/candidates?${new URLSearchParams({ q, page: String(page) })}`, signal),
   compositionSelection: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<Selection>(`/compositions/sources/${encodeURIComponent(runId)}/selection?${new URLSearchParams({ candidate_id: candidateId })}`, signal),
-  createComposition: (job: CompositionJob) => postJson<any>('/compositions', job),
+  createComposition: (job: CompositionJob, key: string) => requestJson<{ batch_id: string; status: string }>('/compositions', 'POST', job, { 'Idempotency-Key': key }),
   compositionResult: (runId: string, signal?: AbortSignal) => getJson<CompositionResult>(`/compositions/${encodeURIComponent(runId)}`, signal),
   compositionCharts: (runId: string, signal?: AbortSignal) => getJson<CompositionCharts>(`/compositions/${encodeURIComponent(runId)}/charts`, signal),
   compositionTable: (runId: string, role: string, page: number, pageSize: number, signal?: AbortSignal) =>
