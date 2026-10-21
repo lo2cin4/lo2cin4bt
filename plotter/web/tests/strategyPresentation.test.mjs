@@ -28,7 +28,7 @@ test('saved rules preserve both operands and complete calendar conditions', () =
   const cross={entry_rule:'short crosses above',logic_steps:[{kind:'Signal',label:'entry',detail:'field: short; op: crosses above; right field: long'}]}
   assert.equal(value(cross,'entry_rule','zh-Hant'),'short 向上穿越 long')
   const calendar={entry_rule:'calendar.nth weekday of month',logic_steps:[{kind:'Signal',label:'entry',detail:'op: calendar.nth weekday of month; months: 1, 2; ordinal: parameter week; weekday: monday'},{kind:'Signal',label:'exit',detail:'op: session.same session close'}]}
-  assert.equal(value(calendar,'entry_rule','zh-Hant'),'每月第 參數 week 個星期一；月份：1, 2')
+  assert.equal(value(calendar,'entry_rule','zh-Hant'),'每月按序位（參數 week）與星期（星期一）選定交易日；月份：1, 2')
   assert.equal(value(calendar,'exit_rule','zh-Hant'),'同一交易時段收盤出場')
 })
 
@@ -47,4 +47,26 @@ test('parameter hold and scheduled actions remain explicit without None or inven
 test('saved close-confirmed execution has a human readable price basis', () => {
   const summary={execution_label:'signal_close_for_next_bar',logic_steps:[{kind:'Execution',detail:'timing: signal close for next bar; price: next open'}]}
   assert.equal(presentation.savedStrategySummaryValue(summary,'execution_label','zh-Hant'),'訊號於收盤確認，下一根 K 線執行；價格：下一根 K 線開盤價')
+})
+
+
+test('same-run overview steps supplement an empty candidate summary without losing candidate fields', () => {
+  const detail={entry_rule:'drop > None',exit_rule:'Replaced or resized at next rebalance',logic_steps:[],params:{hold_bars:20},display_label:'selected candidate'}
+  const overview={entry_rule:'drop gt parameter threshold',exit_rule:'after hold_bars bars ->',logic_steps:[
+    {kind:'Signal',label:'entry',detail:'field: drop; op: gt; value: parameter threshold'},
+    {kind:'Action',label:'timer',detail:'signal: entry; execution timing: hold_bars bars after signal at close; action: set target weights; weights: ASSET 0%'}]}
+  const merged=presentation.supplementStrategyRuleEvidence(detail,overview)
+  assert.deepEqual(merged.params,{hold_bars:20})
+  assert.equal(merged.display_label,'selected candidate')
+  assert.equal(presentation.savedStrategySummaryValue(merged,'entry_rule','zh-Hant'),'drop 大於 參數 threshold')
+  assert.ok(presentation.savedStrategySummaryValue(merged,'exit_rule','zh-Hant').includes('hold_bars'))
+  assert.equal(detail.logic_steps.length,0)
+})
+
+test('incomplete matching rules are filled while complete candidate operands remain authoritative', () => {
+  const overview={logic_steps:[{kind:'Signal',label:'entry',detail:'field: short; op: crosses above; right field: long'},{kind:'Signal',label:'exit',detail:'field: short; op: crosses below; right field: long'}]}
+  const detail={logic_steps:[{kind:'Signal',label:'entry',detail:'field: short; op: crosses above'},{kind:'Signal',label:'exit',detail:'field: resolved_short; op: crosses below; right field: resolved_long'}]}
+  const merged=presentation.supplementStrategyRuleEvidence(detail,overview)
+  assert.equal(presentation.savedStrategySummaryValue(merged,'entry_rule','zh-Hant'),'short 向上穿越 long')
+  assert.equal(presentation.savedStrategySummaryValue(merged,'exit_rule','zh-Hant'),'resolved_short 向下穿越 resolved_long')
 })

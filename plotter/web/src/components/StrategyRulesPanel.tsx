@@ -67,7 +67,7 @@ function visibleValues(values: string[], unavailable: string, loadingText: strin
 
 export function localizeStrategyRuleValue(key: string, rawValue: string, language: Language) {
   const formatted=key==='cost_label'?configuredCostSummary(rawValue,language):rawValue
-  if (language !== 'zh-Hant') return formatted
+  if (language !== 'zh-Hant' || ['載入中...','載入中…','未提供'].includes(rawValue)) return formatted
   if (key === 'execution_label' && rawValue.trim() === 'exact_next_bar') return '下一根 K 線執行'
   if (key === 'calendar_label' && rawValue.trim() === 'CRYPTO_24_7') return '全天候交易（每週 7 天，UTC）'
   if (key === 'frequency_label') {
@@ -200,6 +200,7 @@ export function hasOpenEndedSourcePeriod(value: unknown) {
 export function StrategyRulesPanel({ summary = {}, loading = false, className = '' }: StrategyRulesPanelProps) {
   const language = useAppStore((state) => state.language)
   const copy = strategyRulesCopy[language]
+  if(loading)return <div className={`metrics-strategy-summary ${className}`} role="status">{copy.loading}</div>
   const allocation=summary.strategy_profile_id==='allocation_portfolio'
   const selection=['selection_timing_portfolio','rotation_portfolio'].includes(summary.strategy_profile_id)
     && Array.isArray(summary.logic_steps) && summary.logic_steps.some((step:any)=>String(step?.kind).toLowerCase()==='selection')

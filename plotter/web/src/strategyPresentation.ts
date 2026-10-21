@@ -16,6 +16,29 @@ function savedStepFields(detail: unknown): Record<string,string> | null {
   return result
 }
 
+/** Caller must bind both summaries to the selected run; candidate fields remain authoritative. */
+export function supplementStrategyRuleEvidence(detail:StrategySummary,overview:StrategySummary):StrategySummary {
+  const result={...overview,...detail}
+  const saved=Array.isArray(overview.logic_steps)?overview.logic_steps:[]
+  const selected=Array.isArray(detail.logic_steps)?detail.logic_steps:[]
+  const key=(step:any)=>`${String(step?.kind||'').toLowerCase()}:${String(step?.label||'').toLowerCase()}`
+  const complete=(step:any)=>{
+    if(typeof step?.detail!=='string'||!step.detail.trim()||/\bNone\b/.test(step.detail))return false
+    const fields=savedStepFields(step.detail),op=fields?.op?.toLowerCase().replace(/_/g,' ')
+    return !op||!['gt','lt','gte','lte','eq','crosses above','crosses below'].includes(op)
+      || Boolean(fields?.field&&(fields['right field']||fields.value))
+  }
+  result.logic_steps=selected.map((step:any)=>complete(step)?step:saved.find((source:any)=>key(source)===key(step)&&complete(source))||step)
+  for(const step of saved)if(!result.logic_steps.some((selected:any)=>key(selected)===key(step)))result.logic_steps.push(step)
+  for(const field of ['entry_rule','exit_rule']) {
+    const raw=String(detail[field]||'').trim()
+    if(!raw||/\bNone\b|(?:->|→)\s*$/.test(raw)||raw==='Replaced or resized at next rebalance') {
+      if(typeof overview[field]==='string')result[field]=overview[field]
+    }
+  }
+  return result
+}
+
 export function savedStrategySummaryValue(summary:StrategySummary,key:string,language:PresentationLanguage):string|undefined {
   const zh=language==='zh-Hant',raw=String(summary?.[key]||'').trim()
   const steps=Array.isArray(summary?.logic_steps)?summary.logic_steps:[]
@@ -52,7 +75,7 @@ export function savedStrategySummaryValue(summary:StrategySummary,key:string,lan
     if(fields && op==='calendar.nth weekday of month' && fields.ordinal && fields.weekday) {
       const weekday:Record<string,string>={monday:'星期一',tuesday:'星期二',wednesday:'星期三',thursday:'星期四',friday:'星期五',saturday:'星期六',sunday:'星期日'}
       const day=weekday[normalize(fields.weekday)]||operand(fields.weekday)
-      return zh?`每月第 ${operand(fields.ordinal)} 個${day}${fields.months?'；月份：'+fields.months:''}`:`Nth weekday of month: ${fields.ordinal}, ${fields.weekday}; months: ${fields.months||'not provided'}`
+      return zh?`${/^parameter\s/i.test(fields.ordinal)||/^parameter\s/i.test(fields.weekday)?`每月按序位（${operand(fields.ordinal)}）與星期（${day}）選定交易日`:`每月第 ${operand(fields.ordinal)} 個${day}`}${fields.months?'；月份：'+fields.months:''}`:`Nth weekday of month: ${fields.ordinal}, ${fields.weekday}; months: ${fields.months||'not provided'}`
     }
     if(op==='session.same session close')return zh?'同一交易時段收盤出場':'Exit at the same session close'
     if(key==='exit_rule') {

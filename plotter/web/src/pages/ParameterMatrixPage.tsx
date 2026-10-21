@@ -547,6 +547,7 @@ export function ParameterMatrixPage() {
         </>
       )
     }
+    if(row.trade_count==null && row.profit_factor==null && row.win_rate==null)return <span>{pm('詳情查看交易品質','See detail for trade quality')}</span>
     return (
       <>
         {snapshotChip(pm('交易數', 'Trades'), String(row.trade_count ?? '-'), pm('此單一策略候選組合記錄到的已平倉交易數。', 'Closed trade count recorded for this single-strategy candidate.'))}

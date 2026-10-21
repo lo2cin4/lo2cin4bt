@@ -6,6 +6,7 @@ import { api } from './api'
 import { AppShell } from './components/AppShell'
 import { CustomSelect } from './components/CustomSelect'
 import { ShareToolbar } from './components/ShareToolbar'
+import {supplementStrategyRuleEvidence} from './strategyPresentation'
 import {ResultSources} from './components/ResultSources'
 import { StrategyRulesPanel, hasRenderableStrategySummary } from './components/StrategyRulesPanel'
 import { Language, useCopy } from './i18n'
@@ -33,7 +34,8 @@ const BacktestsPage = lazy(() =>
 const CompositionPage = lazy(() => import('./pages/CompositionPage').then(module => ({ default: module.CompositionPage })))
 
 function RouteFallback() {
-  return <div className="page-loading">Loading page...</div>
+  const language=useAppStore(state=>state.language)
+  return <div className="page-loading">{language==='zh-Hant'?'載入頁面中…':'Loading page...'}</div>
 }
 
 function lazyPage(element: JSX.Element) {
@@ -217,12 +219,16 @@ function MetricsLayout({ children }: PropsWithChildren) {
   const detailStrategySummary = detailSummaryQuery.data?.strategy_summary || {}
   const overviewStrategySummary = overviewQuery.data?.strategy_summary || {}
   const runStrategySummary = selectedMetricsRun.strategy_summary || {}
-  const strategySummary = hasRenderableStrategySummary(detailStrategySummary)
-    ? detailStrategySummary
-    : hasRenderableStrategySummary(overviewStrategySummary)
+  const overviewMatches=overviewQuery.data?.run_id===resolvedRunId
+    && (!isBacktestsPage || availableBacktestIds.includes(resolvedBacktestId))
+  const detailMatches=detailSummaryQuery.data?.run_id===resolvedRunId
+    && detailSummaryQuery.data?.backtest_id===resolvedBacktestId
+  const strategySummary = detailMatches && hasRenderableStrategySummary(detailStrategySummary)
+    ? supplementStrategyRuleEvidence(detailStrategySummary,overviewMatches?overviewStrategySummary:{})
+    : overviewMatches && hasRenderableStrategySummary(overviewStrategySummary)
     ? overviewStrategySummary
     : runStrategySummary
-  const strategyLoading = runsQuery.isLoading || (overviewQuery.isFetching && !hasRenderableStrategySummary(strategySummary))
+  const strategyLoading = runsQuery.isLoading || Boolean(needsOverviewForLayout && resolvedRunId && !overviewQuery.data && !overviewQuery.error)
 
   useEffect(() => {
     if (resolvedRunId && resolvedRunId !== runId) {
