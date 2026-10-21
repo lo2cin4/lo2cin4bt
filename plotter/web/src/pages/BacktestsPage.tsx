@@ -4,7 +4,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import { useNavigate, useRouterState } from '../routing'
 import { useQuery } from '@tanstack/react-query'
 
-import { api, type CashPerformanceLink, type CashDetailFamily, type CashFinancialRow, type CashValuationDetailPayload, type CashValuationRow } from '../api'
+import { api, AppApiError, type CashPerformanceLink, type CashDetailFamily, type CashFinancialRow, type CashValuationDetailPayload, type CashValuationRow } from '../api'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { eventTimeLabel, formatRatePercent } from '../strategyPresentation'
@@ -2232,7 +2232,16 @@ function CashNativeAnalysis({detail,overview,runId,candidateId,language}:{detail
   const data=query.data
   const valid=validCashAnalysisReports(detail,overview,data,runId,candidateId)
   if(!contextValid) return <SectionCard title={text('現金帳戶分析','Cash account analysis')}><p data-testid="cash-analysis-unavailable">{text('未提供通過身份核驗的現金帳本來源；分析不可用。','No identity-verified cash ledger source; analysis unavailable.')}</p></SectionCard>
-  if(query.error || data && !valid) return <SectionCard title={text('現金帳戶分析','Cash account analysis')}><p role="alert" data-testid="cash-analysis-error">{text('分析來源身份或契約錯誤；已停止顯示兩份分析。','Analysis source identity or contract error; both reports are stopped.')}</p></SectionCard>
+  if(query.error || data && !valid) {
+    const budgetExceeded=query.error instanceof AppApiError && query.error.code==='cash_analysis_invalid'
+      && /^cash (?:report (?:metadata|input)|analysis (?:input|output)) budget exceeded$/.test(query.error.detail)
+    const message=query.error
+      ? budgetExceeded
+        ? text('分析資料超過大小上限，暫時無法載入。','Analysis data exceeds the size limit and cannot be loaded.')
+        : text('現金分析暫時無法載入，請稍後重試。','Cash analysis could not be loaded; please try again later.')
+      : text('分析來源身份或契約不一致；已停止顯示兩份分析。','Analysis source identity or contract differs; both reports are stopped.')
+    return <SectionCard title={text('現金帳戶分析','Cash account analysis')}><p role="alert" data-testid="cash-analysis-error">{message}</p></SectionCard>
+  }
   if(query.isFetching || !data) return <p>{text('載入現金帳戶分析…','Loading cash account analysis…')}</p>
   const account=(currency:string,money_scale:number)=>({identity:{base_currency:currency},scales:{money_scale,price_scale:0,quantity_scale:0}})
   return <div className="page-stack backtest-analysis-page" data-testid="cash-native-analysis">

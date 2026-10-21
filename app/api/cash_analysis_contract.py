@@ -122,9 +122,10 @@ class CashAnalysisContract:
         verified = self.verify(path, population)
         return record, path, verified
 
-    def json(self, path):
-        if Path(io_path(path)).stat().st_size > 512 * 1024:
-            raise ValueError('cash report metadata budget exceeded')
+    def json(self, path, *, max_bytes=512 * 1024):
+        if Path(io_path(path)).stat().st_size > max_bytes:
+            budget = "metadata" if max_bytes == 512 * 1024 else "input"
+            raise ValueError(f'cash report {budget} budget exceeded')
         return json.loads(read_text(path, encoding='utf-8'))
 
     def by_hash(self, digest, population, native_locator):
@@ -156,7 +157,7 @@ class CashAnalysisContract:
             raise
         performance_probe = curve_locator.parent / 'cash_performance.v1.json'
         self.verify(performance_probe, 'equity')
-        formal = self.json(performance_probe)
+        formal = self.json(performance_probe, max_bytes=self.MAX_INPUT_BYTES)
         if (formal.get('candidate_id') != self.candidate
             or formal.get('result_hash') != self.native['run_validation']['result_validation']['result_hash']
             or any(formal.get(k) != self.native[k] for k in ('request_hash', 'source_bundle_id', 'source_content_hash'))):
@@ -174,7 +175,10 @@ class CashAnalysisContract:
             return None, 'formal_performance_not_generated'
         performance_path = self.by_hash(link['performance_source_hash'], 'equity', performance_probe)
         curve_path = self.by_hash(link['curve_source_hash'], 'equity', curve_locator)
-        performance = self.json(performance_path)
+        # by_hash reverified the same run-local artifact; reuse its parsed content.
+        if performance_path.resolve() != performance_probe.resolve():
+            raise ValueError('formal cash performance locator differs')
+        performance = formal
         if performance.get('projection_policy') != 'opening_cash_then_exact_raw_close_nav.v1':
             return None, 'unsupported_formal_anchor_policy'
         if performance.get('opening_cash_atoms') is None:
