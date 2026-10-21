@@ -96,6 +96,12 @@ class MetricsContractPayloadService:
                 f"metrics overview PlotBundle index not found for run {run_id}"
             )
         plot_index = self._read_json(plot_path, {})
+        if plot_index.get("schema_version") == "plot_bundle_index.v1":
+            self.shared_series._validate_index(run_id, plot_index,
+                schema_version="plot_bundle_index.v1", contract_id="lo2cin4bt.plot_bundle_index.v1")
+            # Reject missing canonical provenance before normalizing CONFIG or
+            # scanning curves. Successful paths still run every later check.
+            self._validated_canonical_source(plot_index["payload"])
         strategy_config_path = (
             self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "strategy_run.json"
         )
