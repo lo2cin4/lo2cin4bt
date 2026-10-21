@@ -21,7 +21,9 @@ def test_saved_indexed_detail_matches_independent_parquet_oracle():
     candidate_id = os.environ.get("LO2CIN4BT_ACCEPTANCE_DETAIL_CANDIDATE")
     if not run_id or not candidate_id:
         pytest.skip("saved indexed-detail acceptance result was not selected")
-    registry = AppRegistry(Path(__file__).resolve().parents[1])
+    registry = AppRegistry(Path(os.environ.get(
+        "LO2CIN4BT_ACCEPTANCE_DETAIL_ROOT", Path(__file__).resolve().parents[1]
+    )))
     store = registry.result_packages
     manifest_before = store.load_committed(run_id)
     summary_record = next(
@@ -40,7 +42,7 @@ def test_saved_indexed_detail_matches_independent_parquet_oracle():
         verify_path=lambda path: store.verify_artifact_path(run_id, path),
     )
     payload = BacktestDetailContractService(registry).load(run_id, candidate_id)
-    assert payload["projection_revision"] == "indexed_detail.v1"
+    assert payload["projection_revision"] == "indexed_detail.v3"
     metrics = payload["metrics_matrix"]
     execution = frames["execution_equity_curve"]
     daily = frames["equity_curve"]

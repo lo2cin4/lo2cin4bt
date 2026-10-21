@@ -4,6 +4,7 @@ use chrono::{Duration, TimeZone, Utc};
 use lo2cin4bt_core::binance_market_data_ingress::{
     decode_binance_kline_page, run_binance_market_data_ingress,
     run_binance_market_data_ingress_multi, run_binance_market_data_reference_ingress,
+    tee_binance_cash_execution_evidence_v2,
     BinanceCancellation, BinanceHttpError, BinanceHttpResponse, BinanceKlineTransport,
     BinanceMarketDataIngressInput, BinanceMultiMarketDataIngressInput, BINANCE_MAX_LIVE_BYTES,
 };
@@ -36,6 +37,81 @@ impl BinanceKlineTransport for FakeTransport {
 
 fn start() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2024, 6, 1, 0, 0, 0).unwrap()
+}
+
+struct PerpetualTransport(FakeTransport);
+impl BinanceKlineTransport for PerpetualTransport {
+    fn market(&self) -> lo2cin4bt_core::binance_market_data_ingress::BinanceMarket {
+        lo2cin4bt_core::binance_market_data_ingress::BinanceMarket::UsdtPerpetual
+    }
+    fn fetch_klines(&mut self, symbol: &str, window: &lo2cin4bt_core::binance_market_data_ingress::BinanceKlineWindow, interval: &str) -> Result<BinanceHttpResponse, BinanceHttpError> {
+        self.0.fetch_klines(symbol, window, interval)
+    }
+}
+
+fn fixture_transport(body: String) -> FakeTransport {
+    FakeTransport { responses: VecDeque::from([Ok(BinanceHttpResponse { status: 200, body, retry_after_seconds: None })]), calls: 0 }
+}
+
+#[test]
+fn perpetual_and_spot_identical_rows_have_distinct_source_hashes_and_metadata() {
+    use lo2cin4bt_core::binance_market_data_ingress::BinanceMarket;
+    let temp = tempdir().unwrap();
+    let body = format!("[{}]", row(start(), "1"));
+    let request = input(start(), start() + Duration::minutes(1));
+    let spot = run_binance_market_data_ingress(request.clone(), &mut fixture_transport(body.clone()), |_| false, temp.path().join("spot.parquet")).unwrap();
+    let mut perpetual = request;
+    perpetual.market = BinanceMarket::UsdtPerpetual;
+    let target = temp.path().join("perpetual.parquet");
+    let perp = run_binance_market_data_ingress(perpetual, &mut PerpetualTransport(fixture_transport(body)), |_| false, &target).unwrap();
+    assert_eq!(spot.logical_rows_hash, perp.logical_rows_hash);
+    assert_ne!(spot.source_hash, perp.source_hash);
+    lo2cin4bt_core::binance_market_data_ingress::validate_market_artifact(&target, BinanceMarket::UsdtPerpetual).unwrap();
+    assert!(lo2cin4bt_core::binance_market_data_ingress::validate_market_artifact(&target, BinanceMarket::Spot).unwrap_err().contains("mismatch"));
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(target).unwrap()).unwrap();
+    assert_eq!(reader.schema().metadata().get("market_type").map(String::as_str), Some("usdt_perpetual"));
+}
+
+#[test]
+fn perpetual_missing_middle_or_tail_is_not_fabricated_and_publishes_nothing() {
+    use lo2cin4bt_core::binance_market_data_ingress::BinanceMarket;
+    for body in [format!("[{}]", row(start(), "1")), format!("[{},{}]", row(start(), "1"), row(start() + Duration::minutes(2), "1"))] {
+        let temp = tempdir().unwrap();
+        let output = temp.path().join("missing.parquet");
+        let mut request = input(start(), start() + Duration::minutes(3));
+        request.market = BinanceMarket::UsdtPerpetual;
+        let error = run_binance_market_data_ingress(request, &mut PerpetualTransport(fixture_transport(body)), |_| false, &output).unwrap_err();
+        assert!(error.to_string().contains("interval is missing"));
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn perpetual_rejects_wrong_transport_and_unsupported_interval_before_network() {
+    use lo2cin4bt_core::binance_market_data_ingress::{BinanceMarket, run_binance_market_data_ingress_with_observer};
+    let mut request = input(start(), start() + Duration::minutes(1));
+    request.market = BinanceMarket::UsdtPerpetual;
+    let mut transport = fixture_transport("[]".into());
+    assert!(run_binance_market_data_ingress_with_observer(request.clone(), &mut transport, |_| false, |_| Ok(())).unwrap_err().to_string().contains("transport"));
+    assert_eq!(transport.calls, 0);
+    request.interval = "1s".into();
+    let mut perpetual = PerpetualTransport(transport);
+    assert!(run_binance_market_data_ingress_with_observer(request, &mut perpetual, |_| false, |_| Ok(())).unwrap_err().to_string().contains("1s"));
+    assert_eq!(perpetual.0.calls, 0);
+}
+
+#[test]
+fn usd_m_endpoint_is_not_sufficient_proof_of_usdt_perpetual() {
+    use lo2cin4bt_core::binance_market_data_ingress::{BinanceMarket, usdt_perpetual_symbols};
+    let symbols = usdt_perpetual_symbols(&json!({"symbols": [
+        {"symbol":"AAAUSDT", "contractType":"PERPETUAL", "quoteAsset":"USDT", "marginAsset":"USDT"},
+        {"symbol":"DELIVERY", "contractType":"CURRENT_QUARTER", "quoteAsset":"USDT", "marginAsset":"USDT"},
+        {"symbol":"BBBUSDC", "contractType":"PERPETUAL", "quoteAsset":"USDC", "marginAsset":"USDC"}
+    ]})).unwrap();
+    assert_eq!(symbols.into_iter().collect::<Vec<_>>(), vec!["AAAUSDT"]);
+    assert!(usdt_perpetual_symbols(&json!({"code":-1})).is_err());
+    assert_eq!(BinanceMarket::UsdtPerpetual.kline_endpoint(), "https://fapi.binance.com/fapi/v1/klines");
+    assert!(serde_json::from_value::<BinanceMarket>(json!("futures")).is_err());
 }
 
 fn row(timestamp: chrono::DateTime<Utc>, volume: &str) -> String {
@@ -75,6 +151,7 @@ fn input(
     end: chrono::DateTime<Utc>,
 ) -> BinanceMarketDataIngressInput {
     BinanceMarketDataIngressInput {
+        market: Default::default(),
         symbol: "BTCUSDT".to_string(),
         source_identity: "binance:BTCUSDT:2024-06:1m".to_string(),
         start,
@@ -95,6 +172,7 @@ fn multi_input(
     end: chrono::DateTime<Utc>,
 ) -> BinanceMultiMarketDataIngressInput {
     BinanceMultiMarketDataIngressInput {
+        market: Default::default(),
         symbols: vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()],
         source_identity: "binance:BTCUSDT,ETHUSDT:2024-06:1m".to_string(),
         start,
@@ -165,6 +243,138 @@ fn binance_one_minute_artifact_uses_shared_schema_and_preserves_fractional_volum
         .unwrap();
     assert_eq!(volumes.value(0), 0.125);
     assert_eq!(volumes.value(1), 1.5);
+}
+
+#[test]
+fn binance_cash_v2_opt_in_tees_fake_kline_rows_and_hashes_parent_identity() {
+    let start = start();
+    let temp = tempdir().unwrap();
+    let output = temp.path().join("binance.parquet");
+    let cash_root = temp.path().join("cash-evidence");
+    std::fs::create_dir(&cash_root).unwrap();
+    let source_identity = "binance:BTCUSDT:2024-06:1m";
+    let body = format!(
+        "[{},{}]",
+        row(start, "0.125"),
+        row(start + Duration::minutes(1), "1.5")
+    );
+    let mut transport = FakeTransport {
+        responses: VecDeque::from([Ok(BinanceHttpResponse {
+            status: 200,
+            body,
+            retry_after_seconds: None,
+        })]),
+        calls: 0,
+    };
+    let result = run_binance_market_data_ingress(
+        input(start, start + Duration::minutes(2)),
+        &mut transport,
+        |_| false,
+        &output,
+    )
+    .unwrap();
+    let session_windows = json!([{
+        "session_label": "2024-06-01",
+        "open_timestamp": "2024-06-01T00:00:00Z",
+        "close_timestamp": "2024-06-02T00:00:00Z"
+    }]);
+    let cash_request = json!({
+        "schema_version": "cash_execution_evidence.v2",
+        "capability": {
+            "schema_version": "loader_connector_ownership_capability.v1",
+            "ownership_token": "cash-token-test",
+            "allocator_root": cash_root.to_string_lossy(),
+            "stream_role": "execution",
+            "canonical_source_id": source_identity,
+            "cleanup_authority": "exact_allocator_issued_root_only"
+        },
+        "output_root": cash_root.to_string_lossy(),
+        "instrument_terms": [{
+            "symbol": "BTCUSDT",
+            "instrument_id": "instrument:BTCUSDT",
+            "settlement_currency": "USD",
+            "corporate_action_status": "none"
+        }],
+        "cash_quantity_capability": {
+            "schema_version": "cash_quantity_execution.v3",
+            "base_currency": "USD",
+            "price_basis": "raw_tradable",
+            "price_scale": 2,
+            "price_increment": 1,
+            "quantity_scale": 3,
+            "quantity_increment": 1,
+            "money_scale": 2,
+            "money_increment": 1,
+            "raw_price_source": {
+                "basis": "raw_tradable",
+                "corporate_action_policy": "reject_if_unresolved",
+                "source_identity": "binance:spot:trades"
+            },
+            "settlement_currency_source": {"source_identity": "declared:USD"},
+            "capacity_policy": {"kind": "prior_completed_bar", "quantity_field": "volume"}
+        }
+    });
+    let descriptor = tee_binance_cash_execution_evidence_v2(
+        result.ingress_path.as_deref().unwrap(),
+        &cash_request,
+        source_identity,
+        "binance_rust_v1",
+        &session_windows,
+        "crypto-calendar-v1",
+        "1m",
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(descriptor["evidence_schema_version"], "cash_execution_evidence.v2");
+    assert_eq!(descriptor["connector_id"], "binance_rust_v1");
+    assert_eq!(descriptor["session_windows"], session_windows);
+    let sidecar_path = cash_root.join(descriptor["artifact_relative_path"].as_str().unwrap());
+    assert_eq!(
+        descriptor["content_hash"],
+        format!("{:x}", Sha256::digest(std::fs::read(&sidecar_path).unwrap()))
+    );
+    let execution_rows = ParquetRecordBatchReaderBuilder::try_new(File::open(result.ingress_path.unwrap()).unwrap())
+        .unwrap()
+        .build()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let cash_rows = ParquetRecordBatchReaderBuilder::try_new(File::open(sidecar_path).unwrap())
+        .unwrap()
+        .build()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(cash_rows.iter().map(|batch| batch.num_rows()).sum::<usize>(), 2);
+    let parent_ids = execution_rows[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    let cash_ids = cash_rows[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    assert_eq!(cash_ids.value(0), parent_ids.value(0));
+    assert_eq!(cash_ids.value(1), parent_ids.value(1));
+    let opens = cash_rows[0]
+        .column(7)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    let closes = cash_rows[0]
+        .column(8)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    let capacity = cash_rows[0]
+        .column(14)
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    assert_eq!((opens.value(0), closes.value(0), capacity.value(0)), ("10000", "10200", "0"));
+    assert_eq!((opens.value(1), closes.value(1), capacity.value(1)), ("10000", "10200", "125"));
 }
 
 #[test]
@@ -248,6 +458,34 @@ fn binance_reference_artifact_uses_exact_scalar_schema_and_identity() {
         .unwrap();
     assert_eq!(feature_ids.value(0), "benchmark_btcusdt_same_symbol");
     assert_eq!(symbols.value(0), "BTCUSDT");
+}
+
+#[test]
+fn binance_reference_artifact_bounds_row_groups_without_dropping_rows() {
+    let temp = tempdir().unwrap();
+    let output = temp.path().join("bounded-reference.parquet");
+    let body = format!("[{}]", (0..5).map(|i| row(start() + Duration::minutes(i), "1")).collect::<Vec<_>>().join(","));
+    let result = run_binance_market_data_reference_ingress(
+        input(start(), start() + Duration::minutes(5)), "benchmark".into(),
+        &mut fixture_transport(body), |_| false, &output,
+    ).unwrap();
+    assert!(result.atomic_publish);
+    let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(output).unwrap()).unwrap();
+    assert_eq!(builder.metadata().file_metadata().num_rows(), 5);
+    assert!(builder.metadata().row_groups().iter().all(|group| group.num_rows() <= 2));
+    assert_eq!(builder.build().unwrap().map(|batch| batch.unwrap().num_rows()).sum::<usize>(), 5);
+}
+
+#[test]
+fn binance_reference_rejects_zero_batch_before_network_or_publication() {
+    let temp = tempdir().unwrap();
+    let output = temp.path().join("invalid.parquet");
+    let mut request = input(start(), start() + Duration::minutes(1));
+    request.batch_rows = 0;
+    let mut transport = fixture_transport("[]".into());
+    assert!(run_binance_market_data_reference_ingress(request, "benchmark".into(), &mut transport, |_| false, &output).is_err());
+    assert_eq!(transport.calls, 0);
+    assert!(!output.exists());
 }
 
 #[test]

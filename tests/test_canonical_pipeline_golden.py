@@ -72,6 +72,9 @@ def test_xnys_multilevel_bar_time_vertical_slice_golden() -> None:
         [
             "cargo",
             "test",
+            "--release",
+            "--locked",
+            "--offline",
             "--lib",
             "engine_runtime::timestamp_tests::one_minute_to_five_minute_to_hour_to_session_executes_at_next_external_open",
             "--",
@@ -80,6 +83,7 @@ def test_xnys_multilevel_bar_time_vertical_slice_golden() -> None:
         cwd=rust_crate,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=_RUST_COLD_BUILD_TEST_TIMEOUT_SECONDS,
         check=False,
     )

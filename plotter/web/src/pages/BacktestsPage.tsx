@@ -1,17 +1,22 @@
+import { displayDecimal } from '../components/resultPresentation'
 import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { useNavigate, useRouterState } from '../routing'
 import { useQuery } from '@tanstack/react-query'
 
-import { api } from '../api'
+import { api, type CashPerformanceLink, type CashDetailFamily, type CashFinancialRow, type CashValuationDetailPayload, type CashValuationRow } from '../api'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
+import { eventTimeLabel, formatRatePercent } from '../strategyPresentation'
+import { exactPerpetualAmount, NativeEquityReportCard, NativeTradeReportCard, NativePricePanel, PerpetualBacktestSections, PerpetualBenchmarkSummary } from '../components/PerpetualBacktestDetail'
+import { SelectedNativeAnalysis } from '../components/SelectedNativeAnalysis'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
 import { Plot, preloadPlotly } from '../components/LazyPlot'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
 import { localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
+import { TrackingId } from '../components/TrackingId'
 import { TradeMarkerInfoPanel } from '../components/TradeMarkerInfoPanel'
 import { TradeMarkersToggleButton } from '../components/TradeMarkersToggleButton'
 import { TimeContextPanel } from '../components/TimeContextPanel'
@@ -172,13 +177,13 @@ function formatMetric(key: string, value: unknown): string {
   const numeric = asNumber(value)
   if (numeric === null) return 'n/a'
   const meta = KPI_META[key]
-  if (!meta) return numeric.toFixed(3)
+  if (!meta) return numeric.toFixed(2)
   if (meta.format === 'count') return numeric.toFixed(0)
-  if (meta.format === 'percent') return `${(numeric * 100).toFixed(1)}%`
-  return numeric.toFixed(3)
+  if (meta.format === 'percent') return `${(numeric * 100).toFixed(2)}%`
+  return numeric.toFixed(2)
 }
 
-function formatNumber(value: unknown, decimals = 3): string {
+function formatNumber(value: unknown, decimals = 2): string {
   const numeric = asNumber(value)
   return numeric === null ? 'n/a' : numeric.toFixed(decimals)
 }
@@ -186,10 +191,10 @@ function formatNumber(value: unknown, decimals = 3): string {
 function formatOptionalPercent(value: unknown): string {
   const numeric = asNumber(value)
   if (numeric === null) return ''
-  return `${(numeric * 100).toFixed(1)}%`
+  return `${(numeric * 100).toFixed(2)}%`
 }
 
-function formatWholeOrDecimal(value: unknown, decimals = 1): string {
+function formatWholeOrDecimal(value: unknown, decimals = 2): string {
   const numeric = asNumber(value)
   if (numeric === null) return 'n/a'
   const rounded = Math.round(numeric)
@@ -506,8 +511,8 @@ function buildTradeOutcomeSummary(rows: any[], sourceSummary?: any) {
 type TradeOutcomeSummary = ReturnType<typeof buildTradeOutcomeSummary>
 
 function formatOutcomePercent(count: number, total: number): string {
-  if (!Number.isFinite(count) || !Number.isFinite(total) || total <= 0) return '0.0%'
-  return `${((count / total) * 100).toFixed(1)}%`
+  if (!Number.isFinite(count) || !Number.isFinite(total) || total <= 0) return '0.00%'
+  return `${((count / total) * 100).toFixed(2)}%`
 }
 
 function formatOutcomeCount(count: number, language: Language): string {
@@ -566,9 +571,9 @@ function toTimeMs(value: unknown): number | null {
 
 function pickLongestRecoveryEpisode(episodes: any[]): any | null {
   return episodes.reduce((best, episode) => {
-    const duration = asNumber(episode?.duration_periods)
+    const duration = asNumber(episode?.periods) ?? asNumber(episode?.duration_periods)
     if (duration === null) return best
-    const bestDuration = asNumber(best?.duration_periods)
+    const bestDuration = asNumber(best?.periods) ?? asNumber(best?.duration_periods)
     return bestDuration === null || duration > bestDuration ? episode : best
   }, null)
 }
@@ -998,7 +1003,7 @@ function PortfolioBacktestDetail({
     const numeric = asNumber(value)
     return numeric === null ? '-' : numeric.toFixed(0)
   }
-  const formatFixed = (value: unknown, decimals = 3): string => {
+  const formatFixed = (value: unknown, decimals = 2): string => {
     const numeric = asNumber(value)
     return numeric === null ? '-' : numeric.toFixed(decimals)
   }
@@ -1020,15 +1025,16 @@ function PortfolioBacktestDetail({
   })
   const isCalendarEventStrategy =
     strategyProfileId === 'calendar_event_portfolio' || hasSameSessionLegs
+  const eventTimeColumnLabel = eventTimeLabel(strategySummary, isCalendarEventStrategy, language)
   const isSignalStrategy =
     strategyPresetId === 'single_asset_signal' ||
     strategyProfileId === 'selection_timing_portfolio'
   const eventCountLabel = isCalendarEventStrategy
-    ? bt('事件交易日', 'Event Trading Days')
+    ? bt('日曆交易事件', 'Calendar Trading Events')
     : isSignalStrategy
       ? bt('訊號事件', 'Signal Events')
       : bt('有效再平衡', 'Active Rebalances')
-  const eventCountValue = turnoverSummary.active_rebalance_events ?? metrics.rebalance_count
+  const eventCountValue = turnoverSummary.active_rebalance_events
   const eventPanelTitle = eventCountLabel
   const eventPanelSubtitle = isCalendarEventStrategy
     ? bt('每列代表一個由日曆觸發的交易時段。來回換手率包含開倉與平倉曝險；同一時段做空 100% 後平倉會顯示為 200%。', 'Each row is a calendar-triggered trading session. Round-trip turnover includes opening and closing exposure; a 100% same-session short then close appears as 200%.')
@@ -1158,7 +1164,7 @@ function PortfolioBacktestDetail({
   }, [holdingsTotalPages])
 
   return (
-    <div className="page-stack">
+    <div className="page-stack backtest-analysis-page">
       <TimeContextPanel
         summary={{ ...strategySummary, annualization: detail.annualization }}
       />
@@ -1174,7 +1180,7 @@ function PortfolioBacktestDetail({
         <div className="snapshot-hero-shell">
           <div className="snapshot-identity-card">
             <div className="snapshot-eyebrow">{bt('目前選取', 'Current Selection')}</div>
-            <div className="snapshot-strategy-title" data-private-strategy>{detail.label}</div>
+            <div className="snapshot-strategy-title" data-private-strategy>{detail.strategy_summary?.display_label || detail.label}</div>
             <div className="snapshot-strategy-subtitle" data-private-strategy>
               {bt(
                 '投資組合回測摘要；再平衡事件與目標持倉會取代單資產入場 / 出場交易紀錄。',
@@ -1202,10 +1208,10 @@ function PortfolioBacktestDetail({
                 <span className="snapshot-meta-label">{bt('資料健康度', 'Data Health')}</span>
                 <span className="snapshot-meta-value">{dataHealthStatusText}</span>
               </div>
-              <div className="snapshot-meta-pill">
+              {dataQuality.effective_start_date ? <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{bt('有效起始日', 'Effective Start')}</span>
-                <span className="snapshot-meta-value">{dataQuality.effective_start_date || '-'}</span>
-              </div>
+                <span className="snapshot-meta-value">{dataQuality.effective_start_date}</span>
+              </div> : null}
             </div>
           </div>
 
@@ -1676,7 +1682,7 @@ function PortfolioBacktestDetail({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{isCalendarEventStrategy ? bt('時間 (美國交易所)', 'Time (Exchange)') : bt('時間', 'Time')}</th>
+                    <th>{eventTimeColumnLabel}</th>
                     <th>{eventAssetsLabel}</th>
                     <th>{eventCountColumnLabel}</th>
                     <th>{eventTurnoverLabel}</th>
@@ -1692,7 +1698,7 @@ function PortfolioBacktestDetail({
                       <td>{rowText(rowValue(row, 'Selected_assets', 'selected_assets', 'Target_assets', 'target_assets'))}</td>
                       <td>{formatWhole(rowValue(row, 'Selected_count', 'selected_count', 'Holdings_count', 'holdings_count'))}</td>
                       <td>{formatMetric('total_return', rowValue(row, 'Turnover', 'turnover'))}</td>
-                      <td>{formatMetric('total_return', rowValue(row, 'Cost_rate', 'cost_rate'))}</td>
+                      <td>{formatRatePercent(rowValue(row, 'Cost_rate', 'cost_rate'))}</td>
                       <td>{formatFixed(rowValue(row, 'Trade_cost', 'trade_cost'))}</td>
                       <td>{formatFixed(rowValue(row, 'Equity_value', 'equity_value'))}</td>
                     </tr>
@@ -1794,7 +1800,7 @@ function PortfolioBacktestDetail({
           <table className="data-table">
             <thead>
               <tr>
-                <th>{isCalendarEventStrategy ? bt('時間 (美國交易所)', 'Time (Exchange)') : bt('時間', 'Time')}</th>
+                <th>{eventTimeColumnLabel}</th>
                 <th>{bt('資產', 'Asset')}</th>
                 <th>{bt('動作', 'Action')}</th>
                 <th>{bt('調整前權重', 'Before Weight')}</th>
@@ -1831,6 +1837,587 @@ function PortfolioBacktestDetail({
   )
 }
 
+
+const CASH_DETAIL_FAMILIES: CashDetailFamily[] = ['orders', 'fills', 'marks']
+
+function cashFamilyLabel(family: CashDetailFamily, language: 'en' | 'zh-Hant'): string {
+  const labels = {
+    orders: language === 'zh-Hant' ? '委託' : 'Orders',
+    fills: language === 'zh-Hant' ? '成交' : 'Fills',
+    marks: language === 'zh-Hant' ? '估值' : 'Marks',
+  }
+  return labels[family]
+}
+
+function cashAvailabilityReason(reason: string | null, language: 'en' | 'zh-Hant'): string {
+  if (!reason) return language === 'zh-Hant' ? '目前可用' : 'Available'
+  if (reason === 'no_entry_signal') return language === 'zh-Hant' ? '評分期間沒有入場訊號，維持現金；每日資產淨值請見 NAV 估值表。' : 'No entry signal during the scoring window; held cash. See the NAV valuation table for daily values.'
+  if (reason === 'no_verified_orders_records') return language === 'zh-Hant' ? '沒有符合規則的已驗證委託資料。' : 'No verified order records match the contract.'
+  if (reason === 'no_verified_fills_records') return language === 'zh-Hant' ? '沒有符合規則的已驗證成交資料。' : 'No verified fill records match the contract.'
+  if (reason === 'no_verified_marks_records') return language === 'zh-Hant' ? '沒有符合規則的已驗證估值資料。' : 'No verified mark records match the contract.'
+  if (reason === 'detail_not_retained') return language === 'zh-Hant' ? '逐筆明細未保留。' : 'Per-event detail was not retained.'
+  if (reason === 'legacy_artifact_schema') return language === 'zh-Hant' ? '舊版 artifact 沒有這個逐筆 family。' : 'The legacy artifact has no verified family for this detail.'
+  return reason
+}
+
+function cashExactFieldLabel(key: string, language: 'en' | 'zh-Hant'): string {
+  if (key.startsWith('price_')) return language === 'zh-Hant' ? '價格原子（尺度未提供）' : 'Raw price atoms (scale unavailable)'
+  if (key.startsWith('quantity_')) return language === 'zh-Hant' ? '數量原子（尺度未提供）' : 'Raw quantity atoms (scale unavailable)'
+  if (key.startsWith('fee_') || key.startsWith('cash_') || key.startsWith('reserved_')) return language === 'zh-Hant' ? '貨幣原子（尺度未提供）' : 'Raw money atoms (scale unavailable)'
+  return language === 'zh-Hant' ? key + '（原始原子）' : key + ' (raw atoms)'
+}
+
+function cashExactFields(row: CashFinancialRow, language: 'en' | 'zh-Hant'): Array<[string, string]> {
+  return Object.entries(row)
+    .filter(([key, value]) => (key.endsWith('_decimal') || key.endsWith('_atoms')) && value !== null)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => [cashExactFieldLabel(key, language), String(value)])
+}
+
+function CashNativeProjection({ runId, backtestId, language }: { runId: string; backtestId: string; language: 'en' | 'zh-Hant' }) {
+  const [family, setFamily] = useState<'orders' | 'fills' | 'trade_cycles'>('orders')
+  const [page, setPage] = useState(1)
+  const [selected, setSelected] = useState<Record<string, unknown> | null>(null)
+  const query = useQuery({ queryKey: ['cash-native-projection', runId, backtestId, family, page],
+    queryFn: () => api.cashNativeProjection(runId, backtestId, family, page), gcTime: 0 })
+  const zh = language === 'zh-Hant'
+  const fields: Array<[string, string, string]> = family === 'orders' ? [
+    ['order_id','訂單編號','Order ID'],['event_time_ns','狀態時間（UTC）','State time (UTC)'],['side','買賣','Side'],
+    ['requested_quantity_atoms','委託數量','Requested quantity'],['filled_quantity_atoms','成交數量','Filled quantity'],
+    ['canceled_quantity_atoms','取消數量','Canceled quantity'],['remaining_quantity_atoms','剩餘數量','Remaining quantity'],['state','狀態','State']]
+    : family === 'trade_cycles' ? [['cycle_id','交易週期','Trade cycle'],['instrument','商品','Instrument'],['entry_time_ns','開倉時間（UTC）','Entry time (UTC)'],
+      ['exit_time_ns','平倉時間（UTC）','Exit time (UTC)'],['completed','已平倉','Closed'],['net_realized_atoms','已實現淨損益','Net realized PnL'],
+      ['unrealized_pnl_atoms','未實現損益','Unrealized PnL'],['total_pnl_atoms','總損益','Total PnL'],['fees_atoms','費用','Fees']]
+    : [['fill_id','成交編號','Fill ID'],['event_time_ns','成交時間（UTC）','Fill time (UTC)'],['side','買賣','Side'],['quantity_atoms','數量','Quantity'],['price_atoms','價格','Price'],['fee_atoms','費用','Fee']]
+  const value = (row: Record<string, unknown>, key: string) => {
+    const order = row.order && typeof row.order === 'object' ? row.order as Record<string, unknown> : {}
+    const raw = row[key] ?? order[key]
+    if (key.endsWith('_atoms')) { const exact=exactPerpetualAmount(raw, Number(key.includes('quantity') ? row.quantity_scale : key.includes('price') ? row.price_scale : row.money_scale)); return key.includes('quantity') ? exact : displayDecimal(exact) }
+    if (key.endsWith('_ns') && typeof raw === 'string') { try { return new Date(Number(BigInt(raw) / 1000000n)).toISOString().slice(0,19).replace('T',' ')+' UTC' } catch { return raw } }
+    return raw === null || raw === undefined ? '—' : String(raw)
+  }
+  return <SectionCard title={zh ? '訂單與交易週期' : 'Orders and trade cycles'}>
+    <p className="muted">{zh ? '編號是內部模擬追蹤碼，並非交易所訂單或成交號；可複製完整值，點選列查看原始紀錄。' : 'IDs are internal simulation traces, not exchange order or fill IDs; copy the full value or select a row for the original record.'}</p>
+    <select value={family} onChange={event => { setFamily(event.target.value as typeof family); setPage(1); setSelected(null) }}>
+      <option value="orders">{zh ? '訂單記錄' : 'Order records'}</option><option value="fills">{zh ? '成交' : 'Fills'}</option><option value="trade_cycles">{zh ? '交易週期' : 'Trade cycles'}</option>
+    </select>
+    {query.error ? <p className="page-error">{zh ? '無法讀取原生明細。' : 'Native detail could not be read.'}</p> : null}
+    {query.data?.available === false ? <p>{zh ? '舊結果未保存這項原生明細。' : 'This older result did not retain this native detail.'}</p> : null}
+    {query.data?.available ? <><p>{zh ? '當頁／總數' : 'Page / total'}: {query.data.rows.length} / {query.data.pagination?.row_count}</p>
+      <div className="table-scroll"><table className="data-table"><thead><tr>{fields.map(([key,chinese,english]) => <th key={key}>{zh ? chinese : english}</th>)}</tr></thead><tbody>{query.data.rows.map(row => <tr key={String(row.event_id ?? row.fill_id ?? row.cycle_id ?? row.order_id) + ':' + String(row.record_order)} tabIndex={0} onKeyDown={event=>{if(event.key==='Enter')setSelected(row)}} onClick={() => setSelected(row)}>
+        {fields.map(([key]) => <td key={key}>{['order_id','fill_id','cycle_id'].includes(key) && value(row,key)!=='—' ? <TrackingId value={value(row,key)} language={language} /> : value(row,key)}</td>)}
+      </tr>)}</tbody></table></div>
+      <button disabled={page === 1} onClick={() => setPage(page - 1)}>{zh ? '上一頁' : 'Previous'}</button><button disabled={!query.data.pagination?.has_next} onClick={() => setPage(page + 1)}>{zh ? '下一頁' : 'Next'}</button>
+      {selected ? <details open><summary>{zh ? '原始紀錄' : 'Original record'}</summary><pre>{JSON.stringify(selected, null, 2)}</pre></details> : null}</> : null}
+  </SectionCard>
+}
+
+function CashFinancialDetailSection({
+  runId,
+  backtestId,
+  language,
+}: {
+  runId: string
+  backtestId: string
+  language: 'en' | 'zh-Hant'
+}) {
+  const [pageSize, setPageSize] = useState<50 | 100 | 200>(50)
+  const [cursor, setCursor] = useState<string | undefined>(undefined)
+  const [selectedRow, setSelectedRow] = useState<CashFinancialRow | null>(null)
+  const query = useQuery({
+    queryKey: ['cash-financial-detail', runId, backtestId, cursor ?? null, pageSize],
+    queryFn: ({ signal }) => api.cashFinancialDetail(runId, backtestId, { pageSize, cursor, signal }),
+    enabled: Boolean(runId && backtestId),
+    staleTime: 60000,
+    gcTime: 0,
+  })
+  const payload = query.data
+  const detailAvailability = payload?.detail_availability
+  const nextCursor = payload?.pagination.next_cursor
+  const title = language === 'zh-Hant' ? '逐筆現金金融明細' : 'Cash financial detail'
+  const subtitle = language === 'zh-Hant'
+    ? '只顯示 backend 已驗證並保留的委託、成交與估值資料；金融數字保留原始字串。'
+    : 'Shows only backend-verified retained orders, fills, and marks; financial values remain exact strings.'
+
+  return (
+    <SectionCard
+      captureId="cash_financial_events"
+      title={title}
+      subtitle={subtitle}
+      actions={
+        <select
+          className="text-input text-input-compact"
+          value={String(pageSize)}
+          aria-label={language === 'zh-Hant' ? '逐筆明細每頁筆數' : 'Cash detail page size'}
+          onChange={(event) => {
+            setPageSize(Number(event.target.value) as 50 | 100 | 200)
+            setCursor(undefined)
+            setSelectedRow(null)
+          }}
+        >
+          {[50, 100, 200].map((size) => (
+            <option key={size} value={size}>{language === 'zh-Hant' ? '每頁 ' + size + ' 筆' : String(size) + ' / page'}</option>
+          ))}
+        </select>
+      }
+    >
+      {query.isLoading ? <div className="muted" data-testid="cash-detail-loading">{language === 'zh-Hant' ? '正在載入逐筆明細…' : 'Loading cash detail…'}</div> : null}
+      {detailAvailability === 'full' ? <CashNativeProjection runId={runId} backtestId={backtestId} language={language} /> : null}
+      {query.error ? <div className="page-error" data-testid="cash-detail-error">{language === 'zh-Hant' ? '無法載入逐筆現金金融明細。' : 'Unable to load cash financial detail.'}</div> : null}
+      {payload && detailAvailability === 'summary' ? (
+        <div className="page-warning" data-testid="cash-detail-summary">
+          {language === 'zh-Hant'
+            ? '這次只保存摘要，逐筆明細尚未提供。'
+            : 'This run kept summary data only; per-event detail is not available.'}
+          <div className="muted">{cashAvailabilityReason(payload.unavailable_reason, language)}</div>
+        </div>
+      ) : null}
+      {payload && detailAvailability === 'legacy' ? (
+        <div className="page-warning" data-testid="cash-detail-legacy">
+          {language === 'zh-Hant'
+            ? '這是舊版輸出，沒有可驗證的逐筆數量成交帳本。'
+            : 'This is a legacy output without a verified per-event cash ledger.'}
+          <div className="muted">{cashAvailabilityReason(payload.unavailable_reason, language)}</div>
+        </div>
+      ) : null}
+      {payload && detailAvailability === 'full' ? (
+        <>
+          <details><summary>{language === 'zh-Hant' ? '原始事件資料' : 'Original event data'}</summary>
+          <div className="portfolio-context-rail" data-testid="cash-detail-retention">
+            <div className="portfolio-context-item">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '保留模式' : 'Retention'}</span>
+              <span className="portfolio-context-value">{payload.retention.mode}</span>
+            </div>
+            <div className="portfolio-context-item">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '事件數' : 'Events'}</span>
+              <span className="portfolio-context-value">{payload.retention.event_count}</span>
+            </div>
+            <div className="portfolio-context-item">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '穩定順序' : 'Stable order'}</span>
+              <span className="portfolio-context-value">{payload.pagination.stable_order}</span>
+            </div>
+          </div>
+          {CASH_DETAIL_FAMILIES.map((family) => {
+            const availability = payload.family_availability[family]
+            const rows = payload.rows[family] || []
+            return (
+              <div key={family} data-testid={'cash-family-' + family} style={{ marginTop: '1rem' }}>
+                <div className="kpi-panel-title">{cashFamilyLabel(family, language)}</div>
+                <div className="muted" data-testid={'cash-family-' + family + '-availability'}>
+                  {availability.available
+                    ? (language === 'zh-Hant' ? '已驗證 ' + (availability.count ?? '0') + ' 筆' : (availability.count ?? '0') + ' verified records')
+                    : cashAvailabilityReason(availability.reason, language)}
+                </div>
+                {rows.length ? (
+                  <div className="data-table-wrap paged-table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>{language === 'zh-Hant' ? '順序' : 'Order'}</th>
+                          <th>{language === 'zh-Hant' ? '時間字串' : 'Effective time'}</th>
+                          <th>{language === 'zh-Hant' ? '事件' : 'Event'}</th>
+                          <th>{language === 'zh-Hant' ? '金融字串' : 'Exact financial strings'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((row) => {
+                          const exactFields = cashExactFields(row, language)
+                          const selected = selectedRow?.stable_event_id === row.stable_event_id
+                          return (
+                            <tr
+                              key={row.stable_event_id}
+                              data-testid="cash-financial-row"
+                              tabIndex={0}
+                              role="button"
+                              aria-pressed={selected}
+                              onClick={() => setSelectedRow(row)}
+                              onKeyDown={(event) => {
+                                if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) {
+                                  event.preventDefault()
+                                  setSelectedRow(row)
+                                }
+                              }}
+                            >
+                              <td>{String(row.event_order)}</td>
+                              <td>{row.effective_time_decimal}</td>
+                              <td>
+                                {row.side ? <strong data-testid="cash-order-side">{language === 'zh-Hant' ? (row.side === 'Buy' ? '買入' : '賣出') : row.side}</strong> : null}
+                                <div>{row.event_kind}</div><TrackingId value={row.stable_event_id} language={language} />
+                              </td>
+                              <td>{exactFields.length ? exactFields.map(([key, value]) => <div key={key}>{key}: {value}</div>) : '-'}</td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="muted">{language === 'zh-Hant' ? '這一頁沒有此 family 的資料。' : 'This page has no records for this family.'}</div>
+                )}
+              </div>
+            )
+          })}
+          <div data-testid="cash-financial-selection">
+            <TradeMarkerInfoPanel marker={null} financialRecord={selectedRow} language={language} />
+          </div>
+          <div className="pagination-row">
+            <span className="muted">{language === 'zh-Hant' ? '游標頁面，每頁 ' + payload.pagination.page_size + ' 筆' : 'Cursor page, ' + payload.pagination.page_size + ' records per page'}</span>
+            <button
+              className="ghost-button"
+              type="button"
+              data-testid="cash-detail-next"
+              aria-label={language === 'zh-Hant' ? '載入下一頁逐筆明細' : 'Load next cash detail page'}
+              disabled={!nextCursor}
+              onClick={() => {
+                if (!nextCursor) return
+                setCursor(nextCursor)
+                setSelectedRow(null)
+              }}
+            >
+              {language === 'zh-Hant' ? '下一頁' : 'Next page'}
+            </button>
+          </div>
+          </details>
+        </>
+      ) : null}
+    </SectionCard>
+  )
+}
+
+function cashValuationRowFields(row: CashValuationRow, language: 'en' | 'zh-Hant'): Array<[string, string]> {
+  const labels: Record<keyof CashValuationRow, string> = language === 'zh-Hant'
+    ? {
+      stable_mark_event_id: '估值事件 ID',
+      source_row_id: '來源資料列 ID',
+      source_identity: '來源身份',
+      event_time_ns: '事件時間（ns）',
+      available_time_ns: '可用時間（ns）',
+      sequence_decimal: '序號',
+      mark_price_atoms: '估值價格 atoms',
+      cash_atoms: '現金 atoms',
+      position_quantity_atoms: '持倉數量 atoms',
+      position_basis_atoms: '持倉成本 atoms',
+      entry_fee_pool_atoms: '入場費用 atoms',
+      market_value_atoms: '持倉市值 atoms',
+      unrealized_atoms: '未實現損益 atoms',
+      nav_atoms: 'NAV atoms',
+      currency: '幣別',
+      currency_source_identity: '幣別來源身份',
+      price_scale: '價格尺度',
+      price_basis: '價格基準',
+      corporate_action_status: '公司行動狀態',
+    }
+    : {
+      stable_mark_event_id: 'Valuation event ID',
+      source_row_id: 'Source row ID',
+      source_identity: 'Source identity',
+      event_time_ns: 'Event time (ns)',
+      available_time_ns: 'Available time (ns)',
+      sequence_decimal: 'Sequence',
+      mark_price_atoms: 'Mark price atoms',
+      cash_atoms: 'Cash atoms',
+      position_quantity_atoms: 'Position quantity atoms',
+      position_basis_atoms: 'Position basis atoms',
+      entry_fee_pool_atoms: 'Entry fee pool atoms',
+      market_value_atoms: 'Market value atoms',
+      unrealized_atoms: 'Unrealized PnL atoms',
+      nav_atoms: 'NAV atoms',
+      currency: 'Currency',
+      currency_source_identity: 'Currency source identity',
+      price_scale: 'Price scale',
+      price_basis: 'Price basis',
+      corporate_action_status: 'Corporate action status',
+    }
+  return (Object.keys(labels) as Array<keyof CashValuationRow>).map((key) => [labels[key], row[key]])
+}
+
+function cashValuationDate(nanoseconds: string): string {
+  try {
+    return new Date(Number(BigInt(nanoseconds) / 1000000n)).toISOString().slice(0, 10)
+  } catch {
+    return nanoseconds
+  }
+}
+
+const CASH_NATIVE_KEYS = ['total_return','cagr','sharpe','sortino','max_drawdown','calmar','annualized_std','std'] as const
+
+export function validCashPerformanceContext(detail:any,overview:any,runId:string,candidateId:string):boolean {
+  const link=detail?.cash_performance_link as CashPerformanceLink | undefined
+  if(!link?.available || link.schema_version!=='cash_performance_link.v1' || link.status!=='verified' || link.reason!==null
+    || detail.result_type!=='cash_ledger_only' || detail.performance_claims!==false || link.result_type!=='cash_spot'
+    || link.run_id!==runId || detail.run_id!==runId || overview?.run_id!==runId || overview.result_type!=='cash_spot'
+    || link.candidate_id!==candidateId || detail.backtest_id!==candidateId || !link.currency || !Number.isInteger(link.money_scale)
+    || link.money_scale<0 || link.money_scale>18 || !Number.isSafeInteger(link.curve_row_count) || link.curve_row_count<1)return false
+  const metadata=overview.candidate_metadata?.[candidateId]
+  const same=['native_result_hash','request_hash','source_bundle_id','source_content_hash','currency','money_scale','performance_source_hash','curve_source_hash','curve_row_count'] as const
+  if(!metadata || metadata.result_type!=='cash_spot' || !same.every(k=>metadata[k]===link[k])
+    || !['native_result_hash','request_hash','source_content_hash'].every(k=>typeof (link as any)[k]==='string'&&/^[a-f0-9]{64}$/.test((link as any)[k]))
+    || ![link.performance_source_hash,link.curve_source_hash].every(v=>/^sha256:[a-f0-9]{64}$/.test(v))
+    || !['native_result_hash','request_hash','source_bundle_id','source_content_hash'].every(k=>detail[k]===(link as any)[k])
+    || !Array.isArray(overview.source_hashes) || !overview.source_hashes.includes(link.native_result_hash))return false
+  const rows=Array.isArray(overview.rows)?overview.rows.filter((r:any)=>r.backtest_id===candidateId):[]
+  return rows.length===1 && CASH_NATIVE_KEYS.every(k=>Object.prototype.hasOwnProperty.call(rows[0],k) && (rows[0][k]===null || typeof rows[0][k]==='number' && Number.isFinite(rows[0][k])))
+}
+
+export function validCashPerformanceSeries(link:CashPerformanceLink|undefined,payload:any):boolean {
+  if(!link?.available || payload?.run_id!==link.run_id || !Array.isArray(payload.series) || payload.series.length!==1)return false
+  const metadata=payload.candidate_metadata?.[link.candidate_id],series=payload.series[0]
+  if(!metadata || !['native_result_hash','request_hash','source_bundle_id','source_content_hash','currency','money_scale','performance_source_hash','curve_source_hash','curve_row_count'].every(k=>metadata[k]===(link as any)[k]))return false
+  return series.backtest_id===link.candidate_id && Array.isArray(series.x) && Array.isArray(series.y) && series.x.length===series.y.length
+    && series.x.length>0 && series.x.length<=2000 && series.sampling?.original_points===link.curve_row_count && series.sampling.returned_points===series.x.length
+    && series.y.every((y:unknown)=>typeof y==='number'&&Number.isFinite(y)) && series.x.every((x:unknown)=>typeof x==='string'&&Number.isFinite(Date.parse(x)))
+}
+
+function CashNativePerformance({detail,overview,runId,candidateId,language}:{detail:any;overview:any;runId:string;candidateId:string;language:'en'|'zh-Hant'}) {
+  const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en,link=detail.cash_performance_link as CashPerformanceLink|undefined
+  const valid=validCashPerformanceContext(detail,overview,runId,candidateId)
+  const query=useQuery({queryKey:['cash-native-performance-series',runId,candidateId,link?.available?link.native_result_hash:'missing'],
+    queryFn:({signal})=>api.metricsSeries(runId,[candidateId],signal),enabled:valid,retry:false,staleTime:60000})
+  const seriesValid=validCashPerformanceSeries(link,query.data),series=seriesValid?query.data?.series?.[0]:null
+  const row=valid?overview.rows.find((r:any)=>r.backtest_id===candidateId):null
+  return <SectionCard title={text('現金帳戶績效與淨值','Cash account performance and equity')}>
+    {!link?.available ? <p data-testid="cash-performance-unavailable" role={link && link.status==='error'?'alert':'status'} title={link?.reason}>{text('未提供通過核驗的正式績效報告；帳本與估值表仍保留。','No verified formal performance report; ledger and valuation tables remain available.')}</p>
+      : !valid ? <p role="alert" className="page-error" data-testid="cash-performance-error">{text('績效報告身份不一致，不能顯示指標或曲線。','Performance identity differs; metrics and curve cannot be shown.')}</p> : <>
+      <p>{text('以下八項來自獨立驗證的現金帳戶績效報告，不從帳本估值表推算。','These eight metrics come from a separately validated cash account performance report, not calculations over the ledger valuation table.')}</p>
+      <div className="metric-grid metric-grid-tight" data-testid="cash-native-metrics">{CASH_NATIVE_KEYS.map(key=><div className="metric-card compact" key={key}>
+        <div className="metric-label">{metricLabelWithHint(key,language)}</div><strong className="metric-value" data-testid={'cash-native-'+key} title={String(row[key])}>{row[key]===null?text('未提供','Unavailable'):formatMetric(key,row[key])}</strong></div>)}</div>
+      <p>{text('帳戶幣別','Account currency')}: {link.currency}</p>
+      {query.isFetching?<p>{text('載入有界 NAV…','Loading bounded NAV…')}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text('NAV 來源或身份契約錯誤，未繪製曲線。','NAV source or identity contract error; curve not drawn.')}</p>:null}
+      {series ? <div data-testid="cash-native-nav"><Plot data={[{type:'scatter',mode:'lines',name:text('現金帳戶 NAV','Cash account NAV'),x:series.x,y:series.y}]}
+        layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:'NAV ('+link.currency+')'})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
+        <p data-testid="cash-nav-sampling">{text('完整資料點／畫面資料點','Full data points / on-screen data points')}: {link.curve_row_count} / {series.x.length} · {series.sampling.mode==='uniform_with_terminal_point' ? text('均勻取樣並保留最後一點','Uniform sampling with the final point retained') : text('依正式來源取樣，完整方式見來源細節','Sampled by the formal source; see source details for the exact method')}</p></div>:null}
+      <details><summary>{text('正式績效來源與精確身份','Formal performance source and exact identity')}</summary><pre style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{JSON.stringify({...link,series_sampling:series?.sampling??null},null,2)}</pre></details>
+    </>}
+  </SectionCard>
+}
+
+export function validCashLedgerAnalysisContext(detail:any,runId:string,candidateId:string):boolean {
+  return Boolean(detail?.schema_version==='cash_ledger_detail.v1' && detail.contract_id==='lo2cin4bt.cash-ledger-only-detail.v1'
+    && detail.result_type==='cash_ledger_only' && detail.performance_claims===false && detail.run_id===runId
+    && detail.backtest_id===candidateId && detail.candidate_id===candidateId
+    && ['native_result_hash','request_hash','source_content_hash'].every(k=>typeof detail[k]==='string' && /^[a-f0-9]{64}$/.test(detail[k]))
+    && detail.source_bundle_id==='mdbv3-sha256-'+detail.source_content_hash)
+}
+
+export function validCashAnalysisReports(detail:any,overview:any,data:any,runId:string,candidateId:string):boolean {
+  if(!validCashLedgerAnalysisContext(detail,runId,candidateId)) return false
+  const link=detail.cash_performance_link as CashPerformanceLink|undefined
+  const formalValid=validCashPerformanceContext(detail,overview,runId,candidateId)
+  if(link?.status==='error' || link?.available && !formalValid) return false
+  if(!data || data.schema_version!=='cash_analysis.v1' || data.run_id!==runId || data.candidate_id!==candidateId
+    || data.result_type!=='cash_ledger_only' || data.performance_claims!==false
+    || !['native_result_hash','request_hash','source_bundle_id','source_content_hash'].every(k=>data[k]===detail[k])) return false
+  const hash=(v:unknown)=>typeof v==='string' && /^sha256:[a-f0-9]{64}$/.test(v)
+  if(!([['equity','cash_equity_report.v1'],['trade','cash_trade_report.v1']] as const).every(([key,schema])=>{
+    const report=data[key]
+    if(!report || report.schema_version!==schema || typeof report.available!=='boolean'
+      || !Array.isArray(data.source_hashes?.[key]) || !data.source_hashes[key].every(hash)
+      || !Array.isArray(data.artifact_source_refs?.[key]) || !data.artifact_source_refs[key].every((v:unknown)=>typeof v==='string' && v.length>0)) return false
+    if(report.available===false && !('run_id' in report)) return typeof report.reason==='string' && report.reason.length>0
+    return report.run_id===runId && report.candidate_id===candidateId && report.scope==='candidate'
+      && typeof report.currency==='string' && report.currency.trim().length>0 && Number.isInteger(report.money_scale) && report.money_scale>=0 && report.money_scale<=18
+      && (!formalValid || link?.available && report.currency===link.currency && report.money_scale===link.money_scale)
+      && (report.available ? hash(report.source_hash) && data.source_hashes[key].includes(report.source_hash) && data.artifact_source_refs[key].length>0 : typeof report.reason==='string' && report.reason.length>0)
+  })) return false
+  return formalValid && link?.available ? (!data.equity.available || data.equity.valuation_row_count===link.curve_row_count) : data.equity.available===false
+}
+
+function CashNativeAnalysis({detail,overview,runId,candidateId,language}:{detail:any;overview:any;runId:string;candidateId:string;language:'en'|'zh-Hant'}) {
+  const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
+  const contextValid=validCashLedgerAnalysisContext(detail,runId,candidateId)
+  const formalValid=validCashPerformanceContext(detail,overview,runId,candidateId)
+  const link=detail.cash_performance_link as CashPerformanceLink|undefined
+  const query=useQuery({queryKey:['cash-analysis',runId,candidateId,detail.native_result_hash,detail.request_hash,detail.source_content_hash],
+    queryFn:({signal})=>api.cashAnalysis(runId,candidateId,signal),enabled:contextValid,retry:false,staleTime:60000})
+  const data=query.data
+  const valid=validCashAnalysisReports(detail,overview,data,runId,candidateId)
+  if(!contextValid) return <SectionCard title={text('現金帳戶分析','Cash account analysis')}><p data-testid="cash-analysis-unavailable">{text('未提供通過身份核驗的現金帳本來源；分析不可用。','No identity-verified cash ledger source; analysis unavailable.')}</p></SectionCard>
+  if(query.error || data && !valid) return <SectionCard title={text('現金帳戶分析','Cash account analysis')}><p role="alert" data-testid="cash-analysis-error">{text('分析來源身份或契約錯誤；已停止顯示兩份分析。','Analysis source identity or contract error; both reports are stopped.')}</p></SectionCard>
+  if(query.isFetching || !data) return <p>{text('載入現金帳戶分析…','Loading cash account analysis…')}</p>
+  const account=(currency:string,money_scale:number)=>({identity:{base_currency:currency},scales:{money_scale,price_scale:0,quantity_scale:0}})
+  return <div className="page-stack backtest-analysis-page" data-testid="cash-native-analysis">
+    {formalValid && link?.available && 'run_id' in data.equity ? <NativeEquityReportCard cash query={{data:data.equity,isFetching:false,error:null}} account={account(data.equity.currency,data.equity.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('帳戶風險與月度分析','Account risk and monthly analysis')}><p title={data.equity.reason ?? undefined}>{text('正式估值分析來源未提供；回撤、恢復及月度圖不可用。','Formal valuation analysis source is missing; drawdown, recovery and monthly charts are unavailable.')}</p></SectionCard>}
+    {'run_id' in data.trade ? <NativeTradeReportCard cash verifiedSourceHashes={data.source_hashes.trade} query={{data:data.trade,isFetching:false,error:null}} account={account(data.trade.currency,data.trade.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('交易品質','Trade quality')}><p title={data.trade.reason}>{text('正式週期分析來源未提供；交易品質圖不可用。','Formal cycle analysis source is missing; trade quality charts are unavailable.')}</p></SectionCard>}
+    <details><summary>{text('精確現金分析來源與原始數值','Exact cash analysis sources and raw values')}</summary><pre>{JSON.stringify(data,null,2)}</pre></details>
+  </div>
+}
+
+function CashValuationDetailSection({
+  runId,
+  candidateId,
+  language,
+  formalPerformanceAvailable=false,
+}: {
+  runId: string
+  candidateId: string
+  language: 'en' | 'zh-Hant'
+  formalPerformanceAvailable?:boolean
+}) {
+  const [pageSize, setPageSize] = useState<50 | 100 | 200>(50)
+  const [cursorTrail, setCursorTrail] = useState<Array<string | null>>([null])
+  const cursor = cursorTrail[cursorTrail.length - 1] ?? undefined
+  const query = useQuery({
+    queryKey: ['cash-valuation-detail', runId, candidateId, cursor ?? null, pageSize],
+    queryFn: ({ signal }) => api.cashValuationDetail(runId, candidateId, { pageSize, cursor, signal }),
+    enabled: Boolean(runId && candidateId),
+    staleTime: 60000,
+    gcTime: 0,
+  })
+  const payload: CashValuationDetailPayload | undefined = query.data
+  const finalNavAvailable = payload?.nav_status === 'available'
+    && payload.series_complete
+    && typeof payload.final_nav_atoms === 'string'
+  const title = language === 'zh-Hant' ? '現金帳本估值' : 'Cash ledger NAV valuation'
+  const subtitle = language === 'zh-Hant'
+    ? '保存的帳戶估值；逐筆整數及金額尺度限制可在原始紀錄查看。'
+    : 'Shows only committed and verified valuations. A valuation mark is not an order or fill; financial values remain exact strings.'
+
+  return (
+    <SectionCard
+      captureId="cash_valuation"
+      title={title}
+      subtitle={subtitle}
+    >
+      {query.isLoading ? (
+        <div className="muted" data-testid="cash-valuation-loading" role="status">
+          {language === 'zh-Hant' ? '正在載入 NAV 估值…' : 'Loading NAV valuation…'}
+        </div>
+      ) : null}
+      {query.error ? (
+        <div className="page-error" data-testid="cash-valuation-error" role="alert">
+          {language === 'zh-Hant' ? '無法載入此候選的 NAV 估值。' : 'Unable to load this candidate’s NAV valuation.'}
+        </div>
+      ) : null}
+      {payload ? (
+        <>
+          <div className="portfolio-context-rail" data-testid="cash-valuation-metadata">
+            <div className="portfolio-context-item">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '估值模型' : 'Valuation model'}</span>
+              <span className="portfolio-context-value" data-testid="cash-valuation-model-description" title={payload.valuation_model_id} style={{fontSize:'1rem',fontWeight:500,lineHeight:1.5}}>{payload.valuation_model_id==='sealed_raw_bar_close_r1' ? (language==='zh-Hant' ? '封存行情收盤價估值' : 'Sealed bar-close valuation') : payload.valuation_model_id}</span>
+            </div>
+            <div className="portfolio-context-item">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '估值區間' : 'Valuation window'}</span>
+              <span className="portfolio-context-value" data-testid="cash-valuation-window-description" style={{fontSize:'1rem',fontWeight:500,lineHeight:1.5,display:'flex',flexDirection:'column'}}><span style={{whiteSpace:'nowrap'}}>{payload.window_start}</span><span style={{whiteSpace:'nowrap'}}>– {payload.window_end}</span></span>
+            </div>
+            <div className="portfolio-context-item">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '有效標記數' : 'Observed marks'}</span>
+              <span className="portfolio-context-value">{payload.observed_mark_count} / {payload.expected_mark_count}</span>
+            </div>
+            <div className="portfolio-context-item">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '幣別' : 'Currency'}</span>
+              <span className="portfolio-context-value">{payload.currency}</span>
+            </div>
+            <div className="portfolio-context-item" data-testid="cash-valuation-terminal-position">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '期末持倉' : 'Terminal position'}</span>
+              <span className="portfolio-context-value">{payload.terminal_position_open
+                ? (language === 'zh-Hant' ? '仍有持倉' : 'Open')
+                : (language === 'zh-Hant' ? '無持倉' : 'Flat')}</span>
+            </div>
+          </div>
+      <div className="page-warning" data-testid="cash-valuation-no-performance">
+        {language === 'zh-Hant'
+          ? formalPerformanceAvailable ? '本表保留原生帳本估值；績效由上方另經核驗的現金帳戶績效報告提供，兩者契約分開。' : 'NAV 是估值資料；此結果沒有已核驗的總報酬或投資績效報告。'
+          : formalPerformanceAvailable ? 'This table retains native ledger valuations; the separate verified cash account performance report above supplies performance.' : 'NAV is valuation data; no verified total-return or portfolio-performance report is available.'}
+      </div>
+          {payload.nav_status === 'unavailable' || !payload.series_complete ? (
+            <div className="page-warning" data-testid="cash-valuation-unavailable" role="status">
+              {language === 'zh-Hant' ? '缺少符合規則的估值資料。' : 'Required valuation data is unavailable.'}
+              {payload.unavailable_reason ? <div className="muted">{payload.unavailable_reason}</div> : null}
+            </div>
+          ) : null}
+          <p className="result-status-note">{language==='zh-Hant' ? '這份估值帳本未保存金額尺度；精確整數與逐筆資料可展開查看。' : 'This valuation ledger has no saved amount scale; exact integers and records are available below.'}</p>
+          <details className="result-audit-details" data-testid="cash-valuation-original"><summary>{language==='zh-Hant' ? '估值帳本原始紀錄' : 'Original valuation ledger'}</summary>
+          {finalNavAvailable ? (
+            <div className="portfolio-context-item" data-testid="cash-valuation-final-nav">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '最後 NAV（原始 atoms）' : 'Final NAV (raw atoms)'}</span>
+              <span className="portfolio-context-value">{payload.final_nav_atoms} atoms</span>
+              <span className="muted">{language === 'zh-Hant' ? '幣別情境：' : 'Currency context: '}{payload.currency} · <span title={language === 'zh-Hant' ? '此帳本契約未提供金額尺度，未套用獨立績效報告的 money_scale。' : 'The ledger contract provides no money scale; the separate performance report scale is not applied.'}>{language === 'zh-Hant' ? '保留原始整數，未換算金額' : 'Raw integers retained; no amount conversion'}</span></span>
+            </div>
+          ) : null}
+          {payload.rows.length ? (
+            <div className="portfolio-context-item" data-testid="cash-realized-pnl">
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '已實現損益（已扣交易費用，原始 atoms）' : 'Realized PnL (net of trading fees, raw atoms)'}</span>
+              <span className="portfolio-context-value">{payload.realized_pnl_atoms ?? (language === 'zh-Hant' ? '此舊結果未提供' : 'Not provided by this result')}</span>
+            </div>
+          ) : null}
+          {payload.rows.length ? (
+            <div className="data-table-wrap paged-table-wrap">
+              <table className="data-table" aria-label={title} style={{ tableLayout: 'fixed', minWidth: 0, overflowWrap: 'anywhere' }}>
+                <thead>
+                  <tr>
+                    <th>{language === 'zh-Hant' ? '日期（UTC）' : 'Date (UTC)'}</th>
+                    <th>{language === 'zh-Hant' ? '現金 atoms' : 'Cash atoms'}</th>
+                    <th>{language === 'zh-Hant' ? '持倉 atoms' : 'Position atoms'}</th>
+                    <th>NAV atoms</th>
+                    <th>{language === 'zh-Hant' ? '逐筆明細' : 'Record details'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payload.rows.map((row) => (
+                    <tr key={row.stable_mark_event_id} data-testid="cash-valuation-row">
+                      <td title={row.event_time_ns}>{cashValuationDate(row.event_time_ns)}</td>
+                      <td>{row.cash_atoms}</td>
+                      <td>{row.position_quantity_atoms}</td>
+                      <td>{row.nav_atoms}</td>
+                      <td><details>
+                        <summary>{language === 'zh-Hant' ? '原始資料' : 'Raw data'}</summary>
+                        {cashValuationRowFields(row, language).map(([label, value]) => <div key={label}>{label}: {value}</div>)}
+                      </details></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="muted" data-testid="cash-valuation-empty">
+              {language === 'zh-Hant' ? '目前沒有可顯示的估值列。' : 'No valuation rows are available on this page.'}
+            </div>
+          )}
+          </details>
+          <div className="pagination-row">
+            <label className="muted">
+              {language === 'zh-Hant' ? '每頁估值列 ' : 'Rows per page '}
+              <select
+                className="text-input text-input-compact"
+                value={String(pageSize)}
+                aria-label={language === 'zh-Hant' ? '估值每頁筆數' : 'Valuation page size'}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value) as 50 | 100 | 200)
+                  setCursorTrail([null])
+                }}
+              >
+                {[50, 100, 200].map((size) => <option key={size} value={size}>{size}</option>)}
+              </select>
+            </label>
+            <span className="muted" data-testid="cash-valuation-pagination-count">
+              {language === 'zh-Hant' ? '共 ' + payload.pagination.total_count + ' 筆估值列' : payload.pagination.total_count + ' valuation rows'}
+            </span>
+            <button
+              className="ghost-button"
+              type="button"
+              data-testid="cash-valuation-previous"
+              disabled={cursorTrail.length <= 1}
+              onClick={() => setCursorTrail((trail) => trail.length > 1 ? trail.slice(0, -1) : trail)}
+            >
+              {language === 'zh-Hant' ? '上一頁' : 'Previous page'}
+            </button>
+            <button
+              className="ghost-button"
+              type="button"
+              data-testid="cash-valuation-next"
+              disabled={!payload.pagination.has_more || !payload.pagination.next_cursor}
+              onClick={() => {
+                if (payload.pagination.next_cursor) setCursorTrail((trail) => [...trail, payload.pagination.next_cursor])
+              }}
+            >
+              {language === 'zh-Hant' ? '下一頁' : 'Next page'}
+            </button>
+          </div>
+        </>
+      ) : null}
+    </SectionCard>
+  )
+}
 
 export function BacktestsPage() {
   const navigate = useNavigate()
@@ -2055,31 +2642,72 @@ export function BacktestsPage() {
   }
   if (!backtestId) return <MissingState message={t('backtests.noBacktestSelected')} />
   if (detailQuery.error || !detail) return <div className="page-error">{bt('無法載入回測詳細資料。', 'Unable to load backtest detail.')}</div>
+  if (detail?.result_type === 'cash_ledger_only') {
+    const formalAvailable=validCashPerformanceContext(detail,overviewQuery.data,runId,backtestId)
+    return (
+      <div className="page-stack backtest-analysis-page">
+        <SectionCard
+          title={bt('現金帳戶結果', 'Cash account result')}
+          subtitle={bt('保存的帳戶績效、估值與成交紀錄。', 'Saved account performance, valuations and fills.')}
+        >
+          <div className={formalAvailable?'result-status-note':'page-warning'} data-testid="cash-ledger-only-result">
+            {formalAvailable?bt('績效報告已通過身份核對；下方保留估值與成交紀錄。', 'The ledger remains a valuation/event contract; a separate identity-verified cash account performance report and account curve are available.')
+              :bt('尚無通過身份核驗的正式績效報告；下方只提供已驗證帳本估值及逐筆明細。', 'No identity-verified formal performance report is available; verified ledger valuations and events remain below.')}
+          </div>
+        </SectionCard>
+        <CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
+        <NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />
+        <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
+        <CashValuationDetailSection runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />
+        <CashFinancialDetailSection runId={runId} backtestId={backtestId} language={language} />
+      </div>
+    )
+  }
   if (detail?.result_type === 'portfolio' || detail?.contract_id === 'lo2cin4bt-app-portfolio-detail-payload-v1') {
     return (
-      <PortfolioBacktestDetail
-        detail={detail}
-        rebalancePage={portfolioRebalancePage}
-        setRebalancePage={setPortfolioRebalancePage}
-        rebalancePageSize={portfolioRebalancePageSize}
-        setRebalancePageSize={setPortfolioRebalancePageSize}
-        rebalanceSection={portfolioRebalanceSectionQuery.data}
-        rebalanceSectionLoading={portfolioRebalanceSectionQuery.isFetching}
-        rebalanceSectionError={portfolioRebalanceSectionQuery.error}
-        holdingsPage={portfolioHoldingsPage}
-        setHoldingsPage={setPortfolioHoldingsPage}
-        holdingsPageSize={portfolioHoldingsPageSize}
-        setHoldingsPageSize={setPortfolioHoldingsPageSize}
-        holdingsSection={portfolioHoldingsSectionQuery.data}
-        holdingsSectionLoading={portfolioHoldingsSectionQuery.isFetching}
-        holdingsSectionError={portfolioHoldingsSectionQuery.error}
-      />
+      <div className="page-stack backtest-analysis-page">
+        <PortfolioBacktestDetail
+          detail={detail}
+          rebalancePage={portfolioRebalancePage}
+          setRebalancePage={setPortfolioRebalancePage}
+          rebalancePageSize={portfolioRebalancePageSize}
+          setRebalancePageSize={setPortfolioRebalancePageSize}
+          rebalanceSection={portfolioRebalanceSectionQuery.data}
+          rebalanceSectionLoading={portfolioRebalanceSectionQuery.isFetching}
+          rebalanceSectionError={portfolioRebalanceSectionQuery.error}
+          holdingsPage={portfolioHoldingsPage}
+          setHoldingsPage={setPortfolioHoldingsPage}
+          holdingsPageSize={portfolioHoldingsPageSize}
+          setHoldingsPageSize={setPortfolioHoldingsPageSize}
+          holdingsSection={portfolioHoldingsSectionQuery.data}
+          holdingsSectionLoading={portfolioHoldingsSectionQuery.isFetching}
+          holdingsSectionError={portfolioHoldingsSectionQuery.error}
+        />
+      </div>
     )
   }
 
-  const metrics = detail.metrics_matrix || {}
-  const firstTime = detail.ohlc?.[0]?.time || 'n/a'
-  const lastTime = detail.ohlc?.[detail.ohlc.length - 1]?.time || 'n/a'
+  const native = detail.result_type === 'usdt_perpetual'
+  // Project published account metrics only. Missing fields remain unavailable.
+  const performance = native ? detail.summary.performance : {}
+  const metrics = native ? Object.fromEntries([
+    ['total_return', 'Total_return'], ['cagr', 'Annualized_return (CAGR)'],
+    ['sharpe', 'Sharpe'], ['sortino', 'Sortino'], ['calmar', 'Calmar'],
+    ['max_drawdown', 'Max_drawdown'], ['std', 'Std'], ['annualized_std', 'Annualized_std'],
+  ].map(([display, source]) => [display, performance?.[source] ?? null])) : detail.metrics_matrix || {}
+  const firstTime = native ? detail.summary.display_timing?.effective_score_start || 'n/a' : detail.ohlc?.[0]?.time || 'n/a'
+  const lastTime = native ? detail.summary.display_timing?.effective_score_end || 'n/a' : detail.ohlc?.[detail.ohlc.length - 1]?.time || 'n/a'
+  const nativeCount = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? String(value) : bt('未提供', 'Not provided')
+  const nativeTradeSummary = native && detail.summary.trade_summary?.available !== false ? detail.summary.trade_summary : undefined
+  const nativeHeader = native ? [
+    [bt('正式評分期間', 'Declared Scoring Window'), detail.summary.display_timing?.effective_score_start && detail.summary.display_timing?.effective_score_end
+      ? `${detail.summary.display_timing.effective_score_start} -> ${detail.summary.display_timing.effective_score_end}`
+      : bt('未宣告；觀察期間見下方報告', 'Not declared; see observation window in the report below')],
+    [bt('實際成交', 'Actual Fills'), nativeCount(detail.summary.actual_fills)],
+    [bt('已平倉週期', 'Closed Cycles'), nativeCount(nativeTradeSummary?.completed_count)],
+    [bt('獲利週期', 'Winning Cycles'), nativeCount(nativeTradeSummary?.winning_count)],
+  ] : []
   const benchmarkLabel = benchmarkDisplayLabel(
     metrics.benchmark_label || detail.strategy_summary?.benchmark_label,
     language === 'zh-Hant' ? '基準' : 'Benchmark',
@@ -2089,53 +2717,60 @@ export function BacktestsPage() {
     {
       key: 'total_return',
       accent: bt('主要表現', 'Primary Performance'),
-      meta: `${bt('基準', 'Benchmark')} ${formatMetric('bah_total_return', metrics.bah_total_return)}`,
-      delta: `${bt('超額', 'Excess')} ${formatMetric('excess_return', metrics.excess_return)}`,
+      meta: native ? null : `${bt('基準', 'Benchmark')} ${formatMetric('bah_total_return', metrics.bah_total_return)}`,
+      delta: native ? null : `${bt('超額', 'Excess')} ${formatMetric('excess_return', metrics.excess_return)}`,
     },
     {
       key: 'cagr',
       accent: bt('年化表現', 'Annualized Performance'),
-      meta: `${bt('基準', 'Benchmark')} ${formatMetric('bah_cagr', metrics.bah_cagr)}`,
+      meta: native ? null : `${bt('基準', 'Benchmark')} ${formatMetric('bah_cagr', metrics.bah_cagr)}`,
       delta: null,
     },
     {
       key: 'sharpe',
       accent: bt('風險調整', 'Risk Adjusted'),
-      meta: `${bt('基準', 'Benchmark')} ${formatMetric('bah_sharpe', metrics.bah_sharpe)}`,
+      meta: native ? null : `${bt('基準', 'Benchmark')} ${formatMetric('bah_sharpe', metrics.bah_sharpe)}`,
       delta: null,
     },
     {
-      key: 'mdd',
+      key: 'max_drawdown',
       accent: bt('資金壓力', 'Equity Stress'),
       meta: `Calmar ${formatMetric('calmar', metrics.calmar)}`,
-      delta: `${bt('平均回撤', 'Average Drawdown')} ${formatMetric('average_drawdown', metrics.average_drawdown)}`,
+      delta: native ? null : `${bt('平均回撤', 'Average Drawdown')} ${formatMetric('average_drawdown', metrics.average_drawdown)}`,
     },
   ]
 
   const tradeQualityKeys = ['win_rate', 'profit_factor', 'avg_trade_return', 'trade_count', 'exposure_time']
-  const riskKeys = ['sortino', 'calmar', 'recovery_factor', 'annualized_std', 'information_ratio']
+  const riskKeys = native ? ['sortino', 'calmar', 'annualized_std'] : ['sortino', 'calmar', 'recovery_factor', 'annualized_std', 'information_ratio']
   const benchmarkKeys = ['bah_total_return', 'bah_cagr', 'bah_sharpe', 'bah_calmar', 'excess_return']
-  const advancedKeys = ['std', 'average_drawdown']
+  const advancedKeys = ['std', 'average_drawdown'].filter(key=>!native || key!=='average_drawdown')
 
   return (
-    <div className="page-stack">
+    <div className={native ? 'page-stack perpetual-native-capture backtest-analysis-page' : 'page-stack backtest-analysis-page'} data-testid={native ? 'perpetual-result' : undefined}
+      data-capture-run-id={native ? runId : undefined} data-capture-candidate-id={native ? backtestId : undefined}>
       <TimeContextPanel
         summary={{
           ...(detail.strategy_summary || {}),
           annualization: detail.annualization,
         }}
       />
-      <SectionCard title={t('backtests.summary')} subtitle={t('backtests.summarySubtitle')}>
+      <SectionCard captureId={native ? 'perpetual_summary' : undefined} captureState={native ? 'ready' : undefined} title={t('backtests.summary')} subtitle={t('backtests.summarySubtitle')}>
         <div className="snapshot-hero-shell">
           <div className="snapshot-identity-card">
             <div className="snapshot-eyebrow">{bt('目前選取', 'Current Selection')}</div>
-            <div className="snapshot-strategy-title">{detail.label}</div>
+            <div className="snapshot-strategy-title">{detail.strategy_summary?.display_label || detail.label}</div>
             <div className="snapshot-strategy-subtitle">
               {language === 'zh-Hant'
                 ? '目前參數組合的回測摘要，先檢視主要指標，再深入圖表與交易紀錄。'
                 : 'Backtest summary for the active parameter set. Read headline metrics first, then inspect charts and trade records.'}
             </div>
             <div className="snapshot-meta-grid">
+              {native ? nativeHeader.map(([label, value]) => (
+                <div key={label} className="snapshot-meta-pill">
+                  <span className="snapshot-meta-label">{label}</span>
+                  <span className="snapshot-meta-value" data-private-strategy>{value}</span>
+                </div>
+              )) : <>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{language === 'zh-Hant' ? '回測期間' : 'Backtest Window'}</span>
                 <span className="snapshot-meta-value" data-private-strategy>{firstTime} {'->'} {lastTime}</span>
@@ -2152,6 +2787,7 @@ export function BacktestsPage() {
                 <span className="snapshot-meta-label">{language === 'zh-Hant' ? '相對買入持有超額' : 'Excess vs BAH'}</span>
                 <span className={`snapshot-meta-value ${toneClass('excess_return', metrics.excess_return)}`} data-private-strategy>{formatMetric('excess_return', metrics.excess_return)}</span>
               </div>
+              </>}
             </div>
           </div>
 
@@ -2173,8 +2809,10 @@ export function BacktestsPage() {
         title={t('backtests.contextPanels')}
         subtitle={language === 'zh-Hant' ? '將交易品質、風險與基準資訊分組顯示，方便快速檢視。' : 'Grouped trade quality, risk, and benchmark information for quick review.'}
       >
+        {native ? <p className="muted">{bt('未提供的指標不可用；成交筆數、已平倉週期與舊版交易次數的定義不同，不互相代填。市場價格參考不代表買入持有績效。', 'Unprovided metrics are unavailable. Fill counts and closed cycles do not substitute for legacy trade counts. Market price references are not buy-and-hold performance.')}</p> : null}
+        {native ? <SelectedNativeAnalysis key={`${runId}:${backtestId}`} detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null}
         <div className="snapshot-context-grid">
-          <div className="kpi-panel" data-private-strategy>
+          {!native ? <div className="kpi-panel" data-private-strategy>
             <div className="kpi-panel-title">{language === 'zh-Hant' ? '交易品質' : 'Trade Quality'}</div>
             <div className="kpi-compact-list">
               {tradeQualityKeys.map((key) => (
@@ -2184,7 +2822,7 @@ export function BacktestsPage() {
                 </div>
               ))}
             </div>
-          </div>
+          </div> : null}
 
           <div className="kpi-panel" data-private-strategy>
             <div className="kpi-panel-title">{language === 'zh-Hant' ? '風險與穩定度' : 'Risk & Stability'}</div>
@@ -2200,6 +2838,7 @@ export function BacktestsPage() {
 
           <div className="kpi-panel" data-private-strategy>
             <div className="kpi-panel-title">{language === 'zh-Hant' ? '基準比較' : 'Benchmark Context'}</div>
+            {native ? <PerpetualBenchmarkSummary detail={detail} runId={runId} candidateId={backtestId} language={language} /> :
             <div className="kpi-compact-list">
               {benchmarkKeys.map((key) => (
                 <div key={key} className="kpi-compact-row">
@@ -2207,7 +2846,7 @@ export function BacktestsPage() {
                   <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key])}</span>
                 </div>
               ))}
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -2227,6 +2866,10 @@ export function BacktestsPage() {
         </details>
       </SectionCard>
 
+      {native ? <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language}>
+        {(sections) => <>{sections.background}{sections.equity}{sections.price}{sections.sourceCost}
+          {sections.tradeQuality}{sections.equityReport}{sections.ledger}{sections.marketReference}</>}
+      </PerpetualBacktestSections> : <>
       <RiskDiagnosticsPanel
         diagnostics={detail.risk_diagnostics}
         equitySeries={detail.equity_series || []}
@@ -2497,6 +3140,8 @@ export function BacktestsPage() {
           <button className="ghost-button" disabled={page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>{bt('下一頁', 'Next')}</button>
         </div>
       </SectionCard>
+      <CashFinancialDetailSection runId={runId} backtestId={backtestId} language={language} />
+      </>}
     </div>
   )
 }

@@ -11,12 +11,19 @@ from app.runtime.registry import AppRegistry
 from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config
 
 
+def test_unavailable_metrics_do_not_create_a_best_candidate_ranking(tmp_path: Path) -> None:
+    service, run_id, _ = _contract_run(tmp_path)
+    overview = service.load(run_id)
+    assert overview['categories']['top_3_profit_factor'] == []
+    assert overview['categories']['top_3_return'] == ['candidate_a:single_backtest:fixed']
+
+
 def _write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _contract_run(tmp_path: Path) -> tuple[MetricsContractPayloadService, str, Path]:
+def _contract_run(tmp_path: Path, *, benchmark_xy=None) -> tuple[MetricsContractPayloadService, str, Path]:
     registry = AppRegistry(tmp_path)
     run_id = "contract-run"
     paths = registry.build_run_paths(run_id)
@@ -48,6 +55,11 @@ def _contract_run(tmp_path: Path) -> tuple[MetricsContractPayloadService, str, P
         "generated_at": "2026-07-11T00:00:00Z",
     }
     store = SharedChartSeriesStore(registry)
+    if benchmark_xy is not None:
+        plot_payload["series"].append({
+            "series_id": "benchmark", "label": "old benchmark",
+            "x": benchmark_xy[0], "y": benchmark_xy[1],
+        })
     store.write_json(plot_path, store.compact_plot_bundle(run_id, plot_payload))
     metrics_path = paths["snapshot_dir"] / "candidate_metrics.parquet"
     pd.DataFrame({"placeholder": [1]}).to_parquet(metrics_path, index=False)
@@ -451,3 +463,56 @@ def test_every_runnable_strategy_has_complete_logic_projection() -> None:
         wfa_config = json.loads(wfa_path.read_text(encoding="utf-8-sig"))
         strategy_path = repo_root / str(wfa_config["strategy_run_path"])
         assert strategy_path in runnable_paths, wfa_path.name
+
+
+@pytest.mark.parametrize("benchmark_xy", [None, ([], []), (["2024-01-01"], []), (["2024-01-01", "2024-01-02"], [100.0, 102.0])])
+def test_indexed_metrics_reuses_verified_curves_with_eager_semantics(tmp_path, benchmark_xy):
+    from app.api.static_result_projections import build_benchmark_projection
+    service, run_id, plot_path = _contract_run(tmp_path, benchmark_xy=benchmark_xy)
+    store = service.shared_series
+    index = service._read_json(plot_path, {})
+    eager = store.materialize_plot_bundle(run_id, index)
+    config = {"data": {"provider": "test", "benchmark": "TEST"}}
+    projected = service._indexed_plot_projection(run_id, index, config)
+    expected_benchmark = build_benchmark_projection(config, eager["series"])
+    expected_series = [{"backtest_id": item["series_id"], "label": item["label"], "x": item["x"], "y": item["y"]} for item in eager["series"] if item["series_id"] != "benchmark"]
+    materialized = store.materialize_metrics_overview(run_id, {
+        "schema_version": "metrics_overview_index.v1", "contract_id": "lo2cin4bt.metrics_overview_index.v1", "run_id": run_id,
+        "payload": {"benchmark_status": projected["benchmark_projection"]["benchmark_status"]},
+        "series": projected["series"], "benchmark_series": projected["benchmark_projection"]["benchmark_series"],
+    })
+    assert materialized == {"benchmark_status": expected_benchmark["benchmark_status"], "series": expected_series, "benchmark_series": expected_benchmark["benchmark_series"]}
+    assert projected["date_ranges"]["candidate_a:single_backtest:fixed"] == ("2024-01-01", "2024-01-02")
+    assert projected["series"][0]["data_ref"] == index["series"][0]["data_ref"]
+    not_configured = service._indexed_plot_projection(run_id, index, {})
+    assert not_configured["benchmark_projection"] == build_benchmark_projection({}, eager["series"])
+
+
+def test_indexed_metrics_rejects_bad_ref_and_content_hash(tmp_path):
+    service, run_id, plot_path = _contract_run(tmp_path)
+    index = service._read_json(plot_path, {})
+    ref = index["series"][0]["data_ref"]
+    ref["kind"] = "wrong"
+    with pytest.raises(ValueError, match="kind does not match"):
+        service._indexed_plot_projection(run_id, index, {})
+    ref["kind"] = "chart_xy"
+    path = service.shared_series._path(run_id, ref["series_id"])
+    envelope = service.shared_series.read_json(path)
+    envelope["value"]["y"][0] = 999
+    _write_json(path, envelope)
+    with pytest.raises(ValueError, match="artifact_size"):
+        service._indexed_plot_projection(run_id, index, {})
+    with pytest.raises(ValueError, match="content hash"):
+        service.shared_series._validate_envelope(
+            envelope, run_id=run_id, series_id=ref["series_id"], kind="chart_xy"
+        )
+
+
+def test_metrics_overview_never_materializes_all_indexed_curves(tmp_path, monkeypatch):
+    service, run_id, _ = _contract_run(tmp_path)
+    monkeypatch.setattr(service.shared_series, "materialize_plot_bundle", lambda *_: pytest.fail("whole plot materialized"))
+    payload = service.load(run_id)
+    assert payload["rows"][0]["date_range_start"] == "2024-01-01"
+    assert payload["data_delivery"]["full_series_included"] is False
+    curve = service.load_series(run_id, candidate_ids=["candidate_a:single_backtest:fixed"])
+    assert curve["series"][0]["x"] == ["2024-01-01", "2024-01-02"]

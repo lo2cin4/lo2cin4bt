@@ -130,6 +130,8 @@ def _bounded_rich_candidate_detail(
     """Bound browser delivery while retaining every scalar and small summary."""
 
     projected = dict(payload)
+    source_counts = payload.get("projection_section_counts")
+    source_counts = source_counts if isinstance(source_counts, Mapping) else {}
     delivery_sections: Dict[str, Any] = {}
     curve_fields = {
         "ohlc",
@@ -159,7 +161,9 @@ def _bounded_rich_candidate_detail(
         raw = projected.get(field)
         if not isinstance(raw, list):
             continue
-        total_rows = len(raw)
+        total_rows = source_counts.get(field, len(raw))
+        if not isinstance(total_rows, int) or total_rows < len(raw):
+            raise ValueError(f"detail projection row count is invalid: {field}")
         if field in curve_fields:
             projected[field] = _uniform_sample(raw, 2000)
             initial_complete = total_rows <= 2000
@@ -210,9 +214,15 @@ def project_candidate_artifact_detail(
             if not isinstance(values, list):
                 raise ValueError(f"detail section is unavailable: {section}")
             start = (page - 1) * page_size
-            total = len(values)
+            counts = rich_detail.get("projection_section_counts") or {}
+            native_page = rich_detail.get("projection_section_page")
+            already_paged = section in counts and native_page == {
+                "section": section, "page": page, "page_size": page_size,
+            }
+            total = counts.get(section, len(values))
+            rows = values if already_paged else values[start:start + page_size]
             return {
-                "rows": values[start:start + page_size],
+                "rows": rows,
                 "total_rows": total,
                 "page": page,
                 "page_size": page_size,
@@ -252,9 +262,17 @@ def project_candidate_artifact_detail(
                     for time, value in zip(x_values, y_values, strict=True)
                 ]
         rich_detail["benchmark_series"] = projected_benchmark_series
-        rich_detail["execution_equity_series"] = _equity_series(
-            _records(tables.get("execution_equity_curve"))
-        )
+        if isinstance(rich_detail.get("projection_section_counts"), Mapping):
+            rich_detail["projection_section_counts"] = dict(rich_detail["projection_section_counts"])
+            rich_detail["projection_section_counts"]["benchmark_series"] = len(projected_benchmark_series)
+        if "columnar_source" in candidate_api_payload:
+            curve_count = (candidate_api_payload.get("table_row_counts") or {}).get("execution_equity_curve", 0)
+            rich_detail["execution_equity_series"] = list(rich_detail.get("equity_series") or []) if curve_count else []
+            rich_detail.setdefault("projection_section_counts", {})["execution_equity_series"] = curve_count
+        else:
+            rich_detail["execution_equity_series"] = _equity_series(
+                _records(tables.get("execution_equity_curve"))
+            )
         unavailable = rich_detail.get("unavailable_fields")
         rich_detail["unavailable_fields"] = (
             dict(unavailable) if isinstance(unavailable, Mapping) else {}

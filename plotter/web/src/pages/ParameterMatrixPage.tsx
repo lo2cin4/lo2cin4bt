@@ -10,6 +10,7 @@ import { InfoHint } from '../components/InfoHint'
 import { Plot, preloadPlotly } from '../components/LazyPlot'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
+import { SelectedReplayButton } from '../components/SelectedReplayButton'
 import { TimeContextPanel } from '../components/TimeContextPanel'
 import { useAppStore } from '../store'
 import {
@@ -25,7 +26,7 @@ type CandidateDetailArtifact = { schema_version: string; contract_id: string; ar
 type CandidateDetailPayload = { schema_version: string; contract_id: string; run_id: string; candidate_id: string; artifact_run_id: string; status: string; artifact: CandidateDetailArtifact; validation: { descriptor_verified: boolean; content_hash_verified: boolean; schema_verified: boolean }; request_id: string; request_hash: string; result: Record<string, unknown>; timeline: Record<string, unknown>; bar_time_audit: Record<string, unknown> }
 type CandidateDetailRow = { stream: string; row: Record<string, unknown> }
 type HeatmapRow = { backtest_id: string; label: string; params: Record<string, unknown>; sharpe?: number; total_return?: number; cagr?: number; calmar?: number; max_drawdown?: number; profit_factor?: number | null; win_rate?: number; robust_score?: number; trade_count?: number; rebalance_count?: number | null; risk_gate_event_count?: number | null; exposure_time?: number; final_equity?: number | null; excess_return?: number | null; local_plateau_score?: number; strategy_id?: string; strategy_display_label?: string | null; date_range_start?: string; date_range_end?: string; candidate_detail_artifact?: CandidateDetailArtifact }
-type ShortlistRow = { select_default?: boolean; suggested_for_wfa?: boolean; rank: number; representative_type: string; label: string; params: Record<string, unknown>; source: string; robust_score?: number | null; mean_oos_sharpe?: number | null; oos_is_ratio?: number | null; stability_score?: number | null; cluster_id?: number | null; cluster_size?: number | null; local_plateau_score?: number | null; total_return?: number | null; cagr?: number | null; calmar?: number | null; trade_count?: number | null; rebalance_count?: number | null; risk_gate_event_count?: number | null; exposure_time?: number | null; final_equity?: number | null; excess_return?: number | null; max_drawdown?: number | null; profit_factor?: number | null; win_rate?: number | null; acceptance?: string; reason?: string; backtest_id: string; candidate_key?: string }
+type ShortlistRow = { semantic_combo?: Record<string, unknown>; sharpe?: number; select_default?: boolean; suggested_for_wfa?: boolean; rank: number; representative_type: string; label: string; params: Record<string, unknown>; source: string; robust_score?: number | null; mean_oos_sharpe?: number | null; oos_is_ratio?: number | null; stability_score?: number | null; cluster_id?: number | null; cluster_size?: number | null; local_plateau_score?: number | null; total_return?: number | null; cagr?: number | null; calmar?: number | null; trade_count?: number | null; rebalance_count?: number | null; risk_gate_event_count?: number | null; exposure_time?: number | null; final_equity?: number | null; excess_return?: number | null; max_drawdown?: number | null; profit_factor?: number | null; win_rate?: number | null; acceptance?: string; reason?: string; backtest_id: string; candidate_key?: string }
 type ParameterImportanceRow = { parameter: string; importance: number; unique_values: number }
 type ClusterSummaryRow = { cluster_id: number; size: number; representative_params: Record<string, unknown>; representative_combo_label?: string; mean_oos_sharpe?: number | null; stability_std?: number | null }
 type StudySummary = { sampler: string; mode: string; objective: string; n_trials: number; n_startup_trials: number; completed_trials: number; pruned_trials: number; best_robust_score?: number | null; accepted_candidate_count?: number | null; cluster_count?: number | null; warnings?: string[] }
@@ -77,9 +78,9 @@ const displayLabel = (value: string | undefined | null, language: string = 'zh-H
   return labels[normalized] || parameterLabel(raw, language as any)
 }
 const asNumber = (value: unknown): number | null => { if (typeof value === 'number' && Number.isFinite(value)) return value; if (typeof value === 'string' && value.trim()) { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : null } return null }
-const formatMetric = (value: unknown, digits = 3) => { const numeric = asNumber(value); if (numeric === null) return '-'; if (!Number.isFinite(numeric)) return 'inf'; return numeric.toFixed(digits) }
+const formatMetric = (value: unknown, digits = 2) => { const numeric = asNumber(value); if (numeric === null) return '-'; if (!Number.isFinite(numeric)) return 'inf'; return numeric.toFixed(digits) }
 const formatInteger = (value: unknown) => { const numeric = asNumber(value); if (numeric === null) return '-'; return String(Math.round(numeric)) }
-const formatPercentMetric = (value: unknown, digits = 1) => { const numeric = asNumber(value); if (numeric === null) return '-'; return `${(numeric * 100).toFixed(digits)}%` }
+const formatPercentMetric = (value: unknown, digits = 2) => { const numeric = asNumber(value); if (numeric === null) return '-'; return `${(numeric * 100).toFixed(digits)}%` }
 const PERCENT_OBJECTIVES = new Set(['total_return', 'cagr', 'max_drawdown', 'excess_return', 'win_rate', 'exposure_time'])
 const asNullableNumber = (value: string) => {
   const trimmed = value.trim()
@@ -200,6 +201,7 @@ const buildSelectionRationale = (row: ShortlistRow, derivedFromExistingResults: 
   if (normalized === 'plateau center') return language === 'zh-Hant' ? '目前候選清單中平台區分數最高，用來代表最穩定的局部區域。' : 'This candidate has the strongest plateau score and represents the most stable local region.'
   if (normalized === 'plateau edge') return language === 'zh-Hant' ? '保留平台區邊緣候選組合，用來檢查穩定區域邊界是否仍有表現。' : 'This plateau-edge candidate is kept to test whether performance still holds near the stable-region boundary.'
   if (row.reason) return formatAnalystNote(row.reason, language)
+  if (derivedFromExistingResults) return language === 'zh-Hant' ? '已完成回測的參數組合，可比較結果；獨立前向分析 (WFA) 須另行檢查。' : 'A completed parameter backtest available for comparison; independent Walk-Forward Analysis (WFA) requires a separate check.'
   return language === 'zh-Hant' ? `由${sourceLabel}選入目前前向分析 (WFA) 檢視池。` : `Selected into the current WFA review pool by ${sourceLabel}.`
 }
 const extractAssetLabelFromRunLabel = (value: unknown) => {
@@ -267,6 +269,7 @@ const formatDateRangeLabel = (start: unknown, end: unknown, language = 'zh-Hant'
 }
 const isExistingResultsReview = (payload?: HeatmapPayload) =>
   !!payload?.study_summary?.warnings?.includes('study_summary_derived_from_existing_results')
+  || payload?.study_summary?.sampler === 'post_run_review'
 
 function formatNoParameterReason(reason: string | undefined, language: string) {
   return controlledNoParameterReasonLabel(reason, language as any)
@@ -446,7 +449,7 @@ export function ParameterMatrixPage() {
     ? pm('已完成參數測試', 'Completed Parameter Tests')
     : pm('即時自適應搜尋', 'Live Adaptive Search')
   const summaryCopy = derivedFromExistingResults
-    ? pm('此頁會把已完成的參數組合回測壓縮成較小的候選池，用來判斷哪些組合值得再做前向分析 (WFA)。', 'This page compresses completed parameter-test results into a smaller review pool so you can decide which candidates deserve Walk-Forward Analysis (WFA).')
+    ? pm('比較已完成的保存參數結果，選擇要進一步檢查的候選。', 'This page compresses completed parameter-test results into a smaller review pool so you can decide which candidates deserve Walk-Forward Analysis (WFA).')
     : pm('此頁用來檢視模型建議的候選參數，確認是否值得進入前向分析 (WFA)。', 'This page reviews model-suggested parameter candidates before deciding whether they deserve Walk-Forward Analysis (WFA).')
   const modeLabel = derivedFromExistingResults
     ? pm('回測後排名', 'Post-Run Ranking')
@@ -555,17 +558,18 @@ export function ParameterMatrixPage() {
     pm(`辨識到 ${formatInteger(actualClusterCount)} 個參數家族`, `${formatInteger(actualClusterCount)} parameter families identified`),
     pm(`目前熱圖找到 ${formatInteger(plateauTopCount)} 個強平台區塊`, `${formatInteger(plateauTopCount)} strong plateau cells found`),
   ].join('\n')
+  const hasAcceptanceEvidence = shortlistRows.length > 0 && shortlistRows.every(row => ['pass','review','fail'].includes(String(row.acceptance || '').toLowerCase()))
   const showAcceptanceSignals = distinctAcceptanceCount > 1
   const readinessDetail = [
     pm(`候選短名單中有 ${formatInteger(shortlistRows.length)} 個參數組合`, `${formatInteger(shortlistRows.length)} candidates are in the shortlist`),
     pm('前向分析 (WFA) 會由執行中心使用策略參數範圍另外執行', 'Walk-Forward Analysis (WFA) runs separately from Run Center using the strategy parameter range'),
     showAcceptanceSignals
       ? pm(`${formatInteger(acceptanceSummary.review)} 個需要檢視 | 未達門檻`, `${formatInteger(acceptanceSummary.review)} need review | below threshold`)
-      : pm('目前候選短名單已高於接受門檻', 'The current shortlist is above the acceptance bar'),
+      : hasAcceptanceEvidence && acceptanceSummary.pass===shortlistRows.length ? pm('候選已達保存的接受門檻', 'Candidates meet the saved acceptance gates') : pm('保存結果未提供完整門檻判定，仍需檢查。', 'Saved results do not provide complete gate decisions; review is still required.'),
   ].join('\n')
-  const readinessValue = showAcceptanceSignals
+  const readinessValue = !hasAcceptanceEvidence ? pm('未提供判定','Decision unavailable') : showAcceptanceSignals
     ? pm(`${formatInteger(acceptanceSummary.pass)} 通過 / ${formatInteger(acceptanceSummary.review)} 需檢視`, `${formatInteger(acceptanceSummary.pass)} pass / ${formatInteger(acceptanceSummary.review)} needs review`)
-    : pm('就緒', 'Ready')
+    : acceptanceSummary.pass===shortlistRows.length ? pm('達目前門檻','Meets current gates') : pm('仍需檢視','Review required')
   const searchSourceFilteredShortlist = useMemo(() => shortlistRows.filter((row) => { if (searchSource === 'accepted_candidates') return String(row.acceptance || '').toLowerCase() === 'pass'; if (searchSource === 'optuna_suggested_candidates') return ['optuna', 'cluster', 'heatmap plateau'].includes(String(row.source || '').toLowerCase()); return true }), [searchSource, shortlistRows])
   const shortlistViewRows = searchSourceFilteredShortlist
   const sourceBacktestIds = useMemo(() => searchSource === 'all_existing_results' ? null : new Set(searchSourceFilteredShortlist.map((row) => row.backtest_id)), [searchSource, searchSourceFilteredShortlist])
@@ -654,6 +658,63 @@ export function ParameterMatrixPage() {
     setReviewRulesFeedback(pm('已將進階檢視規則重設為本次回測的預設值。', 'Advanced review rules were reset to this run\'s defaults.'))
   }
 
+  const candidateDetailPanel = (<div className="research-side-panel">
+              <div className="research-side-title">{pm('候選逐 Bar 詳情', 'Candidate Bar Detail')}</div>
+              {!detailCandidateId ? (
+                <div className="research-side-copy">{pm('從候選卡選擇「逐 Bar 詳情」；參數矩陣會保留在畫面上。', 'Select “Bar Detail” on any candidate card; the parameter matrix stays visible.')}</div>
+              ) : detailQuery.isLoading ? (
+                <div className="research-side-copy">{pm(`正在載入 ${detailCandidateId} 的完整 audit…`, `Loading the complete audit for ${detailCandidateId}…`)}</div>
+              ) : detailQuery.error ? (
+                <div className="research-side-copy">
+                  <div>{pm('逐 Bar 詳情暫時不可用；參數矩陣未受影響。', 'Candidate detail is unavailable; the parameter matrix is unchanged.')}</div>
+                  <button className="inline-action-button shortlist-action-button" onClick={() => detailQuery.refetch()}>{pm('重試', 'Retry')}</button>
+                </div>
+              ) : detailPayload?.status === 'summary_available' ? (
+                <div><p>{pm('此候選已保存驗證後摘要；完整明細可沿當時資料重播。', 'This candidate has a verified Summary; Full detail can be replayed from the original inputs.')}</p>
+                  <SelectedReplayButton key={`${runId}:${detailCandidateId}`} runId={runId} candidateId={detailCandidateId} language={language}
+                    onComplete={() => { void detailQuery.refetch(); void query.refetch() }} />
+                </div>
+              ) : detailPayload ? (
+                <>
+                  <div className="research-side-copy" data-candidate-detail-id={detailPayload.candidate_id}>{detailPayload.candidate_id} | {pm('artifact 已驗證', 'artifact verified')}</div>
+                  <div className="candidate-strip-values">
+                    <span>{pm('mapping', 'Mappings')}: {detailPayload.artifact.mapping_count ?? '-'}</span>
+                    <span>{pm('terminal', 'Terminal')}: {detailPayload.artifact.terminal_decision_count ?? '-'}</span>
+                    <span>{pm('audit rows', 'Audit rows')}: {detailRows(detailPayload, 'audit').length}</span>
+                    <span>{pm('timeline rows', 'Timeline rows')}: {detailRows(detailPayload, 'timeline').length}</span>
+                    <span>{pm('bytes', 'Bytes')}: {detailPayload.artifact.byte_count}</span>
+                  </div>
+                  <div className="candidate-actions candidate-actions-sidebar">
+                    <a className="inline-action-button shortlist-action-button" href={api.parameterMatrixCandidateDetailRawUrl(runId, detailPayload.candidate_id)} download={`${detailPayload.candidate_id}.candidate-detail.json`} data-candidate-detail-download={detailPayload.candidate_id}>
+                      {pm('下載完整原始 artifact', 'Download raw artifact')}
+                    </a>
+                  </div>
+                  <div className="research-detail-controls">
+                    <div className="candidate-actions">
+                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'audit'} onClick={() => { setDetailStream('audit'); setDetailPage(1) }}>{pm('逐 Bar audit', 'Bar audit')}</button>
+                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'timeline'} onClick={() => { setDetailStream('timeline'); setDetailPage(1) }}>{pm('Timeline', 'Timeline')}</button>
+                    </div>
+                    <div className="research-side-copy">{detailStream === 'audit' ? pm('只顯示目前頁面的 50 行 audit；完整內容仍保留在原始 artifact。', 'Only the current 50 audit rows are rendered; the raw artifact remains complete.') : pm('只顯示目前頁面的 50 行 timeline；完整內容仍保留在原始 artifact。', 'Only the current 50 timeline rows are rendered; the raw artifact remains complete.')}</div>
+                  </div>
+                  <div className="research-detail-page-label">{pm('頁面', 'Page')} {detailPage} / {detailTotalPages} · {pm('目前顯示', 'Showing')} {visibleDetailRows.length} / {detailRowsForStream.length}</div>
+                  <div className="research-detail-rows" data-detail-stream={detailStream} data-detail-page={detailPage}>
+                    {visibleDetailRows.map((item, index) => (
+                      <details key={`${item.stream}-${(detailPage - 1) * detailPageSize + index}`} className="research-detail-row">
+                        <summary>{item.stream} · #{(detailPage - 1) * detailPageSize + index + 1}</summary>
+                        <pre className="research-detail-json">{detailRowJson(item)}</pre>
+                      </details>
+                    ))}
+                  </div>
+                  <div className="pagination-row research-detail-pagination">
+                    <button className="ghost-button" disabled={detailPage <= 1} onClick={() => setDetailPage(1)}>{pm('第一頁', 'First')}</button>
+                    <button className="ghost-button" disabled={detailPage <= 1} onClick={() => setDetailPage((current) => Math.max(1, current - 1))}>{t('common.previous')}</button>
+                    <button className="ghost-button" disabled={detailPage >= detailTotalPages} onClick={() => setDetailPage((current) => Math.min(detailTotalPages, current + 1))}>{t('common.next')}</button>
+                    <button className="ghost-button" disabled={detailPage >= detailTotalPages} onClick={() => setDetailPage(detailTotalPages)}>{pm('最後一頁', 'Last')}</button>
+                  </div>
+                </>
+              ) : null}
+            </div>)
+
   if (runsQuery.isLoading || query.isLoading) return <div className="page-loading">{t('common.loading.parameterMatrix')}</div>
   if (runId && runsQuery.data?.length && !hasResolvedRun) {
     return <MissingState message={pm('指定的回測批次不存在；系統不會改用其他參數結果。', 'The requested run does not exist; the system will not substitute another parameter result.')} />
@@ -667,9 +728,9 @@ export function ParameterMatrixPage() {
   if ((payload.param_axes || []).length < 2 && !isTableOnlyParameterReview) return <MissingState message={t('parameterMatrix.notEnoughParams')} />
 
   return (
-    <div className="page-stack">
+    <div className={`page-stack matrix-results-page${derivedFromExistingResults ? ' matrix-completed' : ''}`}>
       <TimeContextPanel summary={payload.strategy_summary} />
-      <SectionCard title={t('parameterMatrix.title')} subtitle={t('parameterMatrix.subtitle')}>
+      <SectionCard title={t('parameterMatrix.title')} subtitle={derivedFromExistingResults ? pm('比較保存的參數候選、報酬與風險；候選排名不代表已通過後續驗證。','Compare saved parameter candidates, returns and risk; ranking does not establish validation success.') : t('parameterMatrix.subtitle')}>
         <div className="parameter-workspace-topbar">
           <div className="parameter-status-strip">
             <div className="research-status-pill"><span className="research-status-label">{pm('分析狀態', 'Analysis Status')}</span><strong>{dl(payload.ml_search_status || 'completed')}</strong></div>
@@ -695,17 +756,17 @@ export function ParameterMatrixPage() {
                 <div className="research-summary-meta">{pm(`${formatInteger(actualClusterCount)} 個家族 | ${formatInteger(plateauTopCount)} 個平台區`, `${formatInteger(actualClusterCount)} families | ${formatInteger(plateauTopCount)} plateau cells`)}</div>
               </div>
               <div className="research-summary-block">
-                <div className="research-summary-title">{pm('前向分析檢查', 'WFA Readiness')} <InfoHint label={pm('前向分析檢查', 'WFA Readiness')} body={readinessDetail} /></div>
+                <div className="research-summary-title">{pm('後續檢查', 'Further review')} <InfoHint label={pm('後續檢查', 'Further review')} body={readinessDetail} /></div>
                 <div className="research-summary-kpi">{readinessValue}</div>
-                <div className="research-summary-meta">{pm('需要獨立前向分析', 'Needs independent WFA')}</div>
+                <div className="research-summary-meta">{pm('須另做獨立期間驗證', 'Independent-period validation required')}</div>
               </div>
             </div>
             <div className="research-overview-highlight">
               <div className="research-highlight-label">{pm('最佳穩健分數', 'Best Robust Score')} <InfoHint label={pm('最佳穩健分數', 'Best Robust Score')} body={pm('結合原始表現、穩定度、平台區品質與回撤懲罰後，目前最高的綜合分數。', 'The highest composite score after combining raw performance, stability, plateau quality, and drawdown penalty.')} /></div>
-              <div className="research-highlight-value">{formatMetric(payload.study_summary?.best_robust_score, 3)}</div>
+              <div className="research-highlight-value">{formatMetric(payload.study_summary?.best_robust_score, 2)}</div>
             </div>
           </div>
-          <div className="research-overview-metrics">
+          <details className="matrix-methods" data-testid="matrix-methods" open={!derivedFromExistingResults}><summary>{pm('排名與搜尋方法','Ranking and search methods')}</summary><div className="research-overview-metrics">
             <div className="research-metric-card"><div className="research-metric-label">{pm('搜尋依據', 'Search Basis')} <InfoHint side="left" label={pm('搜尋依據', 'Search Basis')} body={searchBasisHelp} /></div><div className="research-metric-value">{searchBasisLabel}</div></div>
             <div className="research-metric-card"><div className="research-metric-label">{pm('排名方法', 'Ranking Method')} <InfoHint side="left" label={pm('排名方法', 'Ranking Method')} body={pm('說明候選組合如何被篩選；這裡代表回測後的綜合排名，不是逐次試驗的即時搜尋。', 'Explains how candidates were filtered; here it means post-run composite ranking, not trial-by-trial live search.')} /></div><div className="research-metric-value">{modeLabel}</div></div>
             <div className="research-metric-card"><div className="research-metric-label">{pm('搜尋方法', 'Search Method')} <InfoHint side="left" label={pm('搜尋方法', 'Search Method')} body={searchMethodHelp} /></div><div className="research-metric-value">{searchMethodLabel}</div></div>
@@ -715,20 +776,20 @@ export function ParameterMatrixPage() {
                 <div className="research-metric-value">{formatInteger(payload.study_summary?.n_startup_trials || 0)}</div>
               </div>
             ) : null}
-          </div>
+          </div></details>
         </div>
 
         {!!warningText && !derivedFromExistingResults ? <div className="research-warning-banner"><strong>{pm('警告', 'Warning')}</strong><span title={warningText}>{warningText}</span></div> : null}
       </SectionCard>
 
       {isTableOnlyParameterReview ? (
-        <SectionCard title={t('parameterMatrix.rankedReview')} subtitle={pm('此回測只改變一個參數軸，因此以排名候選組合呈現，而不是二維熱圖。', 'This run only varies one parameter axis, so candidates are shown as a ranked table rather than a two-dimensional heatmap.')}>
+        <SectionCard title={t('parameterMatrix.rankedReview')} subtitle={pm('這份結果有一個參數軸，以下按保存排名列出候選。', 'This run only varies one parameter axis, so candidates are shown as a ranked table rather than a two-dimensional heatmap.')}>
           <div className="helper-text">
             {pm(`軸線：${paramAxisLabel}。請用下方候選卡比較表現、投資組合狀態與回測詳情。`, `Axis: ${paramAxisLabel}. Use the candidate cards below to compare performance, portfolio state, and backtest details.`)}
           </div>
         </SectionCard>
       ) : (
-      <SectionCard captureId="parameter_matrix" title={t('parameterMatrix.heatmapDiagnostics')} subtitle={pm('檢查強勢候選組合是否位於穩定的局部區域，而不是孤立尖峰。', 'Check whether strong candidates sit inside stable local regions rather than isolated spikes.')}>
+      <SectionCard captureId="parameter_matrix" title={t('parameterMatrix.heatmapDiagnostics')} subtitle={pm('比較相鄰參數組合的保存表現，檢查高分是否集中於孤立格點。', 'Check whether strong candidates sit inside stable local regions rather than isolated spikes.')}>
         <div className="research-heatmap-layout">
           <div className="research-heatmap-main">
             <div className="research-control-grid">
@@ -827,7 +888,7 @@ export function ParameterMatrixPage() {
                       </div>
                     </div>
                     <div className="candidate-actions candidate-actions-sidebar">
-                      <button className="inline-action-button shortlist-action-button" onClick={() => setDetailCandidateId(selectedCellRow.backtest_id)}>{pm('逐 Bar 詳情', 'Bar Detail')}</button>
+                      <button className="inline-action-button shortlist-action-button" onClick={() => setDetailCandidateId(selectedCellRow.backtest_id)}>{pm('候選詳情', 'Candidate detail')}</button>
                       <button className="inline-action-button shortlist-action-button" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: selectedCellRow.backtest_id } })}>{pm('回測', 'Backtest')}</button>
                     </div>
                   </>
@@ -838,63 +899,15 @@ export function ParameterMatrixPage() {
                 <div className="research-side-copy">{pm('點擊任一熱圖區塊，即可在此檢視該策略，不需要離開診斷面板。', 'Click any heatmap cell to inspect that strategy without leaving the diagnostics panel.')}</div>
               )}
             </div>
-            <div className="research-side-panel">
-              <div className="research-side-title">{pm('候選逐 Bar 詳情', 'Candidate Bar Detail')}</div>
-              {!detailCandidateId ? (
-                <div className="research-side-copy">{pm('從候選卡選擇「逐 Bar 詳情」；參數矩陣會保留在畫面上。', 'Select “Bar Detail” on any candidate card; the parameter matrix stays visible.')}</div>
-              ) : detailQuery.isLoading ? (
-                <div className="research-side-copy">{pm(`正在載入 ${detailCandidateId} 的完整 audit…`, `Loading the complete audit for ${detailCandidateId}…`)}</div>
-              ) : detailQuery.error ? (
-                <div className="research-side-copy">
-                  <div>{pm('逐 Bar 詳情暫時不可用；參數矩陣未受影響。', 'Candidate detail is unavailable; the parameter matrix is unchanged.')}</div>
-                  <button className="inline-action-button shortlist-action-button" onClick={() => detailQuery.refetch()}>{pm('重試', 'Retry')}</button>
-                </div>
-              ) : detailPayload ? (
-                <>
-                  <div className="research-side-copy" data-candidate-detail-id={detailPayload.candidate_id}>{detailPayload.candidate_id} | {pm('artifact 已驗證', 'artifact verified')}</div>
-                  <div className="candidate-strip-values">
-                    <span>{pm('mapping', 'Mappings')}: {detailPayload.artifact.mapping_count ?? '-'}</span>
-                    <span>{pm('terminal', 'Terminal')}: {detailPayload.artifact.terminal_decision_count ?? '-'}</span>
-                    <span>{pm('audit rows', 'Audit rows')}: {detailRows(detailPayload, 'audit').length}</span>
-                    <span>{pm('timeline rows', 'Timeline rows')}: {detailRows(detailPayload, 'timeline').length}</span>
-                    <span>{pm('bytes', 'Bytes')}: {detailPayload.artifact.byte_count}</span>
-                  </div>
-                  <div className="candidate-actions candidate-actions-sidebar">
-                    <a className="inline-action-button shortlist-action-button" href={api.parameterMatrixCandidateDetailRawUrl(runId, detailPayload.candidate_id)} download={`${detailPayload.candidate_id}.candidate-detail.json`} data-candidate-detail-download={detailPayload.candidate_id}>
-                      {pm('下載完整原始 artifact', 'Download raw artifact')}
-                    </a>
-                  </div>
-                  <div className="research-detail-controls">
-                    <div className="candidate-actions">
-                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'audit'} onClick={() => { setDetailStream('audit'); setDetailPage(1) }}>{pm('逐 Bar audit', 'Bar audit')}</button>
-                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'timeline'} onClick={() => { setDetailStream('timeline'); setDetailPage(1) }}>{pm('Timeline', 'Timeline')}</button>
-                    </div>
-                    <div className="research-side-copy">{detailStream === 'audit' ? pm('只顯示目前頁面的 50 行 audit；完整內容仍保留在原始 artifact。', 'Only the current 50 audit rows are rendered; the raw artifact remains complete.') : pm('只顯示目前頁面的 50 行 timeline；完整內容仍保留在原始 artifact。', 'Only the current 50 timeline rows are rendered; the raw artifact remains complete.')}</div>
-                  </div>
-                  <div className="research-detail-page-label">{pm('頁面', 'Page')} {detailPage} / {detailTotalPages} · {pm('目前顯示', 'Showing')} {visibleDetailRows.length} / {detailRowsForStream.length}</div>
-                  <div className="research-detail-rows" data-detail-stream={detailStream} data-detail-page={detailPage}>
-                    {visibleDetailRows.map((item, index) => (
-                      <details key={`${item.stream}-${(detailPage - 1) * detailPageSize + index}`} className="research-detail-row">
-                        <summary>{item.stream} · #{(detailPage - 1) * detailPageSize + index + 1}</summary>
-                        <pre className="research-detail-json">{detailRowJson(item)}</pre>
-                      </details>
-                    ))}
-                  </div>
-                  <div className="pagination-row research-detail-pagination">
-                    <button className="ghost-button" disabled={detailPage <= 1} onClick={() => setDetailPage(1)}>{pm('第一頁', 'First')}</button>
-                    <button className="ghost-button" disabled={detailPage <= 1} onClick={() => setDetailPage((current) => Math.max(1, current - 1))}>{t('common.previous')}</button>
-                    <button className="ghost-button" disabled={detailPage >= detailTotalPages} onClick={() => setDetailPage((current) => Math.min(detailTotalPages, current + 1))}>{t('common.next')}</button>
-                    <button className="ghost-button" disabled={detailPage >= detailTotalPages} onClick={() => setDetailPage(detailTotalPages)}>{pm('最後一頁', 'Last')}</button>
-                  </div>
-                </>
-              ) : null}
-            </div>
+            {candidateDetailPanel}
           </aside>
         </div>
       </SectionCard>
       )}
 
-      <SectionCard title={t('parameterMatrix.candidateReview')} subtitle={t('parameterMatrix.candidateReviewSubtitle')} actions={
+      {isTableOnlyParameterReview && detailCandidateId ? <SectionCard title={pm('所選候選詳情','Selected candidate detail')}><div data-testid="single-axis-detail">{candidateDetailPanel}</div></SectionCard> : null}
+
+      <SectionCard title={t('parameterMatrix.candidateReview')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={
         <div className="candidate-review-toolbar">
           <div className="candidate-review-toolbar-group candidate-review-toolbar-group-secondary">
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
@@ -1098,7 +1111,7 @@ export function ParameterMatrixPage() {
                   <div className="candidate-card-ident">
                     <div className="candidate-rank-chip">#{row.rank}</div>
                 <div className="candidate-card-copy">
-                  <div className="candidate-card-title" data-private-strategy>{row.label}</div>
+                  <div className="candidate-card-title" data-private-strategy title={row.label}>{payload.strategy_summary?.display_label ? payload.strategy_summary.display_label+' · #'+row.rank : row.label}</div><details className="matrix-candidate-source"><summary>{pm('原始候選與參數','Original candidate and parameters')}</summary><code>{row.backtest_id}</code><p>{formatParams(row.params ?? row.semantic_combo)}</p>{!row.params ? <p>{pm('僅列保存的參數鍵值，未補造參數名稱或意思。','Saved parameter keys only; no parameter names or meanings are inferred.')}</p> : null}</details>
                   <div className="candidate-card-subtitle">{displayType} | {displaySource}</div>
                   <div className="candidate-context-line">{rationale}</div>
                 </div>
@@ -1116,7 +1129,7 @@ export function ParameterMatrixPage() {
                       <span>{pm('穩健', 'Robust')} {formatMetric(row.robust_score)}</span>
                       <span>{pm('平台區', 'Plateau')} {formatMetric(row.local_plateau_score)}</span>
                       <span>{pm('穩定度', 'Stability')} {formatMetric(row.stability_score)}</span>
-                      <span>{derivedFromExistingResults ? dl('sharpe') : pm('OOS 夏普比率', 'OOS Sharpe')} {formatMetric(row.mean_oos_sharpe)}</span>
+                      <span>{derivedFromExistingResults ? dl('sharpe') : pm('OOS 夏普比率', 'OOS Sharpe')} {formatMetric(derivedFromExistingResults ? row.sharpe ?? row.mean_oos_sharpe : row.mean_oos_sharpe)}</span>
                       {!derivedFromExistingResults ? <span>OOS / IS {formatMetric(row.oos_is_ratio)}</span> : null}
                     </div>
                   </div>
@@ -1147,9 +1160,9 @@ export function ParameterMatrixPage() {
         </div>
       </SectionCard>
 
-      <SectionCard title={t('parameterMatrix.candidateEvidence')} subtitle={pm('說明這些參數組合為何在執行前向分析 (WFA) 前被保留檢視。', 'Explains why these parameter combinations were kept for review before Walk-Forward Analysis (WFA).')}>
+      <SectionCard title={t('parameterMatrix.candidateEvidence')} subtitle={pm('保存排名、參數重要度與候選分組。', 'Explains why these parameter combinations were kept for review before Walk-Forward Analysis (WFA).')}>
         <div className="research-diagnostics-grid">
-          <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('最高排名摘要', 'Top-Ranked Summary')}</div><div className="research-diagnostics-hero" data-private-strategy>{topTrial?.label || '-'}</div><div className="research-diagnostics-copy" data-private-strategy>{topTrial ? formatParams(topTrial.params) : pm('沒有可用候選組合。', 'No candidate is available.')}</div><div className="research-diagnostics-meta">{pm('穩健', 'Robust')} {formatMetric(topTrial?.robust_score)} | OOS {formatMetric(topTrial?.mean_oos_sharpe)}</div></div>
+          <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('最高排名摘要', 'Top-Ranked Summary')}</div><div className="research-diagnostics-hero" data-private-strategy title={topTrial?.backtest_id}>{topTrial && formatParams(topTrial.params ?? topTrial.semantic_combo) !== '-' ? formatParams(topTrial.params ?? topTrial.semantic_combo) : payload.strategy_summary?.display_label || topTrial?.label || '-'}</div><div className="research-diagnostics-copy" data-private-strategy>{topTrial ? payload.strategy_summary?.display_label || topTrial.label : pm('沒有可用候選組合。', 'No candidate is available.')}</div><div className="research-diagnostics-meta">{derivedFromExistingResults ? dl('sharpe') : pm('OOS 夏普比率','OOS Sharpe')} {formatMetric(derivedFromExistingResults ? topTrial?.sharpe ?? topTrial?.mean_oos_sharpe : topTrial?.mean_oos_sharpe)}</div></div>
           <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('參數重要度', 'Parameter Importance')} <InfoHint label={pm('參數重要度', 'Parameter Importance')} body={pm('用來粗略顯示哪些參數較能解釋目前候選結果的差異。數值越高代表該參數在這批回測結果中的影響較明顯；它不是單獨的買賣理由，也不是 WFA 通過證據。', 'A rough read of which parameters explain more of the variation in the current candidate results. Higher values mean the parameter mattered more inside this batch; it is not a standalone trading reason or WFA pass evidence.')} /></div>{(payload.parameter_importance || []).slice(0, 5).map((item) => <div key={item.parameter} className="research-diagnostics-row" data-private-strategy><span>{axisLabel(item.parameter)}</span><strong>{formatMetric(item.importance, 3)}</strong></div>)}</div>
           <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('叢集摘要', 'Cluster Summary')} <InfoHint label={pm('叢集摘要', 'Cluster Summary')} body={pm('把表現相近或參數位置相近的候選組合分成幾個群組，幫你看結果是否集中在少數孤立點，還是附近有一片相似區域。叢集分數只適合做篩選參考，仍需要獨立 WFA 或滾動驗證。', 'Groups similar candidate combinations so you can see whether a result is an isolated point or part of a nearby region. Cluster scores are screening context only and still need independent WFA or rolling validation.')} /></div>{(payload.cluster_summary || []).slice(0, 4).map((cluster) => <div key={cluster.cluster_id} className="research-diagnostics-row" data-private-strategy><span>{pm('叢集', 'Cluster')} {cluster.cluster_id} | {pm('大小', 'Size')} {cluster.size}</span><strong>{formatMetric(cluster.mean_oos_sharpe)}</strong></div>)}</div>
         </div>

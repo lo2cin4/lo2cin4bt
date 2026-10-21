@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn scratch_quota_can_admit_multi_year_minute_execution_and_reference_evidence() {
+    // Two independent streams of the same public six-year minute request.
+    // This is scratch disk, not a resident-memory allowance.
+    let bounded_request_rows = 3_461_760_usize * 2;
+    assert!(SQLITE_MAX_PAGE_COUNT * SQLITE_PAGE_SIZE >= bounded_request_rows * 1024);
+}
+
+#[test]
+fn scratch_full_is_reported_as_resource_limit_instead_of_duplicate_data() {
+    let database = Connection::open_in_memory().unwrap();
+    prepare_evidence_database(&database, 16).unwrap();
+    let mut message = None;
+    for index in 0..1024 {
+        let identity = format!("{index:04}{}", "x".repeat(400));
+        if let Err(error) = insert_unique_row_id(&database, "execution", &identity) {
+            message = Some(error);
+            break;
+        }
+    }
+    let message = message.expect("the explicit small page quota must be enforced");
+    assert!(message.contains("scratch_resource_limit"), "{message}");
+    assert!(!message.contains("duplicate"), "{message}");
+}
+
+#[test]
+fn actual_duplicate_identity_still_fails_closed() {
+    let database = Connection::open_in_memory().unwrap();
+    prepare_evidence_database(&database, 16).unwrap();
+    insert_unique_row_id(&database, "execution", "same").unwrap();
+    assert!(insert_unique_row_id(&database, "execution", "same").unwrap_err().contains("duplicate"));
+}
+
+#[test]
+fn scratch_disk_budget_scales_with_declared_rows_without_increasing_page_cache() {
+    assert_eq!(evidence_scratch_page_budget(0).unwrap(), SQLITE_MIN_PAGE_COUNT);
+    assert_eq!(evidence_scratch_page_budget(8192).unwrap(), SQLITE_MIN_PAGE_COUNT);
+    let multi_year = evidence_scratch_page_budget(3_461_760 * 2).unwrap();
+    assert!(multi_year > SQLITE_MIN_PAGE_COUNT && multi_year <= SQLITE_MAX_PAGE_COUNT);
+    assert!(multi_year * SQLITE_PAGE_SIZE >= 3_461_760 * 2 * 1024);
+    assert!(evidence_scratch_page_budget(usize::MAX).unwrap_err().contains("scratch_resource_limit"));
+    let ceiling_rows = SQLITE_MAX_PAGE_COUNT * SQLITE_PAGE_SIZE / SQLITE_EVIDENCE_BYTES_PER_ROW;
+    assert_eq!(evidence_scratch_page_budget(ceiling_rows).unwrap(), SQLITE_MAX_PAGE_COUNT);
+    assert!(evidence_scratch_page_budget(ceiling_rows + 1).unwrap_err().contains("scratch_resource_limit"));
+}
+
+#[test]
+fn execution_sequence_lookup_is_scoped_and_does_not_scan_prior_rows() {
+    let database = Connection::open_in_memory().unwrap();
+    prepare_evidence_database(&database, SQLITE_MAX_PAGE_COUNT).unwrap();
+    for (stream, symbol, count) in [("minute", "BTCUSDT", 4096), ("minute", "ETHUSDT", 3), ("daily", "BTCUSDT", 7)] {
+        for sequence in 0..count {
+            database.execute(
+                "INSERT INTO execution_rows VALUES (?1, ?2, ?3, '2026-06-01', ?4, ?4, ?4, 100.0, 100.0, 1.0)",
+                params![format!("{stream}:{symbol}:{sequence}"), stream, symbol, sequence],
+            ).unwrap();
+        }
+    }
+    let mut statement = database.prepare(super::replay::NEXT_EXECUTION_SEQUENCE_QUERY).unwrap();
+    for (stream, symbol, expected) in [("minute", "BTCUSDT", 4096), ("minute", "ETHUSDT", 3), ("daily", "BTCUSDT", 7), ("new", "BTCUSDT", 0)] {
+        statement.reset_status(rusqlite::StatementStatus::VmStep);
+        statement.reset_status(rusqlite::StatementStatus::FullscanStep);
+        let sequence: i64 = statement.query_row(params![stream, symbol], |row| row.get(0)).unwrap();
+        assert_eq!(sequence, expected);
+        assert_eq!(statement.get_status(rusqlite::StatementStatus::FullscanStep), 0, "sequence allocation must not scan the history");
+        assert!(statement.get_status(rusqlite::StatementStatus::VmStep) < 100, "sequence allocation must have bounded work per row");
+    }
+}
+
+#[test]
 fn reference_availability_uses_inclusive_cutoff_before_destination_open() {
     let destination_open = 10_000;
     let order_cutoff = 9_999;

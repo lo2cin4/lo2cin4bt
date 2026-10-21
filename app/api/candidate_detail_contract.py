@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, NoReturn
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
+from runtime_contracts.windows_path_io import io_path
 from runtime_contracts.candidate_detail_locator import (
     CandidateDetailLocatorError,
     load_candidate_detail_index,
@@ -61,6 +65,8 @@ class CandidateDetailContractService:
         run_id: str,
         candidate_id: str,
         matrix_payload: Dict[str, Any],
+        *,
+        columnar_projection: bool = False,
     ) -> Dict[str, Any]:
         try:
             self.registry.result_packages.require_candidate(run_id, candidate_id)
@@ -83,7 +89,8 @@ class CandidateDetailContractService:
         )
         if str(descriptor.get("storage_mode") or "") == "shared_columnar":
             return self._load_shared_columnar(
-                run_id, candidate_id, row, descriptor, matrix_payload
+                run_id, candidate_id, row, descriptor, matrix_payload,
+                columnar_projection=columnar_projection,
             )
         paths = self.registry.resolve_run_paths(run_id)
         managed_root = (paths["snapshot_dir"] / "managed_artifacts").resolve()
@@ -186,6 +193,7 @@ class CandidateDetailContractService:
         *,
         section_limits: Dict[str, int | None] | None = None,
         section_ranges: Dict[str, tuple[int, int]] | None = None,
+        columnar_projection: bool = False,
     ) -> Dict[str, Any]:
         """Load only requested shared-columnar tables for one candidate.
 
@@ -226,6 +234,7 @@ class CandidateDetailContractService:
             matrix_payload,
             table_limits=section_limits,
             table_ranges=section_ranges,
+            columnar_projection=columnar_projection,
         )
 
     def resolve_download(
@@ -332,6 +341,7 @@ class CandidateDetailContractService:
         *,
         table_limits: Dict[str, int | None] | None = None,
         table_ranges: Dict[str, tuple[int, int]] | None = None,
+        columnar_projection: bool = False,
     ) -> Dict[str, Any]:
         """Read one candidate from the immutable shared Rust result tables."""
         if descriptor.get("index_schema") == "candidate_detail_index.v1":
@@ -348,6 +358,16 @@ class CandidateDetailContractService:
                     managed_root=managed_root,
                     candidate_id=candidate_id,
                 )
+                summary = indexed.get('summary_refs', {}).get(candidate_id)
+                if summary:
+                    self.registry.result_packages.verify_artifact_path(run_id, Path(metadata['index_path']))
+                    native = self.registry.result_packages.read_artifact(run_id, candidate_id, 'perpetual_backtest_result.v1')
+                    return {'schema_version':'candidate_detail_artifact.v1', 'contract_id':self._CONTRACT_ID,
+                        'run_id':run_id, 'candidate_id':candidate_id, 'status':'summary_available',
+                        'result_materialization':'summary_only', 'detail_available':False,
+                        'request_hash':native['request_hash'], 'summary':native['summary'],
+                        'execution_spec':native['execution_spec'], 'result_type':'usdt_perpetual',
+                        'result':{}, 'timeline':{}, 'bar_time_audit':{}, 'replay_available':True}
             except CandidateDetailLocatorError as exc:
                 raise CandidateDetailContractError(exc.code, str(exc)) from exc
             try:
@@ -385,6 +405,7 @@ class CandidateDetailContractService:
         candidate_table_metadata = dict(candidate_entry.get("tables") or {})
         approved_part_paths = {path for paths in table_paths.values() for path in paths}
         tables: Dict[str, list[Dict[str, Any]]] = {}
+        projection_sources: Dict[str, list[Dict[str, Any]]] = {}
         for table_name, paths in table_paths.items():
             if table_limits is not None and table_name not in table_limits:
                 continue
@@ -421,49 +442,48 @@ class CandidateDetailContractService:
             else:
                 paths_to_read = paths
             selected_records: list[Dict[str, Any]] = []
+            selected_seen = 0
             for path in paths_to_read:
                 try:
-                    self.registry.result_packages.verify_artifact_path(run_id, path)
+                    record = self.registry.result_packages.verify_artifact_path(run_id, path)
                 except ResultPackageError as exc:
                     raise CandidateDetailContractError(exc.code, str(exc)) from exc
+                if columnar_projection:
+                    if not isinstance(metadata, dict) or metadata.get("row_count") is None:
+                        raise CandidateDetailContractError("artifact_metadata_mismatch", "columnar detail requires indexed candidate row counts")
+                    projection_sources.setdefault(table_name, []).append({
+                        "path": io_path(path), "content_hash": record["content_hash"],
+                        "byte_count": record["size_bytes"], "total_row_count": record["row_count"],
+                        "row_count": int(metadata["row_count"]),
+                    })
+                    continue
                 try:
-                    frame = pd.read_parquet(
-                        path,
-                        filters=[("Backtest_id", "==", candidate_id)],
-                    )
-                except Exception:  # pragma: no cover - filesystem/provider specific
-                    # Empty parquet files may infer Backtest_id as float64;
-                    # Arrow cannot compare that physical type to a string.
-                    # Retry the same declared table without a filter, then
-                    # apply the identity filter locally. This is not a path
-                    # fallback and remains bounded by the requested section.
-                    try:
-                        frame = pd.read_parquet(path)
-                    except Exception as retry_exc:  # pragma: no cover
-                        raise CandidateDetailContractError(
-                            "artifact_unavailable",
-                            f"shared result table cannot be read: {table_name}",
-                        ) from retry_exc
-                    if "Backtest_id" in frame.columns:
-                        frame = frame.loc[
-                            frame["Backtest_id"].astype(str) == candidate_id
-                        ]
-                if "Backtest_id" not in frame.columns:
-                    raise CandidateDetailContractError(
-                        "artifact_corrupt",
-                        f"shared result table is missing Backtest_id: {table_name}",
-                    )
-                selected = frame.loc[frame["Backtest_id"].astype(str) == candidate_id]
-                for record in selected.to_dict(orient="records"):
-                    selected_records.append(
-                        {str(key): value for key, value in record.items()}
-                    )
-                    if read_limit is not None and len(selected_records) >= read_limit:
-                        break
-                if read_limit is not None and len(selected_records) >= read_limit:
+                    parquet = pq.ParquetFile(io_path(path))
+                    if "Backtest_id" not in parquet.schema_arrow.names:
+                        raise CandidateDetailContractError("artifact_corrupt", f"shared result table is missing Backtest_id: {table_name}")
+                    for batch in parquet.iter_batches(batch_size=8192):
+                        ids = batch.column(batch.schema.get_field_index("Backtest_id"))
+                        if ids.null_count:
+                            raise CandidateDetailContractError("artifact_corrupt", f"shared result table has null Backtest_id: {table_name}")
+                        if not (pa.types.is_string(ids.type) or pa.types.is_large_string(ids.type) or pa.types.is_string_view(ids.type)):
+                            raise CandidateDetailContractError("artifact_corrupt", f"shared result table Backtest_id type is invalid: {table_name}")
+                        selected = batch.filter(pc.equal(ids, candidate_id))
+                        count = selected.num_rows
+                        offset = max(0, range_start - selected_seen) if table_ranges is not None else 0
+                        take = max(0, count - offset)
+                        if read_limit is not None:
+                            take = min(take, max(0, read_limit - selected_seen - offset))
+                        if take:
+                            selected_records.extend(selected.slice(offset, take).to_pylist())
+                        selected_seen += count
+                        if read_limit is not None and selected_seen >= read_limit:
+                            break
+                except CandidateDetailContractError:
+                    raise
+                except Exception as exc:
+                    raise CandidateDetailContractError("artifact_unavailable", f"shared result table cannot be read: {table_name}") from exc
+                if read_limit is not None and selected_seen >= read_limit:
                     break
-            if table_ranges is not None:
-                selected_records = selected_records[range_start:range_end]
             tables[table_name] = [
                 {
                     str(key): self._shared_json_value(value)
@@ -541,6 +561,10 @@ class CandidateDetailContractService:
                 for name, metadata in candidate_table_metadata.items()
                 if isinstance(metadata, dict) and metadata.get("row_count") is not None
             },
+            **({"columnar_source": {
+                "run_id": run_id, "candidate_id": candidate_id,
+                "managed_root": io_path(managed_root), "tables": projection_sources,
+            }} if columnar_projection else {}),
         }
 
     def _shared_manifest(

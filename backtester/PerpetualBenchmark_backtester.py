@@ -1,0 +1,88 @@
+"""Opt-in control-plane derivation and immutable native account relation. No finance."""
+import copy
+import hashlib
+import json
+from pathlib import Path
+from runtime_contracts.windows_path_io import io_path
+
+def validate_declaration(config):
+    data=config.get('data') or {};declaration=data.get('tradable_benchmark')
+    if declaration!={'kind':'buy_and_hold'}:
+        raise ValueError('tradable_benchmark: unsupported declaration')
+    platform=config.get('platform') or {};simulation=config.get('simulation') or {}
+    if (platform.get('workflow_id')!='single_backtest' or platform.get('strategy_profile_id')!='selection_timing_portfolio'
+        or len((config.get('universe') or {}).get('symbols') or [])!=1
+        or 'perpetual_execution_config' not in simulation or not data.get('evaluation_window')
+        or not data.get('evaluation_policy')):
+        raise ValueError('tradable_benchmark: ordinary single-symbol perpetual single_backtest with explicit evaluation window/policy required')
+    if any((f.get('alignment') or {}).get('policy_version') in ('asof_available.v1','asof_available_v1') for f in data.get('external_features') or []):
+        raise ValueError('tradable_benchmark: external as-of is unsupported')
+    model=(config.get('fill_model') or {}).get('execution_model')
+    if model not in ('perpetual_ioc_bar_open.v1','perpetual_ioc_bar_timeline.v2'):
+        raise ValueError('tradable_benchmark: unsupported fill model')
+    if model.endswith('timeline.v2') and (config['fill_model'].get('position_policy') or {}).get('on_entry_signal_while_holding')!='ignore_new_signal':
+        raise ValueError('tradable_benchmark: timer route is unsupported')
+
+def primary_config(config):
+    result=copy.deepcopy(dict(config));result['data'].pop('tradable_benchmark',None);return result
+
+def derive_request(config,primary):
+    from backtester.EngineRequest_backtester import build_engine_request
+    from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
+    validate_declaration(config)
+    if primary['workflow']['run_scope']!='single':raise ValueError('tradable_benchmark: Full single only')
+    kwargs=dict(request_id=primary['request_id'],run_scope='single',window=primary['workflow']['window'],resolved_parameters=primary['workflow']['resolved_parameters'])
+    if build_engine_request(primary_config(config),**kwargs)!=primary:
+        raise ValueError('tradable_benchmark: primary request differs from unchanged CONFIG')
+    derived=primary_config(config)
+    token=hashlib.sha256(primary['strategy']['strategy_id'].encode()).hexdigest()[:20]
+    derived['metadata']['strategy_id']='benchmark_hold_'+token
+    derived['computed_fields']=[dict(name='hold_decision',op='transform.where',source='close',condition='gt',value=0,true_value=1,false_value=1)]
+    if primary['simulation']['fill_model']['execution_model']=='perpetual_ioc_bar_open.v1':
+        derived['signals']={'position_decision':dict(field='hold_decision',kind='long_flat',missing='no_action',positive='long',negative='flat',zero='no_action',same_target_policy='hold_until_change')}
+        derived['allocation'].pop('short_weight',None)
+    else:
+        derived['signals']={'entry':dict(field='hold_decision',op='gt',value=0),'exit':dict(field='hold_decision',op='lt',value=0)}
+    derived['risk']['allow_short']=False;derived['risk']['long_short']='long_only'
+    request=build_engine_request(derived,**dict(kwargs,request_id='benchmark_hold_'+token))
+    def terms(r):
+        spec=copy.deepcopy(r['simulation']['perpetual_execution_spec']);spec['account'].pop('identity');return spec
+    if (terms(request)!=terms(primary) or request['workflow']!=primary['workflow'] or request['data_requirements']!=primary['data_requirements']
+        or request['simulation']['fill_model']!=primary['simulation']['fill_model']):
+        raise ValueError('tradable_benchmark: source/window/financial terms differ')
+    preflight_execution_capability(request,candidate_count=1,requested_materialization='full')
+    return request
+
+def _digest(path):return 'sha256:'+hashlib.sha256(Path(io_path(path)).read_bytes()).hexdigest()
+
+def _plain(path):return Path(str(path).removeprefix('\\\\?\\')).resolve()
+
+def execute_and_save_relation(request,primary,parent,parent_report,manifest,bundle_root,managed_root,client,*,idle_allowance,progress_callback):
+    from backtester.PerpetualResult_backtester import validated_response
+    from utils.filename_utils import artifact_run_id_from_canonical_id
+    root=Path(managed_root)/'benchmark_accounts';root.mkdir(exist_ok=False)
+    run=artifact_run_id_from_canonical_id(request['strategy']['strategy_id'])
+    envelope=client.execute_engine_request(request,manifest,market_data_bundle_root=str(bundle_root),timeout=None,
+        idle_heartbeat_timeout=idle_allowance,progress_callback=progress_callback,artifact_output_dir=str(root),artifact_run_id=run)
+    result,report,owner=validated_response(envelope,request,manifest,root,run)
+    for name,value in [('bound_benchmark_request.json',request),('mandatory_validation.json',report)]:
+        with Path(io_path(owner/name)).open('x',encoding='utf-8') as f:json.dump(value,f,indent=2)
+    files=[str(_plain(p)) for p in Path(io_path(owner)).iterdir() if p.is_file() and not p.name.endswith(('-wal','-shm'))]
+    relation=dict(schema_version='tradable_benchmark_relation.v1',kind='buy_and_hold',
+        primary=dict(candidate_id=parent['candidate_id'],request_hash=primary['request_hash'],result_hash=parent_report['result_hash'],native_result_path=str(Path(parent['locator_path']).parent/'perpetual_backtest_result.v1.json')),
+        benchmark=dict(candidate_id=result['candidate_id'],request_hash=request['request_hash'],result_hash=report['result_hash'],native_result_path=str(owner/'perpetual_backtest_result.v1.json')),
+        source_bundle_id=manifest['bundle_id'],source_content_hash=manifest['seal']['content_hash'],window=primary['workflow']['window'],
+        status='validated_account_saved',files=[dict(path=p,sha256=_digest(p)) for p in files])
+    path=root/'parent_relation.json'
+    with path.open('x',encoding='utf-8') as f:json.dump(relation,f,indent=2)
+    return dict(path=str(path),sha256=_digest(path)),files+[str(path)]
+
+def read_relation(reference,managed_root):
+    root=_plain(managed_root);path=_plain(reference['path']);path.relative_to(root/'benchmark_accounts')
+    if _digest(path)!=reference['sha256']:raise ValueError('tradable_benchmark: relation hash differs')
+    relation=json.loads(Path(io_path(path)).read_text(encoding='utf-8'))
+    if relation.get('schema_version')!='tradable_benchmark_relation.v1':raise ValueError('tradable_benchmark: relation schema differs')
+    for item in relation['files']:
+        p=_plain(item['path']);p.relative_to(root/'benchmark_accounts')
+        if _digest(p)!=item['sha256']:raise ValueError('tradable_benchmark: saved account file hash differs')
+    return relation

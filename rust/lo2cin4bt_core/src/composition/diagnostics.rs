@@ -81,6 +81,7 @@ pub(super) fn analyze(
     ] {
         metrics.insert(key.to_owned(), MetricValue::finite(value, reason));
     }
+    super::metrics_v2::extend(&input.config, rows, &nav, periods_per_year, &mut metrics);
     let mut ordered = nav.returns.clone();
     ordered.sort_by(f64::total_cmp);
     for (key, value) in [
@@ -395,6 +396,23 @@ pub(super) fn pool_trades(
     start: i64,
     end: i64,
 ) -> (Vec<PooledTrade>, TradeStatistics) {
+    pool_trades_with_boundary(sources, start, end, false)
+}
+
+pub(super) fn pool_trades_analysis(
+    sources: &[StrategySource],
+    start: i64,
+    end: i64,
+) -> (Vec<PooledTrade>, TradeStatistics) {
+    pool_trades_with_boundary(sources, start, end, true)
+}
+
+fn pool_trades_with_boundary(
+    sources: &[StrategySource],
+    start: i64,
+    end: i64,
+    exclude_entry_at_start: bool,
+) -> (Vec<PooledTrade>, TradeStatistics) {
     let mut trades = Vec::new();
     let mut missing = Vec::new();
     let mut excluded = 0;
@@ -403,7 +421,10 @@ pub(super) fn pool_trades(
             None => missing.push(source_index),
             Some(ledger) => {
                 for trade in ledger {
-                    if trade.entry_time_ms >= start && trade.exit_time_ms <= end {
+                    if trade.entry_time_ms >= start
+                        && !(exclude_entry_at_start && trade.entry_time_ms == start)
+                        && trade.exit_time_ms <= end
+                    {
                         trades.push(PooledTrade {
                             source_index,
                             trade: trade.clone(),
@@ -440,7 +461,11 @@ pub(super) fn pool_trades(
         }
     };
     let summary = TradeStatistics {
-        basis: "closed_asset_trades_fully_within_common_range_unweighted_count",
+        basis: if exclude_entry_at_start {
+            "analysis_closed_asset_trades_entry_strictly_after_first_effective_row_unweighted_count.v1"
+        } else {
+            "closed_asset_trades_fully_within_common_range_unweighted_count"
+        },
         included_count: trades.len(),
         excluded_boundary_count: excluded,
         win_rate: all(

@@ -8,6 +8,7 @@ expensive or externally visible work begins.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -57,10 +58,12 @@ class ExecutionCapabilityPreflightResult:
     route_authority: dict[str, Any]
     detail_index_contract: dict[str, Any]
     building_block_usages: tuple[dict[str, str], ...]
+    account_model: str = "legacy"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
+            "account_model": self.account_model,
             "profile_id": self.profile_id,
             "workflow_id": self.workflow_id,
             "candidate_count": self.candidate_count,
@@ -80,10 +83,26 @@ def preflight_execution_capability(
     requested_materialization: str | None = None,
     authority_path: Path | str | None = None,
 ) -> ExecutionCapabilityPreflightResult:
-    """Validate one request without loading data or classifying a Rust route."""
+    """Validate static capability declarations before data or engine work."""
+
+    simulation = _mapping(engine_request.get("simulation"))
+    account_model = ("usdt_perpetual" if "perpetual_execution_spec" in simulation else
+        "stock_margin" if _mapping(simulation.get("cash_quantity_capability")).get("schema_version")=="cash_quantity_execution.v5" else
+        "cash_spot" if "cash_quantity_capability" in simulation else "legacy")
+    if account_model in {"cash_spot","stock_margin"}:
+        cash = _mapping(simulation.get("cash_quantity_capability"))
+        workflow = _mapping(engine_request.get("workflow"))
+        admitted = (workflow.get("workflow_id") == "single_backtest" and workflow.get("run_scope") == "single") or (
+            workflow.get("workflow_id") == "parameter_matrix" and workflow.get("run_scope") in {"matrix_batch", "single"})
+        if not admitted or requested_materialization not in (None, "full"):
+            _reject("cash_output_not_admitted", "cash supports single or parameter matrix with retained Full artifacts")
+    if account_model == "usdt_perpetual":
+        from backtester.PerpetualConfig_backtester import validate_request_binding
+        validate_request_binding(engine_request)
 
     authority = _load_authority(authority_path)
     _validate_authority_contract(authority)
+    _validate_reference_alignment_policies(authority, engine_request)
 
     strategy = _mapping(engine_request.get("strategy"))
     workflow = _mapping(engine_request.get("workflow"))
@@ -108,6 +127,20 @@ def preflight_execution_capability(
         )
 
     count = _candidate_count(candidate_count, workflow)
+    if account_model == "usdt_perpetual":
+        metrics = _mapping(_mapping(engine_request.get("outputs")).get("metricstracker"))
+        shape_supported = (workflow_id == "single_backtest" and workflow.get("run_scope") == "single" and count == 1) or (
+            workflow_id == "parameter_matrix" and workflow.get("run_scope") == "matrix_batch" and count >= 1) or (
+            workflow_id in {"walk_forward_analysis", "rolling_validation"}
+            and workflow.get("run_scope") in {"validation_train_window", "validation_test_window"} and count >= 1)
+        summary_scope = workflow.get('run_scope') in {'matrix_batch', 'validation_train_window'}
+        if (not shape_supported or requested_materialization not in {None, "full", "summary_only"}
+                or (requested_materialization == 'summary_only' and not summary_scope)
+                or metrics.get("benchmark_symbol") or metrics.get("benchmark_parquet_path")):
+            _reject("execution_capability_unsupported_account_model_combination",
+                    "perpetual workflow/materialization/benchmark has no completed native output integration",
+                    account_model=account_model, workflow_id=workflow_id, candidate_count=count,
+                    materialization=requested_materialization)
     usages = _validate_building_block_usages(decision_plan, authority)
     _validate_actions(decision_plan, profile, profile_id)
     selected = _select_materialization(
@@ -118,7 +151,7 @@ def preflight_execution_capability(
         engine_request=engine_request,
         candidate_count=count,
         direct_artifacts_enabled=bool(direct_artifacts_enabled),
-        requested_materialization=requested_materialization,
+        requested_materialization=(requested_materialization or ('summary_only' if summary_scope and _mapping(simulation.get('perpetual_execution_spec')).get('schema_version') != 'perpetual_execution_request.v2' else 'full')) if account_model == "usdt_perpetual" else requested_materialization,
     )
     detail_contract = dict(_mapping(authority.get("candidate_detail_contract")))
     if selected not in set(detail_contract.get("required_for_materializations") or []):
@@ -130,6 +163,7 @@ def preflight_execution_capability(
     output_capability = _validate_output_combination(
         authority=authority,
         detail_contract=detail_contract,
+        account_model=account_model,
         profile_id=profile_id,
         workflow_id=workflow_id,
         materialization=selected,
@@ -145,6 +179,7 @@ def preflight_execution_capability(
         route_authority=dict(_mapping(authority.get("route_authority"))),
         detail_index_contract=detail_contract,
         building_block_usages=tuple(usages),
+        account_model=account_model,
     )
 
 
@@ -199,6 +234,7 @@ def _validate_authority_contract(authority: Mapping[str, Any]) -> None:
                 actions=unknown_actions,
             )
     _validate_operation_usage_authority(authority)
+    _validate_alignment_policy_authority(authority)
 
     detail = authority.get("candidate_detail_contract")
     if not isinstance(detail, Mapping):
@@ -281,11 +317,254 @@ def _require_evidence_path(
         )
 
 
+def _validate_alignment_policy_authority(authority: Mapping[str, Any]) -> None:
+    declarations = authority.get("reference_alignment_policies")
+    if not isinstance(declarations, Mapping):
+        _reject(
+            "execution_capability_alignment_authority_invalid",
+            "reference alignment policy declarations are required",
+            required="reference_alignment_policies",
+        )
+    expected = {
+        "legacy_strict": {
+            "policy_version": None,
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "status": "active",
+        },
+        "asof_available.v1": {
+            "policy_version": "asof_available.v1",
+            "session_relation": "latest_available_at_destination_cutoff",
+            "carry_policy": "bounded_by_max_age",
+            "status": "active",
+            "support": "supported_rust_v3_sealed_route",
+        },
+    }
+    if set(declarations) != set(expected):
+        _reject(
+            "execution_capability_alignment_authority_invalid",
+            "reference alignment policy declarations must be canonical and complete",
+            declared=sorted(str(key) for key in declarations),
+            required=sorted(expected),
+        )
+    for policy_name, required in expected.items():
+        declaration = declarations.get(policy_name)
+        if not isinstance(declaration, Mapping) or dict(declaration) != required:
+            _reject(
+                "execution_capability_alignment_authority_invalid",
+                "reference alignment policy declaration is malformed",
+                policy=policy_name,
+                declaration=dict(declaration) if isinstance(declaration, Mapping) else declaration,
+                required=required,
+            )
+
+
+def _validate_reference_alignment_policies(
+    authority: Mapping[str, Any], engine_request: Mapping[str, Any]
+) -> None:
+    declarations = authority["reference_alignment_policies"]
+    raw_features = _mapping(engine_request.get("data_requirements")).get("external_features")
+    if raw_features in (None, []):
+        return
+    if not isinstance(raw_features, list):
+        _reject(
+            "execution_capability_alignment_policy_invalid",
+            "external feature declarations must be a list",
+            feature_id="",
+            policy=None,
+        )
+    for raw_feature in raw_features:
+        feature = _mapping(raw_feature)
+        feature_id = str(feature.get("feature_id") or "")
+        alignment = feature.get("alignment")
+        if not isinstance(alignment, Mapping):
+            _reject(
+                "execution_capability_alignment_policy_invalid",
+                "external feature alignment declaration is required",
+                feature_id=feature_id,
+                policy=None,
+            )
+        has_policy = "policy_version" in alignment
+        policy = alignment.get("policy_version")
+        relation = alignment.get("session_relation")
+        carry_policy = alignment.get("carry_policy")
+        if not has_policy:
+            if relation != "same_official_session_label" or carry_policy != "forbidden":
+                _reject(
+                    "execution_capability_alignment_policy_invalid",
+                    "legacy alignment must use strict same-session and forbidden carry policy",
+                    feature_id=feature_id,
+                    policy=None,
+                    session_relation=relation,
+                    carry_policy=carry_policy,
+                )
+            continue
+        if not isinstance(policy, str) or policy not in declarations:
+            _reject(
+                "execution_capability_unknown_alignment_policy",
+                "external feature alignment policy is not declared",
+                feature_id=feature_id,
+                policy=policy,
+            )
+        declaration = declarations[policy]
+        if declaration.get("policy_version") != policy:
+            _reject(
+                "execution_capability_unknown_alignment_policy",
+                "external feature alignment policy is not a public policy version",
+                feature_id=feature_id,
+                policy=policy,
+            )
+        if (
+            relation != declaration["session_relation"]
+            or carry_policy != declaration["carry_policy"]
+        ):
+            _reject(
+                "execution_capability_alignment_policy_invalid",
+                "external feature alignment policy does not match its declared relation and carry mode",
+                feature_id=feature_id,
+                policy=policy,
+                session_relation=relation,
+                carry_policy=carry_policy,
+            )
+        if declaration["status"] != "active":
+            _reject(
+                "execution_capability_reserved_alignment_policy",
+                "external feature alignment policy is reserved until runtime evidence exists",
+                feature_id=feature_id,
+                policy=policy,
+                status=declaration["status"],
+                support=declaration.get("support"),
+            )
+
+
+def validate_sealed_v3_execution_route(
+    engine_request: Mapping[str, Any],
+    sealed_v3_manifest: Mapping[str, Any] | None,
+) -> None:
+    """Check the Python route envelope; Rust remains the route authority."""
+    requirements = _mapping(engine_request.get("data_requirements"))
+    raw_features = requirements.get("external_features")
+    if raw_features in (None, []):
+        return
+    if not isinstance(raw_features, list):
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "external feature declarations must be a list",
+            feature_id="",
+        )
+    asof_feature_ids = []
+    for raw_feature in raw_features:
+        feature = _mapping(raw_feature)
+        alignment = _mapping(feature.get("alignment"))
+        if alignment.get("policy_version") in {
+            "asof_available.v1",
+            "asof_available_v1",
+        }:
+            asof_feature_ids.append(str(feature.get("feature_id") or ""))
+    if not asof_feature_ids:
+        return
+    if not isinstance(sealed_v3_manifest, Mapping):
+        _reject(
+            "execution_capability_sealed_v3_context_required",
+            "actual asof execution requires a sealed v3 manifest",
+            feature_ids=asof_feature_ids,
+        )
+    for feature_id in asof_feature_ids:
+        _validate_sealed_v3_route_context(
+            sealed_v3_manifest,
+            engine_request=engine_request,
+            requested_feature_id=feature_id,
+        )
+
+
+def _validate_sealed_v3_route_context(
+    manifest: Mapping[str, Any] | None,
+    *,
+    engine_request: Mapping[str, Any],
+    requested_feature_id: str,
+) -> None:
+    """Check envelope shape only; Rust owns content and eligibility facts."""
+    if not isinstance(manifest, Mapping):
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed v3 route context must be a manifest object",
+            feature_id=requested_feature_id,
+        )
+    if manifest.get("schema_version") != "market_data_bundle.v3":
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed route context must use market_data_bundle.v3",
+            feature_id=requested_feature_id,
+        )
+    seal = _mapping(manifest.get("seal"))
+    content_hash = str(seal.get("content_hash") or "")
+    from backtester.RustEffectiveContext_backtester import _HASH_RE
+
+    if seal.get("state") != "sealed" or not _HASH_RE.fullmatch(content_hash):
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed route context must contain a sealed lowercase SHA-256 identity",
+            feature_id=requested_feature_id,
+        )
+    if engine_request.get("schema_version") != "engine_request.v2":
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed v3 route requires engine_request.v2",
+            feature_id=requested_feature_id,
+        )
+    evaluation_policy = _mapping(
+        _mapping(engine_request.get("data_requirements")).get("evaluation_policy")
+    )
+    if (
+        evaluation_policy.get("contract_version") != "evaluation-policy.v1"
+        or evaluation_policy.get("start_mode") not in {"cold_start", "prehistory"}
+    ):
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed v3 route requires the supported evaluation-policy request shape",
+            feature_id=requested_feature_id,
+        )
+    window = _mapping(_mapping(engine_request.get("workflow")).get("window"))
+    if set(window) != {"history_start", "start", "end"}:
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed v3 route requires an explicit history/start/end window",
+            feature_id=requested_feature_id,
+        )
+    try:
+        history_start = date.fromisoformat(str(window["history_start"]))
+        start = date.fromisoformat(str(window["start"]))
+        end = date.fromisoformat(str(window["end"]))
+    except (TypeError, ValueError):
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed v3 route window must use ISO dates",
+            feature_id=requested_feature_id,
+        )
+    if not history_start <= start <= end:
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed v3 route window ordering is invalid",
+            feature_id=requested_feature_id,
+        )
+    reference_ids = {
+        str(item.get("feature_id") or "")
+        for item in manifest.get("reference_streams") or []
+        if isinstance(item, Mapping)
+    }
+    if requested_feature_id not in reference_ids:
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed route context does not declare the requested feature identity",
+            feature_id=requested_feature_id,
+        )
+
+
 def _candidate_count(value: Any, workflow: Mapping[str, Any]) -> int:
     raw = value
     if raw is None:
         combo_guard = _mapping(workflow.get("combo_guard"))
-        estimated = combo_guard.get("estimated_total_combos")
+        estimated = combo_guard.get("selected_count", combo_guard.get("estimated_total_combos"))
         raw = estimated if estimated not in (None, 0, "") else 1
     if type(raw) is not int or raw < 1:
         _reject(
@@ -502,6 +781,7 @@ def _validate_output_combination(
     *,
     authority: Mapping[str, Any],
     detail_contract: Mapping[str, Any],
+    account_model: str,
     profile_id: str,
     workflow_id: str,
     materialization: str,
@@ -511,6 +791,7 @@ def _validate_output_combination(
         item
         for item in capabilities
         if isinstance(item, Mapping)
+        and account_model in set(item.get("account_models") or ["legacy"])
         and profile_id in set(item.get("profile_ids") or [])
         and workflow_id in set(item.get("workflow_ids") or [])
         and item.get("materialization") == materialization
@@ -543,6 +824,13 @@ def _validate_output_combination(
         symbol_field="symbol",
         capability_id=capability_id,
     )
+    if account_model == "usdt_perpetual":
+        _validate_output_evidence(
+            capability.get("validator_evidence"),
+            code="execution_capability_missing_output_validator_evidence",
+            message="perpetual output requires complete native source and financial validator evidence",
+            symbol_field="symbol", capability_id=capability_id,
+        )
     readers = capability.get("reader_evidence")
     writers = capability.get("writer_evidence")
     if not isinstance(readers, list) or not readers or not isinstance(writers, list) or not writers:
@@ -614,6 +902,15 @@ def _select_materialization(
         and all(isinstance(signals.get(name), Mapping) for name in summary.get("required_signal_nodes") or [])
         and (direct_artifacts_enabled or not summary.get("requires_direct_artifacts"))
     )
+    if 'perpetual_execution_spec' in _mapping(engine_request.get('simulation')):
+        model = _mapping(_mapping(engine_request.get('simulation')).get('perpetual_execution_spec'))
+        summary_supported = (model.get('schema_version') != 'perpetual_execution_request.v2'
+            and profile_id == 'selection_timing_portfolio'
+            and _mapping(engine_request.get('workflow')).get('run_scope') in {'matrix_batch', 'validation_train_window'}
+            and workflow_id in {'parameter_matrix', 'walk_forward_analysis', 'rolling_validation'}
+            and candidate_count >= 1 and direct_artifacts_enabled)
+    if "cash_quantity_capability" in _mapping(engine_request.get("simulation")):
+        summary_supported = False
     selected = requested_materialization or ("summary_only" if summary_supported else "full")
     if selected not in {"full", "summary_only"}:
         _reject(

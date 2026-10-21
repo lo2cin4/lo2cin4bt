@@ -40,8 +40,9 @@
         "destination_execution_stream_id": {"type": "string", "minLength": 1},
         "destination_calendar_id": {"type": "string", "minLength": 1},
         "destination_timezone": {"type": "string", "minLength": 1},
-        "session_relation": {"const": "same_official_session_label"},
-        "carry_policy": {"const": "forbidden"},
+        "policy_version": {"const": "asof_available.v1"},
+        "session_relation": {"enum": ["same_official_session_label", "latest_available_at_destination_cutoff"]},
+        "carry_policy": {"enum": ["forbidden", "bounded_by_max_age"]},
         "order_cutoff": {
           "type": "object",
           "additionalProperties": false,
@@ -90,6 +91,38 @@
     {
       "if": {"properties": {"availability": {"properties": {"model": {"const": "provider_session_close_plus_assumed_lag"}}}}, "required": ["availability"]},
       "then": {"properties": {"bar_spec": {"properties": {"unit": {"not": {"enum": ["minute", "hour"]}}}}}}
+    },
+    {
+      "if": {"properties": {"alignment": {"required": ["policy_version"]}}, "required": ["alignment"]},
+      "then": {
+        "properties": {
+          "alignment": {
+            "required": ["policy_version", "session_relation", "carry_policy"],
+            "properties": {
+              "policy_version": {"const": "asof_available.v1"},
+              "session_relation": {"const": "latest_available_at_destination_cutoff"},
+              "carry_policy": {"const": "bounded_by_max_age"}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"alignment": {"properties": {"session_relation": {"const": "latest_available_at_destination_cutoff"}}}}, "required": ["alignment"]},
+      "then": {"properties": {"alignment": {"required": ["policy_version"]}}}
+    },
+    {
+      "if": {"properties": {"alignment": {"not": {"required": ["policy_version"]}}}, "required": ["alignment"]},
+      "then": {
+        "properties": {
+          "alignment": {
+            "properties": {
+              "session_relation": {"const": "same_official_session_label"},
+              "carry_policy": {"const": "forbidden"}
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {

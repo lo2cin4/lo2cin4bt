@@ -273,3 +273,19 @@ def test_backend_sequence_contract_is_explicitly_start_then_action_then_complete
     action()
     assert [event["status"] for event in events] == ["running", "completed"]
     assert trace == ["action"]
+
+
+@pytest.mark.parametrize('operation,message',[
+    ('checkpoint_preparation','Preparing trade instructions'),
+    ('checkpoint_validation','Checking trade instructions'),
+    ('checkpoint_execution','Simulating trades and account changes'),
+    ('artifact_rows_written','Writing result tables'),
+    ('result_release_rows','Releasing completed trade detail')])
+def test_native_work_progress_displays_actual_operation_without_candidate_completion(operation,message):
+    from app.runtime.run_progress import native_backtest_work_progress
+    event=native_backtest_work_progress({'phase':'grouped_timeline_work','operation':operation,'processed_items':8192})
+    assert event['message']==message
+    assert event['rows_current']==8192
+    assert 'current' not in event and 'candidate_completed' not in event
+    assert event['status']=='running'
+    assert native_backtest_work_progress({'phase':'computed_signals','operation':operation,'processed_items':8192}) is None

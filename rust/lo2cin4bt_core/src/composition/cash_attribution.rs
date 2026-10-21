@@ -70,6 +70,25 @@ pub(super) fn attribute(
     rows: &[CompositionRow],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<AttributedTrade>, CashAttribution), CompositionError> {
+    attribute_with_boundary(input, aligned, rows, false, cancelled)
+}
+
+pub(super) fn attribute_analysis(
+    input: &CompositionInput,
+    aligned: &Alignment,
+    rows: &[CompositionRow],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Vec<AttributedTrade>, CashAttribution), CompositionError> {
+    attribute_with_boundary(input, aligned, rows, true, cancelled)
+}
+
+fn attribute_with_boundary(
+    input: &CompositionInput,
+    aligned: &Alignment,
+    rows: &[CompositionRow],
+    exclude_entry_at_start: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Vec<AttributedTrade>, CashAttribution), CompositionError> {
     let evidence_size: usize = input
         .sources
         .iter()
@@ -149,7 +168,9 @@ pub(super) fn attribute(
             let a = amounts[c];
             let scope = if cycle.exit_time_ms.is_none_or(|exit| exit > end) {
                 "open_at_end"
-            } else if cycle.entry_time_ms < start {
+            } else if cycle.entry_time_ms < start
+                || (exclude_entry_at_start && cycle.entry_time_ms == start)
+            {
                 "boundary_closed"
             } else {
                 "closed"
@@ -192,7 +213,33 @@ pub(super) fn attribute(
         }
     };
     let summary = CashAttribution {
-        basis: "scaled_source_valuation_pnl_in_unconverted_research_index_units",
+        winning_closed_count: metric(wins.len() as f64, "invalid_trade_count"),
+        losing_closed_count: metric(losses.len() as f64, "invalid_trade_count"),
+        flat_closed_count: metric(
+            (closed.len() - wins.len() - losses.len()) as f64,
+            "invalid_trade_count",
+        ),
+        average_net_pnl: metric(
+            closed.iter().map(|t| t.net_pnl).sum::<f64>() / closed.len() as f64,
+            "no_closed_asset_trades",
+        ),
+        payoff_ratio: metric(
+            (profit / wins.len() as f64) / (loss / losses.len() as f64),
+            "no_winning_or_losing_trades",
+        ),
+        source_trade_cost_total: metric(
+            trades.iter().map(|t| t.source_trade_cost).sum(),
+            "nonfinite_trade_cash",
+        ),
+        source_borrow_cost_total: metric(
+            trades.iter().map(|t| t.source_borrow_cost).sum(),
+            "nonfinite_trade_cash",
+        ),
+        basis: if exclude_entry_at_start {
+            "analysis_scaled_source_cash_pnl_entry_at_or_before_first_is_boundary.v1"
+        } else {
+            "scaled_source_valuation_pnl_in_unconverted_research_index_units"
+        },
         closed_count: closed.len(),
         closed_net_pnl: metric(
             closed.iter().map(|t| t.net_pnl).sum(),
@@ -228,4 +275,79 @@ pub(super) fn attribute(
         missing_sources: missing,
     };
     Ok((trades, summary))
+}
+
+pub(super) fn period_rows(
+    input: &CompositionInput,
+    aligned: &Alignment,
+    rows: &[CompositionRow],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<PeriodCashAttributionRow>, CompositionError> {
+    let start = aligned.times[0];
+    let end = *aligned.times.last().expect("nonempty alignment");
+    let mut output = Vec::new();
+    for (source_index, source) in input.sources.iter().enumerate() {
+        let ledger = source
+            .attribution
+            .as_ref()
+            .ok_or_else(|| CompositionError::Source {
+                source_id: source.identity.candidate_id.clone(),
+                message: "source valuation P&L ledger missing".into(),
+            })?;
+        validate(source, ledger, cancelled)?;
+        let first = aligned.indices[source_index][0];
+        let mut cursor = ledger
+            .flows
+            .partition_point(|flow| flow.observation_index <= first);
+        for interval in 1..rows.len() {
+            let units = rows[interval - 1].sleeve_values[source_index]
+                / source.observations[aligned.indices[source_index][interval - 1]].nav;
+            let mut reconciled = 0.0;
+            while cursor < ledger.flows.len()
+                && ledger.flows[cursor].observation_index <= aligned.indices[source_index][interval]
+            {
+                if cancelled() {
+                    return Err(CompositionError::Cancelled);
+                }
+                let flow = &ledger.flows[cursor];
+                let cycle = &ledger.cycles[flow.cycle_index];
+                let gross = flow.gross_pnl * units;
+                let trade_cost = flow.trade_cost * units;
+                let borrow_cost = flow.borrow_cost * units;
+                let net = gross - trade_cost - borrow_cost;
+                if [gross, trade_cost, borrow_cost, net]
+                    .iter()
+                    .any(|value| !value.is_finite())
+                {
+                    return Err(CompositionError::Reconciliation(
+                        "period cash attribution overflow".into(),
+                    ));
+                }
+                reconciled += net;
+                output.push(PeriodCashAttributionRow {
+                    time_ms: rows[interval].time_ms,
+                    source_index,
+                    trade_id: cycle.trade_id.clone(),
+                    scope: if cycle.entry_time_ms <= start {
+                        "boundary"
+                    } else if cycle.exit_time_ms.is_none_or(|time| time > end) {
+                        "open_at_end"
+                    } else {
+                        "closed"
+                    },
+                    gross_pnl: gross,
+                    source_trade_cost: trade_cost,
+                    source_borrow_cost: borrow_cost,
+                    net_pnl: net,
+                });
+                cursor += 1;
+            }
+            check(
+                reconciled,
+                rows[interval].sleeve_pnl[source_index],
+                "period cash attribution/sleeve P&L",
+            )?;
+        }
+    }
+    Ok(output)
 }

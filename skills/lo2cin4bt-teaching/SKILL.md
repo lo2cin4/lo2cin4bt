@@ -65,6 +65,17 @@ For reader-facing Traditional Chinese Lecture copy:
 - Explain WFA and rolling validation as explicit `validation_workflow/` wrappers. They are not automatic stages for every backtest, and Parameter Matrix is candidate expansion rather than validation.
 - For new examples, prefer `fill_model.timing = "timeline"` and explicit `actions[]`:
   `offset_bars` says how many bars after the signal/rebalance trigger, `price` is `open` or `close`, and `action` is `enter`, `exit`, `flatten`, or `set_target_weights`. Use `0` only for an action known before the session. Current-bar indicators, rankings, and signals must execute on a later bar through `offset_bars: 1` or `signal_close_for_next_bar`.
+- Teach requested/effective/history windows as separate concepts.
+  `cold_start` keeps NAV waiting rows while an indicator is unavailable and
+  does not trade; `prehistory` may seed readiness but does not create
+  score-before-start financial output. Shared required raw coverage is not
+  indicator readiness, comparison-only references do not narrow the score
+  window, and `asof_available.v1` with `bounded_by_max_age` is not an
+  execution-price fallback or publication proof.
+- Rust bounded-as-of/explicit-policy support is bounded evidence. Python normal,
+  matrix, and WFA consumer binding, order/fill/cash ledger, retention/replay,
+  and the corresponding UI remain incomplete; do not teach them as current
+  operations or as full 2.3.0 support.
 - Current public examples should use timeline `actions[]` directly and describe
   one shared Rust engine. Vector precomputation and sequential portfolio
   accounting are internal stages of that engine, not separate public routes.

@@ -16,9 +16,11 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence, cast
 
 import pandas as pd
+import pyarrow.parquet as pq
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from runtime_contracts.timeframe_contracts import parse_external_feature_max_age_ns
+from runtime_contracts.request_coverage import validate_request_coverage_contract
 from runtime_contracts.provider_authority import MarketDataContractError
 
 
@@ -38,6 +40,26 @@ def _validate_external_feature_max_age(feature: Any) -> None:
     if isinstance(feature, Mapping):
         _validate_availability_max_age(feature.get("availability"))
 
+
+
+def _validate_xm2c_stream_coverage(value: Any) -> None:
+    """Validate one stream coverage object without inferring missing metadata."""
+    if value is None:
+        return
+    if not isinstance(value, Mapping):
+        raise MarketDataContractError(
+            "xm2c_request_coverage_invalid",
+            "request_coverage must be an object",
+            provider="market_data",
+        )
+    try:
+        validate_request_coverage_contract(
+            {"contract_version": "xm2c-1", "execution": dict(value), "references": {}}
+        )
+    except ValueError as exc:
+        raise MarketDataContractError(
+            "xm2c_request_coverage_invalid", str(exc), provider="market_data"
+        ) from exc
 
 def _validate_v3_reference_max_ages(manifest: Mapping[str, Any]) -> None:
     streams = manifest.get("reference_streams")
@@ -146,10 +168,11 @@ class MarketDataBundleV3:
         validate_market_data_bundle_v3_manifest(payload)
         return payload
 
-    def _table(self, table_id: str) -> pd.DataFrame:
+    def _table(
+        self, table_id: str, *, columns: Sequence[str] | None = None
+    ) -> pd.DataFrame:
         manifest = self.read_manifest()
         path = _resolve_v3_bundle_table_path(self.manifest_path, manifest, table_id)
-        frame = pd.read_parquet(path)
         expected = (
             [
                 field["name"]
@@ -158,10 +181,14 @@ class MarketDataBundleV3:
             if table_id == "execution_rows"
             else None
         )
-        if (
-            expected is not None
-            and [str(column) for column in frame.columns] != expected
-        ):
+        if columns is not None and expected is not None:
+            if pq.ParquetFile(path).schema_arrow.names != expected:
+                raise ValueError(f"MarketDataBundle v3 table columns mismatch: {table_id}")
+            if not set(columns).issubset(expected):
+                raise ValueError(f"MarketDataBundle v3 table lacks requested columns: {table_id}")
+            columns = [name for name in expected if name in columns]
+        frame = pd.read_parquet(path, columns=columns) if columns is not None else pd.read_parquet(path)
+        if expected is not None and columns is None and list(frame.columns) != expected:
             raise ValueError(f"MarketDataBundle v3 table columns mismatch: {table_id}")
         return frame
 
@@ -185,18 +212,19 @@ class MarketDataBundleV3:
         ]
 
     def _execution_projection(
-        self,
+        self, *, fields: Sequence[str] | None = None,
     ) -> tuple[Dict[str, Any], pd.DataFrame, pd.DatetimeIndex]:
         manifest = self.read_manifest()
-        table = self._table("execution_rows")
-        if table.empty:
-            raise ValueError("MarketDataBundle v3 execution_rows is empty")
         execution = manifest["execution_stream"]
         row_key = (
             "session_label"
             if execution["bar_spec"]["unit"] == "day"
             else "event_timestamp"
         )
+        columns = list(dict.fromkeys([row_key, "symbol", *fields])) if fields is not None else None
+        table = self._table("execution_rows", columns=columns)
+        if table.empty:
+            raise ValueError("MarketDataBundle v3 execution_rows is empty")
         if row_key not in table.columns:
             raise ValueError(f"MarketDataBundle v3 execution table lacks {row_key}")
         index = pd.to_datetime(
@@ -221,8 +249,18 @@ class MarketDataBundleV3:
             )
         return execution, table, index
 
-    def load_frames(self) -> Dict[str, pd.DataFrame]:
-        execution, table, index = self._execution_projection()
+    def load_frames(self, *, financial_window: tuple[str, str] | None = None) -> Dict[str, pd.DataFrame]:
+        execution, table, index = self._execution_projection(fields=_BARS)
+        if financial_window is not None:
+            start, end = (pd.Timestamp(value) for value in financial_window)
+            if index.tz is None:
+                start, end = (value.tz_localize(None) for value in (start, end))
+            else:
+                start, end = (value.tz_localize("UTC") if value.tzinfo is None else value.tz_convert("UTC") for value in (start, end))
+            if start >= end:
+                raise ValueError("MarketDataBundle v3 financial window is invalid")
+            selected = (index >= start) & (index < end)
+            table, index = table.loc[selected], index[selected]
         declared_symbols = [str(item) for item in execution["symbols"]]
         if set(table["symbol"].astype(str)) != set(declared_symbols):
             raise ValueError(
@@ -231,7 +269,7 @@ class MarketDataBundleV3:
         frames: Dict[str, pd.DataFrame] = {}
         for field in _BARS:
             frame = (
-                table.assign(_index=index)
+                table[["symbol", field]].assign(_index=index)
                 .pivot(index="_index", columns="symbol", values=field)
                 .rename_axis(index=TIME_COLUMN, columns=None)
                 .reindex(columns=declared_symbols)
@@ -243,8 +281,28 @@ class MarketDataBundleV3:
             frames[field] = frame
         return frames
 
+    def load_reference_rows(self, feature_id: str) -> pd.DataFrame:
+        """Load one sealed reference table without filling or realigning it."""
+
+        normalized = str(feature_id or "").strip()
+        if not normalized:
+            raise ValueError("MarketDataBundle v3 reference feature_id is required")
+        manifest = self.read_manifest()
+        stream_ids = {
+            str(item.get("feature_id") or "")
+            for item in manifest.get("reference_streams") or []
+            if isinstance(item, Mapping)
+        }
+        if normalized not in stream_ids:
+            raise ValueError(
+                f"MarketDataBundle v3 reference stream is not sealed: {normalized}"
+            )
+        return self._table(f"reference_rows.{normalized}").copy()
+
     def load_execution_timeline(self) -> pd.DataFrame:
-        execution, table, index = self._execution_projection()
+        execution, table, index = self._execution_projection(
+            fields=["event_timestamp", "available_timestamp", "session_label"]
+        )
         semantics = execution["timestamp_semantics"]
         convention = str(semantics["timestamp_convention"])
         event = pd.to_datetime(table["event_timestamp"], utc=True, errors="raise")
@@ -289,19 +347,22 @@ class MarketDataBundleV3:
                 close = event + duration
         lifecycle = pd.DataFrame(
             {
-                "bar_open_timestamp": opened.to_numpy(),
-                "bar_close_timestamp": close.to_numpy(),
-                "available_timestamp": available.to_numpy(),
+                "bar_open_timestamp": opened.array,
+                "bar_close_timestamp": close.array,
+                "available_timestamp": available.array,
                 "session_label": table["session_label"].astype(str).to_numpy(),
             },
             index=pd.DatetimeIndex(index, name=TIME_COLUMN),
         )
+        del table, event, available, opened, close
         lifecycle_counts = lifecycle.groupby(level=0, sort=False).nunique(dropna=False)
         if (lifecycle_counts > 1).any().any():
             raise ValueError(
                 "MarketDataBundle v3 symbols disagree on execution lifecycle"
             )
+        del lifecycle_counts
         timeline = lifecycle.groupby(level=0, sort=False).first()
+        del lifecycle
         timeline.insert(
             0,
             "external_execution_sequence",
@@ -315,8 +376,8 @@ class MarketDataBundleV3:
             timeline[column] = pd.to_datetime(timeline[column], utc=True)
         return timeline
 
-    def primary_frame(self) -> pd.DataFrame:
-        return self.load_frames()["close"]
+    def primary_frame(self, *, financial_window: tuple[str, str] | None = None) -> pd.DataFrame:
+        return self.load_frames(financial_window=financial_window)["close"]
 
     def validate_against_engine_request(
         self, engine_request: Mapping[str, Any]
@@ -432,6 +493,25 @@ def _canonical_external_feature_identity(
     alignment = dict(feature["alignment"])
     order_cutoff = dict(alignment["order_cutoff"])
     validator_replay = dict(feature["validator_replay"])
+    alignment_identity = {
+        "destination_execution_stream_id": alignment[
+            "destination_execution_stream_id"
+        ],
+        "destination_calendar_id": alignment["destination_calendar_id"],
+        "destination_timezone": alignment["destination_timezone"],
+        "session_relation": alignment["session_relation"],
+        "carry_policy": alignment["carry_policy"],
+        "order_cutoff": {
+            "model": order_cutoff["model"],
+            "timestamp_field": order_cutoff["timestamp_field"],
+            "destination_open_field": order_cutoff["destination_open_field"],
+            "comparison": order_cutoff["comparison"],
+        },
+        "close_action": alignment["close_action"],
+        "missing_destination_close": alignment["missing_destination_close"],
+    }
+    if "policy_version" in alignment:
+        alignment_identity["policy_version"] = alignment["policy_version"]
     return {
         "schema_version": feature["schema_version"],
         "contract_id": feature["contract_id"],
@@ -456,23 +536,7 @@ def _canonical_external_feature_identity(
             "available_time_field": availability["available_time_field"],
             "max_age": availability["max_age"],
         },
-        "alignment": {
-            "destination_execution_stream_id": alignment[
-                "destination_execution_stream_id"
-            ],
-            "destination_calendar_id": alignment["destination_calendar_id"],
-            "destination_timezone": alignment["destination_timezone"],
-            "session_relation": alignment["session_relation"],
-            "carry_policy": alignment["carry_policy"],
-            "order_cutoff": {
-                "model": order_cutoff["model"],
-                "timestamp_field": order_cutoff["timestamp_field"],
-                "destination_open_field": order_cutoff["destination_open_field"],
-                "comparison": order_cutoff["comparison"],
-            },
-            "close_action": alignment["close_action"],
-            "missing_destination_close": alignment["missing_destination_close"],
-        },
+        "alignment": alignment_identity,
         "validator_replay": {
             "source": validator_replay["source"],
             "policy": validator_replay["policy"],
@@ -884,8 +948,10 @@ class ExecutionIngressArtifact(_IngressArtifactValidationMixin):
     source_identity: Mapping[str, Any]
     session_windows: Sequence[SessionWindow]
     calendar_rules_version: str
+    request_coverage: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        _validate_xm2c_stream_coverage(self.request_coverage)
         provider = str(self.source_identity.get("provider_id") or self.provider_id)
         self._validate_artifact(role="execution", provider=provider)
         object.__setattr__(self, "artifact_root", Path(self.artifact_root).resolve())
@@ -927,10 +993,12 @@ class ReferenceIngressArtifact(_IngressArtifactValidationMixin):
     capability: Mapping[str, Any] | None = None
     metadata_accounting: Mapping[str, Any] | None = None
     source_identity: Mapping[str, Any] = MappingProxyType({})
+    request_coverage: Mapping[str, Any] | None = None
 
     _role = "reference"
 
     def __post_init__(self) -> None:
+        _validate_xm2c_stream_coverage(self.request_coverage)
         _validate_external_feature_max_age(self.feature_spec)
         legacy_path_only = (
             self.ingress_path is not None
@@ -1307,6 +1375,111 @@ def _v3_table_fields(role: str) -> list[Dict[str, Any]]:
             ("eligible", "bool", False, "eligibility"),
             ("reason", "utf8", False, "eligibility_reason"),
         ],
+        "stock_basis_action_evidence_v1": [('source_row_id', 'utf8', False, 'stock_source_field'), ('symbol', 'utf8', False, 'stock_source_field'), ('session_label', 'utf8', False, 'stock_source_field'), ('evidence_scope', 'utf8', False, 'stock_source_field'), ('source_basis', 'utf8', False, 'stock_source_field'), ('quote_open', 'float64', False, 'stock_source_field'), ('quote_high', 'float64', False, 'stock_source_field'), ('quote_low', 'float64', False, 'stock_source_field'), ('quote_close', 'float64', False, 'stock_source_field'), ('quote_volume', 'float64', False, 'stock_source_field'), ('adj_close', 'float64', False, 'stock_source_field'), ('dividends', 'float64', False, 'stock_source_field'), ('stock_splits', 'float64', False, 'stock_source_field'), ('basis_asof', 'utf8', False, 'stock_source_field'), ('source_input_sha256', 'utf8', False, 'stock_source_field')],
+        "stock_basis_action_evidence_v2": [('source_row_id', 'utf8', False, 'stock_source_field'), ('symbol', 'utf8', False, 'stock_source_field'), ('session_label', 'utf8', False, 'stock_source_field'), ('evidence_scope', 'utf8', False, 'stock_source_field'), ('source_basis', 'utf8', False, 'stock_source_field'), ('quote_open', 'float64', False, 'stock_source_field'), ('quote_high', 'float64', False, 'stock_source_field'), ('quote_low', 'float64', False, 'stock_source_field'), ('quote_close', 'float64', False, 'stock_source_field'), ('quote_volume', 'float64', False, 'stock_source_field'), ('adj_close', 'float64', True, 'stock_source_field'), ('dividends', 'float64', True, 'stock_source_field'), ('stock_splits', 'float64', True, 'stock_source_field'), ('basis_asof', 'utf8', False, 'stock_source_field'), ('source_input_sha256', 'utf8', False, 'stock_source_field')],
+        "cash_execution_evidence": [
+            ("source_row_id", "utf8", False, "execution_row_identity"),
+            ("stream_id", "utf8", False, "execution_stream_identity"),
+            ("symbol", "utf8", False, "instrument_identity"),
+            ("instrument_id", "utf8", False, "instrument_identity"),
+            ("event_timestamp", "timestamp_ns_utc", False, "event_time"),
+            ("available_timestamp", "timestamp_ns_utc", False, "available_time"),
+            ("external_execution_sequence", "int64", False, "execution_sequence"),
+            ("session_label", "utf8", False, "session_identity"),
+            ("raw_price_atoms", "utf8", False, "raw_tradable_price_atoms"),
+            ("price_scale", "int64", False, "price_scale"),
+            ("price_increment", "int64", False, "price_increment"),
+            ("price_field", "utf8", False, "raw_price_field"),
+            ("raw_price_source_identity", "utf8", False, "raw_price_source"),
+            ("price_basis", "utf8", False, "price_basis"),
+            ("corporate_action_status", "utf8", False, "corporate_action_status"),
+            ("capacity_atoms", "utf8", False, "prior_completed_capacity_atoms"),
+            ("quantity_scale", "int64", False, "quantity_scale"),
+            ("quantity_increment", "int64", False, "quantity_increment"),
+            ("capacity_completed_at", "timestamp_ns_utc", False, "capacity_completed_time"),
+            ("capacity_source_row_id", "utf8", False, "capacity_source_row"),
+            ("capacity_source_identity", "utf8", False, "capacity_source"),
+            ("settlement_currency", "utf8", False, "settlement_currency"),
+            ("currency_source_identity", "utf8", False, "currency_source"),
+            ("money_scale", "int64", False, "money_scale"),
+            ("money_increment", "int64", False, "money_increment"),
+        ],
+        "cash_execution_evidence_v2": [
+            ("source_row_id", "utf8", False, "execution_row_identity"),
+            ("stream_id", "utf8", False, "execution_stream_identity"),
+            ("symbol", "utf8", False, "instrument_identity"),
+            ("instrument_id", "utf8", False, "instrument_identity"),
+            ("event_timestamp", "timestamp_ns_utc", False, "event_time"),
+            ("available_timestamp", "timestamp_ns_utc", False, "available_time"),
+            ("session_label", "utf8", False, "session_identity"),
+            ("open_price_atoms", "utf8", False, "raw_tradable_open_price_atoms"),
+            ("close_price_atoms", "utf8", False, "raw_tradable_close_price_atoms"),
+            ("price_scale", "int64", False, "price_scale"),
+            ("price_increment", "int64", False, "price_increment"),
+            ("raw_price_source_identity", "utf8", False, "raw_price_source"),
+            ("price_basis", "utf8", False, "price_basis"),
+            ("corporate_action_status", "utf8", False, "corporate_action_status"),
+            ("capacity_atoms", "utf8", False, "prior_completed_capacity_atoms"),
+            ("quantity_scale", "int64", False, "quantity_scale"),
+            ("quantity_increment", "int64", False, "quantity_increment"),
+            ("capacity_completed_at", "timestamp_ns_utc", False, "capacity_completed_time"),
+            ("capacity_source_row_id", "utf8", False, "capacity_source_row"),
+            ("capacity_source_identity", "utf8", False, "capacity_source"),
+            ("settlement_currency", "utf8", False, "settlement_currency"),
+            ("currency_source_identity", "utf8", False, "currency_source"),
+            ("money_scale", "int64", False, "money_scale"),
+            ("money_increment", "int64", False, "money_increment"),
+        ],
+        "cash_execution_evidence_v3": [
+            ("source_row_id", "utf8", False, "execution_row_identity"),
+            ("stream_id", "utf8", False, "execution_stream_identity"),
+            ("symbol", "utf8", False, "instrument_identity"),
+            ("instrument_id", "utf8", False, "instrument_identity"),
+            ("event_timestamp", "timestamp_ns_utc", False, "event_time"),
+            ("available_timestamp", "timestamp_ns_utc", False, "available_time"),
+            ("session_label", "utf8", False, "session_identity"),
+            ("open_price_atoms", "utf8", False, "raw_tradable_open_price_atoms"),
+            ("close_price_atoms", "utf8", False, "raw_tradable_close_price_atoms"),
+            ("open_source_f64_bits", "utf8", False, "source_open_float64_bits"),
+            ("close_source_f64_bits", "utf8", False, "source_close_float64_bits"),
+            ("open_source_precision", "utf8", False, "source_open_precision"),
+            ("close_source_precision", "utf8", False, "source_close_precision"),
+            ("open_normalization_method", "utf8", False, "open_tick_normalization"),
+            ("close_normalization_method", "utf8", False, "close_tick_normalization"),
+            ("price_scale", "int64", False, "price_scale"),
+            ("price_increment", "int64", False, "price_increment"),
+            ("raw_price_source_identity", "utf8", False, "raw_price_source"),
+            ("price_basis", "utf8", False, "price_basis"),
+            ("corporate_action_status", "utf8", False, "corporate_action_status"),
+            ("capacity_atoms", "utf8", False, "prior_completed_capacity_atoms"),
+            ("quantity_scale", "int64", False, "quantity_scale"),
+            ("quantity_increment", "int64", False, "quantity_increment"),
+            ("capacity_completed_at", "timestamp_ns_utc", False, "capacity_completed_time"),
+            ("capacity_source_row_id", "utf8", False, "capacity_source_row"),
+            ("capacity_source_identity", "utf8", False, "capacity_source"),
+            ("settlement_currency", "utf8", False, "settlement_currency"),
+            ("currency_source_identity", "utf8", False, "currency_source"),
+            ("money_scale", "int64", False, "money_scale"),
+            ("money_increment", "int64", False, "money_increment"),
+        ],
+        "cash_open_quote_evidence": [
+            ("quote_row_id", "utf8", False, "quote_row_identity"),
+            ("execution_source_row_id", "utf8", False, "execution_row_identity"),
+            ("stream_id", "utf8", False, "execution_stream_identity"),
+            ("symbol", "utf8", False, "instrument_identity"),
+            ("instrument_id", "utf8", False, "instrument_identity"),
+            ("session_label", "utf8", False, "session_identity"),
+            ("quote_event_timestamp", "timestamp_ns_utc", False, "quote_event_time"),
+            ("quote_available_timestamp", "timestamp_ns_utc", False, "quote_available_time"),
+            ("external_execution_sequence", "int64", False, "execution_event_sequence"),
+            ("raw_price_atoms", "utf8", False, "raw_tradable_price_atoms"),
+            ("price_scale", "int64", False, "price_scale"),
+            ("price_increment", "int64", False, "price_increment"),
+            ("price_field", "utf8", False, "raw_price_field"),
+            ("raw_price_source_identity", "utf8", False, "raw_price_source"),
+            ("price_basis", "utf8", False, "price_basis"),
+            ("corporate_action_status", "utf8", False, "corporate_action_status"),
+        ],
     }
     return [
         {
@@ -1326,6 +1499,7 @@ def _execution_ingress_artifact_from_published_path(
     provider_id: str,
     connector_id: str,
     stream_id: str,
+    request_coverage: Mapping[str, Any] | None = None,
 ) -> ExecutionIngressArtifact:
     path = Path(ingress_path).resolve(strict=True)
     content_hash = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1395,6 +1569,7 @@ def _execution_ingress_artifact_from_published_path(
         source_identity=source_identity,
         session_windows=session_windows,
         calendar_rules_version="runtime-v1",
+        request_coverage=request_coverage,
     )
 
 
@@ -1416,6 +1591,8 @@ def _atomic_seal_request_from_artifacts(
             ],
             "calendar_rules_version": str(artifact.calendar_rules_version),
         }
+        if artifact.request_coverage is not None:
+            value["request_coverage"] = copy.deepcopy(dict(artifact.request_coverage))
         if reference:
             value["feature_spec"] = copy.deepcopy(dict(artifact.feature_spec))
         else:
@@ -1480,6 +1657,21 @@ def build_v3_atomic_draft_manifest(
     session_model = dict(spec.get("session_model") or {})
     execution = dict(request["execution_artifact"])
     references = [dict(item) for item in request.get("reference_artifacts") or []]
+    execution_coverage = execution.get("request_coverage")
+    reference_coverages = [item.get("request_coverage") for item in references]
+    coverage_opt_in = execution_coverage is not None or any(
+        coverage is not None for coverage in reference_coverages
+    )
+    if coverage_opt_in:
+        if execution_coverage is None or any(
+            coverage is None for coverage in reference_coverages
+        ):
+            raise ValueError(
+                "xm2c-1 atomic draft requires request_coverage on execution and every reference"
+            )
+        _validate_xm2c_stream_coverage(execution_coverage)
+        for coverage in reference_coverages:
+            _validate_xm2c_stream_coverage(coverage)
     calendar_id = str(session_model.get("calendar_id") or "")
     timezone = str(session_model.get("timezone") or "")
     session_scope = str(stream.get("session_scope") or "")
@@ -1562,23 +1754,26 @@ def build_v3_atomic_draft_manifest(
         )
         identity_availability = dict(feature_identity["availability"])
         reference_bar = dict(feature_identity["bar_spec"])
-        reference_streams.append(
-            {
-                "feature_id": feature_id,
-                "feature_identity": feature_identity,
-                "source": sealed_source,
-                "connector_id": str(descriptor["connector_id"]),
-                "availability_identity": identity_availability,
-                "calendar_id": reference_calendar,
-                "timezone": str(feature["timezone"]),
-                "bar_spec": reference_bar,
-                "event_time_field": "event_timestamp",
-                "available_time_field": "available_timestamp",
-                "source_row_id_field": "source_row_id",
-                "table": feature_id,
-                "session_window_table": reference_calendar,
-            }
-        )
+        reference_stream = {
+            "feature_id": feature_id,
+            "feature_identity": feature_identity,
+            "source": sealed_source,
+            "connector_id": str(descriptor["connector_id"]),
+            "availability_identity": identity_availability,
+            "calendar_id": reference_calendar,
+            "timezone": str(feature["timezone"]),
+            "bar_spec": reference_bar,
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "source_row_id_field": "source_row_id",
+            "table": feature_id,
+            "session_window_table": reference_calendar,
+        }
+        if descriptor.get("request_coverage") is not None:
+            reference_stream["request_coverage"] = copy.deepcopy(
+                descriptor["request_coverage"]
+            )
+        reference_streams.append(reference_stream)
         reference_tables[feature_id] = {
             "table_id": f"reference_rows.{feature_id}",
             "role": "reference_rows",
@@ -1609,6 +1804,18 @@ def build_v3_atomic_draft_manifest(
             }
         ]
     }
+    has_asof_alignment = any(
+        (stream.get("feature_identity") or {})
+        .get("alignment", {})
+        .get("policy_version")
+        in {"asof_available.v1", "asof_available_v1"}
+        for stream in reference_streams
+    )
+    mapping_policy_id = (
+        "cross_market_session_eligibility.v2"
+        if has_asof_alignment
+        else "cross_market_session_eligibility.v1"
+    )
     for registered_id, table in session_tables.items():
         source_units[table["table_id"]] = [
             {
@@ -1642,14 +1849,100 @@ def build_v3_atomic_draft_manifest(
         source_units["eligibility_mapping"] = [
             {
                 "kind": "derived_table",
-                "unit_id": "cross_market_session_eligibility.v1",
+                "unit_id": mapping_policy_id,
                 "ordinal": 1,
                 "logical_rows_hash": zero,
             }
         ]
+    cash_artifact = request.get("cash_evidence_artifact")
+    quote_artifact = request.get("cash_open_quote_artifact")
+    stock_artifact = request.get("stock_basis_action_evidence_artifact")
+    if quote_artifact is not None and cash_artifact is None:
+        raise ValueError(
+            "cash_open_quote_artifact requires cash_evidence_artifact capacity sidecar"
+        )
+
+    def add_cash_evidence_table(
+        artifact: Mapping[str, Any], *, table_id: str, role: str
+    ) -> Dict[str, Any]:
+        relative_path = str(artifact.get("artifact_relative_path") or "")
+        accounting = artifact.get("metadata_accounting")
+        if not relative_path or not isinstance(accounting, Mapping):
+            raise ValueError(f"{table_id} artifact descriptor is incomplete")
+        try:
+            row_count = int(accounting["reserved_rows"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"{table_id} artifact row reservation is invalid") from exc
+        if row_count < 1:
+            raise ValueError(f"{table_id} artifact row reservation must be positive")
+        fields = _v3_table_fields(role if role in {"cash_execution_evidence_v2", "cash_execution_evidence_v3", "stock_basis_action_evidence_v1", "stock_basis_action_evidence_v2"} else table_id)
+        if role in {"stock_basis_action_evidence_v1","stock_basis_action_evidence_v2"}:
+            from runtime_contracts.windows_path_io import io_path
+            owned_root = Path(str(artifact["artifact_root"])).resolve(strict=True)
+            evidence_path = (owned_root / relative_path).resolve(strict=True)
+            evidence_path.relative_to(owned_root)
+            actual = pq.read_schema(io_path(evidence_path))
+            for field in fields:
+                if field["name"] in {"adj_close","dividends","stock_splits"}:
+                    field["nullable"] = actual.field(field["name"]).nullable
+        source_units[table_id] = [
+            {
+                "kind": "file_chunk",
+                "unit_id": relative_path,
+                "ordinal": 1,
+                "logical_rows_hash": zero,
+            }
+        ]
+        return {
+            "table_id": table_id,
+            "role": role,
+            "transport": "parquet",
+            "path": relative_path,
+            "row_count": row_count,
+            "ordered_fields": fields,
+            "logical_rows_hash_algorithm": "arrow-logical-row-sha256.v1",
+            "logical_rows_hash": zero,
+        }
+
+    cash_schema_version = (
+        str(cash_artifact.get("evidence_schema_version") or "")
+        if isinstance(cash_artifact, Mapping)
+        else ""
+    )
+    if cash_schema_version not in {
+        "",
+        "cash_execution_evidence.v2",
+        "cash_execution_evidence.v3",
+    }:
+        raise ValueError("unsupported cash evidence schema version")
+    cash_evidence_role = {
+        "": "cash_execution_evidence",
+        "cash_execution_evidence.v2": "cash_execution_evidence_v2",
+        "cash_execution_evidence.v3": "cash_execution_evidence_v3",
+    }[cash_schema_version]
+    cash_evidence_table = (
+        add_cash_evidence_table(
+            cash_artifact,
+            table_id="cash_execution_evidence",
+            role=cash_evidence_role,
+        )
+        if isinstance(cash_artifact, Mapping)
+        else None
+    )
+    quote_evidence_table = (
+        add_cash_evidence_table(
+            quote_artifact,
+            table_id="cash_open_quote_evidence",
+            role="cash_open_quote_evidence_v1",
+        )
+        if isinstance(quote_artifact, Mapping)
+        else None
+    )
+    stock_table = add_cash_evidence_table(stock_artifact, table_id="stock_basis_action_evidence", role="stock_basis_action_evidence_v2" if stock_artifact.get("evidence_schema_version") == "stock_basis_action_evidence.v2" else "stock_basis_action_evidence_v1") if isinstance(stock_artifact, Mapping) else None
     return {
         "schema_version": V3_SCHEMA_VERSION,
         "contract_id": "lo2cin4bt.market_data_bundle.v3",
+        **({"request_coverage_contract_version": "xm2c-1"} if coverage_opt_in else {}),
         "bundle_id": f"mdbv3-sha256-{zero}",
         "seal": {
             "state": "sealed",
@@ -1667,6 +1960,10 @@ def build_v3_atomic_draft_manifest(
         },
         "execution_stream": {
             "stream_id": str(stream.get("stream_id") or "execution"),
+            **({"market_type": execution["source_identity"]["market_type"]}
+               if "market_type" in execution.get("source_identity", {}) else {}),
+            **({"account_inputs": execution["source_identity"]["account_inputs"]}
+               if "account_inputs" in execution.get("source_identity", {}) else {}),
             "role": "execution",
             "symbols": [str(item) for item in spec.get("symbols") or []],
             "provider_id": str(execution.get("provider_id") or ""),
@@ -1692,6 +1989,7 @@ def build_v3_atomic_draft_manifest(
             },
             "table": "execution_rows",
             "session_window_table": calendar_id,
+            **({"request_coverage": copy.deepcopy(execution_coverage)} if execution_coverage is not None else {}),
         },
         "reference_streams": reference_streams,
         "calendars": calendars,
@@ -1709,6 +2007,17 @@ def build_v3_atomic_draft_manifest(
             "reference_rows": reference_tables,
             "session_windows": session_tables,
             "eligibility_mapping": eligibility,
+            **({"stock_basis_action_evidence":stock_table} if stock_table is not None else {}),
+            **(
+                {"cash_execution_evidence": cash_evidence_table}
+                if cash_evidence_table is not None
+                else {}
+            ),
+            **(
+                {"cash_open_quote_evidence": quote_evidence_table}
+                if quote_evidence_table is not None
+                else {}
+            ),
         },
         "quality": {
             "missing": "fail",
@@ -1729,10 +2038,14 @@ def build_v3_atomic_draft_manifest(
             "source_units": source_units,
         },
         "mapping_derivation_policy": {
-            "policy_id": "cross_market_session_eligibility.v1",
+            "policy_id": mapping_policy_id,
             "source_calendar_field": "reference_stream.calendar_id",
             "destination_calendar_id": calendar_id,
-            "session_relation": "same_official_session_label",
+            "session_relation": (
+                "latest_available_at_destination_cutoff"
+                if has_asof_alignment
+                else "same_official_session_label"
+            ),
             "order_cutoff": {
                 "basis": "destination_open_minus",
                 "offset": "PT1S",
@@ -1802,6 +2115,7 @@ def seal_execution_ingress_as_v3(
         provider_id=provider_id,
         connector_id=connector_id,
         stream_id=str(stream.get("stream_id") or "execution"),
+        request_coverage=spec.get("request_coverage"),
     )
     if not isinstance(execution_artifact, ExecutionIngressArtifact):
         raise TypeError("execution ingress descriptor is invalid")

@@ -1,6 +1,10 @@
+mod history_storage;
+pub(crate) use history_storage::{NumericHistory, RowHistory, StoredField};
 mod cross_section;
+pub(crate) mod dependency_plan;
 mod indicators;
 mod math;
+pub mod research_sma;
 pub mod returns;
 mod transforms;
 
@@ -256,6 +260,8 @@ pub enum ComputedFieldError {
     UnknownField(String),
     #[error("invalid computed field parameter: {0}")]
     InvalidParameter(String),
+    #[error("computed history resource failure: {0}")]
+    Resource(String),
 }
 
 pub(crate) fn compute_fields(
@@ -265,12 +271,60 @@ pub(crate) fn compute_fields(
     rows: usize,
     cols: usize,
     specs: &[ComputedFieldSpec],
-) -> Result<BTreeMap<String, Vec<f64>>, ComputedFieldError> {
-    let expected_len = rows * cols;
+) -> Result<BTreeMap<String, StoredField>, ComputedFieldError> {
+    let prepared = prepare_computed_fields(close, market_fields, dates, rows, cols, specs)?;
+    prepared
+        .dependency_plan
+        .validate_materialized_fields(&prepared.fields)?;
+    Ok(prepared.fields)
+}
+
+pub(crate) struct PreparedComputedFields {
+    pub(crate) fields: BTreeMap<String, StoredField>,
+    pub(crate) dependency_plan: dependency_plan::DependencyPlan,
+}
+
+pub(crate) trait FieldStorage: AsRef<[f64]> {
+    fn retain_history(&self) -> Result<StoredField, String>;
+}
+impl FieldStorage for Vec<f64> {
+    fn retain_history(&self) -> Result<StoredField, String> {
+        NumericHistory::from_slice(self).map(StoredField::new)
+    }
+}
+impl FieldStorage for StoredField {
+    fn retain_history(&self) -> Result<StoredField, String> {
+        Ok(self.clone())
+    }
+}
+
+pub(crate) fn prepare_computed_fields_backed<F: FieldStorage>(
+    close: &[f64],
+    market_fields: &BTreeMap<String, F>,
+    dates: &DateView<'_>,
+    rows: usize,
+    cols: usize,
+    specs: &[ComputedFieldSpec],
+) -> Result<PreparedComputedFields, ComputedFieldError> {
+    if cols > 65_536 || market_fields.len() > 128 || specs.len() > 128 {
+        return Err(ComputedFieldError::Resource(
+            "computed_history_resource_error: field metadata budget exceeded".into(),
+        ));
+    }
+    let expected_len = rows
+        .checked_mul(cols)
+        .ok_or_else(|| ComputedFieldError::Resource("history dimensions overflow".into()))?;
     let mut fields = market_fields
         .iter()
-        .map(|(name, values)| (name.trim().to_lowercase(), values.clone()))
-        .collect::<BTreeMap<_, _>>();
+        .map(|(name, values)| {
+            Ok((
+                name.trim().to_lowercase(),
+                values
+                    .retain_history()
+                    .map_err(ComputedFieldError::Resource)?,
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, ComputedFieldError>>()?;
     for (name, values) in &fields {
         if values.len() != expected_len {
             return Err(ComputedFieldError::InvalidParameter(format!(
@@ -279,8 +333,25 @@ pub(crate) fn compute_fields(
             )));
         }
     }
-    fields.insert("close".to_string(), close.to_vec());
-    for spec in specs {
+    let shared_close = fields
+        .values()
+        .find(|values| values.len() == close.len() && values.as_slice().as_ptr() == close.as_ptr())
+        .cloned();
+    let close_values = match shared_close {
+        Some(values) => values,
+        None => StoredField::new(
+            NumericHistory::from_slice(close).map_err(ComputedFieldError::Resource)?,
+        ),
+    };
+    fields.insert("close".to_string(), close_values);
+    let initial_fields = fields.keys().cloned().collect::<Vec<_>>();
+    let namespace = market_fields
+        .keys()
+        .map(|name| (name.clone(), Vec::<f64>::new()))
+        .collect();
+    let mut dependency_plan =
+        dependency_plan::DependencyPlan::from_specs(&namespace, &initial_fields, &[])?;
+    for (spec_index, spec) in specs.iter().enumerate() {
         let name = spec.name.trim().to_lowercase();
         if name.is_empty() {
             return Err(ComputedFieldError::InvalidParameter(
@@ -304,34 +375,113 @@ pub(crate) fn compute_fields(
         } else {
             return Err(ComputedFieldError::UnsupportedOperation(op));
         };
-        fields.insert(name, values);
+        dependency_plan.observe_for_production(spec_index, spec)?;
+        fields.insert(name, StoredField::new(values));
     }
-    Ok(fields)
+    dependency_plan.validate_materialized_fields(&fields)?;
+    Ok(PreparedComputedFields {
+        fields,
+        dependency_plan,
+    })
+}
+
+pub(crate) fn prepare_computed_fields(
+    close: &[f64],
+    market_fields: &BTreeMap<String, Vec<f64>>,
+    dates: &[String],
+    rows: usize,
+    cols: usize,
+    specs: &[ComputedFieldSpec],
+) -> Result<PreparedComputedFields, ComputedFieldError> {
+    prepare_computed_fields_backed(
+        close,
+        market_fields,
+        &DateView::Slice(dates),
+        rows,
+        cols,
+        specs,
+    )
+}
+
+pub(crate) enum DateView<'a> {
+    Slice(&'a [String]),
+    Chunked(&'a polars::prelude::StringChunked),
+}
+impl DateView<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Slice(v) => v.len(),
+            Self::Chunked(v) => v.len(),
+        }
+    }
+    fn at(&self, row: usize) -> &str {
+        match self {
+            Self::Slice(v) => v[row].as_str(),
+            Self::Chunked(v) => v.get(row).unwrap_or(""),
+        }
+    }
 }
 
 pub(crate) fn field<'a>(
-    fields: &'a BTreeMap<String, Vec<f64>>,
+    fields: &'a BTreeMap<String, StoredField>,
     name: &str,
 ) -> Result<&'a [f64], ComputedFieldError> {
     let key = name.trim().to_lowercase();
     fields
         .get(&key)
-        .map(Vec::as_slice)
+        .map(StoredField::as_slice)
         .ok_or(ComputedFieldError::UnknownField(key))
 }
 
-pub(crate) fn scalar_or_field(
-    fields: &BTreeMap<String, Vec<f64>>,
+fn scalar_or_field<'a>(
+    fields: &'a BTreeMap<String, StoredField>,
     source: Option<&str>,
     value: Option<f64>,
     len: usize,
-) -> Result<Vec<f64>, ComputedFieldError> {
+) -> Result<Box<dyn Iterator<Item = f64> + 'a>, ComputedFieldError> {
     if let Some(name) = source {
-        return Ok(field(fields, name)?.to_vec());
+        return Ok(Box::new(field(fields, name)?.iter().copied()));
     }
-    value.map(|scalar| vec![scalar; len]).ok_or_else(|| {
-        ComputedFieldError::InvalidParameter("right_source or value is required".to_string())
-    })
+    value
+        .map(|value| Box::new(std::iter::repeat_n(value, len)) as Box<dyn Iterator<Item = f64>>)
+        .ok_or_else(|| {
+            ComputedFieldError::InvalidParameter("right_source or value is required".into())
+        })
+}
+
+fn collect_history(
+    values: impl IntoIterator<Item = f64>,
+    len: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    NumericHistory::from_iter(values, len).map_err(ComputedFieldError::Resource)
+}
+fn collect_history_result(
+    values: impl IntoIterator<Item = Result<f64, ComputedFieldError>>,
+    len: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = NumericHistory::filled(len, f64::NAN).map_err(ComputedFieldError::Resource)?;
+    let mut seen = 0;
+    for value in values {
+        if seen >= len {
+            return Err(ComputedFieldError::Resource(
+                "iterator exceeds declared length".into(),
+            ));
+        }
+        output[seen] = value?;
+        seen += 1;
+    }
+    if seen != len {
+        return Err(ComputedFieldError::Resource(
+            "iterator shorter than declared length".into(),
+        ));
+    }
+    Ok(output)
+}
+fn nan_history(rows: usize, cols: usize) -> Result<NumericHistory, ComputedFieldError> {
+    let len = rows
+        .checked_mul(cols)
+        .ok_or_else(|| ComputedFieldError::Resource("history dimensions overflow".into()))?;
+    NumericHistory::filled(len, f64::NAN).map_err(ComputedFieldError::Resource)
 }
 
 pub(crate) fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -345,6 +495,39 @@ pub(crate) fn quantile(sorted: &[f64], q: f64) -> f64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn exact_sorted_windows_keep_known_quantiles_warmup_and_future_prefix() {
+        let mut median = spec("median4", "rolling.median", "close");
+        median.period = Some(4);
+        let mut percentile = spec("p25", "indicator.percentile", "close");
+        percentile.period = Some(4);
+        percentile.percentile = Some(25.0);
+        let source = [9.0, 1.0, 6.0, 3.0, -1.0, f64::NAN];
+        let specs = [median, percentile];
+        let actual =
+            compute_fields(&source, &BTreeMap::new(), &[], source.len(), 1, &specs).unwrap();
+        assert!(actual["median4"][..3].iter().all(|value| value.is_nan()));
+        assert_eq!(actual["median4"][3..5], [4.5, 2.0]);
+        assert_eq!(actual["p25"][3..5], [2.5, 0.5]);
+        assert!(actual["median4"][5].is_nan());
+        let mut future = source.to_vec();
+        future.extend([1e20, -1e20]);
+        let extended =
+            compute_fields(&future, &BTreeMap::new(), &[], future.len(), 1, &specs).unwrap();
+        for name in ["median4", "p25"] {
+            assert_eq!(
+                actual[name]
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                extended[name][..source.len()]
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
     fn spec(name: &str, op: &str, source: &str) -> ComputedFieldSpec {
         ComputedFieldSpec {
             name: name.to_string(),
@@ -352,6 +535,190 @@ mod tests {
             source: Some(source.to_string()),
             ..ComputedFieldSpec::default()
         }
+    }
+
+    #[test]
+    fn dependency_plan_closes_chained_condition_and_preserves_raw_leaves() {
+        let market_fields = BTreeMap::from([(String::from("high"), vec![1.0])]);
+        let mut sma = spec("sma3", "indicator.sma", "close");
+        sma.period = Some(3);
+        let mut lag = spec("lag1", "transform.lag", "sma3");
+        lag.period = Some(1);
+        let specs = vec![sma, lag];
+        let plan = dependency_plan::DependencyPlan::from_specs(
+            &market_fields,
+            &["close".to_string(), "high".to_string()],
+            &specs,
+        )
+        .expect("dependency plan should build");
+        let condition = serde_json::json!({
+            "op": "all",
+            "nodes": [
+                {"left": "lag1", "op": "crosses_above", "right": 0.0},
+                {"left": "lag1", "op": "gt", "right_field": "high"}
+            ]
+        });
+
+        let closure = plan
+            .closure_for_condition(&condition)
+            .expect("condition closure");
+        assert_eq!(closure.computed_fields, vec!["sma3", "lag1"]);
+        assert_eq!(closure.raw_fields, vec!["close", "high"]);
+        assert!(closure.temporal_requirements.iter().any(|requirement| {
+            matches!(
+                requirement,
+                dependency_plan::TemporalRequirement::Lag { field, periods }
+                    if field == "sma3" && *periods == 1
+            )
+        }));
+        assert!(closure.temporal_requirements.iter().any(|requirement| {
+            matches!(
+                requirement,
+                dependency_plan::TemporalRequirement::PreviousRow { field }
+                    if field == "lag1"
+            )
+        }));
+    }
+
+    #[test]
+    fn dependency_plan_accepts_existing_daily_rank_condition_type() {
+        let mut sma = spec("sma3", "indicator.sma", "close");
+        sma.period = Some(3);
+        let mut lag = spec("lag1", "transform.lag", "sma3");
+        lag.period = Some(1);
+        let plan = dependency_plan::DependencyPlan::from_specs(
+            &BTreeMap::new(),
+            &["close".to_string()],
+            &[sma, lag],
+        )
+        .expect("typed condition plan should build");
+        let condition = crate::daily_rank::DailyRankConditionInput {
+            left: Some("lag1".to_string()),
+            op: Some("crosses_above".to_string()),
+            right: Some(0.0),
+            ..Default::default()
+        };
+        let closure = plan
+            .closure_for_condition(&condition)
+            .expect("typed condition closure");
+        assert_eq!(closure.computed_fields, vec!["sma3", "lag1"]);
+        assert_eq!(closure.raw_fields, vec!["close"]);
+        assert!(closure.temporal_requirements.iter().any(|requirement| {
+            matches!(
+                requirement,
+                dependency_plan::TemporalRequirement::PreviousRow { field }
+                    if field == "lag1"
+            )
+        }));
+    }
+
+    #[test]
+    fn dependency_plan_ignores_scalar_operands_and_unused_nodes() {
+        let mut used = spec("used", "math.add", "close");
+        used.value = Some(2.0);
+        let mut unused = spec("unused", "indicator.sma", "missing_raw");
+        unused.period = Some(3);
+        let plan = dependency_plan::DependencyPlan::from_specs(
+            &BTreeMap::new(),
+            &["close".to_string()],
+            &[used, unused],
+        )
+        .expect("plan should preserve unresolved unused nodes");
+
+        let closure = plan
+            .closure_for_roots(&["used"])
+            .expect("used root closure");
+        assert_eq!(closure.computed_fields, vec!["used"]);
+        assert_eq!(closure.raw_fields, vec!["close"]);
+        assert!(!closure.computed_fields.contains(&"unused".to_string()));
+        assert!(!closure.raw_fields.contains(&"2".to_string()));
+    }
+
+    #[test]
+    fn production_preparation_returns_the_plan_used_by_compute_fields() {
+        let mut sma = spec("sma3", "indicator.sma", "close");
+        sma.period = Some(3);
+        let mut lag = spec("lag1", "transform.lag", "sma3");
+        lag.period = Some(1);
+        let specs = vec![sma, lag];
+        let prepared =
+            prepare_computed_fields(&[1.0, 2.0, 3.0, 4.0], &BTreeMap::new(), &[], 4, 1, &specs)
+                .expect("production preparation should succeed");
+        let closure = prepared
+            .dependency_plan
+            .closure_for_roots(&["lag1"])
+            .expect("prepared plan should query the production root");
+        assert_eq!(closure.computed_fields, vec!["sma3", "lag1"]);
+        assert_eq!(prepared.fields["lag1"].len(), 4);
+        assert!(prepared.fields["lag1"][3].is_finite());
+        let legacy = compute_fields(&[1.0, 2.0, 3.0, 4.0], &BTreeMap::new(), &[], 4, 1, &specs)
+            .expect("legacy wrapper should succeed");
+        assert_eq!(legacy["lag1"].len(), prepared.fields["lag1"].len());
+        for (legacy, prepared) in legacy["lag1"].iter().zip(&prepared.fields["lag1"]) {
+            assert_eq!(legacy.is_nan(), prepared.is_nan());
+            if legacy.is_finite() {
+                assert_eq!(legacy, prepared);
+            }
+        }
+    }
+
+    #[test]
+    fn production_preparation_keeps_valid_unused_nan_node_out_of_root_closure() {
+        let mut used = spec("used", "math.add", "close");
+        used.value = Some(1.0);
+        let mut unused = spec("unused", "indicator.sma", "close");
+        unused.period = Some(10);
+        let specs = vec![used, unused];
+        let prepared =
+            prepare_computed_fields(&[1.0, 2.0, 3.0, 4.0], &BTreeMap::new(), &[], 4, 1, &specs)
+                .expect("valid long-lookback node should prepare");
+        assert!(prepared.fields["unused"].iter().all(|value| value.is_nan()));
+        let closure = prepared
+            .dependency_plan
+            .closure_for_roots(&["used"])
+            .expect("used root closure");
+        assert_eq!(closure.computed_fields, vec!["used"]);
+        assert_eq!(closure.raw_fields, vec!["close"]);
+        let legacy = compute_fields(&[1.0, 2.0, 3.0, 4.0], &BTreeMap::new(), &[], 4, 1, &specs)
+            .expect("legacy wrapper should preserve the valid unused node");
+        assert!(legacy["unused"].iter().all(|value| value.is_nan()));
+        assert_eq!(legacy["used"], prepared.fields["used"]);
+    }
+
+    #[test]
+    fn dependency_plan_keeps_invalid_order_duplicate_and_unsupported_errors_on_wrapper() {
+        let forward = spec("first", "math.negate", "later");
+        assert!(matches!(
+            compute_fields(&[1.0], &BTreeMap::new(), &[], 1, 1, &[forward]),
+            Err(ComputedFieldError::UnknownField(name)) if name == "later"
+        ));
+        let cycle = vec![spec("a", "math.negate", "b"), spec("b", "math.negate", "a")];
+        assert!(matches!(
+            compute_fields(&[1.0], &BTreeMap::new(), &[], 1, 1, &cycle),
+            Err(ComputedFieldError::UnknownField(name)) if name == "b"
+        ));
+        let duplicate = spec("close", "math.negate", "close");
+        assert!(matches!(
+            compute_fields(&[1.0], &BTreeMap::new(), &[], 1, 1, &[duplicate]),
+            Err(ComputedFieldError::InvalidParameter(message))
+                if message == "computed field name already exists: close"
+        ));
+        let unsupported = spec("unsupported", "opaque.future", "missing");
+        assert!(matches!(
+            compute_fields(&[1.0], &BTreeMap::new(), &[], 1, 1, &[unsupported]),
+            Err(ComputedFieldError::UnsupportedOperation(operation))
+                if operation == "opaque.future"
+        ));
+    }
+
+    #[test]
+    fn r2_sparse_prehistory_calendar_rank_remains_unavailable() {
+        let dates = vec!["2024-01-31".into(),"2024-02-29".into(),"2024-03-28".into()];
+        let mut score = spec("score","indicator.calendar_return","close");
+        score.sampling=Some("month_end".into()); score.start_lag=Some(2); score.end_lag=Some(1);
+        let fields=compute_fields(&[100.0,f64::NAN,120.0,110.0,108.0,115.0],&BTreeMap::new(),&dates,3,2,&[score]).unwrap();
+        assert!((fields["score"][4]-0.2).abs()<1e-12);
+        assert!(fields["score"][5].is_nan());
     }
 
     #[test]

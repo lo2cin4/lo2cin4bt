@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -35,7 +34,7 @@ class _ReferenceIngressMixin:
         provider = str(source.get("provider_id") or "")
         connector_id = str(provider_connector_authority(provider)["connector_id"])
         request_id = uuid.uuid4().hex
-        return {
+        request = {
             "request_id": request_id,
             "provider_id": provider,
             "connector_id": connector_id,
@@ -59,6 +58,12 @@ class _ReferenceIngressMixin:
             ),
             "cancellation_token_id": f"{provider}-reference-{request_id}",
         }
+        request_coverage = self._validated_xm2c_stream_coverage(
+            feature.get("request_coverage")
+        )
+        if request_coverage is not None:
+            request["request_coverage"] = request_coverage
+        return request
 
     @staticmethod
     def _provider_reference_transport_availability(
@@ -121,23 +126,11 @@ class _ReferenceIngressMixin:
     ) -> Dict[str, Any]:
         source = dict(feature.get("source") or {})
         feature_id = str(feature.get("feature_id") or "")
-        ingress_window = dict(window)
-        if (
-            str(feature.get("calendar_id") or "") == execution_calendar_id
-            and execution_session_windows
-        ):
-            labels = sorted(
-                str(item.get("session_label") or "")
-                for item in execution_session_windows
-                if str(item.get("session_label") or "")
-            )
-            if labels:
-                last_day = datetime.strptime(labels[-1], "%Y-%m-%d").date()
-                ingress_window = {
-                    "start": f"{labels[0]}T00:00:00Z",
-                    "end_exclusive": f"{last_day + timedelta(days=1)}T00:00:00Z",
-                    "boundary": "left_closed_right_open",
-                }
+        source_window = source.get("window")
+        ingress_window = dict(source_window) if isinstance(source_window, Mapping) else dict(window)
+        request_coverage = self._validated_xm2c_stream_coverage(
+            feature.get("request_coverage")
+        )
         resolved = resolve_input_path(
             str(source.get("path") or ""),
             repo_root=self.repo_root,
@@ -265,6 +258,8 @@ class _ReferenceIngressMixin:
                 "checkpoint": "between_batches",
             },
         }
+        if request_coverage is not None:
+            payload["request_coverage"] = request_coverage
         from runtime_transport import rust_core_bridge as rust_bridge
 
         run_ingress = (
@@ -303,16 +298,8 @@ class _ReferenceIngressMixin:
             issued_root=root,
             feature_spec=feature,
         )
-        if (
-            str(feature.get("calendar_id") or "") == execution_calendar_id
-            and execution_session_windows
-        ):
-            # Same-calendar reference streams must use the exact execution
-            # session set.  This excludes pre-inception history that the
-            # reference file may contain while preserving atomic identity.
-            descriptor["session_windows"] = [
-                dict(item) for item in execution_session_windows
-            ]
+        if request_coverage is not None:
+            descriptor["request_coverage"] = request_coverage
         if not descriptor["session_windows"]:
             # The sealed execution and reference artifacts must share the
             # exact same calendar window authority.  A local reference file

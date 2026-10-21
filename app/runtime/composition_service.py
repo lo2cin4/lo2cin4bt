@@ -18,6 +18,11 @@ from typing import Any, Callable
 import pyarrow.parquet as pq
 
 from runtime_transport.rust_core_bridge import run_strategy_composition_files
+from .composition_saved_results import (
+    ANALYSIS_JOB_SCHEMA,
+    SavedCompositionResults,
+    validate_analysis_job,
+)
 from .composition_sources import CompositionSources, validate_composition_run_id
 from .registry import AppRegistry
 
@@ -48,6 +53,9 @@ def read_composition_job(path: Path) -> dict[str, Any]:
 
 
 def validate_composition_job(job: dict[str, Any]) -> None:
+    if isinstance(job, dict) and job.get("schema_version") == ANALYSIS_JOB_SCHEMA:
+        validate_analysis_job(job)
+        return
     if (
         not isinstance(job, dict)
         or set(job) != {"schema_version", "name", "config", "sources"}
@@ -160,6 +168,8 @@ class CompositionService:
         self, job: dict[str, Any], emit: Callable[[str, str], None]
     ) -> dict[str, Any]:
         validate_composition_job(job)
+        if job["schema_version"] == ANALYSIS_JOB_SCHEMA:
+            return self._run_saved_analysis(job, emit)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_") + uuid.uuid4().hex[:12]
         entry = {
             "run_id": run_id,
@@ -252,6 +262,7 @@ class CompositionService:
         job: dict[str, Any],
         emit: Callable[[str, str], None],
     ) -> list[dict[str, Any]]:
+        is_v2 = job.get("execution_mode") == "reconfigure_new"
         directory = (
             self.sources.root
             / "run_snapshots"
@@ -261,7 +272,7 @@ class CompositionService:
         )
         path = directory / "manifest.json"
         if (
-            response.get("schema_version") != "strategy_composition_bundle_ref.v1"
+            response.get("schema_version") != ("strategy_composition_bundle_ref.v2" if is_v2 else "strategy_composition_bundle_ref.v1")
             or response.get("status") != "artifacts_ready"
             or response.get("run_id") != run_id
             or self.registry.result_packages._filesystem_path(
@@ -280,15 +291,22 @@ class CompositionService:
         ).hexdigest() != response.get("content_hash"):
             raise ValueError("Composition manifest integrity check failed")
         manifest = json.loads(data)
+        if job.get("schema_version") == ANALYSIS_JOB_SCHEMA:
+            from .composition_benchmarks import verify_benchmark_publication
+            verify_benchmark_publication(manifest, job)
         if (
-            manifest.get("schema_version") != "strategy_composition_bundle.v1"
+            manifest.get("schema_version") != ("strategy_composition_bundle.v2" if is_v2 else "strategy_composition_bundle.v1")
             or manifest.get("status") != "artifacts_ready"
             or manifest.get("run_id") != run_id
             or manifest.get("validation", {}).get("status") != "valid"
             or manifest.get("config") != job["config"]
             or manifest.get("identities") != [s["identity"] for s in job["sources"]]
             or manifest.get("weights_bps") != [s["weight_bps"] for s in job["sources"]]
-            or set(manifest.get("artifacts", {})) != OUTPUT_ROLES
+            or set(manifest.get("artifacts", {})) != ((OUTPUT_ROLES | {"composition_period_cash_attribution"} | ({"composition_benchmark_alignment"} if "benchmark" in job else set())) if is_v2 else OUTPUT_ROLES)
+            or (is_v2 and (manifest.get("execution_mode") != "reconfigure_new"
+                          or manifest.get("requested_window") != job["analysis_window"]
+                          or manifest.get("calculation") != job["calculation"]
+                          or manifest.get("initial_allocation_fee_policy") != "no_initial_allocation_fee"))
         ):
             raise ValueError(
                 "Composition manifest identity or completeness check failed"
@@ -334,9 +352,70 @@ class CompositionService:
                     "artifact_type": role,
                     "expected_content_hash": record["content_hash"],
                     "expected_size_bytes": record["size_bytes"],
-                    "schema_version": "strategy_composition_tables.v1",
+                    "schema_version": "strategy_composition_tables.v2" if is_v2 else "strategy_composition_tables.v1",
                     "row_count": record["row_count"],
                     "candidate_id": "composition",
                 }
             )
         return artifacts
+
+    def _run_saved_analysis(
+        self, job: dict[str, Any], emit: Callable[[str, str], None]
+    ) -> dict[str, Any]:
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%d_") + uuid.uuid4().hex[:12]
+        entry = {
+            "run_id": run_id,
+            "module": "composition",
+            "workflow": "strategy_composition" if job["execution_mode"] == "reconfigure_new" else "strategy_composition_analysis",
+            "semantic_label": job["name"],
+            "status": "running",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "parent_run_id": job.get("saved_composition_identity", {}).get("run_id"),
+        }
+        saved = SavedCompositionResults(self.registry)
+        reserved = False
+        committed = False
+        try:
+            emit("composition_analysis_preflight", "正在核對已儲存組合、完整資料表與來源帳本")
+            descriptor = saved.reserve_parent(run_id, job)
+            reserved = True
+            self.registry.write_registry_entry(entry)
+            # The v2 symbol is loaded only for v2 jobs.  The v1 RPC and request
+            # remain byte-for-byte on their existing path.
+            from runtime_transport import rust_core_bridge
+
+            response = rust_core_bridge.run_strategy_composition_analysis_files(
+                descriptor | {"app_root": str(saved.root), "run_id": run_id},
+                progress_callback=lambda event: emit(
+                    "composition_analysis",
+                    str(event.get("message") or "正在分析已儲存組合")[:240],
+                ),
+            )
+            if (
+                not isinstance(response, dict)
+                or response.get("schema_version") != ("strategy_composition_bundle_ref.v2" if job["execution_mode"] == "reconfigure_new" else "strategy_composition_analysis_bundle_ref.v2")
+                or response.get("run_id") != run_id
+                or response.get("status") != "artifacts_ready"
+            ):
+                raise ValueError("Rust returned an invalid composition analysis reference")
+            artifacts = (self._ready_artifacts(run_id, response, job, emit) if job["execution_mode"] == "reconfigure_new"
+                         else saved.ready_analysis_artifacts(run_id, response, job, descriptor))
+            emit("composition_analysis_publish", "正在提交已驗證分析結果")
+            self.registry.publish_result_package(
+                run_id=run_id, workflow=entry["workflow"],
+                candidates=[{"candidate_id": "composition"}], artifacts=artifacts,
+            )
+            committed = True
+            self.registry.result_dependencies.retain(run_id)
+            self.registry.write_registry_entry(entry | {
+                "status": "completed", "completed_at": datetime.now(timezone.utc).isoformat(),
+            })
+            return {"run_id": run_id, "status": "completed", "module": "composition"}
+        except BaseException as exc:
+            if reserved and not committed:
+                self.registry.result_dependencies.release_reservation(run_id)
+            if reserved:
+                self.registry.write_registry_entry(entry | {"status": "recovery_required" if committed else "failed"})
+            if hasattr(exc, "run_id"):
+                exc.run_id = run_id
+            raise

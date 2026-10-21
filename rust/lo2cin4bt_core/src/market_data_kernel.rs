@@ -19,6 +19,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+mod stock_basis_actions;
+pub(crate) mod stock_share_units;
+pub(crate) use stock_basis_actions::{StockBasisRow, read_stock_basis_rows, first_dividend_settlement_session, require_stock_action_coverage};
 mod contracts;
 pub use contracts::*;
 mod atomic_ingress;
@@ -44,6 +47,7 @@ mod replay;
 pub use replay::replay_market_data_bundle_v3;
 pub(crate) use replay::replay_market_data_bundle_v3_with_consumer;
 use replay::*;
+pub(crate) use replay::cash_v3_price_matches_parent;
 mod seal;
 pub use seal::seal_market_data_bundle_v3;
 pub(crate) use seal::seal_market_data_bundle_v3_with_cancellation;
@@ -80,7 +84,7 @@ const MAX_BATCH_ROWS: usize = 8_192;
 // Aggregate handoff descriptors/session windows are not decoded in one
 // Arrow batch. Keep their budget independent from the per-connector batch
 // ceiling so long multi-market bundles remain bounded but valid.
-const MAX_ATOMIC_HANDOFF_ROWS: usize = 32_768;
+const MAX_ATOMIC_HANDOFF_ROWS: usize = 65_536; // Two bounded parent metadata families; batch/bytes guards are separate.
 const MAX_ROW_GROUP_UNCOMPRESSED_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_PARQUET_FOOTER_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PARQUET_ROW_GROUPS: usize = 2_048;
@@ -89,7 +93,11 @@ const MAX_DECODED_BATCH_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CONTAINER_ITEMS: usize = 1_024;
 const MAX_MANIFEST_NODES: usize = 100_000;
 const SQLITE_PAGE_SIZE: usize = 4096;
-const SQLITE_MAX_PAGE_COUNT: usize = 131_072;
+const SQLITE_MIN_PAGE_COUNT: usize = 131_072;
+// Scratch disk is separate from the bounded Arrow batches / SQLite page cache.
+// Admit longer evidence streams without granting unlimited disk allocation.
+const SQLITE_MAX_PAGE_COUNT: usize = 2_097_152;
+const SQLITE_EVIDENCE_BYTES_PER_ROW: usize = 1024;
 const SCRATCH_PREFIX: &str = "lo2cin4bt-mdbv3-";
 const SCRATCH_GLOBAL_LOCK_NAME: &str = ".lo2cin4bt-mdbv3-scratch-recovery.lock";
 const SCRATCH_MARKER_SCHEMA: &str = "lo2cin4bt.mdbv3_scratch_owner.v1";
@@ -394,6 +402,12 @@ impl Drop for SealSidecar {
 }
 
 pub(crate) trait MarketDataBundleV3ReplayBatchConsumer {
+    /// A bounded read boundary. Cancellation never fabricates completed rows.
+    fn checkpoint(&mut self) -> Result<(), String> { Ok(()) }
+    /// Reports a real validation boundary, never fabricated row completion.
+    fn phase_progress(&mut self, _phase: &str, _state: &str) -> Result<(), String> {
+        self.checkpoint()
+    }
     fn consume_validated_batch(
         &mut self,
         spec: &TableSpec,

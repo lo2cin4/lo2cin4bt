@@ -146,7 +146,7 @@ def test_yfinance_common_available_drops_pre_listing_nan_rows_before_rust_ingres
     index = pd.date_range("2010-02-01", periods=3, freq="D")
     values = {
         (field, symbol): [
-            np.nan if symbol == "TQQQ" else float(base),
+            np.nan if symbol == "SPY" else float(base),
             float(base + 1),
             float(base + 2),
         ]
@@ -157,7 +157,7 @@ def test_yfinance_common_available_drops_pre_listing_nan_rows_before_rust_ingres
             "Close": 10.5,
             "Volume": 100,
         }.items()
-        for symbol in ("QQQ", "TQQQ")
+        for symbol in ("QQQ", "SPY")
     }
     frame = pd.DataFrame(values, index=index)
     frame.columns = pd.MultiIndex.from_tuples(frame.columns)
@@ -173,14 +173,14 @@ def test_yfinance_common_available_drops_pre_listing_nan_rows_before_rust_ingres
 
     rows = module._rows_from_frame(
         frame,
-        symbols=["QQQ", "TQQQ"],
+        symbols=["QQQ", "SPY"],
         request=request,
         source_unit_id="test",
         source_unit_ordinal=1,
     )
 
     assert len(rows) == 4
-    assert {row["symbol"] for row in rows} == {"QQQ", "TQQQ"}
+    assert {row["symbol"] for row in rows} == {"QQQ", "SPY"}
     assert {row["native_event_key"] for row in rows} == {"2010-02-02", "2010-02-03"}
 
 

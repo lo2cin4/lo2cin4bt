@@ -8,21 +8,27 @@ NodeIR/native runtime owns supported single-asset execution.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import math
 import shutil
 import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-import numpy as np
 import pandas as pd
 
 from runtime_contracts.candidate_detail_locator import (
     CandidateDetailLocatorError,
     load_validated_shared_locator,
     write_candidate_detail_index,
+)
+from runtime_contracts.windows_path_io import (
+    io_path,
+    is_file as io_is_file,
+    read_bytes as io_read_bytes,
 )
 from backtester.EngineRequest_backtester import (
     CANDIDATE_ID_FIXED_SUFFIX,
@@ -34,12 +40,25 @@ from backtester.EngineRequest_backtester import (
     validate_canonical_candidate_id,
     validate_engine_request,
 )
-from backtester.ExecutionCapabilityPreflight_backtester import (
-    preflight_execution_capability,
+from backtester.EvaluationInterval_backtester import (
+    _required_reference_ids,
+    apply_evaluation_interval,
+    resolve_evaluation_interval,
 )
-from backtester.BacktestResult_backtester import MultiAssetBacktestResult
-from backtester.MultiAssetPortfolioExporter_backtester import (
-    MultiAssetPortfolioExporterBacktester,
+from backtester.ExecutionCapabilityPreflight_backtester import (
+    ExecutionCapabilityPreflightError,
+    preflight_execution_capability,
+    validate_sealed_v3_execution_route,
+)
+from backtester.RustEffectiveContext_backtester import (
+    EFFECTIVE_CONTEXT_KEY,
+    _HASH_RE,
+    validate_effective_scoring_context,
+)
+from backtester.BacktestResult_backtester import (
+    CashLedgerOnlyResult,
+    CashValuationResult,
+    MultiAssetBacktestResult,
 )
 from backtester.MultiAssetPortfolioBundleExporter_backtester import (
     MultiAssetPortfolioBundleExporterBacktester,
@@ -51,10 +70,11 @@ from backtester.StrategyRunConfig_backtester import (
     normalize_strategy_run_config,
     plan_strategy_execution,
 )
-from runtime_transport.matrix_workload_planner import build_matrix_workload_plan
+from runtime_transport.matrix_workload_planner import (
+    STALL_HEARTBEAT_TIMEOUT_SECONDS,
+    build_matrix_workload_plan,
+)
 from dataloader.market_data_bundle import MarketDataBundleV3
-from metricstracker.MetricConfig_metricstracker import resolve_metric_config
-from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame
 from utils.filename_utils import (
     artifact_run_id_from_canonical_id,
     bounded_filename_stem,
@@ -72,6 +92,73 @@ def _dict_or_empty(value: Any) -> Dict[str, Any]:
 
 def _list_or_empty(value: Any) -> List[Any]:
     return value if isinstance(value, list) else []
+
+
+def _requested_asof_feature_ids(engine_request: Dict[str, Any]) -> set[str]:
+    requirements = _dict_or_empty(engine_request.get("data_requirements"))
+    return {
+        str(feature.get("feature_id") or "")
+        for feature in _list_or_empty(requirements.get("external_features"))
+        if isinstance(feature, dict)
+        and _dict_or_empty(feature.get("alignment")).get("policy_version")
+        in {"asof_available.v1", "asof_available_v1"}
+    }
+
+
+def _supports_rust_effective_context_route(
+    engine_request: Dict[str, Any], manifest: Dict[str, Any]
+) -> bool:
+    """Recognize only the sealed-v3 route whose score window is Rust-owned."""
+
+    if engine_request.get("schema_version") != "engine_request.v2":
+        return False
+    requirements = _dict_or_empty(engine_request.get("data_requirements"))
+    policy = _dict_or_empty(requirements.get("evaluation_policy"))
+    if (
+        policy.get("contract_version") != "evaluation-policy.v1"
+        or policy.get("start_mode") not in {"cold_start", "prehistory"}
+    ):
+        return False
+    request_asof_features = _requested_asof_feature_ids(engine_request)
+    if not request_asof_features:
+        return False
+    window = _dict_or_empty(engine_request.get("workflow")).get("window")
+    if not isinstance(window, dict) or set(window) != {
+        "history_start",
+        "start",
+        "end",
+    }:
+        return False
+    try:
+        history_start = date.fromisoformat(str(window["history_start"]))
+        start = date.fromisoformat(str(window["start"]))
+        end = date.fromisoformat(str(window["end"]))
+    except (TypeError, ValueError):
+        return False
+    if not history_start <= start <= end:
+        return False
+    if manifest.get("schema_version") != "market_data_bundle.v3":
+        return False
+    seal = _dict_or_empty(manifest.get("seal"))
+    content_hash = str(seal.get("content_hash") or "")
+    if seal.get("state") != "sealed" or not _HASH_RE.fullmatch(content_hash):
+        return False
+    references = _list_or_empty(manifest.get("reference_streams"))
+    if not references:
+        return False
+    manifest_reference_ids = {
+        str(reference.get("feature_id") or "")
+        for reference in references
+        if isinstance(reference, dict)
+    }
+    if not request_asof_features.issubset(manifest_reference_ids):
+        return False
+    return all(
+        isinstance(reference, dict)
+        and isinstance(reference.get("feature_identity"), dict)
+        and bool(_dict_or_empty(reference.get("feature_identity")).get("alignment"))
+        for reference in references
+    )
 
 
 class UnifiedBacktestRunnerBacktester:
@@ -101,12 +188,75 @@ class UnifiedBacktestRunnerBacktester:
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         validate_engine_request(engine_request)
-        preflight_execution_capability(engine_request)
         if not isinstance(market_data_bundle, MarketDataBundleV3):
             raise TypeError("UnifiedBacktestRunner requires a MarketDataBundleV3")
+        manifest = market_data_bundle.read_manifest()
+        self._validate_cash_v3_sidecar(engine_request, manifest)
         market_data_bundle.validate_against_engine_request(engine_request)
-        market_data = market_data_bundle.load_frames()
+        timeline = market_data_bundle.load_execution_timeline()
+        supported_effective_context_route = _supports_rust_effective_context_route(
+            engine_request, manifest
+        )
+        validate_sealed_v3_execution_route(engine_request, manifest)
+        if _requested_asof_feature_ids(engine_request) and not supported_effective_context_route:
+            raise ExecutionCapabilityPreflightError(
+                "execution_capability_unsupported_route",
+                "asof request is not admitted by the canonical Rust sealed route",
+                details={"route": "supported_rust_v3_sealed_route"},
+            )
+        interval: Optional[Dict[str, Any]] = None
+        if not supported_effective_context_route:
+            requirements = engine_request.get("data_requirements") or {}
+            reference_labels: Dict[str, List[str]] = {}
+            for feature_id in _required_reference_ids(requirements):
+                rows = market_data_bundle.load_reference_rows(feature_id)
+                if "source_session_label" in rows.columns:
+                    reference_labels[feature_id] = rows["source_session_label"].astype(str).tolist()
+                del rows
+            interval = resolve_evaluation_interval(
+                engine_request=engine_request,
+                manifest=manifest,
+                execution_session_labels=timeline["session_label"].astype(str).drop_duplicates().tolist(),
+                reference_session_labels=reference_labels,
+            )
+            engine_request = apply_evaluation_interval(engine_request, interval)
+            validate_engine_request(engine_request)
+            del reference_labels
+        del timeline
+        preflight_execution_capability(engine_request)
+        if "perpetual_execution_spec" in engine_request.get("simulation", {}):
+            benchmark_config = None
+            if config_file_path:
+                authored = json.loads(Path(io_path(config_file_path)).read_text(encoding="utf-8-sig"))
+                if "tradable_benchmark" in _dict_or_empty(authored.get("data")):
+                    benchmark_config = authored
+            return self._run_perpetual_v3(market_data_bundle=market_data_bundle,
+                engine_request=engine_request, strategy_config=strategy_run_from_engine_request(engine_request),
+                export_config=export_config or {}, progress_callback=progress_callback, benchmark_config=benchmark_config)
+        frame_capability = (engine_request.get("simulation") or {}).get("cash_quantity_capability") or {}
+        frame_requirements = engine_request.get("data_requirements") or {}
+        financial_window = (str(frame_requirements["start_date"]), str(frame_requirements["end_date"])) if frame_capability.get("schema_version") == "cash_quantity_execution.v5" else None
+        market_data = market_data_bundle.load_frames(financial_window=financial_window)
         strategy_config = strategy_run_from_engine_request(engine_request)
+        cash_capability = _dict_or_empty(
+            _dict_or_empty(engine_request.get("simulation")).get(
+                "cash_quantity_capability"
+            )
+        )
+        if (
+            cash_capability.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+            and _dict_or_empty(engine_request.get("workflow")).get("run_scope")
+            == "single"
+        ):
+            return self._run_cash_ledger_only_v3(
+                market_data_bundle=market_data_bundle,
+                engine_request=engine_request,
+                strategy_config=strategy_config,
+                export_config=export_config or {},
+            )
+        if cash_capability.get("schema_version") in {"cash_quantity_execution.v3","cash_quantity_execution.v4","cash_quantity_execution.v5"}:
+            return self._run_cash_matrix_v3(market_data_bundle=market_data_bundle,engine_request=engine_request,
+                strategy_config=strategy_config,export_config=export_config or {},progress_callback=progress_callback)
         return self._run_engine_request(
             market_data=market_data,
             market_data_bundle=market_data_bundle,
@@ -115,7 +265,725 @@ class UnifiedBacktestRunnerBacktester:
             config_file_path=config_file_path,
             export_config=export_config or {},
             progress_callback=progress_callback,
+            evaluation_interval=interval,
         )
+
+    @staticmethod
+    def _persist_replay_inputs(requests, market_data_bundle, result_root):
+        """Persist actual canonical requests once per native batch, with owned sealed bytes."""
+        from backtester.EngineRequest_backtester import validate_engine_request
+        from runtime_transport import rust_core_bridge as bridge
+        from runtime_contracts.windows_path_io import read_bytes, is_symlink
+
+        requests = copy.deepcopy(requests)
+        seen = set()
+        for request in requests:
+            validate_engine_request(request)
+            candidate = request["strategy"]["strategy_id"]
+            if candidate in seen:
+                raise ValueError("replay request collection has duplicate candidate")
+            seen.add(candidate)
+        request_path = Path(result_root) / "resolved_engine_requests.json"
+        with open(io_path(request_path), "x", encoding="utf-8") as stream:
+            json.dump(requests, stream, ensure_ascii=False, sort_keys=True)
+        manifest_path = Path(market_data_bundle.manifest_path)
+        source_root = manifest_path.parent.resolve()
+        inputs = [request_path, manifest_path]
+
+        def collect(value):
+            if value is None:
+                return
+            if isinstance(value, list):
+                for child in value:
+                    collect(child)
+                return
+            if not isinstance(value, dict):
+                raise ValueError("replay sealed source table descriptor invalid")
+            if "path" in value:
+                relative = Path(value["path"])
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError("replay sealed source path escapes bundle")
+                path = source_root / relative
+                path.resolve().relative_to(source_root)
+                inputs.append(path)
+            else:
+                for child in value.values():
+                    collect(child)
+
+        collect(market_data_bundle.read_manifest()["tables"])
+        records = []
+        for path in inputs:
+            if is_symlink(path):
+                raise ValueError("replay immutable input is a symlink")
+            digest = hashlib.sha256()
+            with open(io_path(path), "rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            records.append(
+                {"path": str(path), "content_hash": "sha256:" + digest.hexdigest()}
+            )
+        process = bridge._ENGINE_SERVICE_CLIENT.process
+        command = process.args if process is not None else None
+        if not isinstance(command, (list, tuple)) or not command:
+            raise ValueError(
+                "replay requires the active native process executable identity"
+            )
+        executable = bridge.active_engine_executable(command)
+        if is_symlink(executable) or not executable.is_file():
+            raise ValueError("replay native executable identity is invalid")
+        return {
+            "request_collection_path": str(request_path),
+            "immutable_inputs": records,
+            "native_sha256": hashlib.sha256(read_bytes(executable)).hexdigest(),
+            "native_executable": str(executable),
+            "native_command": list(command),
+            "source_bundle_id": market_data_bundle.bundle_id,
+            "source_content_hash": market_data_bundle.content_hash,
+        }
+
+    def _run_perpetual_v3(
+        self, *, market_data_bundle: MarketDataBundleV3, engine_request: Dict[str, Any],
+        strategy_config: Dict[str, Any], export_config: Dict[str, Any],
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        benchmark_config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        from backtester.PerpetualResult_backtester import validated_response, validated_batch_response, preserve_locator, matrix_row
+        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+        candidate_id = validate_canonical_candidate_id(engine_request["strategy"]["strategy_id"])
+        storage_run_id = artifact_run_id_from_canonical_id(candidate_id)
+        enabled, output = self._direct_artifacts_request(export_config)
+        if not enabled:
+            raise ValueError("perpetual_result: managed direct artifacts required")
+        output_root = Path(str(output)).resolve()
+        output_root.mkdir(parents=True, exist_ok=True)
+        manifest = market_data_bundle.read_manifest()
+        benchmark_request = None
+        if benchmark_config is not None:
+            from backtester.PerpetualBenchmark_backtester import derive_request
+            benchmark_request = derive_request(benchmark_config, engine_request)
+        # Bounded silence allowance for source-derived preparation/account checks.
+        # Source replay still reports real progress; cancellation and hard limits remain.
+        rows = int(manifest["tables"]["execution_rows"]["row_count"])
+        if rows < 1:
+            raise ValueError("perpetual source execution row count must be positive")
+        idle_allowance = max(120, min(1800, math.ceil(rows / 100000) * 40))
+        matrix = engine_request["workflow"]["workflow_id"] == "parameter_matrix"
+        if matrix:
+            variants = self._portfolio_variants_for_workflow(
+                portfolio_config=self._portfolio_config_from_normalized(strategy_config), raw_config=strategy_config)
+            requests = self._resolved_engine_requests_for_variants(engine_request=engine_request, variants=variants)
+            materialization = self._select_result_materialization(engine_request=engine_request,
+                market_data_bundle=market_data_bundle, candidate_count=len(requests), direct_artifacts_enabled=True)
+            envelope = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(requests, manifest,
+                market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+                timeout=None, idle_heartbeat_timeout=idle_allowance, progress_callback=progress_callback,
+                artifact_output_dir=str(output_root), artifact_run_id=storage_run_id, result_materialization=materialization)
+            native_results, reports, result_root = validated_batch_response(envelope, requests, manifest, output_root, storage_run_id)
+        else:
+            requests = [engine_request]
+            envelope = _ENGINE_SERVICE_CLIENT.execute_engine_request(engine_request, manifest,
+                market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+                timeout=None, idle_heartbeat_timeout=idle_allowance, progress_callback=progress_callback,
+                artifact_output_dir=str(output_root), artifact_run_id=storage_run_id)
+            result, report, result_root = validated_response(envelope, engine_request, manifest, output_root, storage_run_id)
+            native_results, reports = [result], [report]
+        replay_inputs = self._persist_replay_inputs(requests, market_data_bundle, result_root)
+        artifact_bundle = dict(envelope["artifact_bundle"])
+        recovery = preserve_locator(artifact_bundle["locator_path"], managed_root=output_root)
+        metadata = self._capture_shared_artifact_metadata(artifact_bundle=artifact_bundle,
+            managed_root=output_root, expected_candidate_ids={result["candidate_id"] for result in native_results})
+        with open(io_path(result_root / "locator_recovery.json"), "x", encoding="utf-8") as stream:
+            json.dump(recovery, stream, ensure_ascii=False, indent=2)
+        rows, candidates, result_rows, exported = [], [], [], [metadata["index_path"]]
+        for request, result, report in zip(requests, native_results, reports, strict=True):
+            owner = result["candidate_id"]
+            paths = {role:ref["path"] for role,ref in result["artifacts"].items()}
+            row = matrix_row(result, report, strategy_config)
+            row["semantic_combo"] = dict(request["workflow"].get("resolved_parameters") or {})
+            rows.append(row)
+            validation = {"status":"valid","result_validation":report,"accounting_backend":"rust_perpetual_account"}
+            candidates.append({"strategy_id":owner,"run_validation":validation,"table_paths":paths})
+            owner_root = Path(result['locator_path']).parent
+            exported.extend([*paths.values(), str(owner_root / 'perpetual_backtest_result.v1.json')])
+            if result.get('result_materialization') == 'summary_only':
+                exported.append(str(owner_root / 'normal_execution_result.json'))
+            else:
+                exported.append(result['journal_path'])
+            result_rows.append({"Backtest_id":owner,"strategy_id":owner,"result_type":"usdt_perpetual",
+                "params":{"execution_backend":"rust_perpetual_account", **row["semantic_combo"]}})
+        canonical = build_canonical_result_bundle(run_id=storage_run_id, candidates=candidates,
+            table_paths=candidates[0]["table_paths"] if not matrix else {}, artifact_paths=exported,
+            artifact_type="perpetual_backtest_bundle", result_table_kernel="rust_arrow_parquet_bundle.v1")
+        canonical_path = result_root / "canonical_result_bundle.json"
+        with open(io_path(canonical_path), "x", encoding="utf-8") as stream:
+            json.dump(canonical, stream, ensure_ascii=False, indent=2)
+        exported.append(str(canonical_path))
+        payload = {"success":True,"strategy_mode":"perpetual_account","result_type":"usdt_perpetual",
+            "portfolio_matrix_summary":{"schema_version":"portfolio_matrix_summary.v1","rows":rows,
+                "row_count":len(rows),"variant_count":len(rows),"retained_result_count":0,"compact_result_count":len(rows),
+                "shared_artifact_metadata":metadata},
+            "shared_artifact_metadata":metadata,"validated_canonical_bundle_path":str(canonical_path),
+            "results":result_rows,"portfolio_results":[],"config":strategy_config,"export_config":export_config,
+            "replay_inputs":replay_inputs,
+            "Backtest_id":candidate_id,"engine_request_id":engine_request["request_id"],
+            "engine_request_hash":engine_request["request_hash"],"market_data_bundle_id":native_results[0]["source_bundle_id"],
+            "exported_files":exported,"execution_stream_id":engine_request["strategy"]["stream_binding"]["execution_stream_id"]}
+        if matrix:
+            payload.update(perpetual_backtest_results=native_results, perpetual_result_validations=reports, perpetual_batch_run_id=storage_run_id)
+        else:
+            payload.update(perpetual_backtest_result=native_results[0], perpetual_result_validation=reports[0])
+        if benchmark_request is not None:
+            from backtester.PerpetualBenchmark_backtester import execute_and_save_relation
+            relation, files = execute_and_save_relation(benchmark_request, engine_request, native_results[0], reports[0],
+                manifest, market_data_bundle.manifest_path.parent, output_root, _ENGINE_SERVICE_CLIENT,
+                idle_allowance=idle_allowance, progress_callback=progress_callback)
+            payload['tradable_benchmark_relation'] = relation
+            payload['exported_files'].extend(files)
+        return payload
+
+    def _run_cash_matrix_v3(
+        self,
+        *,
+        market_data_bundle,
+        engine_request,
+        strategy_config,
+        export_config,
+        progress_callback=None
+    ):
+        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+
+        enabled, output = self._direct_artifacts_request(export_config)
+        if not enabled:
+            raise ValueError("cash matrix requires managed direct artifacts")
+        variants = self._portfolio_variants_for_workflow(
+            portfolio_config=self._portfolio_config_from_normalized(strategy_config),
+            raw_config=strategy_config,
+        )
+        requests = self._resolved_engine_requests_for_variants(
+            engine_request=engine_request, variants=variants
+        )
+        storage = {
+            request["strategy"]["strategy_id"]: artifact_run_id_from_canonical_id(
+                request["strategy"]["strategy_id"]
+            )
+            for request in requests
+        }
+        output_root = Path(output).resolve()
+        output_root.mkdir(parents=True, exist_ok=True)
+        replay = self._persist_replay_inputs(requests, market_data_bundle, output_root)
+        timeout = self._positive_int(
+            engine_request["simulation"]["fill_model"].get("rust_timeout_seconds")
+        )
+        batch = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
+            requests,
+            market_data_bundle.read_manifest(),
+            market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+            artifact_output_dir=str(Path(output).resolve()),
+            candidate_artifact_run_ids=storage,
+            result_materialization="full",
+            timeout=timeout,
+            idle_heartbeat_timeout=max(
+                STALL_HEARTBEAT_TIMEOUT_SECONDS, timeout or STALL_HEARTBEAT_TIMEOUT_SECONDS
+            ),
+            progress_callback=progress_callback,
+        )
+        summaries = batch.get("cash_results")
+        if (
+            batch.get("schema_version") != "cash_engine_batch.v1"
+            or not isinstance(summaries, list)
+            or len(summaries) != len(requests)
+            or batch.get("executed_count") != len(requests)
+        ):
+            raise ValueError("cash matrix native candidate count differs")
+        return self._cash_matrix_result_projection(
+            market_data_bundle=market_data_bundle,
+            engine_request=engine_request,
+            strategy_config=strategy_config,
+            requests=requests,
+            summaries=summaries,
+            export_config=export_config,
+            replay=replay,
+        )
+
+    def _cash_matrix_result_projection(
+        self,
+        *,
+        market_data_bundle,
+        engine_request,
+        strategy_config,
+        requests,
+        summaries,
+        export_config,
+        replay
+    ):
+        """Project saved validated native summaries without invoking finance."""
+        if len(requests) != len(summaries) or not requests:
+            raise ValueError(
+                "cash projection requires an exact nonempty native candidate set"
+            )
+        children = [
+            self._run_cash_ledger_only_v3(
+                market_data_bundle=market_data_bundle,
+                engine_request=request,
+                strategy_config=strategy_run_from_engine_request(request),
+                export_config=export_config,
+                native_summary=summary,
+            )
+            for request, summary in zip(requests, summaries, strict=True)
+        ]
+        guard = engine_request["workflow"]["combo_guard"]
+        counts = {
+            "domain_count": guard["domain_count"],
+            "selected_count": len(requests),
+            "executed_count": len(children),
+        }
+        rows = [
+            dict(
+                child["cash_performance"]["metrics"],
+                strategy_id=child["Backtest_id"],
+                backtest_id=child["Backtest_id"],
+                result_type="cash_spot",
+                label=child["Backtest_id"],
+                detail_available=True,
+                result_materialization="full",
+                semantic_combo=request["workflow"]["resolved_parameters"],
+            )
+            for child, request in zip(children, requests, strict=True)
+        ]
+        payload = (
+            dict(children[0])
+            if len(children) == 1
+            else {
+                "success": True,
+                "result_type": "cash_spot_matrix",
+                "strategy_mode": "cash_ledger_only",
+                "exported_files": [
+                    path for child in children for path in child.get("exported_files", [])
+                ],
+                "config": strategy_config,
+                "export_config": export_config,
+                "Backtest_id": engine_request["strategy"]["strategy_id"],
+                "resolved_engine_mode": "rust_cash_ledger_v230",
+                "results": [],
+                "portfolio_results": [],
+            }
+        )
+        payload.update(
+            cash_matrix_results=children,
+            cash_engine_requests=requests,
+            execution_counts=counts,
+            portfolio_matrix_summary={
+                "schema_version": "portfolio_matrix_summary.v1",
+                "rows": rows,
+                "row_count": len(rows),
+                "variant_count": len(rows),
+                **counts,
+            },
+        )
+        payload["replay_inputs"] = replay
+        payload["exported_files"] = list(
+            dict.fromkeys(
+                [*payload.get("exported_files", []), replay["request_collection_path"]]
+            )
+        )
+        return payload
+
+    def _run_cash_ledger_only_v3(
+        self,
+        *,
+        market_data_bundle: MarketDataBundleV3,
+        engine_request: Dict[str, Any],
+        strategy_config: Dict[str, Any],
+        export_config: Dict[str, Any],
+        native_summary: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        strategy = _dict_or_empty(engine_request.get("strategy"))
+        data_requirements = _dict_or_empty(engine_request.get("data_requirements"))
+        candidate_id = validate_canonical_candidate_id(strategy.get("strategy_id"))
+        storage_run_id = artifact_run_id_from_canonical_id(candidate_id)
+        direct_artifacts_enabled, output_dir_raw = self._direct_artifacts_request(
+            export_config
+        )
+        temporary_output = ""
+        if not direct_artifacts_enabled:
+            temporary_output = tempfile.mkdtemp(prefix="lo2cin4bt-cash-ledger-")
+            output_dir_raw = temporary_output
+        output_root = Path(str(output_dir_raw)).resolve()
+        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+
+        try:
+            summary = native_summary if native_summary is not None else _ENGINE_SERVICE_CLIENT.execute_engine_request(
+                engine_request,
+                market_data_bundle.read_manifest(),
+                market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+                timeout=self._positive_int(
+                    _dict_or_empty(engine_request["simulation"].get("fill_model")).get("rust_timeout_seconds")
+                ),
+                idle_heartbeat_timeout=max(
+                    STALL_HEARTBEAT_TIMEOUT_SECONDS,
+                    self._positive_int(
+                        _dict_or_empty(engine_request["simulation"].get("fill_model")).get("rust_timeout_seconds")
+                    ) or STALL_HEARTBEAT_TIMEOUT_SECONDS,
+                ),
+                artifact_output_dir=str(output_root),
+                artifact_run_id=storage_run_id,
+            )
+            raw_result = _dict_or_empty(summary.get("cash_ledger_result"))
+            if not raw_result:
+                raise RuntimeError(
+                    "cash_ledger_result_missing: Rust did not return cash_ledger_result.v1"
+                )
+            result = CashLedgerOnlyResult.from_rust_result(
+                raw_result, expected_candidate_id=candidate_id
+            )
+            self._verify_cash_ledger_artifacts(
+                result=result,
+                output_root=output_root,
+                expected_run_id=storage_run_id,
+            )
+            raw_valuation = _dict_or_empty(summary.get("cash_valuation_result"))
+            capability = _dict_or_empty(
+                _dict_or_empty(engine_request.get("simulation")).get(
+                    "cash_quantity_capability"
+                )
+            )
+            valuation_result: Optional[CashValuationResult] = None
+            if (
+                capability.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+                and result.status == "filled"
+            ):
+                if not raw_valuation:
+                    raise RuntimeError(
+                        "cash_valuation_result_missing: Rust did not return cash_valuation_result.v1"
+                    )
+                valuation_result = CashValuationResult.from_rust_result(
+                    raw_valuation,
+                    expected_candidate_id=candidate_id,
+                    expected_request_id=str(engine_request.get("request_id") or ""),
+                    expected_request_hash=str(engine_request.get("request_hash") or ""),
+                    expected_source_bundle_id=market_data_bundle.bundle_id,
+                    expected_source_content_hash=str(
+                        market_data_bundle.read_manifest().get("seal", {}).get("content_hash")
+                        or ""
+                    ),
+                )
+                self._verify_cash_valuation_artifacts(
+                    result=valuation_result,
+                    output_root=output_root,
+                    expected_run_id=storage_run_id,
+                )
+            elif (
+                capability.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+                and result.status == "no_trade"
+                and _dict_or_empty(summary.get("cash_runtime")).get("status")
+                == "no_trade"
+                and _dict_or_empty(summary.get("cash_runtime")).get("reason")
+                == "no_entry_signal"
+                and self._cash_v3_nonzero_target(engine_request)
+            ):
+                if not raw_valuation:
+                    raise RuntimeError(
+                        "cash_valuation_result_missing: supported no-entry result lacks cash_valuation_result.v1"
+                    )
+                valuation_result = CashValuationResult.from_rust_result(
+                    raw_valuation,
+                    expected_candidate_id=candidate_id,
+                    expected_request_id=str(engine_request.get("request_id") or ""),
+                    expected_request_hash=str(engine_request.get("request_hash") or ""),
+                    expected_source_bundle_id=market_data_bundle.bundle_id,
+                    expected_source_content_hash=str(
+                        market_data_bundle.read_manifest().get("seal", {}).get("content_hash")
+                        or ""
+                    ),
+                )
+                window = _dict_or_empty(
+                    _dict_or_empty(engine_request.get("workflow")).get("window")
+                )
+                score_start = str(window.get("start") or "")
+                score_end = str(window.get("end") or "")
+                if (
+                    not score_start
+                    or not score_end
+                    or valuation_result.window_start != score_start
+                    or valuation_result.window_end != score_end
+                ):
+                    raise RuntimeError(
+                        "cash_valuation_result_invalid: no-entry valuation window differs from the score window"
+                    )
+                sessions = market_data_bundle.load_execution_timeline()[
+                    "session_label"
+                ].astype(str)
+                expected_marks = int(
+                    sessions.loc[sessions.between(score_start, score_end, inclusive="both")]
+                    .drop_duplicates()
+                    .shape[0]
+                )
+                if (
+                    valuation_result.nav_status != "available"
+                    or not valuation_result.series_complete
+                    or valuation_result.terminal_position_open
+                    or result.cash_atoms != result.starting_cash_atoms
+                    or result.position_quantity_atoms != "0"
+                    or result.position_basis_atoms != "0"
+                    or valuation_result.final_nav_atoms != result.starting_cash_atoms
+                    or int(valuation_result.expected_mark_count) != expected_marks
+                    or int(valuation_result.observed_mark_count) != expected_marks
+                ):
+                    raise RuntimeError(
+                        "cash_valuation_result_invalid: no-entry flat NAV series is incomplete or unsupported"
+                    )
+                self._verify_cash_valuation_artifacts(
+                    result=valuation_result,
+                    output_root=output_root,
+                    expected_run_id=storage_run_id,
+                )
+            elif raw_valuation:
+                raise RuntimeError(
+                    "cash_valuation_result_invalid: NAV series is unsupported for this cash result"
+                )
+            if result.request_id != str(engine_request.get("request_id") or ""):
+                raise RuntimeError("cash_ledger_identity_mismatch: request ID differs")
+            if result.request_hash != str(engine_request.get("request_hash") or ""):
+                raise RuntimeError("cash_ledger_identity_mismatch: request hash differs")
+            if result.source_bundle_id != market_data_bundle.bundle_id:
+                raise RuntimeError("cash_ledger_identity_mismatch: bundle ID differs")
+            if result.source_content_hash != str(
+                market_data_bundle.read_manifest().get("seal", {}).get("content_hash")
+                or ""
+            ):
+                raise RuntimeError("cash_ledger_identity_mismatch: bundle seal differs")
+            backtest_result = {
+                "success": True,
+                "strategy_mode": "cash_ledger_only",
+                "result_type": "cash_ledger_only",
+                "cash_ledger_result": result,
+                "results": [],
+                "portfolio_result": None,
+                "portfolio_results": [],
+                "data_shape": (0, 0),
+                "config": strategy_config,
+                "trading_params": {},
+                "predictor_column": None,
+                "symbol": str((data_requirements.get("symbols") or [""])[0]),
+                "predictor_file_name": None,
+                "execution_stream_id": _dict_or_empty(strategy.get("stream_binding")).get(
+                    "execution_stream_id"
+                ),
+                "export_config": export_config,
+                "Backtest_id": candidate_id,
+                "requested_engine_mode": str(engine_request.get("schema_version") or ""),
+                "resolved_engine_mode": "rust_cash_ledger_v230",
+                "sequential_requirements": ["cash_ledger_only"],
+                "engine_capabilities": self._capabilities(
+                    symbol_count=len(data_requirements.get("symbols") or [])
+                ),
+                "execution_plan": self._execution_plan(strategy_config),
+                "engine_request_id": result.request_id,
+                "engine_request_hash": result.request_hash,
+                "market_data_bundle_id": result.source_bundle_id,
+                "exported_files": [],
+            }
+            if valuation_result is not None:
+                backtest_result["cash_valuation_result"] = valuation_result
+                backtest_result["_market_data_bundle_hash"] = result.source_content_hash
+                if result.status == "no_trade":
+                    backtest_result["_cash_runtime_reason"] = _dict_or_empty(
+                        summary.get("cash_runtime")
+                    ).get("reason")
+            if isinstance(summary.get("cash_performance"), dict):
+                backtest_result["cash_performance"] = summary["cash_performance"]
+                backtest_result["cash_native_validation"] = summary.get("cash_native_validation")
+                backtest_result["exported_files"].extend([
+                    summary["cash_performance"]["metrics"]["Native_result_path"],
+                    summary["cash_performance"]["equity_curve"]["path"],
+                ])
+            return backtest_result
+        except BaseException:
+            if temporary_output:
+                shutil.rmtree(temporary_output, ignore_errors=True)
+            raise
+
+    @staticmethod
+    def _cash_v3_nonzero_target(engine_request: Dict[str, Any]) -> bool:
+        strategy = _dict_or_empty(engine_request.get("strategy"))
+        decision_plan = _dict_or_empty(strategy.get("decision_plan"))
+        signals = _dict_or_empty(decision_plan.get("signals"))
+        target = signals.get("target_weight")
+        position = _dict_or_empty(signals.get("position_decision"))
+        if position.get("kind") == "long_flat":
+            target = _dict_or_empty(decision_plan.get("allocation")).get("long_weight")
+        return isinstance(target, (int, float)) and not isinstance(target, bool) and target == 1
+
+    @staticmethod
+    def _verify_cash_ledger_artifacts(
+        *,
+        result: CashLedgerOnlyResult,
+        output_root: Path,
+        expected_run_id: str,
+    ) -> None:
+        if result.status == "no_trade":
+            if result.artifacts:
+                raise RuntimeError("cash_ledger_artifact_invalid: no-trade result has artifacts")
+            return
+        required = {
+            "financial_events": "cash_financial_events.v1",
+            "fill_lineage": "cash_fill_lineage.v1",
+        }
+        if "execution_projection" in result.artifacts:
+            required["execution_projection"] = "cash_execution_projection.v1"
+        for key, schema in required.items():
+            artifact = result.artifacts.get(key)
+            if not isinstance(artifact, dict) or artifact.get("schema_version") != schema:
+                raise RuntimeError(f"cash_ledger_artifact_invalid: {key} schema differs")
+            raw_path = str(artifact.get("path") or "").strip()
+            path = Path(raw_path).resolve()
+            if not path.is_relative_to(output_root) or not io_is_file(path):
+                raise RuntimeError(f"cash_ledger_artifact_invalid: {key} path is unavailable")
+            digest = hashlib.sha256(io_read_bytes(path)).hexdigest()
+            if digest != str(artifact.get("sha256") or ""):
+                raise RuntimeError(f"cash_ledger_artifact_invalid: {key} hash differs")
+            if key in {"fill_lineage", "execution_projection"}:
+                manifest_path = Path(str(artifact.get("manifest_path") or "")).resolve()
+                if not manifest_path.is_relative_to(output_root) or not io_is_file(manifest_path):
+                    raise RuntimeError("cash_ledger_artifact_invalid: lineage manifest is unavailable")
+                manifest_bytes = io_read_bytes(manifest_path)
+                if hashlib.sha256(manifest_bytes).hexdigest() != str(
+                    artifact.get("manifest_sha256") or ""
+                ):
+                    raise RuntimeError("cash_ledger_artifact_invalid: lineage manifest hash differs")
+                manifest = json.loads(manifest_bytes)
+                if (
+                    manifest.get("schema_version") != schema
+                    or manifest.get("run_id") != expected_run_id
+                    or manifest.get("candidate_id") != result.strategy_id
+                    or manifest.get("input_key") != result.source_content_hash
+                    or manifest.get("financial_artifact_sha256")
+                    != result.artifacts["financial_events"].get("sha256")
+                ):
+                    raise RuntimeError("cash_ledger_artifact_invalid: lineage provenance differs")
+
+    @staticmethod
+    def _verify_cash_valuation_artifacts(
+        *,
+        result: CashValuationResult,
+        output_root: Path,
+        expected_run_id: str,
+    ) -> None:
+        artifact = result.artifacts["valuation_series"]
+        path = Path(str(artifact["path"])).resolve()
+        manifest_path = Path(str(artifact["manifest_path"])).resolve()
+        if (
+            not path.is_relative_to(output_root)
+            or not io_is_file(path)
+            or not manifest_path.is_relative_to(output_root)
+            or not io_is_file(manifest_path)
+        ):
+            raise RuntimeError("cash_valuation_artifact_invalid: series path is unavailable")
+        digest = hashlib.sha256(io_read_bytes(path)).hexdigest()
+        if digest != artifact["sha256"]:
+            raise RuntimeError("cash_valuation_artifact_invalid: series hash differs")
+        manifest_bytes = io_read_bytes(manifest_path)
+        manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+        if manifest_digest != artifact["manifest_sha256"]:
+            raise RuntimeError("cash_valuation_artifact_invalid: manifest hash differs")
+        manifest = json.loads(manifest_bytes)
+        expected_manifest = {
+            "schema_version": "cash_valuation_series.v1",
+            "run_id": expected_run_id,
+            "candidate_id": result.strategy_id,
+            "request_id": result.request_id,
+            "request_hash": result.request_hash,
+            "source_bundle_id": result.source_bundle_id,
+            "source_content_hash": result.source_content_hash,
+            "valuation_model_id": result.valuation_model_id,
+            "series_complete": result.series_complete,
+            "expected_mark_count": int(result.expected_mark_count),
+            "observed_mark_count": int(result.observed_mark_count),
+            "row_count": int(result.observed_mark_count),
+            "artifact_file_sha256": digest,
+        }
+        if any(manifest.get(key) != value for key, value in expected_manifest.items()):
+            raise RuntimeError("cash_valuation_artifact_invalid: manifest provenance differs")
+
+        try:
+            frame = pd.read_parquet(io_path(path))
+        except Exception as exc:
+            raise RuntimeError("cash_valuation_artifact_invalid: series cannot be read") from exc
+        if len(frame.index) != int(result.observed_mark_count):
+            raise RuntimeError("cash_valuation_artifact_invalid: series row count differs")
+        required_columns = {
+            "stable_mark_event_id",
+            "source_row_id",
+            "source_identity",
+            "event_time_ns",
+            "available_time_ns",
+            "sequence_decimal",
+            "mark_price_atoms",
+            "cash_atoms",
+            "position_quantity_atoms",
+            "position_basis_atoms",
+            "entry_fee_pool_atoms",
+            "market_value_atoms",
+            "unrealized_atoms",
+            "nav_atoms",
+            "currency",
+        }
+        if not required_columns.issubset(frame.columns):
+            raise RuntimeError("cash_valuation_artifact_invalid: series columns differ")
+        if frame["stable_mark_event_id"].duplicated().any():
+            raise RuntimeError("cash_valuation_artifact_invalid: duplicate mark event identity")
+        if frame[["source_row_id", "source_identity"]].isna().any().any():
+            raise RuntimeError("cash_valuation_artifact_invalid: sealed source identity is missing")
+
+        def integer_atom(row: Any, key: str) -> int:
+            value = row[key]
+            if not isinstance(value, str) or not value.lstrip("-").isdigit():
+                raise RuntimeError(
+                    f"cash_valuation_artifact_invalid: {key} is not an exact integer string"
+                )
+            return int(value)
+
+        for row in frame.to_dict(orient="records"):
+            if row.get("account_scope") == "shared_candidate_wallet":
+                from runtime_contracts.cash_portfolio_projection import validate_portfolio_row
+                validate_portfolio_row(row, result.currency,signed=result.valuation_model_id=="sealed_raw_common_close_shared_stock_margin_r2")
+                continue
+            if not row["stable_mark_event_id"] or not row["source_row_id"] or not row["source_identity"]:
+                raise RuntimeError("cash_valuation_artifact_invalid: source identity is empty")
+            mark = integer_atom(row, "mark_price_atoms")
+            cash = integer_atom(row, "cash_atoms")
+            quantity = integer_atom(row, "position_quantity_atoms")
+            basis = integer_atom(row, "position_basis_atoms")
+            entry_fee_pool = integer_atom(row, "entry_fee_pool_atoms")
+            market_value = integer_atom(row, "market_value_atoms")
+            unrealized = integer_atom(row, "unrealized_atoms")
+            nav = integer_atom(row, "nav_atoms")
+            receivable = integer_atom(row, "receivable_atoms") if "receivable_atoms" in row else 0
+            if receivable < 0:
+                raise RuntimeError("cash_valuation_artifact_invalid: negative receivable")
+            flat_identity = (
+                quantity == 0
+                and basis == 0
+                and entry_fee_pool == 0
+                and market_value == 0
+                and unrealized == 0
+                and nav == cash + receivable
+            )
+            invested_identity = (
+                quantity > 0
+                and quantity * mark == market_value
+                and market_value - (basis + entry_fee_pool) == unrealized
+                and cash + market_value + receivable == nav
+            )
+            if (
+                mark <= 0
+                or not (flat_identity or invested_identity)
+                or row["currency"] != result.currency
+            ):
+                raise RuntimeError("cash_valuation_artifact_invalid: exact accounting identity differs")
+        if result.nav_status == "available":
+            if not frame.index.size or integer_atom(frame.iloc[-1], "nav_atoms") != int(result.final_nav_atoms):
+                raise RuntimeError("cash_valuation_artifact_invalid: final NAV differs from final series row")
 
     def _run_engine_request(
         self,
@@ -127,6 +995,7 @@ class UnifiedBacktestRunnerBacktester:
         config_file_path: Optional[str],
         export_config: Dict[str, Any],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]],
+        evaluation_interval: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         strategy = _dict_or_empty(engine_request.get("strategy"))
         workflow = _dict_or_empty(engine_request.get("workflow"))
@@ -159,6 +1028,9 @@ class UnifiedBacktestRunnerBacktester:
             portfolio_config=portfolio_config,
             result_materialization="full",
         )
+        # run() owns this projected frame dictionary. Native execution consumes
+        # the sealed bundle; all later routes receive the complete workload plan.
+        market_data.clear()
         portfolio_results, exported_files, portfolio_matrix_summary = (
             self._run_portfolio_variant_batch(
                 variants=variants,
@@ -210,26 +1082,17 @@ class UnifiedBacktestRunnerBacktester:
             "run_scope": str(workflow.get("run_scope") or ""),
             "exported_files": exported_files,
             "portfolio_matrix_summary": portfolio_matrix_summary,
+            "evaluation_interval": dict(evaluation_interval or {}),
+            # Preserve the exact configs used for execution outside the bounded
+            # UI summary. The app publishes them once in its canonical bundle.
+            "resolved_candidate_configs": {
+                self._required_config_candidate_id(variant["config"]): copy.deepcopy(
+                    variant["config"]
+                )
+                for variant in variants
+            },
         }
 
-    def _export_portfolio_result(
-        self,
-        *,
-        result: MultiAssetBacktestResult,
-        export_config: Dict[str, Any],
-        run_id: str,
-    ) -> List[str]:
-        output_dir = (
-            export_config.get("output_dir") if isinstance(export_config, dict) else None
-        )
-        return MultiAssetPortfolioExporterBacktester(
-            result=result,
-            output_dir=output_dir,
-            run_id=run_id,
-            export_csv=_as_bool(export_config.get("export_csv", False))
-            if isinstance(export_config, dict)
-            else False,
-        ).export()
 
     def _export_portfolio_result_bundle(
         self,
@@ -273,6 +1136,7 @@ class UnifiedBacktestRunnerBacktester:
         )
         matrix_result_materialization = self._select_result_materialization(
             engine_request=engine_request,
+            market_data_bundle=market_data_bundle,
             candidate_count=len(variants),
             direct_artifacts_enabled=direct_artifacts_enabled,
         )
@@ -472,6 +1336,33 @@ class UnifiedBacktestRunnerBacktester:
         return retained_results, rows, []
 
     @staticmethod
+    def _validate_cash_v3_sidecar(
+        engine_request: Dict[str, Any], manifest: Dict[str, Any]
+    ) -> None:
+        simulation = _dict_or_empty(engine_request.get("simulation"))
+        capability = _dict_or_empty(simulation.get("cash_quantity_capability"))
+        if capability.get("schema_version") not in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}:
+            return
+        tables = _dict_or_empty(manifest.get("tables"))
+        evidence = _dict_or_empty(tables.get("cash_execution_evidence"))
+        if evidence.get("role") not in {
+            "cash_execution_evidence_v2",
+            "cash_execution_evidence_v3",
+        }:
+            raise ExecutionCapabilityPreflightError(
+                "cash_v3_sidecar_required",
+                "cash_quantity_execution.v3 requires cash_execution_evidence with a sealed v2 dual-price role",
+                details={
+                    "required_table": "cash_execution_evidence",
+                    "required_role": [
+                        "cash_execution_evidence_v2",
+                        "cash_execution_evidence_v3",
+                    ],
+                    "actual_role": evidence.get("role"),
+                },
+            )
+
+    @staticmethod
     def _normalize_rust_batch_result(
         batch: Any,
     ) -> tuple[
@@ -500,6 +1391,12 @@ class UnifiedBacktestRunnerBacktester:
     ) -> Optional[
         tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
     ]:
+        if (engine_request is not None and "perpetual_execution_spec" in engine_request.get("simulation", {})
+                and engine_request.get("workflow", {}).get("workflow_id") in {"walk_forward_analysis", "rolling_validation"}):
+            return self._try_run_perpetual_validation_batch(
+                variants=variants, market_data_bundle=market_data_bundle,
+                engine_request=engine_request, export_config=export_config,
+                run_id_base=run_id_base, result_materialization=result_materialization)
         batch = self._try_run_portfolio_rust_batch(
             variants=variants,
             market_data=market_data,
@@ -514,6 +1411,76 @@ class UnifiedBacktestRunnerBacktester:
         if batch is None:
             return None
         return self._normalize_rust_batch_result(batch)
+
+    def _try_run_perpetual_validation_batch(
+        self, *, variants, market_data_bundle, engine_request, export_config,
+        run_id_base, result_materialization,
+    ):
+        """Read verified native retention without manufacturing Full result objects."""
+        from types import SimpleNamespace
+        import pyarrow.parquet as pq
+        from backtester.PerpetualResult_backtester import validated_batch_response, preserve_locator, matrix_row, publication_artifacts
+        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+        workflow = engine_request["workflow"]
+        if (workflow["workflow_id"] not in {"walk_forward_analysis", "rolling_validation"}
+                or workflow["run_scope"] not in {"validation_train_window", "validation_test_window"}
+                or result_materialization not in {"full", "summary_only"} or market_data_bundle is None):
+            raise ValueError("perpetual validation requires its canonical workflow/scope/retention")
+        enabled, output = self._direct_artifacts_request(export_config)
+        if not enabled:
+            raise ValueError("perpetual validation requires persistent managed artifacts")
+        root = Path(str(output)).resolve()
+        Path(io_path(root)).mkdir(parents=True, exist_ok=True)
+        requests = self._resolved_engine_requests_for_variants(engine_request=engine_request, variants=variants)
+        run_id = artifact_run_id_from_canonical_id(run_id_base)
+        manifest = market_data_bundle.read_manifest()
+        envelope = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(requests, manifest,
+            market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+            timeout=None, idle_heartbeat_timeout=STALL_HEARTBEAT_TIMEOUT_SECONDS,
+            artifact_output_dir=str(root), artifact_run_id=run_id, result_materialization=result_materialization)
+        native, reports, result_root = validated_batch_response(envelope, requests, manifest, root, run_id)
+        replay_inputs = self._persist_replay_inputs(requests, market_data_bundle, result_root)
+        replay_path = result_root / 'replay_inputs.json'
+        with open(io_path(replay_path), 'x', encoding='utf-8') as stream:
+            json.dump(replay_inputs, stream, ensure_ascii=False)
+        bundle = dict(envelope["artifact_bundle"])
+        recovery = preserve_locator(bundle["locator_path"], managed_root=root)
+        metadata = self._capture_shared_artifact_metadata(artifact_bundle=bundle, managed_root=root,
+            expected_candidate_ids={item["candidate_id"] for item in native})
+        with open(io_path(result_root / "locator_recovery.json"), "x", encoding="utf-8") as stream:
+            json.dump(recovery, stream, ensure_ascii=False, indent=2)
+        results, rows, candidates, exported = [], [], [], [metadata["index_path"]]
+        for variant, request, item, report in zip(variants, requests, native, reports, strict=True):
+            paths = {role: ref["path"] for role, ref in item["artifacts"].items()}
+            config = copy.deepcopy(variant["config"])
+            config["strategy_id"] = item["candidate_id"]
+            validation = {"accounting_fast_path": "rust_perpetual_account", "result_validation": report}
+            if result_materialization == "full":
+                equity = pq.read_table(io_path(Path(paths["execution_equity_curve"]))).to_pandas()
+                fills = pq.read_table(io_path(Path(paths["perpetual_fills"]))).to_pandas()
+                results.append(SimpleNamespace(strategy_id=item["candidate_id"], config=config,
+                    account_model="usdt_perpetual", equity_curve=equity, fills=fills,
+                    native_result=item, native_request=request, validation_report=validation,
+                    artifact_paths=paths, shared_artifact_metadata=metadata))
+            rows.append(matrix_row(item, report, config))
+            rows[-1].update(accounting_fast_path='rust_perpetual_account',
+                _native_performance=item['summary']['performance'], _native_summary=copy.deepcopy(item['summary']))
+            candidates.append({"strategy_id":item["candidate_id"],
+                "run_validation":{"status":"valid","result_validation":report,"accounting_backend":"rust_perpetual_account"},
+                "table_paths":paths})
+            _, artifacts = publication_artifacts(item,report,result_root)
+            exported.extend(str(path) for path in artifacts)
+        canonical = build_canonical_result_bundle(run_id=run_id, candidates=candidates,
+            table_paths={}, artifact_paths=exported, artifact_type="perpetual_backtest_bundle",
+            result_table_kernel="rust_arrow_parquet_bundle.v1")
+        canonical_path = result_root / "canonical_result_bundle.json"
+        with open(io_path(canonical_path), "x", encoding="utf-8") as stream:
+            json.dump(canonical, stream, ensure_ascii=False, indent=2)
+        exported.append(str(canonical_path))
+        if result_materialization == 'summary_only':
+            rows[0]['_native_replay_batch'] = {'canonical_path':str(canonical_path),
+                'replay_inputs_path':str(replay_path), 'shared_artifact_metadata':metadata}
+        return results, rows, exported
 
     def _try_run_portfolio_rust_batch(
         self,
@@ -540,6 +1507,22 @@ class UnifiedBacktestRunnerBacktester:
             portfolio_config=portfolio_config,
             result_materialization=result_materialization,
         )
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "phase": "workload_estimate",
+                    "candidate_total": len(variants),
+                    "estimated_budget_seconds": workload_plan.get(
+                        "admission_budget_seconds"
+                    ),
+                    "explicit_timeout_seconds": workload_plan.get(
+                        "explicit_timeout_seconds"
+                    ),
+                    "estimate_only": bool(
+                        workload_plan.get("policy", {}).get("estimate_only", True)
+                    ),
+                }
+            )
         grouped = self._try_run_grouped_engine_request_batch(
             variants=variants,
             market_data_bundle=market_data_bundle,
@@ -628,7 +1611,8 @@ class UnifiedBacktestRunnerBacktester:
                 resolved_engine_request,
                 market_data_bundle.read_manifest(),
                 market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
-                timeout=self._positive_int(fill_model.get("rust_timeout_seconds")),
+                timeout=None,
+                idle_heartbeat_timeout=STALL_HEARTBEAT_TIMEOUT_SECONDS,
                 artifact_output_dir=(
                     None if output_dir_raw is None else str(output_dir_raw)
                 ),
@@ -660,6 +1644,24 @@ class UnifiedBacktestRunnerBacktester:
                 ]
             if len(items) != 1:
                 return None
+            per_candidate_validation_fields: Dict[str, Dict[str, Any]] = {}
+            if _supports_rust_effective_context_route(
+                resolved_engine_request, market_data_bundle.read_manifest()
+            ):
+                effective_context = validate_effective_scoring_context(
+                    _dict_or_empty(items[0]),
+                    expected_request_hash=str(
+                        resolved_engine_request.get("request_hash") or ""
+                    ),
+                    expected_candidate_id=candidate_id,
+                )
+                per_candidate_validation_fields[candidate_id] = {
+                    EFFECTIVE_CONTEXT_KEY: copy.deepcopy(effective_context),
+                    "execution_identity": copy.deepcopy(
+                        _dict_or_empty(items[0]).get("execution_identity")
+                    ),
+                    "effective_scoring_context_verified": True,
+                }
             strategy = _dict_or_empty(resolved_engine_request.get("strategy"))
             decision = _dict_or_empty(strategy.get("decision_plan"))
             allocation_method = str(
@@ -743,6 +1745,7 @@ class UnifiedBacktestRunnerBacktester:
                 accounting_kernel=kernel,
                 metric_source="rust_engine_request_artifact_bundle",
                 extra_validation_fields=producer_fields,
+                per_candidate_validation_fields=per_candidate_validation_fields,
                 log_message="Rust EngineRequest bundle covered",
             )
             if outputs is None:
@@ -886,11 +1889,38 @@ class UnifiedBacktestRunnerBacktester:
                 ),
                 artifact_run_id=storage_run_id,
                 result_materialization=result_materialization,
-                timeout=self._positive_int(fill_model.get("rust_timeout_seconds")),
+                timeout=None,
+                idle_heartbeat_timeout=STALL_HEARTBEAT_TIMEOUT_SECONDS,
                 workload_plan=workload_plan or None,
                 progress_callback=progress_callback,
             )
-            if batch.get("execution_mode") != "grouped":
+            execution_mode = str(batch.get("execution_mode") or "")
+            if execution_mode == "sequential":
+                # A sealed as-of batch may need one source-domain plan per
+                # candidate. Rust still executes the complete candidate set in
+                # one batch request and attaches batch effective-context
+                # evidence to each sequential wrapper. Materialize those
+                # wrappers here instead of treating the valid batch response
+                # as an unsupported shape or issuing caller-side single runs.
+                if summary_only:
+                    raise RuntimeError(
+                        "Rust sequential source-domain batch does not expose the "
+                        "summary-only candidate artifact index"
+                    )
+                return self._materialize_sequential_engine_request_batch(
+                    batch=batch,
+                    variants=variants,
+                    requests=requests,
+                    engine_request=engine_request,
+                    market_data_bundle=market_data_bundle,
+                    symbols=symbols,
+                    cost_rate=cost_rate,
+                    run_id_base=run_id_base,
+                    storage_run_id=storage_run_id,
+                    output_dir_raw=output_dir_raw,
+                    temporary_output=bool(temporary_output),
+                )
+            if execution_mode != "grouped":
                 return None
             shape = str(batch.get("shape") or "")
             summary = _dict_or_empty(batch.get("result"))
@@ -898,8 +1928,136 @@ class UnifiedBacktestRunnerBacktester:
             artifact_bundle = _dict_or_empty(summary.get("artifact_bundle"))
             if len(items) != len(variants):
                 return None
-            if summary_only:
+            per_candidate_validation_fields: Dict[str, Dict[str, Any]] = {}
+            if _supports_rust_effective_context_route(
+                engine_request, market_data_bundle.read_manifest()
+            ):
+                for item, variant, request in zip(items, variants, requests):
+                    candidate_id = self._required_config_candidate_id(
+                        _dict_or_empty(variant.get("config"))
+                    )
+                    effective_context = validate_effective_scoring_context(
+                        _dict_or_empty(item),
+                        expected_request_hash=str(request.get("request_hash") or ""),
+                        expected_candidate_id=candidate_id,
+                        require_batch_plan=True,
+                    )
+                    per_candidate_validation_fields[candidate_id] = {
+                        EFFECTIVE_CONTEXT_KEY: copy.deepcopy(effective_context),
+                        "execution_identity": copy.deepcopy(
+                            _dict_or_empty(item).get("execution_identity")
+                        ),
+                        "effective_scoring_context_verified": True,
+                    }
+            producer_fields: Dict[str, Any] = {}
+            if not summary_only:
+                if not artifact_bundle:
+                    return None
+                producer_fields: Dict[str, Any]
+                if shape == "daily_rank":
+                    fast_path = "daily_rank_rust_engine_request_batch"
+                    backend = "rust_daily_rank"
+                    kernel = "rust_daily_rank_v1"
+                    producer_fields = {
+                        "selection_producer": "rust_engine_request_daily_rank_batch_v1",
+                        "feature_producer": "rust_engine_request_daily_rank_batch_v1",
+                    }
+                elif shape == "signal_timeline":
+                    fast_path = "signal_rust_engine_request_batch"
+                    backend = "rust_timeline"
+                    kernel = "rust_timeline_v1"
+                    derived_bar_cache = _dict_or_empty(batch.get("derived_bar_cache"))
+                    required_cache = {
+                        "schema_version",
+                        "enabled",
+                        "build_count",
+                        "candidate_count",
+                        "market_data_bundle_hash",
+                        "stream_graph_hash",
+                    }
+                    if (
+                        not required_cache.issubset(derived_bar_cache)
+                        or derived_bar_cache.get("schema_version") != "derived_bar_cache.v1"
+                        or int(derived_bar_cache.get("build_count") or 0) != 1
+                        or int(derived_bar_cache.get("candidate_count") or 0)
+                        != len(variants)
+                        or str(derived_bar_cache.get("market_data_bundle_hash") or "")
+                        != str(market_data_bundle.content_hash or "")
+                        or len(str(derived_bar_cache.get("stream_graph_hash") or "")) != 64
+                    ):
+                        raise RuntimeError(
+                            "Rust grouped signal batch returned invalid derived-bar cache evidence"
+                        )
+                    expects_derived = _dict_or_empty(
+                        _dict_or_empty(engine_request.get("strategy")).get("stream_binding")
+                    ).get("decision_stream_id") != _dict_or_empty(
+                        _dict_or_empty(engine_request.get("strategy")).get("stream_binding")
+                    ).get("execution_stream_id")
+                    if bool(derived_bar_cache.get("enabled")) != expects_derived:
+                        raise RuntimeError(
+                            "Rust grouped signal cache evidence disagrees with stream binding"
+                        )
+                    producer_fields = {
+                        "signal_producer": "rust_engine_request_signal_batch_v1",
+                        "feature_producer": "rust_engine_request_decision_fields_v1",
+                        "derived_bar_cache": copy.deepcopy(derived_bar_cache),
+                    }
+                elif shape == "calendar_same_session":
+                    fast_path = "calendar_rust_engine_request_batch"
+                    backend = "rust_timeline"
+                    kernel = "rust_timeline_v1"
+                    producer_fields = {
+                        "timeline_producer": "rust_engine_request_calendar_batch_v1",
+                    }
+                elif shape == "calendar_overlay":
+                    fast_path = "calendar_overlay_rust_engine_request_batch"
+                    backend = "rust_timeline"
+                    kernel = "rust_timeline_v1"
+                    producer_fields = {
+                        "timeline_producer": "rust_engine_request_calendar_overlay_batch_v1",
+                    }
+                elif shape == "reset_timer":
+                    fast_path = "reset_timer_rust_engine_request_batch"
+                    backend = "rust_timeline"
+                    kernel = "rust_timeline_v1"
+                    producer_fields = {
+                        "signal_producer": "rust_engine_request_reset_timer_batch_v1",
+                        "feature_producer": (
+                            "rust_engine_request_calendar_signal_batch_v1"
+                            if str(entry_signal.get("op") or "")
+                            == "calendar.session_offset_from_month_end"
+                            else "rust_engine_request_external_feature_v1"
+                        ),
+                    }
+                else:
+                    return None
+            managed_full_matrix = (
+                not summary_only
+                and not temporary_output
+                and direct_artifacts_enabled
+                and _dict_or_empty(engine_request.get("workflow")).get("workflow_id")
+                == "parameter_matrix"
+                and artifact_bundle.get("schema_version") == "rust_portfolio_result_bundle.v1"
+                and artifact_bundle.get("artifact_type") == "rust_single_asset_signal_matrix_bundle"
+                and bool(str(artifact_bundle.get("locator_path") or "").strip())
+            )
+            if summary_only or managed_full_matrix:
                 descriptors = _list_or_empty(summary.get("candidate_artifact_index"))
+                if managed_full_matrix:
+                    # Full financial tables are already sealed by Rust. Reuse
+                    # their existing shared-detail contract without dense copies.
+                    descriptors = [
+                        {
+                            "schema_version": "candidate_artifact_descriptor.v1",
+                            "candidate_id": _dict_or_empty(item).get("candidate_id"),
+                            "request_id": request.get("request_id"),
+                            "request_hash": request.get("request_hash"),
+                            "storage_mode": "shared_columnar",
+                            "locator_schema": "candidate_detail_locator_manifest.v1",
+                            "locator_path": artifact_bundle["locator_path"],
+                        }
+                        for item, request in zip(items, requests)
+                    ]
                 self._validate_summary_only_artifact_bundle(
                     artifact_bundle=artifact_bundle,
                     descriptors=descriptors,
@@ -919,6 +2077,11 @@ class UnifiedBacktestRunnerBacktester:
                     compact_backend = "signal_rust_engine_request_batch"
                 elif shape == "reset_timer":
                     compact_backend = "reset_timer_rust_engine_request_batch"
+                elif managed_full_matrix and shape in {"calendar_same_session", "calendar_overlay"}:
+                    compact_backend = (
+                        "calendar_rust_engine_request_batch" if shape == "calendar_same_session"
+                        else "calendar_overlay_rust_engine_request_batch"
+                    )
                 else:
                     raise RuntimeError(
                         f"unsupported Rust compact batch shape: {shape or '<missing>'}"
@@ -967,6 +2130,11 @@ class UnifiedBacktestRunnerBacktester:
                         shared_locator_context, managed_root=output_root
                     )
                     self._last_shared_artifact_metadata = copy.deepcopy(compact_index)
+                    if managed_full_matrix:
+                        artifact_bundle.pop("locator_path", None)
+                        artifact_bundle["candidate_index_schema"] = compact_index["index_schema"]
+                        artifact_bundle["candidate_index_path"] = compact_index["index_path"]
+                        artifact_bundle["candidate_index_content_hash"] = compact_index["index_content_hash"]
                     exported_files.extend(shared_locator_context["approved_paths"])
                     exported_files.append(compact_index["index_path"])
                     approved_shared_paths = self._build_shared_approved_path_set(
@@ -1044,7 +2212,7 @@ class UnifiedBacktestRunnerBacktester:
                         config=config,
                         metric_source="rust_engine_request_compact_batch",
                     )
-                    row["result_materialization"] = "summary_only"
+                    row["result_materialization"] = result_materialization
                     row["artifact_available"] = True
                     if shared_columnar:
                         sanitized_descriptor = {
@@ -1069,94 +2237,29 @@ class UnifiedBacktestRunnerBacktester:
                     else:
                         row["candidate_detail_artifact"] = copy.deepcopy(descriptor)
                     row["accounting_fast_path"] = compact_backend
+                    if managed_full_matrix:
+                        row.update(copy.deepcopy(producer_fields))
+                    row.update(
+                        copy.deepcopy(per_candidate_validation_fields.get(candidate_id, {}))
+                    )
                     derived_bar_cache = _dict_or_empty(batch.get("derived_bar_cache"))
                     if derived_bar_cache:
                         row["derived_bar_cache"] = derived_bar_cache
                     rows.append(row)
                     if not shared_columnar:
                         exported_files.append(str(artifact_path))
+                if managed_full_matrix:
+                    exported_files.extend(self._export_rust_direct_signal_bundle_metadata(
+                        artifact_bundle=artifact_bundle,
+                        items=items,
+                        variants=variants,
+                        cost_rate=cost_rate,
+                        accounting_fast_path=compact_backend,
+                        accounting_backend="rust_daily_rank" if shape == "daily_rank" else "rust_timeline",
+                        accounting_kernel="rust_daily_rank_v1" if shape == "daily_rank" else "rust_timeline_v1",
+                    ))
                 exported_files = list(dict.fromkeys(exported_files))
                 return [], rows, exported_files
-            if not artifact_bundle:
-                return None
-            producer_fields: Dict[str, Any]
-            if shape == "daily_rank":
-                fast_path = "daily_rank_rust_engine_request_batch"
-                backend = "rust_daily_rank"
-                kernel = "rust_daily_rank_v1"
-                producer_fields = {
-                    "selection_producer": "rust_engine_request_daily_rank_batch_v1",
-                    "feature_producer": "rust_engine_request_daily_rank_batch_v1",
-                }
-            elif shape == "signal_timeline":
-                fast_path = "signal_rust_engine_request_batch"
-                backend = "rust_timeline"
-                kernel = "rust_timeline_v1"
-                derived_bar_cache = _dict_or_empty(batch.get("derived_bar_cache"))
-                required_cache = {
-                    "schema_version",
-                    "enabled",
-                    "build_count",
-                    "candidate_count",
-                    "market_data_bundle_hash",
-                    "stream_graph_hash",
-                }
-                if (
-                    not required_cache.issubset(derived_bar_cache)
-                    or derived_bar_cache.get("schema_version") != "derived_bar_cache.v1"
-                    or int(derived_bar_cache.get("build_count") or 0) != 1
-                    or int(derived_bar_cache.get("candidate_count") or 0)
-                    != len(variants)
-                    or str(derived_bar_cache.get("market_data_bundle_hash") or "")
-                    != str(market_data_bundle.content_hash or "")
-                    or len(str(derived_bar_cache.get("stream_graph_hash") or "")) != 64
-                ):
-                    raise RuntimeError(
-                        "Rust grouped signal batch returned invalid derived-bar cache evidence"
-                    )
-                expects_derived = _dict_or_empty(
-                    _dict_or_empty(engine_request.get("strategy")).get("stream_binding")
-                ).get("decision_stream_id") != _dict_or_empty(
-                    _dict_or_empty(engine_request.get("strategy")).get("stream_binding")
-                ).get("execution_stream_id")
-                if bool(derived_bar_cache.get("enabled")) != expects_derived:
-                    raise RuntimeError(
-                        "Rust grouped signal cache evidence disagrees with stream binding"
-                    )
-                producer_fields = {
-                    "signal_producer": "rust_engine_request_signal_batch_v1",
-                    "feature_producer": "rust_engine_request_decision_fields_v1",
-                    "derived_bar_cache": copy.deepcopy(derived_bar_cache),
-                }
-            elif shape == "calendar_same_session":
-                fast_path = "calendar_rust_engine_request_batch"
-                backend = "rust_timeline"
-                kernel = "rust_timeline_v1"
-                producer_fields = {
-                    "timeline_producer": "rust_engine_request_calendar_batch_v1",
-                }
-            elif shape == "calendar_overlay":
-                fast_path = "calendar_overlay_rust_engine_request_batch"
-                backend = "rust_timeline"
-                kernel = "rust_timeline_v1"
-                producer_fields = {
-                    "timeline_producer": "rust_engine_request_calendar_overlay_batch_v1",
-                }
-            elif shape == "reset_timer":
-                fast_path = "reset_timer_rust_engine_request_batch"
-                backend = "rust_timeline"
-                kernel = "rust_timeline_v1"
-                producer_fields = {
-                    "signal_producer": "rust_engine_request_reset_timer_batch_v1",
-                    "feature_producer": (
-                        "rust_engine_request_calendar_signal_batch_v1"
-                        if str(entry_signal.get("op") or "")
-                        == "calendar.session_offset_from_month_end"
-                        else "rust_engine_request_external_feature_v1"
-                    ),
-                }
-            else:
-                return None
             if not temporary_output:
                 self._capture_shared_artifact_metadata(
                     artifact_bundle=artifact_bundle,
@@ -1179,6 +2282,7 @@ class UnifiedBacktestRunnerBacktester:
                 accounting_kernel=kernel,
                 metric_source="rust_engine_request_grouped_batch_bundle",
                 extra_validation_fields=producer_fields,
+                per_candidate_validation_fields=per_candidate_validation_fields,
                 log_message=f"Rust grouped EngineRequest {shape} batch covered",
             )
             if outputs is None:
@@ -1192,12 +2296,173 @@ class UnifiedBacktestRunnerBacktester:
             if temporary_output:
                 shutil.rmtree(temporary_output, ignore_errors=True)
 
+    def _materialize_sequential_engine_request_batch(
+        self,
+        *,
+        batch: Dict[str, Any],
+        variants: List[Dict[str, Any]],
+        requests: List[Dict[str, Any]],
+        engine_request: Dict[str, Any],
+        market_data_bundle: MarketDataBundleV3,
+        symbols: List[str],
+        cost_rate: float,
+        run_id_base: str,
+        storage_run_id: str,
+        output_dir_raw: Any,
+        temporary_output: bool,
+    ) -> Optional[
+        tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
+    ]:
+        wrappers = _list_or_empty(batch.get("results"))
+        if len(wrappers) != len(variants) or len(requests) != len(variants):
+            return None
+        results: List[MultiAssetBacktestResult] = []
+        rows: List[Dict[str, Any]] = []
+        exported_files: List[str] = []
+        manifest = market_data_bundle.read_manifest()
+        supports_effective_context = _supports_rust_effective_context_route(
+            engine_request, manifest
+        )
+        strategy = _dict_or_empty(engine_request.get("strategy"))
+        decision = _dict_or_empty(strategy.get("decision_plan"))
+        allocation_method = str(
+            _dict_or_empty(decision.get("allocation")).get("method") or ""
+        )
+        signals = _dict_or_empty(decision.get("signals"))
+        is_signal_timing = (
+            allocation_method == "position_state"
+            and isinstance(signals.get("entry"), dict)
+            and isinstance(signals.get("exit"), dict)
+        )
+        if is_signal_timing:
+            accounting_fast_path = "signal_rust_engine_request_batch"
+            accounting_backend = "rust_timeline"
+            accounting_kernel = "rust_timeline_v1"
+            producer_fields = {
+                "signal_producer": "rust_engine_request_signal_batch_v1",
+                "feature_producer": "rust_engine_request_decision_fields_v1",
+                "batch_execution_mode": "sequential_source_domain",
+            }
+        else:
+            accounting_fast_path = "timeline_rust_engine_request_batch"
+            accounting_backend = "rust_timeline"
+            accounting_kernel = "rust_timeline_v1"
+            producer_fields = {
+                "timeline_producer": "rust_engine_request_batch_v1",
+                "batch_execution_mode": "sequential_source_domain",
+            }
+        for index, (wrapper, variant, request) in enumerate(
+            zip(wrappers, variants, requests)
+        ):
+            wrapper = _dict_or_empty(wrapper)
+            expected_request_id = str(request.get("request_id") or "")
+            expected_candidate_id = self._required_config_candidate_id(
+                _dict_or_empty(variant.get("config"))
+            )
+            if (
+                str(wrapper.get("request_id") or "") != expected_request_id
+                or str(wrapper.get("strategy_id") or "") != expected_candidate_id
+            ):
+                return None
+            nested = _dict_or_empty(wrapper.get("result"))
+            artifact_bundle = _dict_or_empty(nested.get("artifact_bundle"))
+            if not artifact_bundle:
+                return None
+            nested_items = nested.get("results")
+            if isinstance(nested_items, list):
+                if len(nested_items) != 1 or not isinstance(nested_items[0], dict):
+                    return None
+                item = copy.deepcopy(nested_items[0])
+                # Rust attaches sequential batch identities and effective
+                # context to the wrapper result, while the ordinary result
+                # descriptor remains nested under `results`.
+                for field in ("execution_identity", EFFECTIVE_CONTEXT_KEY):
+                    if field not in item and field in nested:
+                        item[field] = copy.deepcopy(nested[field])
+            else:
+                item = {
+                    "candidate_id": expected_candidate_id,
+                    "resolved_params": _dict_or_empty(
+                        _dict_or_empty(variant.get("config")).get("resolved_params")
+                    ),
+                    "final_equity": nested.get("final_equity"),
+                    "total_return": nested.get("total_return"),
+                    "days": nested.get("checkpoints"),
+                    "active_rebalances": nested.get("active_rebalances"),
+                    "average_turnover": nested.get("average_turnover"),
+                    "average_gross_exposure": nested.get(
+                        "average_gross_exposure"
+                    ),
+                    "result_validation": nested.get("result_validation"),
+                }
+                for field in ("execution_identity", EFFECTIVE_CONTEXT_KEY):
+                    if field in nested:
+                        item[field] = copy.deepcopy(nested[field])
+            if str(item.get("candidate_id") or "") != expected_candidate_id:
+                return None
+            per_candidate_validation_fields: Dict[str, Dict[str, Any]] = {}
+            if supports_effective_context:
+                effective_context = validate_effective_scoring_context(
+                    item,
+                    expected_request_hash=str(request.get("request_hash") or ""),
+                    expected_candidate_id=expected_candidate_id,
+                    require_batch_plan=True,
+                )
+                per_candidate_validation_fields[expected_candidate_id] = {
+                    EFFECTIVE_CONTEXT_KEY: copy.deepcopy(effective_context),
+                    "execution_identity": copy.deepcopy(
+                        _dict_or_empty(item).get("execution_identity")
+                    ),
+                    "effective_scoring_context_verified": True,
+                }
+            if not temporary_output:
+                self._capture_shared_artifact_metadata(
+                    artifact_bundle=artifact_bundle,
+                    managed_root=Path(str(output_dir_raw)).resolve(),
+                    expected_candidate_ids={expected_candidate_id},
+                )
+            output = self._build_multi_asset_rust_direct_bundle_outputs(
+                artifact_bundle=artifact_bundle,
+                variants=[variant],
+                items=[item],
+                assets=symbols,
+                cost_rate=cost_rate,
+                accounting_fast_path=accounting_fast_path,
+                accounting_backend=accounting_backend,
+                accounting_kernel=accounting_kernel,
+                metric_source="rust_engine_request_sequential_batch_bundle",
+                extra_validation_fields=producer_fields,
+                per_candidate_validation_fields=per_candidate_validation_fields,
+                log_message=(
+                    "Rust EngineRequest sequential source-domain batch candidate covered "
+                    f"({index + 1}/{len(variants)})"
+                ),
+            )
+            if output is None:
+                return None
+            candidate_results, candidate_rows, candidate_files = output
+            results.extend(candidate_results)
+            rows.extend(candidate_rows)
+            exported_files.extend(candidate_files)
+        if len(results) != len(variants) or len(rows) != len(variants):
+            return None
+        return results, rows, list(dict.fromkeys(exported_files))
+
     def _resolved_engine_requests_for_variants(
         self,
         *,
         engine_request: Dict[str, Any],
         variants: List[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
+        perpetual_model = _dict_or_empty(engine_request.get("simulation")).get(
+            "perpetual_execution_spec"
+        )
+        if perpetual_model is not None:
+            from backtester.PerpetualConfig_backtester import (
+                authoring_model, bind_model, validate_request_binding,
+            )
+            validate_request_binding(engine_request)
+            perpetual_authoring = authoring_model(perpetual_model)
         requests: List[Dict[str, Any]] = []
         base_strategy = _dict_or_empty(engine_request.get("strategy"))
         base_workflow = _dict_or_empty(engine_request.get("workflow"))
@@ -1209,6 +2474,8 @@ class UnifiedBacktestRunnerBacktester:
             request = copy.deepcopy(engine_request)
             workflow = _dict_or_empty(request.get("workflow"))
             workflow["resolved_parameters"] = copy.deepcopy(resolved)
+            if _dict_or_empty(request.get("simulation")).get("cash_quantity_capability") is not None:
+                workflow["run_scope"] = "single"
             request["workflow"] = workflow
             suffix = canonical_parameter_suffix(resolved)
             candidate_id = str(variant.get("candidate_id") or "").strip()
@@ -1232,6 +2499,13 @@ class UnifiedBacktestRunnerBacktester:
             request["request_id"] = str(
                 variant_config.get("engine_request_id") or candidate_id
             )
+            if perpetual_model is not None:
+                account = request["simulation"]["account"]
+                request["simulation"]["perpetual_execution_spec"] = bind_model(
+                    perpetual_authoring, request["request_id"], candidate_id,
+                    account["base_currency"], request["data_requirements"]["symbols"][0],
+                    account["starting_balance_atoms"],
+                )
             request["request_hash"] = engine_request_hash(request)
             validate_engine_request(request)
             requests.append(request)
@@ -1250,6 +2524,7 @@ class UnifiedBacktestRunnerBacktester:
         accounting_kernel: str,
         metric_source: str,
         extra_validation_fields: Optional[Dict[str, Any]] = None,
+        per_candidate_validation_fields: Optional[Dict[str, Dict[str, Any]]] = None,
         log_message: str = "Rust direct bundle covered",
     ) -> Optional[
         tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
@@ -1264,6 +2539,7 @@ class UnifiedBacktestRunnerBacktester:
             accounting_kernel=accounting_kernel,
             metric_source=metric_source,
             extra_validation_fields=extra_validation_fields,
+            per_candidate_validation_fields=per_candidate_validation_fields,
             log_message=log_message,
             result_builder=lambda item,
             variant_config: self._multi_asset_result_from_rust_compact(
@@ -1293,6 +2569,7 @@ class UnifiedBacktestRunnerBacktester:
         accounting_kernel: str = "rust_timeline_v1",
         metric_source: str = "rust_direct_artifact_bundle",
         extra_validation_fields: Optional[Dict[str, Any]] = None,
+        per_candidate_validation_fields: Optional[Dict[str, Dict[str, Any]]] = None,
         log_message: str = "Rust direct bundle covered",
     ) -> Optional[
         tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
@@ -1302,6 +2579,16 @@ class UnifiedBacktestRunnerBacktester:
         results: List[MultiAssetBacktestResult] = []
         rows: List[Dict[str, Any]] = []
         extra_validation_fields = dict(extra_validation_fields or {})
+        per_candidate_validation_fields = dict(per_candidate_validation_fields or {})
+        exported_files = self._export_rust_direct_signal_bundle_metadata(
+            artifact_bundle=artifact_bundle,
+            items=items,
+            variants=variants,
+            cost_rate=cost_rate,
+            accounting_fast_path=accounting_fast_path,
+            accounting_backend=accounting_backend,
+            accounting_kernel=accounting_kernel,
+        )
         for variant, item in zip(variants, items):
             if not isinstance(item, dict):
                 return None
@@ -1314,20 +2601,16 @@ class UnifiedBacktestRunnerBacktester:
                 metric_source=metric_source,
             )
             canonical_strategy_id = self._row_strategy_id(row)
+            candidate_fields = per_candidate_validation_fields.get(
+                canonical_strategy_id, {}
+            )
+            result.validation_report.update(candidate_fields)
+            row.update(copy.deepcopy(candidate_fields))
             result.strategy_id = canonical_strategy_id
             if isinstance(result.config, dict):
                 result.config["strategy_id"] = canonical_strategy_id
             results.append(result)
             rows.append(row)
-        exported_files = self._export_rust_direct_signal_bundle_metadata(
-            artifact_bundle=artifact_bundle,
-            items=items,
-            variants=variants,
-            cost_rate=cost_rate,
-            accounting_fast_path=accounting_fast_path,
-            accounting_backend=accounting_backend,
-            accounting_kernel=accounting_kernel,
-        )
         self.logger.info(
             "%s %s variants with %s files",
             log_message,
@@ -1336,265 +2619,6 @@ class UnifiedBacktestRunnerBacktester:
         )
         return results, rows, exported_files
 
-    def _single_asset_result_from_rust_timeline(
-        self,
-        *,
-        rust_summary: Dict[str, Any],
-        asset: str,
-        config: Dict[str, Any],
-        cost_rate: float,
-        accounting_fast_path: str = "single_asset_next_open_timeline_rust_full_batch",
-    ) -> MultiAssetBacktestResult:
-        tables = self._rust_timeline_tables(
-            rust_summary=rust_summary,
-            cost_rate=cost_rate,
-            assets=[asset],
-        )
-        validation_report = self._single_asset_rust_full_validation_report(
-            rust_summary=rust_summary,
-            equity_curve=tables["equity_curve"],
-            cost_rate=cost_rate,
-            risk_gate_event_count=len(tables["risk_gate_events"]),
-            accounting_fast_path=accounting_fast_path,
-            config=config,
-        )
-        return MultiAssetBacktestResult(
-            strategy_id=self._required_config_candidate_id(config),
-            equity_curve=tables["equity_curve"],
-            holdings=tables["holdings"],
-            rebalance_audit=tables["rebalance_audit"],
-            rebalance_trades=tables["rebalance_trades"],
-            feature_cache={
-                "computed": self._computed_field_count(config),
-                "rust_full_batch": 1,
-            },
-            config=config,
-            validation_report=validation_report,
-            risk_gate_events=tables["risk_gate_events"],
-            execution_equity_curve=tables["execution_equity_curve"],
-        )
-
-    def _multi_asset_result_from_rust_timeline(
-        self,
-        *,
-        rust_summary: Dict[str, Any],
-        assets: List[str],
-        config: Dict[str, Any],
-        cost_rate: float,
-        accounting_fast_path: str,
-    ) -> MultiAssetBacktestResult:
-        tables = self._rust_timeline_tables(
-            rust_summary=rust_summary,
-            cost_rate=cost_rate,
-            assets=assets,
-        )
-        validation_report = self._single_asset_rust_full_validation_report(
-            rust_summary=rust_summary,
-            equity_curve=tables["equity_curve"],
-            cost_rate=cost_rate,
-            risk_gate_event_count=len(tables["risk_gate_events"]),
-            accounting_fast_path=accounting_fast_path,
-            config=config,
-        )
-        validation_report["accounting_backend"] = "rust_timeline"
-        validation_report["expected_symbols"] = list(assets)
-        validation_report["loaded_symbols"] = list(assets)
-        return MultiAssetBacktestResult(
-            strategy_id=self._required_config_candidate_id(config),
-            equity_curve=tables["equity_curve"],
-            holdings=tables["holdings"],
-            rebalance_audit=tables["rebalance_audit"],
-            rebalance_trades=tables["rebalance_trades"],
-            feature_cache={
-                "computed": self._computed_field_count(config),
-                "rust_full_batch": 1,
-            },
-            config=config,
-            validation_report=validation_report,
-            risk_gate_events=tables["risk_gate_events"],
-            execution_equity_curve=tables["execution_equity_curve"],
-        )
-
-    def _rust_timeline_tables(
-        self,
-        *,
-        rust_summary: Dict[str, Any],
-        cost_rate: float,
-        assets: List[str],
-    ) -> Dict[str, pd.DataFrame]:
-        result_tables = _dict_or_empty(rust_summary.get("result_tables"))
-        if result_tables.get("schema_version") != "rust_timeline_result_tables.v1":
-            raise ValueError(
-                "Rust timeline summary missing rust_timeline_result_tables.v1"
-            )
-        equity_curve = self._rust_result_table_frame(result_tables.get("equity_curve"))
-        execution_equity_curve = self._rust_result_table_frame(
-            result_tables.get("execution_equity_curve")
-        )
-        holdings = self._rust_result_table_frame(result_tables.get("holdings"))
-        rebalance_audit = self._rust_result_table_frame(
-            result_tables.get("rebalance_audit")
-        )
-        rebalance_trades = self._rust_result_table_frame(
-            result_tables.get("rebalance_trades")
-        )
-        risk_gate_events = self._rust_result_table_frame(
-            result_tables.get("risk_gate_events")
-        )
-        self._ensure_equity_columns(equity_curve=equity_curve, assets=assets)
-        if execution_equity_curve.empty:
-            raise ValueError("Rust timeline result is missing execution_equity_curve")
-        if "Cost_rate" in rebalance_audit.columns:
-            cost_rates = pd.to_numeric(rebalance_audit["Cost_rate"], errors="coerce")
-            if cost_rates.isna().any() or not np.isfinite(cost_rates.to_numpy()).all():
-                raise ValueError(
-                    "Rust rebalance_audit contains invalid Cost_rate values"
-                )
-            rebalance_audit["Cost_rate"] = cost_rates.astype(float)
-        elif not rebalance_audit.empty:
-            raise ValueError(
-                "Rust rebalance_audit is missing required Cost_rate column"
-            )
-        return {
-            "equity_curve": equity_curve,
-            "execution_equity_curve": execution_equity_curve,
-            "holdings": holdings,
-            "rebalance_audit": rebalance_audit,
-            "rebalance_trades": rebalance_trades,
-            "risk_gate_events": risk_gate_events,
-        }
-
-    @staticmethod
-    def _ensure_equity_columns(
-        *, equity_curve: pd.DataFrame, assets: List[str]
-    ) -> None:
-        if not isinstance(equity_curve, pd.DataFrame) or equity_curve.empty:
-            raise ValueError("Rust result table requires a non-empty equity_curve")
-        required_base = {
-            "Time",
-            "Session_label",
-            "Equity_value",
-            "Portfolio_return",
-            "Turnover",
-            "Trade_cost",
-            "Borrow_cost",
-            "Cost_drag",
-            "Selected_count",
-            "Gross_exposure",
-            "Cash_weight",
-        }
-        required_asset = {
-            column
-            for asset in assets
-            for column in (f"Weight_{asset}", f"Contribution_{asset}")
-        }
-        missing = sorted((required_base | required_asset) - set(equity_curve.columns))
-        if missing:
-            raise ValueError(
-                "Rust equity_curve is missing required columns: " + ", ".join(missing)
-            )
-
-        numeric_columns = sorted(
-            (required_base - {"Time", "Session_label"}) | required_asset
-        )
-        for column in numeric_columns:
-            values = pd.to_numeric(equity_curve[column], errors="coerce")
-            if values.isna().any() or not np.isfinite(values.to_numpy()).all():
-                raise ValueError(
-                    f"Rust equity_curve contains invalid numeric values in {column}"
-                )
-            equity_curve[column] = values.astype(float)
-
-        for asset in assets:
-            weight_col = f"Weight_{asset}"
-            contribution_col = f"Contribution_{asset}"
-            if (equity_curve[weight_col].abs() > 1.0 + 1e-9).any():
-                raise ValueError(
-                    f"Rust equity_curve contains invalid weights in {weight_col}"
-                )
-            if not np.isfinite(equity_curve[contribution_col].to_numpy()).all():
-                raise ValueError(
-                    f"Rust equity_curve contains invalid contributions in {contribution_col}"
-                )
-
-    @staticmethod
-    def _rust_result_table_frame(rows: Any) -> pd.DataFrame:
-        frame = pd.DataFrame(
-            [row for row in _list_or_empty(rows) if isinstance(row, dict)]
-        )
-        if "Time" in frame.columns:
-            frame["Time"] = pd.to_datetime(frame["Time"], errors="coerce")
-        return frame
-
-    def _single_asset_result_from_rust_compact(
-        self,
-        *,
-        item: Dict[str, Any],
-        asset: str,
-        config: Dict[str, Any],
-        cost_rate: float,
-        artifact_bundle: Dict[str, Any],
-        accounting_fast_path: str = "single_asset_next_open_timeline_rust_direct_bundle",
-        accounting_backend: str = "rust_timeline",
-        accounting_kernel: str = "rust_timeline_v1",
-        result_table_kernel: str = "rust_arrow_parquet_bundle.v1",
-    ) -> MultiAssetBacktestResult:
-        strategy_id = self._required_matching_candidate_id(item=item, config=config)
-        validation_report = self._single_asset_rust_direct_validation_report(
-            item=item,
-            cost_rate=cost_rate,
-            artifact_bundle=artifact_bundle,
-            accounting_fast_path=accounting_fast_path,
-            accounting_backend=accounting_backend,
-            accounting_kernel=accounting_kernel,
-            result_table_kernel=result_table_kernel,
-            config=config,
-        )
-        result_config = dict(config)
-        result_config["strategy_id"] = strategy_id
-        asset_ledger = load_asset_ledger_frames(
-            candidate_id=strategy_id,
-            row_counts=validation_report["result_validation"].get("table_row_counts", {}),
-            read_table=lambda name: self._artifact_bundle_frame(
-                artifact_bundle, name, candidate_id=strategy_id, predicate_filter=True
-            ),
-        )
-        artifact_equity_curve = self._artifact_bundle_frame(
-            artifact_bundle, "equity_curve", candidate_id=strategy_id
-        )
-        if artifact_equity_curve.empty:
-            raise RuntimeError(
-                f"Rust artifact bundle has no equity_curve rows for candidate {strategy_id}"
-            )
-        return MultiAssetBacktestResult(
-            strategy_id=strategy_id,
-            equity_curve=artifact_equity_curve,
-            holdings=self._artifact_bundle_frame(
-                artifact_bundle, "holdings", candidate_id=strategy_id
-            ),
-            rebalance_audit=self._artifact_bundle_frame(
-                artifact_bundle, "rebalance_audit", candidate_id=strategy_id
-            ),
-            rebalance_trades=self._artifact_bundle_frame(
-                artifact_bundle, "rebalance_trades", candidate_id=strategy_id
-            ),
-            feature_cache={
-                "computed": self._computed_field_count(result_config),
-                "rust_full_batch": 1,
-                "rust_direct_artifacts": 1,
-            },
-            config=result_config,
-            asset_ledger=asset_ledger,
-            validation_report=validation_report,
-            risk_gate_events=self._artifact_bundle_frame(
-                artifact_bundle, "risk_gate_events", candidate_id=strategy_id
-            ),
-            execution_equity_curve=self._artifact_bundle_frame(
-                artifact_bundle,
-                "execution_equity_curve",
-                candidate_id=strategy_id,
-            ),
-        )
 
     def _multi_asset_result_from_rust_compact(
         self,
@@ -1881,8 +2905,11 @@ class UnifiedBacktestRunnerBacktester:
                 bundle_paths[str(key)] = str(value)
         output_dir = self._rust_bundle_output_dir(bundle_paths)
         run_id = str(artifact_bundle.get("run_id") or "portfolio_matrix")
-        output_stem = bounded_filename_stem(
-            run_id, max_length=96, fallback="portfolio_matrix"
+        # Shared tables already have a unique per-run directory. Repeating
+        # a long strategy identity here exceeds Windows absolute path limits.
+        output_stem = (
+            "shared" if output_dir.name.endswith("_shared_parts")
+            else bounded_filename_stem(run_id, max_length=96, fallback="portfolio_matrix")
         )
         candidates = []
         for variant, item in zip(variants, items):
@@ -1966,7 +2993,7 @@ class UnifiedBacktestRunnerBacktester:
             artifact_type="multi_asset_portfolio_matrix_bundle",
             result_table_kernel="rust_arrow_parquet_bundle.v1",
         )
-        metadata_path.write_text(
+        Path(io_path(metadata_path)).write_text(
             json.dumps(metadata_payload, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
@@ -1994,7 +3021,7 @@ class UnifiedBacktestRunnerBacktester:
                 for candidate in candidates
             ],
         }
-        validation_path.write_text(
+        Path(io_path(validation_path)).write_text(
             json.dumps(validation_payload, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
@@ -2204,73 +3231,12 @@ class UnifiedBacktestRunnerBacktester:
                 continue
             path = Path(str(raw_path))
             if path.parent:
-                path.parent.mkdir(parents=True, exist_ok=True)
+                Path(io_path(path.parent)).mkdir(parents=True, exist_ok=True)
                 return path.parent
         output_dir = Path(__file__).resolve().parent.parent / "outputs" / "portfolio"
         output_dir.mkdir(parents=True, exist_ok=True)
         return output_dir
 
-    def _single_asset_rust_full_validation_report(
-        self,
-        *,
-        rust_summary: Dict[str, Any],
-        equity_curve: pd.DataFrame,
-        cost_rate: float,
-        risk_gate_event_count: int,
-        accounting_fast_path: str,
-        config: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        turnover = self._required_numeric_series(equity_curve, "Turnover")
-        trade_cost = self._required_numeric_series(equity_curve, "Trade_cost")
-        active_turnover = float(turnover.abs().sum())
-        total_trade_cost = float(trade_cost.sum())
-        if cost_rate <= 0.0:
-            cost_status = "not_configured"
-        elif active_turnover <= 1e-12:
-            cost_status = "no_turnover"
-        elif total_trade_cost > 0.0:
-            cost_status = "valid"
-        else:
-            cost_status = "invalid_cost_accounting"
-        result_validation = self._required_result_validation(
-            rust_summary.get("result_validation")
-        )
-        validation_report = {
-            "schema_version": "multi_asset_run_validation.v1",
-            "status": "valid"
-            if cost_status != "invalid_cost_accounting"
-            else "invalid_contract",
-            "execution_model": "unified_timeline_v1",
-            "accounting_backend": "rust_timeline",
-            "accounting_fast_path": accounting_fast_path,
-            "accounting_kernel": "rust_timeline_v1",
-            "result_validation": result_validation,
-            "rust_timeline_accounting_summary": {
-                "schema_version": "rust_timeline_accounting_summary.v1",
-                "status": "executed",
-                "final_equity": rust_summary.get("final_equity"),
-                "total_return": rust_summary.get("total_return"),
-                "active_rebalances": rust_summary.get("active_rebalances"),
-                "average_turnover": rust_summary.get("average_turnover"),
-                "result_table_kernel": "rust_timeline_result_tables.v1",
-            },
-            "cost_accounting": {
-                "schema_version": "cost_accounting_validation.v1",
-                "status": cost_status,
-                "configured_cost_rate": max(0.0, float(cost_rate)),
-                "active_turnover": active_turnover,
-                "total_trade_cost": total_trade_cost,
-            },
-            "risk_gate_summary": {
-                "schema_version": "risk_gate_summary.v1",
-                "event_count": int(risk_gate_event_count),
-                "gates_triggered": [],
-                "enabled": False,
-                "configured_gates": [],
-            },
-        }
-        validation_report.update(self._planner_runtime_report_metadata(config=config))
-        return validation_report
 
     def _planner_runtime_report_metadata(
         self, *, config: Optional[Dict[str, Any]]
@@ -2446,40 +3412,6 @@ class UnifiedBacktestRunnerBacktester:
             ("exit", 1, "open", "exit"),
         ]
 
-    def _portfolio_matrix_row_from_result(
-        self,
-        result: MultiAssetBacktestResult,
-        *,
-        materialization: str,
-        artifact_available: bool,
-    ) -> Dict[str, Any]:
-        config = result.config if isinstance(result.config, dict) else {}
-        params = _dict_or_empty(config.get("resolved_params"))
-        strategy_id = validate_canonical_candidate_id(result.strategy_id)
-        if self._required_config_candidate_id(config) != strategy_id:
-            raise ValueError(
-                "Portfolio result Python strategy_id does not match result config"
-            )
-        metrics = self._portfolio_matrix_metrics_from_equity(
-            result.equity_curve,
-            config=config,
-            backtest_id=strategy_id,
-        )
-        return {
-            "backtest_id": strategy_id,
-            "strategy_id": strategy_id,
-            "label": strategy_id,
-            "semantic_combo": {str(key): value for key, value in params.items()},
-            "semantic_fields": [str(key) for key in params.keys()],
-            "result_type": "portfolio",
-            "result_materialization": materialization,
-            "artifact_available": bool(artifact_available),
-            "metric_source": "full_portfolio_result",
-            "result_validation": self._required_result_validation(
-                _dict_or_empty(result.validation_report).get("result_validation")
-            ),
-            **metrics,
-        }
 
     def _portfolio_matrix_summary(
         self,
@@ -2547,6 +3479,7 @@ class UnifiedBacktestRunnerBacktester:
         cls,
         *,
         engine_request: Optional[Dict[str, Any]],
+        market_data_bundle: Optional[MarketDataBundleV3],
         candidate_count: int,
         direct_artifacts_enabled: bool,
     ) -> str:
@@ -2554,6 +3487,20 @@ class UnifiedBacktestRunnerBacktester:
 
         if not isinstance(engine_request, dict):
             return "full"
+        manifest: Optional[Dict[str, Any]] = None
+        if market_data_bundle is not None:
+            market_data_bundle.validate_against_engine_request(engine_request)
+            manifest = market_data_bundle.read_manifest()
+        validate_sealed_v3_execution_route(engine_request, manifest)
+        if _requested_asof_feature_ids(engine_request) and not (
+            manifest is not None
+            and _supports_rust_effective_context_route(engine_request, manifest)
+        ):
+            raise ExecutionCapabilityPreflightError(
+                "execution_capability_unsupported_route",
+                "asof matrix request is not admitted by the canonical Rust sealed route",
+                details={"route": "supported_rust_v3_sealed_route"},
+            )
         return preflight_execution_capability(
             engine_request,
             candidate_count=candidate_count,
@@ -2719,76 +3666,6 @@ class UnifiedBacktestRunnerBacktester:
             raise ValueError("Portfolio Matrix strategy_id does not match backtest_id")
         return strategy_id
 
-    def _portfolio_matrix_metrics_from_equity(
-        self,
-        equity_curve: pd.DataFrame,
-        *,
-        config: Dict[str, Any],
-        backtest_id: str,
-    ) -> Dict[str, Any]:
-        if not isinstance(equity_curve, pd.DataFrame) or equity_curve.empty:
-            raise ValueError("Portfolio metrics require a non-empty equity curve")
-        equity_series = self._equity_value_series(equity_curve)
-        metric_config = resolve_metric_config(
-            _dict_or_empty(config.get("metricstracker")),
-            source_config=config,
-        )
-        rust_metrics = compute_metrics_for_frame(
-            equity_curve,
-            time_unit=int(metric_config["time_unit"]),
-            risk_free_rate=float(metric_config["risk_free_rate"]),
-            backtest_id=backtest_id,
-        )
-        turnover = self._required_numeric_series(equity_curve, "Turnover")
-        gross = self._required_numeric_series(equity_curve, "Gross_exposure")
-        trade_count = self._finite_or_none(rust_metrics.get("Trade_count"))
-        annualization = rust_metrics.get("Annualization")
-        if not isinstance(annualization, dict):
-            raise ValueError("Portfolio metrics require Rust annualization evidence")
-        return {
-            "final_equity": float(equity_series.iloc[-1]),
-            "total_return": self._finite_or_none(rust_metrics.get("Total_return")),
-            "cagr": self._finite_or_none(rust_metrics.get("Annualized_return (CAGR)")),
-            "sharpe": self._finite_or_none(rust_metrics.get("Sharpe")),
-            "max_drawdown": self._finite_or_none(rust_metrics.get("Max_drawdown")),
-            "rebalance_count": int((turnover > 0.0).sum()),
-            "trade_count": int(trade_count) if trade_count is not None else None,
-            "projected_session_count": int(rust_metrics["Projected_session_count"]),
-            "projected_return_interval_count": int(
-                rust_metrics["Projected_return_interval_count"]
-            ),
-            "annualization": copy.deepcopy(annualization),
-            "avg_turnover": self._finite_or_none(
-                turnover[turnover > 0.0].mean() if (turnover > 0.0).any() else 0.0
-            ),
-            "avg_gross_exposure": self._finite_or_none(gross.mean()),
-            "days": int(len(equity_series)),
-        }
-
-    @staticmethod
-    def _equity_value_series(equity_curve: pd.DataFrame) -> pd.Series:
-        if "Equity_value" not in equity_curve.columns:
-            raise ValueError("Canonical equity curve requires Equity_value")
-        values = pd.to_numeric(equity_curve["Equity_value"], errors="coerce")
-        if values.isna().any() or not np.isfinite(values.to_numpy()).all():
-            raise ValueError("Canonical equity curve contains invalid Equity_value")
-        if (values <= 0.0).any():
-            raise ValueError("Canonical equity curve requires positive Equity_value")
-        return values.astype(float)
-
-    @staticmethod
-    def _required_numeric_series(
-        frame: pd.DataFrame,
-        column: str,
-    ) -> pd.Series:
-        if column not in frame.columns:
-            raise ValueError(f"Canonical result is missing required column: {column}")
-        values = pd.to_numeric(frame[column], errors="coerce")
-        if values.isna().any() or not np.isfinite(values.to_numpy()).all():
-            raise ValueError(
-                f"Canonical result contains invalid numeric values in {column}"
-            )
-        return values.astype(float)
 
     @staticmethod
     def _finite_or_none(value: Any) -> Optional[float]:
@@ -2837,42 +3714,6 @@ class UnifiedBacktestRunnerBacktester:
             raise ValueError(f"{field} must be an integer")
         return integer
 
-    @staticmethod
-    def _looks_like_daily_rank_portfolio(config: Dict[str, Any]) -> bool:
-        selection = _dict_or_empty(config.get("selection"))
-        if not str(selection.get("rank_by") or "").strip():
-            return False
-        if selection.get("top_n") is None:
-            return False
-        allocation = _dict_or_empty(config.get("allocation"))
-        method = str(allocation.get("method") or "equal_weight").strip().lower()
-        if method not in {"", "equal_weight"}:
-            return False
-        rebalance = _dict_or_empty(config.get("rebalance"))
-        trigger = _dict_or_empty(rebalance.get("trigger"))
-        if (
-            str(trigger.get("op") or "calendar.every_session").strip().lower()
-            != "calendar.every_session"
-        ):
-            return False
-        risk = _dict_or_empty(config.get("risk"))
-        return not bool(risk.get("allow_short", False))
-
-    @staticmethod
-    def _looks_like_fixed_allocation_portfolio(config: Dict[str, Any]) -> bool:
-        allocation = _dict_or_empty(config.get("allocation"))
-        if str(allocation.get("method") or "").strip().lower() != "fixed_weights":
-            return False
-        if not isinstance(allocation.get("weights"), dict):
-            return False
-        if _dict_or_empty(config.get("selection")):
-            return False
-        if _list_or_empty(config.get("indicators")) or _list_or_empty(
-            config.get("computed_fields")
-        ):
-            return False
-        risk = _dict_or_empty(config.get("risk"))
-        return not bool(risk.get("allow_short", False))
 
     @staticmethod
     def _artifact_bundle_frame(
@@ -2899,13 +3740,13 @@ class UnifiedBacktestRunnerBacktester:
         try:
             frames = []
             for path in paths:
-                if not path.exists():
+                if not io_is_file(path):
                     raise FileNotFoundError(f"Rust artifact table does not exist: {path}")
                 if path.suffix.lower() == ".parquet":
                     filters = [("Backtest_id", "==", candidate_id)] if predicate_filter and candidate_id else None
-                    frame = pd.read_parquet(path, filters=filters)
+                    frame = pd.read_parquet(io_path(path), filters=filters)
                 elif path.suffix.lower() == ".csv":
-                    frame = pd.read_csv(path)
+                    frame = pd.read_csv(io_path(path))
                 else:
                     raise ValueError(
                         f"Rust artifact table has unsupported format: {path.suffix}"
@@ -3052,17 +3893,6 @@ class UnifiedBacktestRunnerBacktester:
                 result[str(key)] = parsed
         return result
 
-    def _is_close_sma_spec(spec: Any) -> bool:
-        if not isinstance(spec, dict):
-            return False
-        if str(spec.get("op") or "").strip().lower() != "indicator.sma":
-            return False
-        if str(spec.get("source") or "close").strip().lower() != "close":
-            return False
-        return (
-            UnifiedBacktestRunnerBacktester._positive_int(spec.get("period"))
-            is not None
-        )
 
     @staticmethod
     def _positive_int(value: Any) -> Optional[int]:
@@ -3152,6 +3982,7 @@ class UnifiedBacktestRunnerBacktester:
             "execution": execution,
             "risk": dict(config.get("risk") or {}),
             "parameter_domains": dict(config.get("parameter_domains") or {}),
+            "combo_limits": copy.deepcopy(config.get("combo_limits") or {}),
             "resolved_params": dict(config.get("resolved_params") or {}),
             "outputs": dict(config.get("outputs") or {}),
         }
@@ -3173,7 +4004,8 @@ class UnifiedBacktestRunnerBacktester:
         self, portfolio_config: Dict[str, Any]
     ) -> List[Dict[str, Any]]:
         domains = _dict_or_empty(portfolio_config.get("parameter_domains"))
-        combinations = expand_parameter_combinations(domains)
+        selection = _dict_or_empty(portfolio_config.get("combo_limits")).get("execution_selection")
+        combinations = copy.deepcopy(selection) if selection is not None else expand_parameter_combinations(domains)
         if not combinations:
             return [
                 {

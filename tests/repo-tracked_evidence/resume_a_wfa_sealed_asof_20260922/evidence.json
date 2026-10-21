@@ -1,0 +1,43 @@
+{
+  "schema_version": "resume_a_wfa_sealed_asof_boundary.v1",
+  "date": "2026-09-22",
+  "fixture": {
+    "producer": "tests.test_engine_request_rust_runtime._seal_kospi_sndk_reference_bundle",
+    "asof_policy": true,
+    "bundle_id": "mdbv3-sha256-910ae3956794288e4513ad8f62447c88b7284562fd4d2bf3416b1284971d1251",
+    "content_hash": "910ae3956794288e4513ad8f62447c88b7284562fd4d2bf3416b1284971d1251",
+    "alignment": {"policy_version": "asof_available.v1", "carry_policy": "bounded_by_max_age", "session_relation": "latest_available_at_destination_cutoff"},
+    "effective_context_route": "sealed_asof",
+    "fake_client": false,
+    "monkeypatch": false,
+    "python_fallback": false
+  },
+  "binary": {
+    "path": "C:/Company/data/trading/lo2cin4bt/Repo/rust/lo2cin4bt_core/target/release/engine_service_cli.exe",
+    "sha256": "F4130BE150BA3F974AC4BAA901657FE5541DDFF2DCFDD113444F577AD50A1463",
+    "creation_time": "2026-09-22T12:20:01",
+    "last_write_time": "2026-09-22T12:20:03",
+    "build_provenance": "not established by A lane; no release build command run here",
+    "historical_sha256": "20039B18E59B06EEB3A038520808E6777EEBCC2A104CC3395B48E60102E10369"
+  },
+  "two_candidate_wfa": {
+    "fold": {"train_start": "2024-03-08", "train_end": "2024-03-11", "test_start": "2024-07-03", "candidate_count": 2},
+    "result": "RED",
+    "error": "unsupported_engine_request_shape: Rust could not compile this DecisionPlan; no Python producer fallback is available",
+    "ranking_completed": false,
+    "oos_completed": false
+  },
+  "single_candidate_diagnostic": {
+    "effective_context_route_supported": true,
+    "train_request_hash": "d81fcd35d329d6bbdda436afbe036df5d7811aa55a2574cee9cf48c13764ef4a",
+    "result_count": 1,
+    "result_type": "MultiAssetBacktestResult",
+    "strategy_id": "resume_a_wfa_sealed_asof_single_diag:walk_forward_analysis:threshold_100"
+  },
+  "product_boundary": {
+    "python_entry": "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py::_run_candidates_with_rust",
+    "bridge": "backtester/UnifiedBacktestRunner_backtester.py::try_run_rust_matrix_batch",
+    "producer": "backtester/UnifiedBacktestRunner_backtester.py::_try_run_portfolio_rust_batch",
+    "owner_action": "PM must assign any producer/DecisionPlan change; A changed no product source"
+  }
+}

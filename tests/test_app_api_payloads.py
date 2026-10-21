@@ -1,9 +1,13 @@
-from pathlib import Path
+import hashlib
 import json
+from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
 import pytest
+from fastapi.testclient import TestClient
 
+from app.api import create_app
 from backtester.BacktestResult_backtester import MultiAssetBacktestResult
 from backtester.MultiAssetPortfolioExporter_backtester import (
     MultiAssetPortfolioExporterBacktester,
@@ -20,6 +24,331 @@ from tests.support.app_api_contract_fixtures import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_cash_ledger_only_run_is_selectable_without_metrics_payload(tmp_path: Path) -> None:
+    run_id = "cash_ledger_api_run"
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    service = AppAPIService(tmp_path)
+    service.registry.build_run_paths(run_id)
+    service.registry.write_snapshot_file(
+        run_id,
+        "cash_ledger_validation.json",
+        {
+            "schema_version": "cash_ledger_validation.v1",
+            "status": "valid",
+            "run_id": run_id,
+            "candidate_id": candidate_id,
+            "performance_claims": False,
+            "metrics_status": {
+                "status": "unavailable",
+                "reason": "cash_ledger_only_no_performance",
+            },
+        },
+    )
+    service.registry.write_snapshot_file(
+        run_id,
+        "backtest_result_index.json",
+        {
+            "backtests": [
+                {
+                    "backtest_id": candidate_id,
+                    "strategy_id": candidate_id,
+                    "strategy_display_label": "Cash ledger candidate",
+                    "result_type": "cash_ledger_only",
+                    "performance_claims": False,
+                }
+            ]
+        },
+    )
+    service.registry.write_registry_entry(
+        {
+            "run_id": run_id,
+            "module": "autorunner",
+            "status": "completed",
+            "config_filename": "cash-ledger.json",
+            "display_label": "Cash ledger run",
+        }
+    )
+
+    runs = service.metrics_runs()
+    assert runs[0]["run_id"] == run_id
+    assert runs[0]["result_type"] == "cash_ledger_only"
+    overview = service.metrics_overview(run_id)
+    assert overview["result_type"] == "cash_ledger_only"
+    assert overview["rows"][0]["backtest_id"] == candidate_id
+    assert overview["metrics_status"]["status"] == "unavailable"
+    detail = service.backtest_detail(run_id, candidate_id)
+    assert detail["result_type"] == "cash_ledger_only"
+    assert detail["performance_claims"] is False
+    assert "metrics_matrix" not in detail
+    assert "equity_series" not in detail
+
+
+def _prepare_cash_initial_detail_fixture(
+    service: AppAPIService,
+    *,
+    run_id: str,
+    candidate_id: str,
+    committed: bool = True,
+) -> tuple[Path, Path]:
+    registry = service.registry
+    registry.build_run_paths(run_id)
+    registry.write_snapshot_file(
+        run_id,
+        "cash_ledger_validation.json",
+        {
+            "schema_version": "cash_ledger_validation.v1",
+            "status": "valid",
+            "run_id": run_id,
+            "candidate_id": candidate_id,
+            "performance_claims": False,
+            "metrics_status": {
+                "status": "unavailable",
+                "reason": "cash_ledger_only_no_performance",
+            },
+        },
+    )
+    registry.write_snapshot_file(
+        run_id,
+        "backtest_result_index.json",
+        {
+            "schema_version": "1.0",
+            "backtests": [
+                {
+                    "backtest_id": candidate_id,
+                    "strategy_id": candidate_id,
+                    "strategy_display_label": "Cash ledger candidate",
+                    "result_type": "cash_ledger_only",
+                    "performance_claims": False,
+                }
+            ],
+        },
+    )
+    registry.write_registry_entry(
+        {
+            "run_id": run_id,
+            "module": "autorunner",
+            "status": "completed",
+            "config_filename": "cash-ledger.json",
+            "display_label": "Cash ledger run",
+        }
+    )
+
+    artifact_root = registry.app_paths["root"] / "managed_artifacts" / run_id
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    financial_path = artifact_root / "cash_financial_events.v1.parquet"
+    valuation_path = artifact_root / "cash_valuation_series.v1.parquet"
+    pd.DataFrame({"event_order": [1], "event_kind": ["fill"]}).to_parquet(
+        financial_path, index=False
+    )
+    pd.DataFrame({"nav_atoms": [1_000_000]}).to_parquet(
+        valuation_path, index=False
+    )
+    if committed:
+        registry.publish_result_package(
+            run_id=run_id,
+            workflow="single_backtest",
+            candidates=[{"candidate_id": candidate_id}],
+            artifacts=[
+                {
+                    "artifact_type": "cash_financial_events.v1",
+                    "path": financial_path,
+                    "schema_version": "cash_financial_events.v1",
+                    "row_count": 1,
+                    "candidate_id": candidate_id,
+                },
+                {
+                    "artifact_type": "cash_valuation_series.v1",
+                    "path": valuation_path,
+                    "schema_version": "cash_valuation_series.v1",
+                    "row_count": 1,
+                    "candidate_id": candidate_id,
+                },
+            ],
+        )
+    return financial_path, valuation_path
+
+
+def test_cash_ledger_only_initial_detail_returns_committed_selector_without_metrics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
+    app = create_app(tmp_path)
+    service: AppAPIService = app.state.app_service
+    run_id = "cash_initial_detail_api_run"
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    _prepare_cash_initial_detail_fixture(
+        service, run_id=run_id, candidate_id=candidate_id
+    )
+    materialize_calls: list[tuple[str, str]] = []
+
+    def unavailable(run: str, candidate: str) -> Path:
+        materialize_calls.append((run, candidate))
+        raise FileNotFoundError(
+            f"Full detail artifacts are unavailable for backtest {candidate}"
+        )
+
+    service.runtime.materialize_backtest_detail = unavailable
+    client = TestClient(app)
+
+    response = client.get(
+        f"/api/app/backtests/{run_id}/{quote(candidate_id, safe='')}"
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["schema_version"] == "cash_ledger_detail.v1"
+    assert payload["result_type"] == "cash_ledger_only"
+    assert payload["run_id"] == run_id
+    assert payload["backtest_id"] == candidate_id
+    assert payload["performance_claims"] is False
+    assert payload["performance_status"]["status"] == "unavailable"
+    assert "metrics_matrix" not in payload
+    assert "total_return" not in payload
+    assert materialize_calls == []
+
+
+@pytest.mark.parametrize("package_state", ["absent", "tampered"])
+def test_cash_initial_detail_requires_committed_verified_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    package_state: str,
+) -> None:
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
+    app = create_app(tmp_path)
+    service: AppAPIService = app.state.app_service
+    run_id = f"cash_initial_detail_{package_state}"
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    financial_path, _ = _prepare_cash_initial_detail_fixture(
+        service,
+        run_id=run_id,
+        candidate_id=candidate_id,
+        committed=package_state != "absent",
+    )
+    if package_state == "tampered":
+        financial_path.write_bytes(financial_path.read_bytes() + b"tampered")
+    materialize_calls: list[tuple[str, str]] = []
+
+    def unavailable(run: str, candidate: str) -> Path:
+        materialize_calls.append((run, candidate))
+        raise FileNotFoundError("ordinary full detail is unavailable")
+
+    service.runtime.materialize_backtest_detail = unavailable
+    client = TestClient(app)
+
+    response = client.get(
+        f"/api/app/backtests/{run_id}/{quote(candidate_id, safe='')}"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "detail_unavailable"
+    assert "cash-ledger detail package is unavailable" in response.json()["error"]["message"]
+    assert materialize_calls == []
+
+
+@pytest.mark.parametrize("invalid_gate", ["validation", "index", "candidate"])
+def test_cash_initial_detail_does_not_bypass_invalid_ledger_or_candidate_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_gate: str,
+) -> None:
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
+    app = create_app(tmp_path)
+    service: AppAPIService = app.state.app_service
+    run_id = f"cash_initial_detail_invalid_{invalid_gate}"
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    _prepare_cash_initial_detail_fixture(
+        service, run_id=run_id, candidate_id=candidate_id
+    )
+    requested_id = candidate_id
+    if invalid_gate == "validation":
+        service.registry.write_snapshot_file(
+            run_id,
+            "cash_ledger_validation.json",
+            {
+                "schema_version": "cash_ledger_validation.v1",
+                "status": "invalid",
+                "run_id": run_id,
+                "candidate_id": candidate_id,
+                "performance_claims": False,
+            },
+        )
+    elif invalid_gate == "index":
+        service.registry.write_snapshot_file(
+            run_id,
+            "backtest_result_index.json",
+            {
+                "schema_version": "1.0",
+                "backtests": [
+                    {
+                        "backtest_id": candidate_id,
+                        "result_type": "portfolio",
+                        "performance_claims": True,
+                    }
+                ],
+            },
+        )
+    else:
+        requested_id = "other_strategy:single_backtest:fixed"
+    materialize_calls: list[tuple[str, str]] = []
+
+    def unavailable(run: str, candidate: str) -> Path:
+        materialize_calls.append((run, candidate))
+        raise FileNotFoundError("ordinary full detail is unavailable")
+
+    service.runtime.materialize_backtest_detail = unavailable
+    service._matrix_detail_state = lambda *_args: (False, False)
+    client = TestClient(app)
+
+    response = client.get(
+        f"/api/app/backtests/{run_id}/{quote(requested_id, safe='')}"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "detail_unavailable"
+    assert "cash_ledger_only" not in response.text
+    assert materialize_calls == [(run_id, requested_id)]
+
+
+def test_ordinary_initial_detail_stays_fail_closed_without_cash_projection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
+    app = create_app(tmp_path)
+    service: AppAPIService = app.state.app_service
+    run_id = "ordinary_initial_detail_without_sources"
+    candidate_id = "ordinary_strategy:single_backtest:fixed"
+    materialize_calls: list[tuple[str, str]] = []
+
+    def unavailable(run: str, candidate: str) -> Path:
+        materialize_calls.append((run, candidate))
+        raise FileNotFoundError(
+            f"Full detail artifacts are unavailable for backtest {candidate}"
+        )
+
+    service.runtime.materialize_backtest_detail = unavailable
+    service._matrix_detail_state = lambda *_args: (False, False)
+    client = TestClient(app)
+
+    response = client.get(
+        f"/api/app/backtests/{run_id}/{quote(candidate_id, safe='')}"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "detail_unavailable"
+    assert "Full detail artifacts are unavailable" in response.json()["error"]["message"]
+    assert materialize_calls == [(run_id, candidate_id)]
 
 
 def _typed_daily_data(provider: str, **extra: object) -> dict[str, object]:
@@ -210,6 +539,51 @@ def test_metrics_overview_api_is_lean_without_losing_portfolio_detail(
     assert len(json.dumps(overview, separators=(",", ":"))) < len(
         json.dumps(internal, separators=(",", ":"))
     )
+
+
+def test_metrics_portfolio_data_quality_projects_only_verified_loaded_symbols(
+    tmp_path: Path,
+) -> None:
+    metrics_service, _payloads, registry, run_id = build_portfolio_contract_run(
+        tmp_path
+    )
+    paths = registry.resolve_run_paths(run_id)
+    snapshot_path = paths["snapshot_dir"] / "consumed_market_data.parquet"
+    pd.DataFrame({"QQQ": [100.0, 101.0], "not_a_symbol": [1.0, 2.0]}).to_parquet(
+        snapshot_path, index=False
+    )
+    content_hash = "sha256:" + hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
+    registry.write_snapshot_file(
+        run_id,
+        "data_lineage_manifest.json",
+        {
+            "schema_version": "1.0",
+            "contract_id": "lo2cin4bt-app-data-lineage-manifest-v1",
+            "run_id": run_id,
+            "consumed_data_snapshot": {
+                "schema_version": "consumed_data_snapshot.v1",
+                "status": "captured",
+                "path": str(snapshot_path.relative_to(registry.repo_root)),
+                "content_hash": content_hash,
+                "row_count": 2,
+                "column_list": ["QQQ", "not_a_symbol"],
+            },
+            "universe_provenance": {
+                "schema_version": "universe_provenance.v1",
+                "runtime_symbols": ["QQQ"],
+            },
+        },
+    )
+
+    payload = metrics_service.load(run_id, force=True)
+    data_quality = payload["portfolio"]["runs"][0]["data_quality"]
+    assert data_quality["loaded_symbols"] == ["QQQ"]
+    assert "effective_start_date" not in data_quality
+
+    snapshot_path.write_bytes(snapshot_path.read_bytes() + b"tampered")
+    payload = metrics_service.load(run_id, force=True)
+    data_quality = payload["portfolio"]["runs"][0]["data_quality"]
+    assert data_quality["loaded_symbols"] == []
 
 
 def test_app_api_wfa_and_statanalyser_payloads(tmp_path: Path) -> None:
@@ -689,7 +1063,9 @@ def test_wfa_dashboard_links_selected_window_backtests(tmp_path: Path) -> None:
         Path(path)
         for path in MultiAssetPortfolioExporterBacktester(
             result=result,
-            output_dir=artifact_dir / "window_backtests",
+            # This fixture tests WFA linking, not deeply nested Windows export
+            # paths. Keep parquet fixtures short and inside the validated app root.
+            output_dir=service.registry.app_paths["root"] / "wfa_link_fixture",
             run_id=backtest_id,
         ).export()
     ]

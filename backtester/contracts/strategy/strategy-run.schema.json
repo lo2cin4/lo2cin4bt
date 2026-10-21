@@ -5,13 +5,19 @@
   "type": "object",
   "additionalProperties": false,
   "anyOf": [
-    {"required": ["fill_model"]},
+    {
+      "required": [
+        "fill_model"
+      ]
+    },
     {
       "properties": {
         "platform": {
           "type": "object",
           "properties": {
-            "strategy_profile_id": {"const": "selection_timing_portfolio"}
+            "strategy_profile_id": {
+              "const": "selection_timing_portfolio"
+            }
           }
         }
       }
@@ -28,10 +34,15 @@
     "outputs"
   ],
   "properties": {
-    "schema_version": {"const": "strategy_run"},
+    "schema_version": {
+      "const": "strategy_run"
+    },
     "platform": {
       "type": "object",
-      "required": ["strategy_mode_id", "workflow_id"],
+      "required": [
+        "strategy_mode_id",
+        "workflow_id"
+      ],
       "properties": {
         "strategy_mode_id": {
           "enum": [
@@ -62,7 +73,10 @@
             "statanalyser"
           ]
         },
-        "created_at": {"type": "string", "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}(?:T.*)?$"},
+        "created_at": {
+          "type": "string",
+          "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}(?:T.*)?$"
+        },
         "run_type": {
           "enum": [
             "example",
@@ -84,21 +98,42 @@
     },
     "data": {
       "type": "object",
-      "required": ["bar_time", "stream_binding"],
+      "required": [
+        "bar_time",
+        "stream_binding"
+      ],
       "allOf": [
         {
           "not": {
             "anyOf": [
-              {"required": ["frequency"]},
-              {"required": ["interval"]},
-              {"required": ["calendar"]},
-              {"required": ["timezone"]}
+              {
+                "required": [
+                  "frequency"
+                ]
+              },
+              {
+                "required": [
+                  "interval"
+                ]
+              },
+              {
+                "required": [
+                  "calendar"
+                ]
+              },
+              {
+                "required": [
+                  "timezone"
+                ]
+              }
             ]
           }
         },
         {
           "if": {
-            "required": ["provider"],
+            "required": [
+              "provider"
+            ],
             "properties": {
               "provider": {
                 "enum": [
@@ -118,16 +153,53 @@
             }
           },
           "then": {
-            "required": ["start_date", "end_date"],
+            "required": [
+              "start_date",
+              "end_date"
+            ],
             "properties": {
-              "start_date": {"type": "string", "minLength": 1},
-              "end_date": {"type": "string", "minLength": 1}
+              "start_date": {
+                "type": "string",
+                "minLength": 1
+              },
+              "end_date": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         }
       ],
       "properties": {
-        "provider": {"type": ["string", "null"]},
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sealed_bundle_reuse": {
+          "type": "object",
+          "required": [
+            "source_run_id",
+            "bundle_id",
+            "content_hash"
+          ],
+          "properties": {
+            "source_run_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,80}$"
+            },
+            "bundle_id": {
+              "type": "string",
+              "pattern": "^mdbv3-sha256-[0-9a-f]{64}$"
+            },
+            "content_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "additionalProperties": false
+        },
         "bar_time": {
           "type": "object",
           "required": [
@@ -139,18 +211,34 @@
             "streams"
           ],
           "properties": {
-            "schema_version": {"const": "bar_time_contract.v1"},
-            "contract_id": {"const": "lo2cin4bt.bar_time_contract.v1"},
-            "session_model": {"type": "object"},
-            "timestamp_model": {"type": "object"},
-            "price_model": {"type": "object"},
-            "streams": {"type": "array", "minItems": 1}
+            "schema_version": {
+              "const": "bar_time_contract.v1"
+            },
+            "contract_id": {
+              "const": "lo2cin4bt.bar_time_contract.v1"
+            },
+            "session_model": {
+              "type": "object"
+            },
+            "timestamp_model": {
+              "type": "object"
+            },
+            "price_model": {
+              "type": "object"
+            },
+            "streams": {
+              "type": "array",
+              "minItems": 1
+            }
           },
           "additionalProperties": false
         },
         "stream_binding": {
           "type": "object",
-          "required": ["execution_stream_id", "decision_stream_id"],
+          "required": [
+            "execution_stream_id",
+            "decision_stream_id"
+          ],
           "properties": {
             "execution_stream_id": {
               "type": "string",
@@ -163,22 +251,104 @@
           },
           "additionalProperties": false
         },
-        "start_date": {"type": ["string", "null"]},
-        "end_date": {"type": ["string", "null"]},
-        "start_policy": {"type": ["string", "null"]},
+        "start_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_policy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evaluation_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "contract_version",
+            "start_mode"
+          ],
+          "properties": {
+            "contract_version": {
+              "const": "evaluation-policy.v1"
+            },
+            "start_mode": {
+              "enum": [
+                "prehistory",
+                "cold_start"
+              ]
+            }
+          }
+        },
+        "evaluation_window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "history_start",
+            "score_start",
+            "score_end"
+          ],
+          "properties": {
+            "history_start": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            "score_start": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            "score_end": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+              "description": "Inclusive last session label to score."
+            }
+          }
+        },
         "external_features": {
           "type": "array",
           "description": "External local features to join onto provider market data. Use this for market-level or symbol-level research data such as breadth or macro series.",
-          "items": {"type": "object"}
+          "items": {
+            "type": "object"
+          }
+        },
+        "tradable_benchmark": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {"kind": {"const": "buy_and_hold"}}
         },
         "benchmark": {
           "type": "object",
           "not": {
             "anyOf": [
-              {"required": ["frequency"]},
-              {"required": ["interval"]},
-              {"required": ["calendar"]},
-              {"required": ["timezone"]}
+              {
+                "required": [
+                  "frequency"
+                ]
+              },
+              {
+                "required": [
+                  "interval"
+                ]
+              },
+              {
+                "required": [
+                  "calendar"
+                ]
+              },
+              {
+                "required": [
+                  "timezone"
+                ]
+              }
             ]
           }
         }
@@ -186,34 +356,138 @@
     },
     "universe": {
       "type": "object",
-      "required": ["symbols"],
+      "required": [
+        "symbols"
+      ],
       "properties": {
         "symbols": {
           "type": "array",
           "minItems": 1,
-          "items": {"type": "string", "minLength": 1}
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "universe_policy": {"type": ["string", "null"]},
-        "survivorship_policy": {"type": ["string", "null"]},
-        "source_type": {"type": ["string", "null"]},
-        "source_kind": {"type": ["string", "null"]},
-        "source": {"type": ["string", "null"]},
-        "source_ref": {"type": ["string", "null"]},
-        "historical_constituents_path": {"type": ["string", "null"]},
-        "universe_constituents_path": {"type": ["string", "null"]},
-        "constituents_path": {"type": ["string", "null"]},
-        "source_path": {"type": ["string", "null"]},
-        "universe_path": {"type": ["string", "null"]},
-        "as_of_date": {"type": ["string", "null"]},
-        "as_of": {"type": ["string", "null"]},
-        "historical_constituents_as_of": {"type": ["string", "null"]},
-        "universe_constituents_as_of": {"type": ["string", "null"]},
-        "delisted_policy": {"type": ["string", "null"]},
-        "point_in_time_constituents": {"type": "boolean"},
-        "point_in_time": {"type": "boolean"},
-        "historical_constituents_hash": {"type": ["string", "null"]},
-        "universe_constituents_hash": {"type": ["string", "null"]},
-        "constituents_hash": {"type": ["string", "null"]}
+        "universe_policy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "survivorship_policy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "historical_constituents_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "universe_constituents_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "constituents_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "universe_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "as_of_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "as_of": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "historical_constituents_as_of": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "universe_constituents_as_of": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delisted_policy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "point_in_time_constituents": {
+          "type": "boolean"
+        },
+        "point_in_time": {
+          "type": "boolean"
+        },
+        "historical_constituents_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "universe_constituents_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "constituents_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "factor_pipeline": {
@@ -228,47 +502,192 @@
       "items": {
         "type": "object",
         "properties": {
-          "name": {"type": "string", "minLength": 1},
-          "op": {"type": "string", "minLength": 1},
-          "source": {"type": "string"},
-          "right_source": {"type": "string"},
-          "value": {"type": "number"},
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "op": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string"
+          },
+          "right_source": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          },
           "period": {},
-          "sampling": {"enum": ["month_end"]},
-          "start_lag": {"type": "integer", "minimum": 1},
-          "end_lag": {"type": "integer", "minimum": 0},
-          "lower": {"type": "number"},
-          "upper": {"type": "number"},
-          "ascending": {"type": "boolean"},
-          "condition": {"enum": ["gt", "ge", "lt", "le", "eq", "ne"]},
-          "true_source": {"type": "string"},
-          "true_value": {"type": "number"},
-          "false_source": {"type": "string"},
-          "false_value": {"type": "number"},
+          "sampling": {
+            "enum": [
+              "month_end"
+            ]
+          },
+          "start_lag": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_lag": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lower": {
+            "type": "number"
+          },
+          "upper": {
+            "type": "number"
+          },
+          "ascending": {
+            "type": "boolean"
+          },
+          "condition": {
+            "enum": [
+              "gt",
+              "ge",
+              "lt",
+              "le",
+              "eq",
+              "ne"
+            ]
+          },
+          "true_source": {
+            "type": "string"
+          },
+          "true_value": {
+            "type": "number"
+          },
+          "false_source": {
+            "type": "string"
+          },
+          "false_value": {
+            "type": "number"
+          },
           "evaluation_domain": {
             "type": "object",
             "description": "Optional explicit domain for a computed-field chain. reference_stream fields are evaluated by Rust over the raw sealed reference rows before eligibility mapping; feature_id binds the chain to one declared external feature.",
             "additionalProperties": false,
-            "required": ["kind", "feature_id"],
+            "required": [
+              "kind",
+              "feature_id"
+            ],
             "properties": {
-              "kind": {"const": "reference_stream"},
-              "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
+              "kind": {
+                "const": "reference_stream"
+              },
+              "feature_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              }
             }
           }
         },
-        "required": ["name", "op"],
+        "required": [
+          "name",
+          "op"
+        ],
         "additionalProperties": true
       }
     },
-    "signals": {"type": "object"},
+    "signals": {
+      "type": "object",
+      "properties": {
+        "position_decision": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "long_short_flat",
+                "long_flat"
+              ]
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "positive": {
+              "const": "long"
+            },
+            "negative": {
+              "enum": [
+                "short",
+                "flat"
+              ]
+            },
+            "zero": {
+              "enum": [
+                "flat",
+                "no_action"
+              ]
+            },
+            "missing": {
+              "const": "no_action"
+            },
+            "same_target_policy": {
+              "enum": [
+                "reapply_target",
+                "hold_until_change"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "long_flat"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "negative": {
+                    "const": "flat"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "negative": {
+                    "const": "short"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
     "selection": {
       "type": "object",
       "properties": {
-        "rank_by": {"type": "string"},
-        "rank_order": {"enum": ["asc", "desc"]},
-        "top_n": {"type": "integer", "minimum": 1},
-        "long_top_n": {"type": "integer", "minimum": 1},
-        "short_bottom_n": {"type": "integer", "minimum": 1},
+        "rank_by": {
+          "type": "string"
+        },
+        "rank_order": {
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        },
+        "top_n": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "long_top_n": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "short_bottom_n": {
+          "type": "integer",
+          "minimum": 1
+        },
         "tie_breaker": {}
       },
       "additionalProperties": true
@@ -285,13 +704,24 @@
             "calendar_event_overlay"
           ]
         },
-        "long_gross_exposure": {"type": "number", "minimum": 0},
-        "short_gross_exposure": {"type": "number", "minimum": 0},
-        "position_limit": {"type": "number", "exclusiveMinimum": 0}
+        "long_gross_exposure": {
+          "type": "number",
+          "minimum": 0
+        },
+        "short_gross_exposure": {
+          "type": "number",
+          "minimum": 0
+        },
+        "position_limit": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
       },
       "additionalProperties": true
     },
-    "rebalance": {"type": "object"},
+    "rebalance": {
+      "type": "object"
+    },
     "simulation": {
       "type": "object",
       "additionalProperties": false,
@@ -300,50 +730,471 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "base_currency": {"type": "string", "pattern": "^[A-Za-z]{3}$"},
-            "balance_mode": {"enum": ["normalized_equity", "cash"]},
-            "starting_balance": {"type": "number", "exclusiveMinimum": 0},
-            "position_mode": {"enum": ["netting", "hedging"]},
-            "account_type": {"enum": ["cash", "margin"]},
-            "leverage_limit": {"type": "number", "minimum": 1}
+            "base_currency": {
+              "type": "string",
+              "pattern": "^[A-Za-z]{3,12}$"
+            },
+            "balance_mode": {
+              "enum": [
+                "normalized_equity",
+                "cash"
+              ]
+            },
+            "starting_balance": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "position_mode": {
+              "enum": [
+                "netting",
+                "hedging"
+              ]
+            },
+            "account_type": {
+              "enum": [
+                "cash",
+                "margin",
+                "usdt_perpetual"
+              ]
+            },
+            "leverage_limit": {
+              "type": "number",
+              "minimum": 1
+            }
           }
         },
         "venue": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "venue_id": {"type": "string", "minLength": 1},
-            "oms_type": {"enum": ["netting", "hedging"]},
-            "book_type": {"enum": ["bar", "l1_mbp", "l2_mbp", "l3_mbo"]},
-            "routing": {"const": "simulated"},
-            "settlement_days": {"type": "integer", "minimum": 0}
+            "venue_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "oms_type": {
+              "enum": [
+                "netting",
+                "hedging"
+              ]
+            },
+            "book_type": {
+              "enum": [
+                "bar",
+                "l1_mbp",
+                "l2_mbp",
+                "l3_mbo"
+              ]
+            },
+            "routing": {
+              "const": "simulated"
+            },
+            "settlement_days": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         },
         "clock": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "mode": {"const": "historical_event_time"},
-            "event_ordering": {"const": "event_time_then_sequence"},
-            "tie_breaker": {"const": "source_then_sequence"}
+            "mode": {
+              "const": "historical_event_time"
+            },
+            "event_ordering": {
+              "const": "event_time_then_sequence"
+            },
+            "tie_breaker": {
+              "const": "source_then_sequence"
+            }
+          }
+        },
+        "cash_quantity_capability": {
+          "type": "object",
+          "required": [
+            "schema_version",
+            "execution_timing"
+          ],
+          "properties": {
+            "schema_version": {
+              "enum": [
+                "cash_quantity_execution.v3",
+                "cash_quantity_execution.v4",
+                "cash_quantity_execution.v5"
+              ]
+            },
+            "execution_timing": {
+              "type": "object",
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "next_bar_open_proxy",
+                    "scheduled_bar_proxy"
+                  ]
+                },
+                "reference_policy": {
+                  "enum": [
+                    "previous_completed_close",
+                    "decision_completed_close"
+                  ]
+                },
+                "rebalance_ordering": {
+                  "enum": [
+                    "sell_then_canonical_buy",
+                    "reduce_then_short_then_long"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "stock_margin_policy": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "schema_version",
+                "initial_margin_ratio",
+                "maintenance_margin_ratio",
+                "short_sale_proceeds",
+                "short_borrow_rate_annual",
+                "borrow_day_count",
+                "borrow_clock",
+                "borrow_availability",
+                "borrow_cost_status"
+              ],
+              "properties": {
+                "schema_version": {
+                  "const": "stock_margin_policy.v1"
+                },
+                "initial_margin_ratio": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "maintenance_margin_ratio": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "short_sale_proceeds": {
+                  "const": "restricted"
+                },
+                "short_borrow_rate_annual": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "borrow_day_count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 366
+                },
+                "borrow_clock": {
+                  "const": "held_short_each_financial_session_close"
+                },
+                "borrow_availability": {
+                  "const": "assumed_available"
+                },
+                "borrow_cost_status": {
+                  "enum": [
+                    "not_modeled_zero_input",
+                    "modeled"
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": true
+        },
+        "perpetual_execution_config": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "title": "Explicit perpetual authoring model; runtime identities and wallet derived by compiler",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "account",
+            "cost",
+            "open_eligibility",
+            "capacity_policy",
+            "liquidation_policy"
+          ],
+          "properties": {
+            "schema_version": {
+              "enum": ["perpetual_execution_config.v1", "perpetual_execution_config.v2"]
+            },
+            "account": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "scales",
+                "initial_margin_bps",
+                "maintenance_margin_bps",
+                "terms_policy",
+                "max_mark_age_ns",
+                "same_timestamp",
+                "max_events"
+              ],
+              "properties": {
+                "scales": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "money_scale",
+                    "price_scale",
+                    "quantity_scale",
+                    "money_increment",
+                    "price_increment",
+                    "quantity_increment"
+                  ],
+                  "properties": {
+                    "money_scale": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9
+                    },
+                    "price_scale": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9
+                    },
+                    "quantity_scale": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9
+                    },
+                    "money_increment": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$",
+                      "maxLength": 19
+                    },
+                    "price_increment": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$",
+                      "maxLength": 19
+                    },
+                    "quantity_increment": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$",
+                      "maxLength": 19
+                    }
+                  }
+                },
+                "initial_margin_bps": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000
+                },
+                "maintenance_margin_bps": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9999
+                },
+                "terms_policy": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                },
+                "max_mark_age_ns": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "maxLength": 19
+                },
+                "same_timestamp": {
+                  "enum": [
+                    "FundingBeforeFill",
+                    "FillBeforeFunding"
+                  ]
+                },
+                "max_events": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                }
+              }
+            },
+            "cost": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fee",
+                "slippage",
+                "max_fills_per_order"
+              ],
+              "properties": {
+                "fee": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "fixed_fee",
+                    "notional_bps"
+                  ],
+                  "properties": {
+                    "fixed_fee": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "maxLength": 19
+                    },
+                    "notional_bps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000
+                    }
+                  }
+                },
+                "slippage": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "bps"
+                  ],
+                  "properties": {
+                    "bps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9999
+                    }
+                  }
+                },
+                "max_fills_per_order": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                }
+              }
+            },
+            "open_eligibility": {
+              "enum": [
+                "exact_next_bar",
+                "first_strictly_later_open"
+              ]
+            },
+            "capacity_policy": {
+              "const": "known_completed_volume.v1"
+            },
+            "liquidation_policy": {
+              "const": "reject_unsupported.v1"
+            }
+          }
+        },
+        "instrument_terms": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "symbol",
+              "instrument_id",
+              "settlement_currency",
+              "corporate_action_status"
+            ],
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "minLength": 1
+              },
+              "instrument_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "settlement_currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "corporate_action_status": {
+                "const": "none"
+              }
+            },
+            "additionalProperties": false
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "cash_quantity_capability": {
+                "properties": {
+                  "schema_version": {
+                    "enum": [
+                      "cash_quantity_execution.v3",
+                      "cash_quantity_execution.v4"
+                    ]
+                  }
+                },
+                "required": [
+                  "schema_version"
+                ]
+              }
+            },
+            "required": [
+              "cash_quantity_capability"
+            ]
+          },
+          "then": {
+            "required": [
+              "instrument_terms"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "instrument_terms"
+            ]
+          },
+          "then": {
+            "properties": {
+              "cash_quantity_capability": {
+                "properties": {
+                  "schema_version": {
+                    "enum": [
+                      "cash_quantity_execution.v3",
+                      "cash_quantity_execution.v4"
+                    ]
+                  }
+                },
+                "required": [
+                  "schema_version"
+                ]
+              }
+            },
+            "required": [
+              "cash_quantity_capability"
+            ]
+          }
+        }
+      ]
     },
     "fill_model": {
       "type": "object",
       "description": "Public top-level fill timing, cost, slippage, and accounting model.",
       "properties": {
-        "timing": {"type": "string"},
-        "price": {"type": "string"},
+        "timing": {
+          "type": "string"
+        },
+        "price": {
+          "type": "string"
+        },
         "position_policy": {
           "type": "object",
           "properties": {
             "on_entry_signal_while_holding": {
-              "enum": ["ignore_new_signal", "add_position", "reset_timer"]
+              "enum": [
+                "ignore_new_signal",
+                "add_position",
+                "reset_timer"
+              ]
             },
             "simultaneous_signal_policy": {
-              "enum": ["reject", "entry_priority", "exit_priority"]
+              "enum": [
+                "reject",
+                "entry_priority",
+                "exit_priority"
+              ]
             }
           },
           "additionalProperties": true
@@ -351,47 +1202,107 @@
         "cost": {
           "type": "object",
           "properties": {
-            "transaction_cost": {"type": "number", "minimum": 0},
-            "slippage": {"type": "number", "minimum": 0},
-            "short_borrow_rate_annual": {"type": "number", "minimum": 0},
-            "borrow_day_count": {"type": "integer", "minimum": 1}
+            "transaction_cost": {
+              "type": "number",
+              "minimum": 0
+            },
+            "slippage": {
+              "type": "number",
+              "minimum": 0
+            },
+            "short_borrow_rate_annual": {
+              "type": "number",
+              "minimum": 0
+            },
+            "borrow_day_count": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
           "additionalProperties": true
         }
       },
       "additionalProperties": true
     },
-    "risk": {"type": "object"},
-    "parameter_domains": {"type": "object"},
-    "combo_limits": {"type": "object"},
+    "risk": {
+      "type": "object"
+    },
+    "parameter_domains": {
+      "type": "object"
+    },
+    "combo_limits": {
+      "type": "object",
+      "properties": {
+        "execution_selection": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "minProperties": 1
+          }
+        }
+      },
+      "additionalProperties": true
+    },
     "metricstracker": {
       "type": "object",
       "description": "Performance metric assumptions used by metricstracker and Rust metrics kernels.",
       "properties": {
-        "enable_metrics_analysis": {"type": "boolean"},
+        "enable_metrics_analysis": {
+          "type": "boolean"
+        },
         "time_unit": {
-          "type": ["integer", "number", "string"],
+          "type": [
+            "integer",
+            "number",
+            "string"
+          ],
           "description": "Annual session count applied after canonical Rust session-close projection. Defaults to 252 for traditional exchanges and 365 for crypto when omitted."
         },
         "risk_free_rate": {
-          "type": ["integer", "number", "string"],
+          "type": [
+            "integer",
+            "number",
+            "string"
+          ],
           "description": "Annual risk-free rate. Use 0.04 or 4 for 4%."
         },
-        "file_selection_mode": {"type": "string"},
-        "parquet_directory": {"type": "string"}
+        "file_selection_mode": {
+          "type": "string"
+        },
+        "parquet_directory": {
+          "type": "string"
+        }
       },
       "additionalProperties": true
     },
     "statanalyser": {
       "type": "object",
       "properties": {
-        "enabled": {"type": "boolean"},
+        "enabled": {
+          "type": "boolean"
+        },
         "target": {
           "type": "object",
           "properties": {
-            "predictor_column": {"type": ["string", "null"]},
-            "return_column": {"type": ["string", "null"]},
-            "diff_mode": {"type": ["string", "null"]}
+            "predictor_column": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "return_column": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diff_mode": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           },
           "additionalProperties": false
         },
@@ -404,21 +1315,38 @@
         "report": {
           "type": "object",
           "properties": {
-            "formats": {"type": "array", "items": {"type": "string"}},
-            "output_dir": {"type": "string"},
-            "include_plots": {"type": "boolean"},
-            "include_raw_tables": {"type": "boolean"},
-            "fail_on_error": {"type": "boolean"}
+            "formats": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "output_dir": {
+              "type": "string"
+            },
+            "include_plots": {
+              "type": "boolean"
+            },
+            "include_raw_tables": {
+              "type": "boolean"
+            },
+            "fail_on_error": {
+              "type": "boolean"
+            }
           },
           "additionalProperties": false
         }
       },
       "additionalProperties": false
     },
-    "outputs": {"type": "object"},
+    "outputs": {
+      "type": "object"
+    },
     "metadata": {
       "type": "object",
-      "required": ["strategy_id"],
+      "required": [
+        "strategy_id"
+      ],
       "properties": {
         "strategy_id": {
           "type": "string",
@@ -426,6 +1354,27 @@
         }
       },
       "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "dividendReinvestmentPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "mode"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "dividend_reinvestment_policy.v1"
+        },
+        "mode": {
+          "enum": [
+            "none",
+            "simulated_same_asset"
+          ]
+        }
+      }
     }
   }
 }

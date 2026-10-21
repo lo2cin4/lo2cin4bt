@@ -25,9 +25,12 @@
           <li>確認 <code>platform.workflow_id</code> 的值為 <code>parameter_matrix</code></li>
           <li>讀取 <code>parameter_domains</code>，確認參數、範圍和步長（step）</li>
           <li>完成回測後打開參數矩陣（Parameter Matrix），查看目標函數（objective）、排名方式（ranking）、候選排名、群集（cluster）、穩定平台區（plateau）和參數重要性（parameter importance）</li>
-          <li>確認所有候選都有摘要及排名；只有保留的前列候選需要完整資金曲線、交易與圖表。選取完整結果時，候選識別碼（candidate_id）要與排名列相同</li>
-          <li>把候選區域交給前向分析（WFA）或其他驗證流程檢查</li>
+          <li>確認所有候選都有原生摘要及排名；任選候選詳情中的重播按鈕，沿當時封存輸入補建完整明細。核對通過才提供曲線、交易與圖表；候選識別碼（candidate_id）須與排名列相同。</li>
+          <li>把候選區域交給前向分析（WFA）或其他驗證流程檢查。若 estimate/budget 被超過但仍有 progress/heartbeat，應判為「運行較久但仍正常」，不可判為 timeout failure；另確認手動 cancel 與無 heartbeat/stall 的 fail-closed 行為</li>
         </ol>
+
+        <div class="notice"><strong>先分清楚三種窗口</strong><span>把設定檔的 requested score/window、Rust 已執行的 effective score/window，以及計算 indicator 所需的 history/history_start 分開記錄。cold start 的指標等待日仍在 NAV 內，且不交易。prehistory 只建立 readiness，不產生 score 前的財務結果。共同 required-raw coverage 不是 indicator-ready 證明。comparison-only benchmark 也不能縮短策略窗口。</span></div>
+        <p><code>asof_available.v1</code> 的 <code>bounded_by_max_age</code> carry 只在因果 cutoff 與 max-age 內有效，不能填造 execution price。若 publication expectation 是 <code>unverified_expectations</code>，不要把它寫成 strict certification。矩陣候選預設保存原生摘要與績效；開啟候選詳情後可重播完整明細，核對通過才發布。訂單記錄與交易週期使用原生證據，旧結果未保存的欄位會顯示不可用。請依本次能力預檢與結果狀態操作。</p>
 
         <h2>代理與技能版（Agent / Skill）</h2>
         <pre><code>請由 lo2cin4btWorkAgent 使用 lo2cin4bt-strategy-builder

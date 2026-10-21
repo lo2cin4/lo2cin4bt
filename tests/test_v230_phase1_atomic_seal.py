@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from runtime_transport.rust_core_bridge import _rust_target_root
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = (
@@ -33,13 +35,13 @@ MANIFEST_PATH = (
 )
 INGRESS_ROOT = REPO_ROOT / "tests/fixtures/v230/cross-market-replay-v1"
 DEBUG_ENGINE = (
-    REPO_ROOT
-    / "rust/lo2cin4bt_core/target/debug"
+    _rust_target_root()
+    / "debug"
     / ("engine_service_cli.exe" if os.name == "nt" else "engine_service_cli")
 )
 RELEASE_ENGINE = (
-    REPO_ROOT
-    / "rust/lo2cin4bt_core/target/release"
+    _rust_target_root()
+    / "release"
     / ("engine_service_cli.exe" if os.name == "nt" else "engine_service_cli")
 )
 KERNEL_SOURCE = REPO_ROOT / "rust/lo2cin4bt_core/src/market_data_kernel.rs"

@@ -422,9 +422,11 @@ class _RegistryStateMixin:
 
     @staticmethod
     def _hash_file(path: Path) -> str:
-        if not path.exists() or not path.is_file():
+        from runtime_contracts.windows_path_io import io_path
+        readable = Path(io_path(path))
+        if not readable.exists() or not readable.is_file():
             return ""
-        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        return "sha256:" + hashlib.sha256(readable.read_bytes()).hexdigest()
 
     @staticmethod
     def _now_iso() -> str:

@@ -44,6 +44,14 @@ flowchart TB
           </p>
         </section>
 
+        <h2>送進矩陣前，先檢查 reset-timer 的起始狀態</h2>
+        <p>若策略把 <code>on_entry_signal_while_holding</code> 設為 <code>reset_timer</code>，每個候選都要有同一個明確的 baseline。設定 <code>rebalance.trigger.op = "calendar.first_session"</code>，再放一個 <code>rebalance +0 open set_target_weights</code> action，weights 寫成策略的 fallback 配置；入場與持有期滿的恢復 action 仍照策略定義保留。這項檢查要在資料下載前完成，否則矩陣可能先建立 bundle，到了 <code>engine_prepare</code> 才因缺少 baseline 而停止。這是設定檔契約錯誤，不是某個參數候選的績效結果。</p>
+
+        <h2>矩陣共用的窗口與候選自己的 readiness</h2>
+        <p>候選要共享同一組 requested score labels，才能比較同一段研究問題。每個候選仍保留自己的 <code>request_hash</code>、<code>history_start</code>、角色與 source plan。它也保留 <code>effective_scoring_context.v1</code>。Rust 回傳的 <code>effective_score_start/end</code> 是已執行的 provenance，不是 Python 再算一次的裁切指令。</p>
+        <p>共用 <code>required raw</code> coverage 只表示 action-required raw dependency 的共同覆蓋。它不表示每個 indicator 在每個候選都 ready。<code>comparison-only</code> reference 不得縮小矩陣窗口；candidate-specific required gap 要在 accounting 前 fail/block。若 publication expectation 仍是 <code>unverified_expectations</code>，只能保留「未驗證」狀態，不能升格為 strict cadence certification。</p>
+        <p><code>asof_available.v1</code> 的 <code>bounded_by_max_age</code> carry 只可沿用因果 cutoff 內的來源觀測。它保留 source time/identity，不是 execution price 的替代品。矩陣與 WFA 訓練候選已沿原生摘要、正式索引及共用工作佇列接通；任一已保存的候選可重播完整明細，樣本外所選候選仍保存完整結果。未保存的訓練曲線明示不可用。</p>
+
         <div class="compare-grid">
           <section>
             <h2>參數矩陣（Parameter Matrix）</h2>
@@ -66,7 +74,8 @@ flowchart TB
         </div>
 
         <h2>大型矩陣如何保存結果</h2>
-        <p>候選較多或使用一分鐘資料時，系統會分批執行，避免一次把所有資金曲線、交易明細及圖表留在記憶體。每個候選仍有摘要、分數及排名；只有設定保留的前列候選會重播並保存完整資金曲線、交易和圖表產物。未被保留的候選沒有完整圖表，不代表回測失敗。</p>
+        <p>矩陣與 WFA 訓練候選預設保存摘要、原生績效與排名；一般單次回測及所選樣本外測試保存完整結果。摘要不保存 NAV 曲線或逐筆帳本。在候選詳情按「重播此候選」會沿同一工作佇列，以當時封存的輸入補建完整明細；財務核對通過後才發布，原摘要仍保留。取消或核對失敗不替換原結果。合法的明確保留設定仍由能力預檢決定。<code>admission_budget_seconds</code> 與 <code>rust_timeout_seconds</code> 是估計值，不是拒絕健康工作或按牆鐘時間終止的依據。</p>
+        <p>健康工作只要持續有 progress/heartbeat，就顯示經過時間、stage、最新 progress 與 estimate/budget；Run Center 可顯示「運行較久但仍正常」。安全邊界仍保留手動 cancel、無 heartbeat/stall 時 fail closed、crash recovery 與 bounded logs/retention。</p>
         <p>候選識別碼（candidate_id）使用 <code>base_strategy_id:workflow_id:parameter_suffix</code>；沒有參數時後綴為 <code>fixed</code>。排名、目標函數及完整產物必須使用同一識別碼。若前端找不到相符產物，應回報契約錯誤，不能改用第一個或相近候選。</p>
 
         <h2>哪些內容適合放進參數矩陣</h2>

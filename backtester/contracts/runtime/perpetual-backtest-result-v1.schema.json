@@ -1,0 +1,1127 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "status",
+    "run_id",
+    "candidate_id",
+    "request_id",
+    "request_hash",
+    "source_bundle_id",
+    "source_content_hash",
+    "execution_spec",
+    "receipt",
+    "summary",
+    "artifacts",
+    "locator_path",
+    "validator"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "perpetual_backtest_result.v1"
+    },
+    "status": {
+      "const": "complete"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]{1,160}$"
+    },
+    "candidate_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "source_bundle_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_content_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "execution_spec": {
+      "$ref": "#/$defs/perpetualExecutionSpec"
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "result_type",
+        "execution_contract_sha256",
+        "market_source_binding_sha256",
+        "execution_frames",
+        "account_inputs",
+        "terminal_decisions",
+        "delayed_open_decisions",
+        "held_same_target",
+        "actual_fills",
+        "account_receipt"
+      ],
+      "properties": {
+        "display_timing": { "type": "object" },
+        "schema_version": {
+          "const": "perpetual_execution_receipt.v1"
+        },
+        "result_type": {
+          "const": "perpetual_period_checkpoint"
+        },
+        "execution_contract_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "market_source_binding_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "execution_frames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "account_inputs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "terminal_decisions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delayed_open_decisions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "held_same_target": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actual_fills": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "account_receipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "result_type",
+            "request_hash",
+            "source_binding_sha256",
+            "execution_context_sha256",
+            "journal_head",
+            "financial_snapshot"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "perpetual_account_result_receipt.v1"
+            },
+            "result_type": {
+              "const": "perpetual_account_checkpoint"
+            },
+            "request_hash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "source_binding_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "execution_context_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "journal_head": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "count",
+                "digest",
+                "payload_bytes"
+              ],
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "payload_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "financial_snapshot": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wallet",
+                "quantity",
+                "entry_basis",
+                "realized_pnl",
+                "fees",
+                "funding_net",
+                "unrealized_pnl",
+                "equity",
+                "initial_margin",
+                "maintenance_margin",
+                "available_after_position_margin",
+                "reserved_margin",
+                "available_margin",
+                "mark",
+                "liquidation_required"
+              ],
+              "properties": {
+                "wallet": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "quantity": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "entry_basis": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "realized_pnl": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "fees": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "funding_net": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "unrealized_pnl": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "equity": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "initial_margin": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "maintenance_margin": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "available_after_position_margin": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "reserved_margin": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "available_margin": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                "mark": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]*)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "liquidation_required": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "terminal",
+        "actual_fills",
+        "account_inputs",
+        "execution_frames",
+        "terminal_decisions",
+        "delayed_open_decisions",
+        "valuation_count",
+        "journal_count",
+        "performance",
+        "closed_trade_statistics_available"
+      ],
+      "properties": {
+        "display_timing": { "type": ["object", "null"] },
+        "terminal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wallet",
+            "quantity",
+            "entry_basis",
+            "realized_pnl",
+            "fees",
+            "funding_net",
+            "unrealized_pnl",
+            "equity",
+            "initial_margin",
+            "maintenance_margin",
+            "available_after_position_margin",
+            "reserved_margin",
+            "available_margin",
+            "mark",
+            "liquidation_required"
+          ],
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "quantity": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "entry_basis": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "realized_pnl": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "fees": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "funding_net": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "unrealized_pnl": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "equity": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "initial_margin": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "maintenance_margin": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "available_after_position_margin": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "reserved_margin": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "available_margin": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            "mark": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "liquidation_required": {
+              "type": "boolean"
+            }
+          }
+        },
+        "actual_fills": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "account_inputs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "execution_frames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "terminal_decisions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delayed_open_decisions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "valuation_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "journal_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "performance": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "Total_return",
+                "Annualized_return (CAGR)",
+                "Max_drawdown",
+                "Std",
+                "Annualized_std",
+                "Sharpe",
+                "Sortino",
+                "Calmar",
+                "periods_per_year",
+                "risk_free_rate_annual",
+                "valuation_projection"
+              ],
+              "properties": {
+                "Total_return": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Annualized_return (CAGR)": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Max_drawdown": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Std": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Annualized_std": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Sharpe": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Sortino": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Calmar": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "periods_per_year": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "risk_free_rate_annual": {
+                  "type": "number"
+                },
+                "valuation_projection": {
+                  "const": "last_account_equity_per_source_session_with_opening_cash_anchor.v1"
+                },
+                "Observed_recovery_factor": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "Observed_recovery_factor_reason": {
+                  "enum": [
+                    null,
+                    "no_negative_drawdown",
+                    "non_positive_opening_equity"
+                  ]
+                },
+                "Observed_recovery_factor_definition": {
+                  "const": "full_valuation_simple_return_over_abs_max_negative_drawdown.v1"
+                }
+              },
+              "dependentRequired": {
+                "Observed_recovery_factor": [
+                  "Observed_recovery_factor_reason",
+                  "Observed_recovery_factor_definition"
+                ],
+                "Observed_recovery_factor_reason": [
+                  "Observed_recovery_factor",
+                  "Observed_recovery_factor_definition"
+                ],
+                "Observed_recovery_factor_definition": [
+                  "Observed_recovery_factor",
+                  "Observed_recovery_factor_reason"
+                ]
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "required": [
+                      "Observed_recovery_factor"
+                    ],
+                    "properties": {
+                      "Observed_recovery_factor": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "Observed_recovery_factor_reason": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "Observed_recovery_factor"
+                    ],
+                    "properties": {
+                      "Observed_recovery_factor": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "Observed_recovery_factor_reason": {
+                        "enum": [
+                          "no_negative_drawdown",
+                          "non_positive_opening_equity"
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closed_trade_statistics_available": {
+          "type": "boolean"
+        },
+        "final_equity": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "trade_summary": {
+          "type": "object",
+          "required": [
+            "available"
+          ],
+          "properties": {
+            "available": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "object"
+    },
+    "journal_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "journal_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "locator_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "validator": {
+      "const": "sealed_perpetual_source_journal_and_tables.v1"
+    },
+    "result_materialization": {
+      "enum": [
+        "full",
+        "summary_only"
+      ]
+    },
+    "detail_available": {
+      "type": "boolean"
+    },
+    "table_row_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_equity_curve",
+        "perpetual_account_history",
+        "perpetual_fills",
+        "perpetual_valuation_series"
+      ],
+      "properties": {
+        "execution_equity_curve": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "perpetual_account_history": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "perpetual_fills": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "perpetual_valuation_series": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "perpetual_orders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "perpetual_trade_cycles": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "lo2cin4bt.perpetual_backtest_result.v1",
+  "$defs": {
+    "perpetualExecutionSpec": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "Lossless canonical perpetual request model; public execution admission remains gated",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "account",
+        "cost",
+        "open_eligibility",
+        "capacity_policy",
+        "liquidation_policy"
+      ],
+      "properties": {
+        "schema_version": {
+          "enum": ["perpetual_execution_request.v1", "perpetual_execution_request.v2"]
+        },
+        "account": {
+          "$ref": "#/$defs/perpetualExecutionSpec/$defs/account"
+        },
+        "cost": {
+          "$ref": "#/$defs/perpetualExecutionSpec/$defs/cost"
+        },
+        "open_eligibility": {
+          "enum": [
+            "exact_next_bar",
+            "first_strictly_later_open"
+          ]
+        },
+        "capacity_policy": {
+          "const": "known_completed_volume.v1"
+        },
+        "liquidation_policy": {
+          "const": "reject_unsupported.v1"
+        }
+      },
+      "$defs": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "positiveAtom": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "maxLength": 19
+        },
+        "nonnegativeAtom": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 19
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "execution_id",
+            "candidate_id",
+            "account_id",
+            "strategy_id",
+            "base_currency",
+            "instrument"
+          ],
+          "properties": {
+            "execution_id": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/id"
+            },
+            "candidate_id": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/id"
+            },
+            "account_id": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/id"
+            },
+            "strategy_id": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/id"
+            },
+            "base_currency": {
+              "const": "USDT"
+            },
+            "instrument": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/id"
+            }
+          }
+        },
+        "scales": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "money_scale",
+            "price_scale",
+            "quantity_scale",
+            "money_increment",
+            "price_increment",
+            "quantity_increment"
+          ],
+          "properties": {
+            "money_scale": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/scale"
+            },
+            "price_scale": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/scale"
+            },
+            "quantity_scale": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/scale"
+            },
+            "money_increment": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/positiveAtom"
+            },
+            "price_increment": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/positiveAtom"
+            },
+            "quantity_increment": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/positiveAtom"
+            }
+          }
+        },
+        "account": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "identity",
+            "scales",
+            "initial_wallet",
+            "initial_margin_bps",
+            "maintenance_margin_bps",
+            "terms_policy",
+            "max_mark_age_ns",
+            "same_timestamp",
+            "max_events"
+          ],
+          "properties": {
+            "identity": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/identity"
+            },
+            "scales": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/scales"
+            },
+            "initial_wallet": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/positiveAtom"
+            },
+            "initial_margin_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "maintenance_margin_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9999
+            },
+            "terms_policy": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/id"
+            },
+            "max_mark_age_ns": {
+              "$ref": "#/$defs/perpetualExecutionSpec/$defs/nonnegativeAtom"
+            },
+            "same_timestamp": {
+              "enum": [
+                "FundingBeforeFill",
+                "FillBeforeFunding"
+              ]
+            },
+            "max_events": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000
+            }
+          }
+        },
+        "cost": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fee",
+            "slippage",
+            "max_fills_per_order"
+          ],
+          "properties": {
+            "fee": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fixed_fee",
+                "notional_bps"
+              ],
+              "properties": {
+                "fixed_fee": {
+                  "$ref": "#/$defs/perpetualExecutionSpec/$defs/nonnegativeAtom"
+                },
+                "notional_bps": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000
+                }
+              }
+            },
+            "slippage": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bps"
+              ],
+              "properties": {
+                "bps": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9999
+                }
+              }
+            },
+            "max_fills_per_order": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "result_materialization"
+        ],
+        "properties": {
+          "result_materialization": {
+            "const": "summary_only"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "detail_available",
+          "table_row_counts"
+        ],
+        "properties": {
+          "detail_available": {
+            "const": false
+          },
+          "artifacts": {
+            "type": "object",
+            "maxProperties": 0
+          },
+          "summary": {
+            "required": [
+              "final_equity",
+              "trade_summary"
+            ]
+          },
+          "table_row_counts": {
+            "required": [
+              "perpetual_orders",
+              "perpetual_trade_cycles"
+            ]
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "journal_path"
+              ]
+            },
+            {
+              "required": [
+                "journal_sha256"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "journal_path",
+          "journal_sha256"
+        ],
+        "properties": {
+          "artifacts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "execution_equity_curve",
+              "perpetual_account_history",
+              "perpetual_fills",
+              "perpetual_valuation_series"
+            ],
+            "properties": {
+              "execution_equity_curve": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "row_count",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "row_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                }
+              },
+              "perpetual_account_history": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "row_count",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "row_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                }
+              },
+              "perpetual_fills": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "row_count",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "row_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                }
+              },
+              "perpetual_valuation_series": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "row_count",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "row_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                }
+              },
+              "perpetual_orders": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "row_count",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "row_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                }
+              },
+              "perpetual_trade_cycles": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "row_count",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "row_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          },
+          "detail_available": {
+            "const": true
+          }
+        },
+        "not": {
+          "required": [
+            "table_row_counts"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "summary": {
+            "required": [
+              "trade_summary"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "table_row_counts": {
+            "required": [
+              "perpetual_orders",
+              "perpetual_trade_cycles"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "result_materialization": {
+                  "const": "full"
+                }
+              },
+              "required": [
+                "result_materialization"
+              ]
+            },
+            "then": {
+              "properties": {
+                "artifacts": {
+                  "required": [
+                    "perpetual_orders",
+                    "perpetual_trade_cycles"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

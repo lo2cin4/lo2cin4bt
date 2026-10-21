@@ -105,7 +105,9 @@ MDBV3_RAW_TABLES = (
 )
 
 
-def _seal_kospi_sndk_reference_bundle(tmp_path: Path) -> tuple[dict, Path]:
+def _seal_kospi_sndk_reference_bundle(
+    tmp_path: Path, *, asof_policy: bool = False, reference_mutation=None
+) -> tuple[dict, Path]:
     """Seal raw SNDK, KOSPI and both official calendars through Rust MDBv3."""
 
     ingress_root = tmp_path / "raw-kospi-sndk-ingress"
@@ -124,12 +126,34 @@ def _seal_kospi_sndk_reference_bundle(tmp_path: Path) -> tuple[dict, Path]:
     columns[value_index] = pa.chunked_array(
         [pa.array([100.0, 90.0, 100.0, 90.0, 99.0], type=pa.float64())]
     )
-    pq.write_table(pa.Table.from_arrays(columns, schema=table.schema), target)
+    rewritten = pa.Table.from_arrays(columns, schema=table.schema)
+    if reference_mutation is not None:
+        rewritten = reference_mutation(rewritten)
+    pq.write_table(rewritten, target)
     source.unlink()
 
     draft = json.loads(MDBV3_DRAFT.read_text(encoding="utf-8"))
     draft["tables"]["eligibility_mapping"]["row_count"] = 0
     reference = draft["reference_streams"][0]
+    if asof_policy:
+        reference["feature_identity"]["alignment"][
+            "policy_version"
+        ] = "asof_available.v1"
+        reference["feature_identity"]["alignment"][
+            "carry_policy"
+        ] = "bounded_by_max_age"
+        reference["feature_identity"]["alignment"][
+            "session_relation"
+        ] = "latest_available_at_destination_cutoff"
+        draft["lineage"]["source_units"]["eligibility_mapping"][0][
+            "unit_id"
+        ] = "cross_market_session_eligibility.v2"
+        draft["mapping_derivation_policy"][
+            "policy_id"
+        ] = "cross_market_session_eligibility.v2"
+        draft["mapping_derivation_policy"][
+            "session_relation"
+        ] = "latest_available_at_destination_cutoff"
     reference["feature_id"] = "kospi_close"
     reference["feature_identity"]["feature_id"] = "kospi_close"
     reference["table"] = "kospi_close"
@@ -876,6 +900,90 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(
     assert validation["feature_producer"] == "rust_engine_request_decision_fields_v1"
 
 
+def test_f2d5a_supported_normal_route_bypasses_python_pretrim_and_uses_rust_score_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
+    if not bridge.rust_core_available():
+        pytest.skip("Rust core is unavailable")
+
+    config = json.loads(KOSPI_SNDK_CONFIG.read_text(encoding="utf-8"))
+    config["data"]["start_date"] = "2024-03-01"
+    config["data"]["end_date"] = "2024-07-08"
+    config["data"]["external_features"][0]["source"]["window"] = {
+        "start": "2024-03-01T00:00:00Z",
+        "end_exclusive": "2024-07-08T00:00:00Z",
+    }
+    config["data"]["bar_time"]["streams"][0]["stream_id"] = "execution_1d"
+    config["data"]["stream_binding"] = {
+        "execution_stream_id": "execution_1d",
+        "decision_stream_id": "execution_1d",
+    }
+    config["data"]["external_features"][0]["alignment"][
+        "destination_execution_stream_id"
+    ] = "execution_1d"
+    config["metadata"]["strategy_id"] = "f2d5a_supported_normal"
+    request = request_mod.build_engine_request(config)
+    request["data_requirements"]["external_features"][0]["alignment"][
+        "policy_version"
+    ] = "asof_available.v1"
+    request["data_requirements"]["external_features"][0]["alignment"][
+        "carry_policy"
+    ] = "bounded_by_max_age"
+    request["data_requirements"]["external_features"][0]["alignment"][
+        "session_relation"
+    ] = "latest_available_at_destination_cutoff"
+    request["data_requirements"]["evaluation_policy"] = {
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "cold_start",
+    }
+    request["workflow"]["window"] = {
+        "history_start": "2024-03-01",
+        "start": "2024-03-01",
+        "end": "2024-07-08",
+    }
+    request["request_hash"] = request_mod.engine_request_hash(request)
+    original_hash = request["request_hash"]
+    manifest, bundle_root = _seal_kospi_sndk_reference_bundle(
+        tmp_path, asof_policy=True
+    )
+    bundle_module = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
+    bundle = bundle_module.MarketDataBundleV3.open(bundle_root / "manifest.json")
+
+    def fail_old_resolver(**_: object) -> None:
+        raise AssertionError("supported F2D5A route must bypass Python pretrim")
+
+    runner_mod = __import__(
+        "backtester.UnifiedBacktestRunner_backtester", fromlist=["dummy"]
+    )
+    monkeypatch.setattr(runner_mod, "resolve_evaluation_interval", fail_old_resolver)
+    from runtime_transport.engine_service_client import EngineServiceClient
+
+    owned_client = EngineServiceClient(
+        bridge._spawn_engine_service_process,
+        availability_check=bridge.rust_core_available,
+        readiness_timeout=bridge._positive_int_env(
+            "LO2CIN4BT_RUST_STARTUP_TIMEOUT_SECONDS", 600
+        ),
+    )
+    monkeypatch.setattr(bridge, "_ENGINE_SERVICE_CLIENT", owned_client)
+    try:
+        result = runner_mod.UnifiedBacktestRunnerBacktester().run(
+            market_data_bundle=bundle,
+            engine_request=request,
+        )
+    finally:
+        owned_client.close(graceful=True)
+
+    assert request["request_hash"] == original_hash
+    assert result["engine_request_hash"] == original_hash
+    portfolio_result = result["portfolio_result"]
+    assert portfolio_result is not None
+    assert not portfolio_result.equity_curve.empty
+
+
 @pytest.mark.golden
 def test_kospi_sndk_position_decision_template_executes_in_rust(
     tmp_path: Path,
@@ -902,6 +1010,7 @@ def test_kospi_sndk_position_decision_template_executes_in_rust(
     ] = "execution_1d"
     config["metadata"]["strategy_id"] = "kospi_sndk_signed_target_weight_engine_test"
     request = request_mod.build_engine_request(config)
+    assert "target_weight" not in request["strategy"]["decision_plan"]["signals"]
     manifest, bundle_root = _seal_kospi_sndk_reference_bundle(tmp_path)
 
     direct = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request(
@@ -994,6 +1103,30 @@ def test_kospi_sndk_position_decision_template_executes_in_rust(
                 * golden["expected_execution"]["two_way_cost_rate"]
             )
             assert event["trade_cost"] == pytest.approx(expected_cost)
+
+
+@pytest.mark.golden
+def test_rust_request_validator_rejects_explicit_legacy_target_with_position_decision() -> None:
+    request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
+    if not bridge.rust_core_available():
+        pytest.skip("Rust core is unavailable")
+
+    config = json.loads(KOSPI_SNDK_CONFIG.read_text(encoding="utf-8"))
+    request = request_mod.build_engine_request(config)
+    assert "target_weight" not in request["strategy"]["decision_plan"]["signals"]
+    bridge._ENGINE_SERVICE_CLIENT.request(
+        "validate_engine_request", request, timeout=30
+    )
+
+    request["strategy"]["decision_plan"]["signals"]["target_weight"] = 1.0
+    request["request_hash"] = request_mod.engine_request_hash(request)
+    from runtime_transport.engine_service_client import EngineServiceError
+
+    with pytest.raises(EngineServiceError, match="legacy route field target_weight"):
+        bridge._ENGINE_SERVICE_CLIENT.request(
+            "validate_engine_request", request, timeout=30
+        )
 
 
 def test_one_minute_execution_to_five_minute_decision_runs_in_rust(

@@ -1,15 +1,23 @@
-use crate::bar_aggregation::parse_utc_nanos;
-use crate::computed_fields::{materialize_computed_field_specs, returns::simple_return};
+use crate::bar_aggregation::{parse_utc_nanos, SourceBarView};
+use crate::computed_fields::{
+    materialize_computed_field_specs, prepare_computed_fields, returns::simple_return,
+};
 use crate::daily_rank::{
     compute_feature_fields_with_dates_and_market_fields, compute_feature_fields_with_market_fields,
     evaluate_condition,
 };
+use crate::engine_request::EvaluationStartModeV1;
 #[cfg(test)]
 use crate::engine_request::MarketDataBundleV2;
 use crate::market_data_kernel::MarketDataBundleV3;
+use crate::runtime_input_roles::analyze_strategy_input_roles;
 use crate::runtime_market_data_view::{
     validate_v3_reference_identity_binding, RuntimeMarketDataBundle,
-    RuntimeMarketDataOperationCounts, RuntimeMarketDataTableKind,
+    RuntimeMarketDataOperationCounts, RuntimeMarketDataTableKind, RuntimeReplayControl,
+};
+use crate::runtime_projection_interval::{
+    plan_projection_interval_batch_union_for_labels, plan_projection_interval_for_labels,
+    requested_projection_labels_for_request,
 };
 use crate::runtime_route::{
     classify_runtime_route as classify_route, is_single_asset_signal_request, RuntimeRoute,
@@ -18,20 +26,19 @@ use crate::runtime_route::{
 use crate::{
     aggregate_time_bars, run_accounting, run_calendar_overlay_batch,
     run_daily_rank_accounting_batch, run_single_asset_calendar_same_session_batch,
-    validate_bar_time_audit, AccountingConfig, AccountingInput, AccountingRiskGateConfig,
-    AggregationRequest, BarAggregationError, BarAlignment as RuntimeBarAlignment, BarPriceBasisV1,
+    AccountingConfig, AccountingInput, AccountingRiskGateConfig, AggregationRequest,
+    BarAggregationError, BarAlignment as RuntimeBarAlignment, BarPriceBasisV1,
     BarSpec as RuntimeBarSpec, BarStreamSourceV1, BarTimeExpectedAggregationLineage,
-    BarTimeExpectedDecisionEvidence, BarTimeTrustedActionEvidence, BarTimeValidationContext,
-    BarTimestampConventionV1, BarUnit as RuntimeBarUnit, CalendarOverlayBatchInput,
-    CalendarSameSessionBatchInput, CalendarSameSessionCandidateInput, CheckpointInput,
-    ContractBarAlignmentV1, ContractBarSpecV1, ContractBarUnitV1, DailyRankBatchCandidateInput,
-    DailyRankBatchInput, DailyRankConditionInput, DailyRankFeatureSpec, DecisionPlanV1, DerivedBar,
-    EmptyBarPolicyV1, EngineRequestV2, ExecutionBarIndex, FinalPartialBarPolicyV1,
-    MarketDataIndexKind, PartialBarPolicy as RuntimePartialBarPolicy, PartialBarPolicyV1,
-    ResetTimerBatchInput, ResetTimerCandidateInput, SessionWindow,
-    SingleAssetPositionDecisionBatchInput, SingleAssetPositionDecisionCandidateInput,
-    SingleAssetSignalBatchInput, SingleAssetSignalCandidateInput, SourceBar,
-    TimelineAccountingConfig, TimelinePositionPolicy,
+    BarTimeExpectedDecisionEvidence, BarTimeTrustedActionEvidence, BarTimestampConventionV1,
+    BarUnit as RuntimeBarUnit, CalendarOverlayBatchInput, CalendarSameSessionBatchInput,
+    CalendarSameSessionCandidateInput, CheckpointInput, ContractBarAlignmentV1, ContractBarSpecV1,
+    ContractBarUnitV1, DailyRankBatchCandidateInput, DailyRankBatchInput, DailyRankConditionInput,
+    DailyRankFeatureSpec, DecisionPlanV1, DerivedBar, EmptyBarPolicyV1, EngineRequestV2,
+    ExecutionBarIndex, FinalPartialBarPolicyV1, MarketDataIndexKind,
+    PartialBarPolicy as RuntimePartialBarPolicy, PartialBarPolicyV1, ResetTimerBatchInput,
+    ResetTimerCandidateInput, SessionWindow, SingleAssetPositionDecisionBatchInput,
+    SingleAssetPositionDecisionCandidateInput, SingleAssetSignalBatchInput,
+    SingleAssetSignalCandidateInput, SourceBar, TimelineAccountingConfig, TimelinePositionPolicy,
 };
 use chrono::NaiveDate;
 use polars::prelude::*;
@@ -45,25 +52,44 @@ use thiserror::Error;
 mod runtime_table_access;
 use runtime_table_access::*;
 mod accounting_inputs;
+mod cash_runtime_v230;
+pub(crate) mod cash_corporate_actions;
+mod cash_reinvestment;
 use accounting_inputs::*;
 mod bar_time_audit;
 use bar_time_audit::*;
+mod runtime_stream_columns;
+use runtime_stream_columns::*;
 mod batch_plans;
+mod perpetual_batch;
 use batch_plans::*;
 mod calendar_execution;
 use calendar_execution::*;
 mod decision_bar_graph;
 use decision_bar_graph::*;
+mod dependency_readiness;
 mod execution_identity;
 use execution_identity::*;
-mod position_decision;
+pub(crate) mod position_decision;
 use position_decision::*;
+pub use position_decision::{prepare_position_target_series, PositionTargetSeries};
+mod perpetual_timeline;
+pub(crate) use perpetual_timeline::validate_timeline_actions as validate_perpetual_timeline_actions;
+mod perpetual_preparation;
+pub(crate) use perpetual_preparation::{PerpetualValuationCut,prepare_sealed_perpetual_period_with_policy_control};
+pub use perpetual_preparation::{
+    prepare_sealed_perpetual_period, prepare_sealed_perpetual_period_with_policy,
+    PerpetualOpenEligibility, PreparedPerpetualPeriod,
+};
+mod projection_admission;
+pub(crate) use projection_admission::*;
 mod rank_signal_execution;
 use rank_signal_execution::*;
 mod request_projection;
 use request_projection::*;
 mod workflow_window;
 use workflow_window::*;
+pub(crate) use workflow_window::{evaluation_seed_context, EvaluationSeedContext};
 
 #[cfg(test)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -115,6 +141,8 @@ pub struct EngineRequestBatchExecutionV3Input {
     pub result_materialization: ResultMaterializationV1,
     #[serde(default)]
     pub workload_plan: Option<Value>,
+    #[serde(default)]
+    pub candidate_artifact_run_ids: Option<BTreeMap<String,String>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -240,7 +268,20 @@ impl<'a> BatchExecutionControl<'a> {
     }
 
     pub(crate) fn emit_phase_timing(&self, phase: &str, phase_started: Instant) {
-        self.emit_post_candidate_phase_timing(phase, phase_started.elapsed().as_millis());
+        if !self.phase_timing_enabled {
+            return;
+        }
+        (self.progress)(serde_json::json!({
+            "request_id": self.request_id,
+            "stage": "backtester",
+            "phase": phase,
+            "candidate_completed": 0,
+            "candidate_total": self.candidate_total,
+            "rows_processed": 0,
+            "elapsed_ms": self.started.elapsed().as_millis() as u64,
+            "phase_elapsed_ms": phase_started.elapsed().as_millis() as u64,
+            "last_heartbeat_at": chrono::Utc::now().to_rfc3339(),
+        }));
     }
 }
 
@@ -400,6 +441,8 @@ struct BarTimeTerminalDecisionAudit {
 
 #[derive(Debug, Error)]
 pub enum EngineRuntimeError {
+    #[error("runtime resource budget or storage failure: {0}")]
+    Resource(String),
     #[error("invalid EngineRequest: {0}")]
     InvalidRequest(String),
     #[error("invalid MarketDataBundle: {0}")]
@@ -422,16 +465,33 @@ pub enum EngineRuntimeError {
     Canceled,
     #[error("invalid EngineRequest: invalid engine request: {0}")]
     ReferenceMaxAgeDuration(crate::config::ReferenceMaxAgeDurationError),
+    #[error("projection empty required overlap: {0}")]
+    ProjectionEmptyRequiredOverlap(String),
+    #[error("projection required internal gap: {0}")]
+    ProjectionRequiredInternalGap(String),
+    #[error("projection effective window required: {0}")]
+    ProjectionEffectiveWindowRequired(String),
 }
 
 impl EngineRuntimeError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Resource(_) => "runtime_resource_error",
+            Self::InvalidBundle(message) | Self::MarketData(message)
+                if message.contains("resource_error")
+                    || message.contains("disk index failed")
+                    || message.contains("runtime source spill") =>
+            {
+                "runtime_resource_error"
+            }
             Self::ReferenceMaxAgeDuration(error) => error.error_code(),
             Self::SealedExecutionIdentityMismatch(_) => "sealed_execution_identity_mismatch",
             Self::PreSessionDependencyProofInvalid(_) => "pre_session_dependency_proof_invalid",
             Self::NegativeTargetShortForbidden(_) => "negative_target_short_forbidden",
             Self::Canceled => "canceled",
+            Self::ProjectionEmptyRequiredOverlap(_) => "projection_empty_required_overlap",
+            Self::ProjectionRequiredInternalGap(_) => "projection_required_internal_gap",
+            Self::ProjectionEffectiveWindowRequired(_) => "projection_effective_window_required",
             Self::Accounting(message)
                 if message.contains("negative target weight for ")
                     && message.contains("not allowed in long-only timeline accounting") =>
@@ -489,44 +549,12 @@ impl PreparedRuntimeStreams {
                 )));
             }
             for decision in decisions {
-                if decision.stream_id != self.decision_stream_id
-                    || decision.bar_open_timestamp.trim().is_empty()
-                    || decision.event_timestamp.trim().is_empty()
-                    || decision.available_timestamp.trim().is_empty()
-                    || decision.session_label.trim().is_empty()
-                    || ![
-                        decision.open,
-                        decision.high,
-                        decision.low,
-                        decision.close,
-                        decision.volume,
-                    ]
-                    .iter()
-                    .all(|value| value.is_finite())
-                {
-                    return Err(EngineRuntimeError::MarketData(format!(
-                        "prepared decision stream metadata is invalid for {symbol}"
-                    )));
-                }
-                if decision.source_count == 0
-                    || decision.source_first_execution_sequence > decision.source_execution_sequence
-                {
-                    return Err(EngineRuntimeError::MarketData(format!(
-                        "prepared decision lineage is invalid for {symbol}"
-                    )));
-                }
-                if let Some(index) = decision.next_execution_index {
-                    let execution = execution_bars.get(index).ok_or_else(|| {
-                        EngineRuntimeError::MarketData(format!(
-                            "prepared next execution index is out of bounds for {symbol}"
-                        ))
-                    })?;
-                    if execution.external_execution_sequence <= decision.source_execution_sequence {
-                        return Err(EngineRuntimeError::MarketData(format!(
-                            "prepared next execution sequence is not strictly later for {symbol}"
-                        )));
-                    }
-                }
+                validate_prepared_decision(
+                    symbol,
+                    execution_bars,
+                    &self.decision_stream_id,
+                    decision,
+                )?;
             }
         }
         if !self.aggregated && self.execution_stream_id != self.decision_stream_id {
@@ -564,20 +592,207 @@ fn execute_engine_request(input: EngineRequestExecutionInput) -> Result<Value, E
 pub fn execute_engine_request_v3(
     input: EngineRequestExecutionV3Input,
 ) -> Result<Value, EngineRuntimeError> {
+    execute_engine_request_v3_with_callbacks(input, &|| false, &|_| {})
+}
+
+pub fn execute_engine_request_v3_with_callbacks(
+    input: EngineRequestExecutionV3Input,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
+    execute_engine_request_v3_retained_with_callbacks(
+        input,
+        ResultMaterializationV1::Full,
+        canceled,
+        progress,
+    )
+}
+
+pub fn execute_engine_request_v3_retained_with_callbacks(
+    input: EngineRequestExecutionV3Input,
+    materialization: ResultMaterializationV1,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
+    if materialization == ResultMaterializationV1::SummaryOnly
+        && (input
+            .engine_request
+            .simulation
+            .cash_quantity_capability
+            .is_none()
+            || input
+                .engine_request
+                .simulation
+                .perpetual_execution_spec
+                .is_some())
+    {
+        return Err(EngineRuntimeError::UnsupportedProfile("single Summary requires the supported cash capability; perpetual Summary is batch transport".into()));
+    }
+    if canceled() {
+        return Err(EngineRuntimeError::Canceled);
+    }
+    if input
+        .engine_request
+        .simulation
+        .perpetual_execution_spec
+        .is_some()
+    {
+        input
+            .engine_request
+            .validate_v3_preparation()
+            .map_err(runtime_request_error)?;
+        validate_sealed_execution_identity_request(&input.engine_request)?;
+        let mut result = crate::perpetual_result_artifacts::execute_normal_with_observer(
+            &input.engine_request,
+            &input.market_data_bundle,
+            &input.market_data_bundle_root,
+            input.artifact_output_dir.as_deref(),
+            input.artifact_run_id.as_deref(),
+            canceled,
+            &|rows| {
+                progress(
+                    serde_json::json!({"stage":"backtester","phase":"result_artifact_validation",
+                "artifact_rows_processed":rows,"candidate_completed":0,"candidate_total":1,
+                "last_heartbeat_at":chrono::Utc::now().to_rfc3339()}),
+                )
+            },
+            Some(progress),
+        )?;
+        attach_execution_identities(
+            &mut result,
+            std::slice::from_ref(&input.engine_request),
+            &input.market_data_bundle.seal.content_hash,
+            false,
+        )?;
+        return Ok(result);
+    }
+    if input
+        .engine_request
+        .simulation
+        .cash_quantity_capability
+        .is_none()
+    {
+        ensure_cash_quantity_runtime_supported(std::slice::from_ref(&input.engine_request))?;
+    }
     input
         .engine_request
-        .validate()
+        .validate_v3_preparation()
         .map_err(runtime_request_error)?;
+    let _seed_context = evaluation_seed_context(&input.engine_request)?;
     validate_sealed_execution_identity_request(&input.engine_request)?;
+    if input
+        .engine_request
+        .simulation
+        .cash_quantity_capability
+        .as_ref()
+        .and_then(|capability| capability.get("schema_version"))
+        .and_then(Value::as_str)
+        == Some("cash_quantity_execution.v2")
+        && input
+            .market_data_bundle
+            .tables
+            .cash_open_quote_evidence
+            .is_none()
+    {
+        return Err(EngineRuntimeError::InvalidBundle(
+            "cash_quantity_execution.v2 requires sealed cash_open_quote_evidence".to_string(),
+        ));
+    }
     let identity_request = input.engine_request.clone();
     let sealed_content_hash = input.market_data_bundle.seal.content_hash.clone();
-    let mut runtime_bundle = RuntimeMarketDataBundle::from_v3(
+    let mut operation_counts = RuntimeMarketDataOperationCounts::default();
+    let base_bundle = RuntimeMarketDataBundle::from_v3_base_with_counts(
         &input.engine_request,
         &input.market_data_bundle,
         &input.market_data_bundle_root,
+        &mut operation_counts,
     )
     .map_err(EngineRuntimeError::SealedExecutionIdentityMismatch)?;
+    let admission = if projection_admission_required(&input.engine_request) {
+        Some(
+            derive_single_projection_admission(
+                &input.engine_request,
+                &base_bundle,
+                &input.market_data_bundle,
+            )
+            .map_err(|error| match error {
+                ProjectionAdmissionError::EmptyRequiredOverlap(message) => {
+                    EngineRuntimeError::ProjectionEmptyRequiredOverlap(message)
+                }
+                ProjectionAdmissionError::RequiredInternalGap(message) => {
+                    EngineRuntimeError::ProjectionRequiredInternalGap(message)
+                }
+                ProjectionAdmissionError::EffectiveWindowRequired(message) => {
+                    EngineRuntimeError::ProjectionEffectiveWindowRequired(message)
+                }
+                ProjectionAdmissionError::Unsupported(message) => {
+                    EngineRuntimeError::UnsupportedProfile(message)
+                }
+            })?,
+        )
+    } else {
+        None
+    };
+    let effective_context = admission
+        .as_ref()
+        .map(|admission| {
+            derive_effective_scoring_context(&input.engine_request, admission)
+                .map_err(EngineRuntimeError::UnsupportedProfile)
+        })
+        .transpose()?
+        .flatten();
+    let mut base_bundle = base_bundle;
+    base_bundle.effective_scoring_context = effective_context.clone();
+    let seed_context = evaluation_seed_context_for_effective_context(
+        &input.engine_request,
+        effective_context.as_ref(),
+    )?;
+    let mut runtime_bundle = base_bundle
+        .materialize_source_domain_fields_with_counts(
+            &input.engine_request,
+            seed_context.as_ref(),
+            &mut operation_counts,
+        )
+        .map_err(EngineRuntimeError::InvalidBundle)?;
+    runtime_bundle
+        .issue_sealed_pre_session_proof(&input.engine_request)
+        .map_err(EngineRuntimeError::InvalidBundle)?;
+    runtime_bundle.effective_scoring_context = effective_context.clone();
     apply_workflow_history_window(&input.engine_request, &mut runtime_bundle)?;
+    runtime_bundle.release_reference_source_frames();
+    drop(base_bundle);
+    if input
+        .engine_request
+        .simulation
+        .cash_quantity_capability
+        .is_some()
+    {
+        let mut result = cash_runtime_v230::execute_retained(
+            &input.engine_request,
+            &runtime_bundle,
+            &input.market_data_bundle,
+            &input.market_data_bundle_root,
+            input.artifact_output_dir.as_deref(),
+            input.artifact_run_id.as_deref(),
+            materialization,
+        )?;
+        attach_execution_identities(
+            &mut result,
+            std::slice::from_ref(&identity_request),
+            &sealed_content_hash,
+            false,
+        )?;
+        attach_projection_admission_diagnostics(
+            &mut result,
+            std::slice::from_ref(&identity_request),
+            std::slice::from_ref(&admission),
+            false,
+        )
+        .map_err(EngineRuntimeError::Accounting)?;
+        attach_single_effective_scoring_context(&mut result, effective_context.as_ref())
+            .map_err(EngineRuntimeError::Accounting)?;
+        return Ok(result);
+    }
     let mut result = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
         engine_request: input.engine_request,
         market_data_bundle: runtime_bundle,
@@ -590,16 +805,44 @@ pub fn execute_engine_request_v3(
         &sealed_content_hash,
         false,
     )?;
+    attach_projection_admission_diagnostics(
+        &mut result,
+        std::slice::from_ref(&identity_request),
+        std::slice::from_ref(&admission),
+        false,
+    )
+    .map_err(EngineRuntimeError::Accounting)?;
+    attach_single_effective_scoring_context(&mut result, effective_context.as_ref())
+        .map_err(EngineRuntimeError::Accounting)?;
     Ok(result)
 }
 
 fn execute_runtime_engine_request(
     input: RuntimeEngineRequestExecutionInput,
 ) -> Result<Value, EngineRuntimeError> {
-    input
+    if input
         .engine_request
-        .validate()
-        .map_err(runtime_request_error)?;
+        .simulation
+        .perpetual_execution_spec
+        .is_some()
+    {
+        return Err(EngineRuntimeError::UnsupportedProfile(
+            "perpetual_canonical_result_adapter_pending".into(),
+        ));
+    }
+    if crate::engine_request::v3_deferred_reference_dependency_fields(&input.engine_request)
+        .is_empty()
+    {
+        input
+            .engine_request
+            .validate()
+            .map_err(runtime_request_error)?;
+    } else {
+        input
+            .market_data_bundle
+            .verify_sealed_pre_session_proof(&input.engine_request)
+            .map_err(EngineRuntimeError::SealedExecutionIdentityMismatch)?;
+    }
     if input.engine_request.data_requirements.symbols != input.market_data_bundle.symbols {
         return Err(EngineRuntimeError::InvalidBundle(
             "bundle symbols do not match EngineRequest".to_string(),
@@ -678,13 +921,49 @@ pub fn execute_engine_request_batch_v3_with_callbacks(
             "engine_requests must not be empty".to_string(),
         ));
     }
+    if input
+        .engine_requests
+        .iter()
+        .any(|request| request.simulation.perpetual_execution_spec.is_some())
+    {
+        return perpetual_batch::execute(input, request_id, canceled, progress);
+    }
+    if input.engine_requests.iter().all(|r|r.simulation.cash_quantity_capability.is_some()) {
+        return batch_plans::execute_cash_quantity_batch(input,request_id,canceled,progress);
+    }
+    if input.candidate_artifact_run_ids.is_some() {return Err(EngineRuntimeError::InvalidRequest("cash candidate storage IDs require a cash batch".into()));}
+    ensure_cash_quantity_runtime_supported(&input.engine_requests)?;
     let expected_window = input.engine_requests[0].workflow.window.clone();
+    let source_seed_window_batch = input.engine_requests.iter().all(|request| {
+        request.data_requirements.evaluation_policy.is_some()
+            && request
+                .strategy
+                .decision_plan
+                .computed_fields
+                .iter()
+                .any(|field| field.get("evaluation_domain").is_some())
+    });
+    let compatible_score_windows = input.engine_requests.iter().all(|request| {
+        request.data_requirements.evaluation_policy.is_some()
+            && match (&expected_window, &request.workflow.window) {
+                (Some(expected), Some(window)) => {
+                    expected.start == window.start && expected.end == window.end
+                }
+                _ => false,
+            }
+    });
     let identity_requests = input.engine_requests.clone();
     let sealed_content_hash = input.market_data_bundle.seal.content_hash.clone();
     for request in &input.engine_requests {
-        request.validate().map_err(runtime_request_error)?;
+        request
+            .validate_v3_preparation()
+            .map_err(runtime_request_error)?;
+        let _seed_context = evaluation_seed_context(request)?;
         validate_sealed_execution_identity_request(request)?;
-        if request.workflow.window != expected_window {
+        if request.workflow.window != expected_window
+            && !source_seed_window_batch
+            && !compatible_score_windows
+        {
             return Err(EngineRuntimeError::InvalidRequest(
                 "EngineRequest batch requires one exact workflow.window".to_string(),
             ));
@@ -700,32 +979,270 @@ pub fn execute_engine_request_batch_v3_with_callbacks(
     let first_request = &input.engine_requests[0];
     let mut operation_counts = RuntimeMarketDataOperationCounts::default();
     let bundle_replay_started = Instant::now();
-    let base_bundle = RuntimeMarketDataBundle::from_v3_base_with_counts(
+    let source_progress = |table: &str, rows: usize| {
+        progress(serde_json::json!({
+            "request_id":request_id,"stage":"backtester","phase":"source_replay",
+            "table_id":table,"rows_processed":rows,"candidate_completed":0,
+            "candidate_total":input.engine_requests.len(),
+            "elapsed_ms":batch_started.elapsed().as_millis() as u64,
+            "last_heartbeat_at":chrono::Utc::now().to_rfc3339(),
+        }))
+    };
+    let source_phase_progress = |operation: &str, state: &str| {
+        progress(serde_json::json!({
+            "request_id":request_id, "stage":"backtester", "phase":"source_preparation_work",
+            "operation":operation, "state":state,
+            "candidate_completed":0, "candidate_total":input.engine_requests.len(),
+            "rows_processed":0, "elapsed_ms":batch_started.elapsed().as_millis() as u64,
+            "last_heartbeat_at":chrono::Utc::now().to_rfc3339(),
+        }))
+    };
+    let base_bundle = RuntimeMarketDataBundle::from_v3_base_with_control(
         first_request,
         &input.market_data_bundle,
         &input.market_data_bundle_root,
         &mut operation_counts,
+        RuntimeReplayControl {
+            canceled,
+            progress: &source_progress,
+            phase_progress: &source_phase_progress,
+        },
     )
-    .map_err(EngineRuntimeError::SealedExecutionIdentityMismatch)?;
+    .map_err(|error| {
+        if canceled() {
+            EngineRuntimeError::Canceled
+        } else {
+            EngineRuntimeError::SealedExecutionIdentityMismatch(error)
+        }
+    })?;
+    progress(
+        serde_json::json!({"request_id":request_id,"stage":"backtester",
+            "phase":"source_preparation_complete","source_rows":base_bundle.row_count,
+            "candidate_completed":0,"candidate_total":input.engine_requests.len(),
+            "elapsed_ms":batch_started.elapsed().as_millis() as u64,
+            "last_heartbeat_at":chrono::Utc::now().to_rfc3339(),
+        }),
+    );
+    if canceled() {
+        return Err(EngineRuntimeError::Canceled);
+    }
+    let prepared_progress = |phase: &str, completed: usize| {
+        progress(serde_json::json!({
+            "request_id":request_id,"stage":"backtester","phase":phase,
+            "candidate_prepared":completed,"candidate_completed":0,
+            "candidate_total":input.engine_requests.len(),
+            "elapsed_ms":batch_started.elapsed().as_millis() as u64,
+            "last_heartbeat_at":chrono::Utc::now().to_rfc3339(),
+        }))
+    };
     let source_domain_started = Instant::now();
-    for request in &input.engine_requests {
+    for (index, request) in input.engine_requests.iter().enumerate() {
+        if canceled() {
+            return Err(EngineRuntimeError::Canceled);
+        }
         validate_bundle_request_binding(request, &base_bundle)?;
+        prepared_progress("source_candidate_binding", index + 1);
+    }
+    let projection_required = input
+        .engine_requests
+        .iter()
+        .map(projection_admission_required)
+        .collect::<Vec<_>>();
+    let any_projection_required = projection_required.iter().any(|required| *required);
+    let all_projection_required = projection_required.iter().all(|required| *required);
+    let all_explicit_evaluation_context = input.engine_requests.iter().all(|request| {
+        request.data_requirements.evaluation_policy.is_some() && request.workflow.window.is_some()
+    });
+    if any_projection_required && !all_projection_required {
+        return Err(EngineRuntimeError::UnsupportedProfile(
+            "batch projection admission requires every candidate to use the sealed as-of route"
+                .to_string(),
+        ));
+    }
+    let mut admissions = vec![None; input.engine_requests.len()];
+    let mut effective_contexts = vec![None; input.engine_requests.len()];
+    if input.engine_requests.len() > 1 && all_projection_required && all_explicit_evaluation_context
+    {
+        let reference_ids = input
+            .market_data_bundle
+            .reference_streams
+            .iter()
+            .map(|stream| stream.feature_id.clone())
+            .collect::<BTreeSet<_>>();
+        let mut facts_and_roles = Vec::with_capacity(input.engine_requests.len());
+        let mut requested_labels_by_candidate = Vec::with_capacity(input.engine_requests.len());
+        for request in &input.engine_requests {
+            if canceled() {
+                return Err(EngineRuntimeError::Canceled);
+            }
+            if request.data_requirements.evaluation_policy.is_none()
+                || request.workflow.window.is_none()
+            {
+                return Err(EngineRuntimeError::ProjectionEffectiveWindowRequired(
+                    "projection_effective_window_required: compatible batch requires explicit evaluation_policy and workflow.window"
+                        .to_string(),
+                ));
+            }
+            let facts = base_bundle
+                .build_coverage_facts(&request.request_hash, &input.market_data_bundle)
+                .map_err(EngineRuntimeError::UnsupportedProfile)?;
+            let roles = analyze_strategy_input_roles(
+                request,
+                &reference_ids,
+                &input.market_data_bundle.bundle_id,
+                &input.market_data_bundle.seal.content_hash,
+            )
+            .map_err(EngineRuntimeError::UnsupportedProfile)?;
+            let labels =
+                requested_projection_labels_for_request(request, &facts.execution_decision_grid)
+                    .map_err(EngineRuntimeError::UnsupportedProfile)?;
+            if let Some(expected) = requested_labels_by_candidate.first() {
+                if &labels != expected {
+                    return Err(EngineRuntimeError::InvalidRequest(
+                        "EngineRequest batch requires identical requested inclusive score labels"
+                            .to_string(),
+                    ));
+                }
+            }
+            requested_labels_by_candidate.push(labels);
+            facts_and_roles.push((facts, roles));
+            prepared_progress("source_projection_facts", facts_and_roles.len());
+        }
+        let requested_labels = requested_labels_by_candidate
+            .first()
+            .cloned()
+            .ok_or_else(|| {
+                EngineRuntimeError::InvalidRequest("engine_requests must not be empty".to_string())
+            })?;
+        let candidate_refs = facts_and_roles
+            .iter()
+            .map(|(facts, roles)| (facts, roles))
+            .collect::<Vec<_>>();
+        let common_plan =
+            plan_projection_interval_batch_union_for_labels(&candidate_refs, requested_labels)
+                .map_err(EngineRuntimeError::UnsupportedProfile)?;
+        if common_plan.strict_coverage_status == "empty_required_overlap" {
+            return Err(EngineRuntimeError::ProjectionEmptyRequiredOverlap(
+                "batch projection has empty required overlap".to_string(),
+            ));
+        }
+        if let Some(gap) = common_plan.internal_projection_gaps.first() {
+            return Err(EngineRuntimeError::ProjectionRequiredInternalGap(format!(
+                "projection_required_internal_gap: {}:{}:{}",
+                gap.stream_id,
+                gap.session_label,
+                gap.reason.as_deref().unwrap_or("unspecified")
+            )));
+        }
+        for (index, ((facts, roles), request)) in facts_and_roles
+            .iter()
+            .zip(input.engine_requests.iter())
+            .enumerate()
+        {
+            if canceled() {
+                return Err(EngineRuntimeError::Canceled);
+            }
+            let local_plan = plan_projection_interval_for_labels(
+                facts,
+                roles,
+                requested_labels_by_candidate[index].clone(),
+            )
+            .map_err(EngineRuntimeError::UnsupportedProfile)?;
+            if local_plan.strict_coverage_status == "empty_required_overlap" {
+                return Err(EngineRuntimeError::ProjectionEmptyRequiredOverlap(format!(
+                    "candidate {} has empty required overlap",
+                    index
+                )));
+            }
+            if let Some(gap) = local_plan.internal_projection_gaps.first() {
+                return Err(EngineRuntimeError::ProjectionRequiredInternalGap(format!(
+                    "projection_required_internal_gap: candidate {} {}:{}:{}",
+                    index,
+                    gap.stream_id,
+                    gap.session_label,
+                    gap.reason.as_deref().unwrap_or("unspecified")
+                )));
+            }
+            admissions[index] = Some(admission_from_projection_plan(local_plan.clone()));
+            effective_contexts[index] =
+                derive_batch_effective_scoring_context(request, &local_plan, &common_plan)
+                    .map_err(EngineRuntimeError::UnsupportedProfile)?;
+            prepared_progress("source_projection_admission", index + 1);
+        }
+    } else {
+        for (index, request) in input.engine_requests.iter().enumerate() {
+            if canceled() {
+                return Err(EngineRuntimeError::Canceled);
+            }
+            if projection_admission_required(request) {
+                admissions[index] = Some(
+                    derive_projection_admission(request, &base_bundle, &input.market_data_bundle)
+                        .map_err(|error| match error {
+                        ProjectionAdmissionError::EmptyRequiredOverlap(message) => {
+                            EngineRuntimeError::ProjectionEmptyRequiredOverlap(message)
+                        }
+                        ProjectionAdmissionError::RequiredInternalGap(message) => {
+                            EngineRuntimeError::ProjectionRequiredInternalGap(message)
+                        }
+                        ProjectionAdmissionError::EffectiveWindowRequired(message) => {
+                            EngineRuntimeError::ProjectionEffectiveWindowRequired(message)
+                        }
+                        ProjectionAdmissionError::Unsupported(message) => {
+                            EngineRuntimeError::UnsupportedProfile(message)
+                        }
+                    })?,
+                );
+            }
+            prepared_progress("source_projection_admission", index + 1);
+        }
     }
     let mut plan_keys = Vec::with_capacity(input.engine_requests.len());
     let mut bundles = BTreeMap::new();
-    for request in &input.engine_requests {
+    for (index, request) in input.engine_requests.iter().enumerate() {
+        if canceled() {
+            return Err(EngineRuntimeError::Canceled);
+        }
+        let seed_context = evaluation_seed_context_for_effective_context(
+            request,
+            effective_contexts[index].as_ref(),
+        )?;
         let plan_key = base_bundle
-            .source_domain_plan_key(request)
+            .source_domain_plan_key_for_context(
+                request,
+                seed_context.as_ref(),
+                effective_contexts[index].as_ref(),
+            )
             .map_err(EngineRuntimeError::InvalidBundle)?;
         if !bundles.contains_key(&plan_key) {
-            let mut materialized = base_bundle
-                .materialize_source_domain_fields_with_counts(request, &mut operation_counts)
+            let mut candidate_base_bundle = base_bundle.clone();
+            candidate_base_bundle.effective_scoring_context = effective_contexts[index].clone();
+            let mut materialized = candidate_base_bundle
+                .materialize_source_domain_fields_with_counts(
+                    request,
+                    seed_context.as_ref(),
+                    &mut operation_counts,
+                )
                 .map_err(EngineRuntimeError::InvalidBundle)?;
             apply_workflow_history_window(request, &mut materialized)?;
             bundles.insert(plan_key.clone(), materialized);
         }
+        let candidate_bundle = bundles.get_mut(&plan_key).ok_or_else(|| {
+            EngineRuntimeError::InvalidBundle(format!(
+                "source-domain plan cache is missing mutable proof candidate {index}"
+            ))
+        })?;
+        candidate_bundle
+            .issue_sealed_pre_session_proof(request)
+            .map_err(EngineRuntimeError::InvalidBundle)?;
         plan_keys.push(plan_key);
+        prepared_progress("source_candidate_materialization", index + 1);
     }
+    // Every plan and sealed proof is complete. Keep projected execution data
+    // and coverage mappings, but stop retaining raw reference preparation data.
+    for bundle in bundles.values_mut() {
+        bundle.release_reference_source_frames();
+    }
+    drop(base_bundle);
     let runtime_bundle = bundles
         .get(plan_keys.first().ok_or_else(|| {
             EngineRuntimeError::InvalidRequest("engine_requests must not be empty".to_string())
@@ -766,20 +1283,69 @@ pub fn execute_engine_request_batch_v3_with_callbacks(
     control.emit_phase_timing("source_domain_materialization", source_domain_started);
     control.emit_phase_timing("request_validation_and_source_domain_setup", batch_started);
     let route_started = Instant::now();
-    let mut result = execute_runtime_engine_request_batch_with_control(
-        RuntimeEngineRequestBatchExecutionInput {
-            engine_requests: input.engine_requests,
-            market_data_bundle: runtime_bundle,
-            source_domain: Some(RuntimeSourceDomainBatchContext { plan_keys, bundles }),
-            artifact_output_dir: input.artifact_output_dir,
-            artifact_run_id: input.artifact_run_id,
-            result_materialization: input.result_materialization,
-        },
-        &control,
-    )?;
-    control.emit_phase_timing("candidate_route_and_audit_materialization", route_started);
+    let distinct_seed_windows = source_seed_window_batch
+        && identity_requests
+            .windows(2)
+            .any(|requests| requests[0].workflow.window != requests[1].workflow.window);
+    let mut result = if distinct_seed_windows {
+        let batch_run_id = input
+            .artifact_run_id
+            .as_deref()
+            .unwrap_or("engine_request_batch");
+        let mut results = Vec::with_capacity(identity_requests.len());
+        for (index, engine_request) in identity_requests.iter().cloned().enumerate() {
+            control.check_canceled()?;
+            let request_id = engine_request.request_id.clone();
+            let strategy_id = engine_request.strategy.strategy_id.clone();
+            let market_data_bundle = bundles.get(&plan_keys[index]).cloned().ok_or_else(|| {
+                EngineRuntimeError::InvalidBundle(format!(
+                    "source-domain plan cache is missing candidate {index}"
+                ))
+            })?;
+            let candidate_result =
+                execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+                    engine_request,
+                    market_data_bundle,
+                    artifact_output_dir: input.artifact_output_dir.clone(),
+                    artifact_run_id: input
+                        .artifact_output_dir
+                        .as_ref()
+                        .map(|_| format!("{batch_run_id}_{index}")),
+                })?;
+            results.push(serde_json::json!({
+                "request_id": request_id,
+                "strategy_id": strategy_id,
+                "result": candidate_result,
+            }));
+        }
+        serde_json::json!({
+            "request_count": results.len(),
+            "execution_mode": "sequential",
+            "results": results,
+        })
+    } else {
+        execute_runtime_engine_request_batch_with_control(
+            RuntimeEngineRequestBatchExecutionInput {
+                engine_requests: input.engine_requests,
+                market_data_bundle: runtime_bundle,
+                source_domain: Some(RuntimeSourceDomainBatchContext { plan_keys, bundles }),
+                artifact_output_dir: input.artifact_output_dir,
+                artifact_run_id: input.artifact_run_id,
+                result_materialization: input.result_materialization,
+            },
+            &control,
+        )?
+    };
+    control.emit_post_candidate_phase_timing(
+        "candidate_route_and_audit_materialization",
+        route_started.elapsed().as_millis(),
+    );
     let phase_started = Instant::now();
     attach_execution_identities(&mut result, &identity_requests, &sealed_content_hash, true)?;
+    attach_projection_admission_diagnostics(&mut result, &identity_requests, &admissions, true)
+        .map_err(EngineRuntimeError::Accounting)?;
+    attach_batch_effective_scoring_contexts(&mut result, &identity_requests, &effective_contexts)
+        .map_err(EngineRuntimeError::Accounting)?;
     control.emit_post_candidate_phase_timing(
         "identity_attachment",
         phase_started.elapsed().as_millis(),
@@ -833,6 +1399,28 @@ fn classify_runtime_route(request: &EngineRequestV2) -> Result<RuntimeRoute, Eng
     })
 }
 
+fn ensure_cash_quantity_runtime_supported(
+    requests: &[EngineRequestV2],
+) -> Result<(), EngineRuntimeError> {
+    if requests
+        .iter()
+        .any(|request| request.simulation.perpetual_execution_spec.is_some())
+    {
+        return Err(EngineRuntimeError::UnsupportedProfile(
+            "perpetual_canonical_result_adapter_pending".into(),
+        ));
+    }
+    if requests
+        .iter()
+        .any(|request| request.simulation.cash_quantity_capability.is_some())
+    {
+        return Err(EngineRuntimeError::UnsupportedProfile(
+            "cash_quantity_runtime_adapter_unavailable".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 struct DailyRankEvaluationData {
     bundle: RuntimeMarketDataBundle,
     dates: Vec<String>,
@@ -852,3 +1440,69 @@ struct SignalEvaluationProjection {
 
 #[cfg(test)]
 mod tests;
+
+// Shared by retained execution preparation and the validation-only consumer.
+fn validate_prepared_decision(
+    symbol: &str,
+    execution_bars: &[SourceBar],
+    decision_stream_id: &str,
+    decision: &PreparedDecisionBar,
+) -> Result<(), EngineRuntimeError> {
+    validate_prepared_decision_with_sequences(
+        symbol,
+        |index| {
+            execution_bars
+                .get(index)
+                .map(|bar| bar.external_execution_sequence)
+        },
+        decision_stream_id,
+        decision,
+    )
+}
+
+fn validate_prepared_decision_with_sequences(
+    symbol: &str,
+    sequence_at: impl Fn(usize) -> Option<u64>,
+    decision_stream_id: &str,
+    decision: &PreparedDecisionBar,
+) -> Result<(), EngineRuntimeError> {
+    if decision.stream_id != decision_stream_id
+        || decision.bar_open_timestamp.trim().is_empty()
+        || decision.event_timestamp.trim().is_empty()
+        || decision.available_timestamp.trim().is_empty()
+        || decision.session_label.trim().is_empty()
+        || ![
+            decision.open,
+            decision.high,
+            decision.low,
+            decision.close,
+            decision.volume,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return Err(EngineRuntimeError::MarketData(format!(
+            "prepared decision stream metadata is invalid for {symbol}"
+        )));
+    }
+    if decision.source_count == 0
+        || decision.source_first_execution_sequence > decision.source_execution_sequence
+    {
+        return Err(EngineRuntimeError::MarketData(format!(
+            "prepared decision lineage is invalid for {symbol}"
+        )));
+    }
+    if let Some(index) = decision.next_execution_index {
+        let execution_sequence = sequence_at(index).ok_or_else(|| {
+            EngineRuntimeError::MarketData(format!(
+                "prepared next execution index is out of bounds for {symbol}"
+            ))
+        })?;
+        if execution_sequence <= decision.source_execution_sequence {
+            return Err(EngineRuntimeError::MarketData(format!(
+                "prepared next execution sequence is not strictly later for {symbol}"
+            )));
+        }
+    }
+    Ok(())
+}

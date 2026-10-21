@@ -13,7 +13,7 @@ fn weights(values: &[(&str, f64)]) -> BTreeMap<String, f64> {
         .collect()
 }
 
-fn session_map() -> BTreeMap<String, String> {
+fn session_map() -> lo2cin4bt_core::session_labels::SessionLabelMap {
     [
         ("2024-03-11T13:31:00Z", "2024-03-11"),
         ("2024-03-11T13:32:00Z", "2024-03-11"),

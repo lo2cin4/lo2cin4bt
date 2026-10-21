@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -47,6 +47,8 @@ class DataLoaderAutorunner:
         *,
         output_root: Path,
         config_file_path: Optional[str] = None,
+        cash_quantity_capability: Optional[Dict[str, Any]] = None,
+        instrument_terms: Optional[List[Dict[str, Any]]] = None,
         preflight_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> MarketDataBundleV3:
@@ -66,6 +68,18 @@ class DataLoaderAutorunner:
         if not isinstance(stream_binding, dict):
             raise ValueError("EngineRequest strategy.stream_binding must be an object")
         spec = market_data_spec_from_requirements(requirements, stream_binding)
+        spec.update(
+            self._cash_v3_handoff_spec(
+                engine_request,
+                cash_quantity_capability=cash_quantity_capability,
+                instrument_terms=instrument_terms,
+            )
+        )
+        calendar_fields=(strategy.get("decision_plan") or {}).get("computed_fields") or []
+        months=[field.get("start_lag") for field in calendar_fields if field.get("op")=="indicator.calendar_return" and field.get("sampling")=="month_end"]
+        if months:
+            if any(isinstance(value,bool) or not isinstance(value,int) or value<=0 for value in months):raise ValueError("calendar-return source history requires resolved positive month lags")
+            spec["completed_month_history"]=max(months)
         provider = str(spec.get("provider") or spec.get("source") or "").strip().lower()
         try:
             external_provider = canonical_provider_id(provider) if provider else None
@@ -80,12 +94,19 @@ class DataLoaderAutorunner:
             self.loading_summary = {"request_preflight": request_preflight}
             if preflight_callback is not None:
                 preflight_callback(request_preflight)
-        bundle = MultiAssetMarketDataLoader(repo_root=self.project_root).load_bundle(
+        loader = MultiAssetMarketDataLoader(repo_root=self.project_root)
+        bundle = loader.load_bundle(
             spec,
             output_root=output_root,
             config_file_path=config_file_path,
             progress_callback=progress_callback,
         )
+        from backtester.StockPriceBasisConfig_backtester import bind_request_source
+        if bind_request_source(engine_request,getattr(loader,"stock_price_basis_policy_binding",None),bundle.manifest_path):
+            import json
+            receipt_path=Path(output_root)/"stock_source_binding.json"
+            with receipt_path.open("x",encoding="utf-8") as stream:
+                json.dump({"request_hash":engine_request["request_hash"],"stock_price_basis_policy":engine_request["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"]},stream,indent=2)
         bundle.validate_against_engine_request(engine_request)
         manifest = bundle.read_manifest()
         execution_stream = manifest["execution_stream"]
@@ -115,6 +136,42 @@ class DataLoaderAutorunner:
             "request_preflight": self.loading_summary.get("request_preflight"),
         }
         return bundle
+
+    @staticmethod
+    def _cash_v3_handoff_spec(
+        engine_request: Dict[str, Any],
+        *,
+        cash_quantity_capability: Optional[Dict[str, Any]],
+        instrument_terms: Optional[List[Dict[str, Any]]],
+    ) -> Dict[str, Any]:
+        request_simulation = engine_request.get("simulation")
+        if not isinstance(request_simulation, dict):
+            raise ValueError("EngineRequest simulation must be an object")
+        requested_cash_capability = request_simulation.get("cash_quantity_capability")
+        requested_instrument_terms = request_simulation.get("instrument_terms")
+        is_cash_v3 = (
+            isinstance(requested_cash_capability, dict)
+            and requested_cash_capability.get("schema_version")
+            in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+        )
+        if not is_cash_v3:
+            if cash_quantity_capability is not None or instrument_terms is not None:
+                raise ValueError(
+                    "cash v3 DataLoader terms cannot be supplied without a v3 EngineRequest capability"
+                )
+            return {}
+        if cash_quantity_capability != requested_cash_capability:
+            raise ValueError(
+                "cash_quantity_capability handoff must match EngineRequest simulation"
+            )
+        if instrument_terms != requested_instrument_terms:
+            raise ValueError(
+                "instrument_terms handoff must match EngineRequest simulation"
+            )
+        return {
+            "cash_quantity_capability": cash_quantity_capability,
+            "instrument_terms": instrument_terms,
+        }
 
     def load_data(self, config: Dict[str, Any]) -> Optional[pd.DataFrame]:
         """Prepare the unified runner boundary; market frames come from MarketDataBundle."""

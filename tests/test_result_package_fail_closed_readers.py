@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,10 +9,12 @@ from app.api.payloads import AppPayloadService
 from app.api.service import AppAPIService
 from app.runtime.detail_projection import _DetailProjectionMixin
 from app.runtime.result_package import ResultPackageError
+from app.runtime.registry import AppRegistry
 
 
-class _FailingRegistry:
+class _FailingRegistry(AppRegistry):
     def __init__(self, root: Path):
+        super().__init__(root)
         self.root = root
         self.calls: list[str] = []
         self.manifest = {
@@ -34,9 +35,6 @@ class _FailingRegistry:
     def load_artifact_manifest(self, _run_id: str) -> dict[str, Any]:
         return self.manifest
 
-    def resolve_run_paths(self, _run_id: str) -> dict[str, Path]:
-        return {"snapshot_dir": self.root}
-
     def verified_artifact_path(self, _run_id: str, item: dict[str, Any]) -> Path:
         path = Path(str(item.get("path") or ""))
         self.calls.append(path.name)
@@ -54,9 +52,8 @@ class _DetailProjectionHarness(_DetailProjectionMixin):
         def missing_projection(*_args):
             raise ResultPackageError("artifact_locator", "fixture has no detail index")
 
-        self.registry.result_packages = SimpleNamespace(
-            require_candidate_artifact=missing_projection
-        )
+        # Keep the real managed-root contract; inject only the missing locator.
+        self.registry.result_packages.require_candidate_artifact = missing_projection
         for artifact in registry.manifest["artifacts"]:
             artifact["schema_version"] = "canonical_result_bundle.v1"
 

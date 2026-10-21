@@ -326,6 +326,7 @@ export function WFAPage() {
   const isRollingValidation = batchMetadata.workflow === 'rolling_validation'
   const legacyGridDetected = Boolean(batchMetadata.legacy_grid_detected)
   const diagnosticRowCount = Number(batchMetadata.diagnostic_row_count || 0)
+  const trainingDiagnostics: any[] = Array.isArray((query.data as any)?.diagnostic_rows) ? (query.data as any).diagnostic_rows : []
   const windowSizingSource = String(windowingMetadata.sizing_source || windowingMetadata.size_mode || 'unknown')
   const windowingMetadataSource = String(windowingMetadata.metadata_source || '')
   const selectionMetadataSource = String(selectionConstraintsMetadata.metadata_source || '')
@@ -907,6 +908,12 @@ export function WFAPage() {
             <div className="muted" style={{ marginTop: '0.5rem' }}>
               {wf('候選診斷會保留網格與候選組合的證據，但不會用於正式前向分析(WFA)通過 / 不通過判斷。', 'Candidate diagnostics retain grid and candidate-set evidence, but are not used for formal WFA pass/fail decisions.')}
             </div>
+            {trainingDiagnostics.some((row) => row.linked_backtest_run_id) ? <>
+              <p className="muted">{wf('訓練候選保留原生績效摘要；樣本內曲線未保存。選擇任一候選可在原批次佇列重播明細。', 'Training candidates retain native metrics; IS curves are not saved. Open any candidate to replay detail through the batch queue.')}</p>
+              <div className="table-wrap"><table><thead><tr><th>{wf('視窗', 'Window')}</th><th>{wf('候選參數', 'Parameters')}</th><th>{wf('明細', 'Detail')}</th></tr></thead><tbody>
+                {trainingDiagnostics.filter((row) => row.linked_backtest_run_id).map((row) => <tr key={`${row.window_id}-${row.linked_backtest_id}`}><td>{row.window_id}</td><td>{typeof row.semantic_combo === 'string' ? row.semantic_combo : comboLabel(row.semantic_combo || row.combo || {}, language)}</td><td><Link to="/metrics/backtests" search={{runId: row.linked_backtest_run_id, backtestId: row.linked_backtest_id}}>{wf('查看／重播', 'View / replay')}</Link></td></tr>)}
+              </tbody></table></div>
+            </> : null}
           </details>
         ) : null}
       </SectionCard>

@@ -10,7 +10,7 @@ const copy = {
     mosaicOff: 'Mosaic off',
     capture: 'Download all',
     capturing: 'Capturing...',
-    captured: '10 PNGs saved',
+    captured: (count: number) => `${count} PNGs saved`,
     captureFailed: 'Capture failed',
   },
   'zh-Hant': {
@@ -18,7 +18,7 @@ const copy = {
     mosaicOff: 'Mosaic 關閉',
     capture: '一鍵下載',
     capturing: '截圖中…',
-    captured: '已儲存 10 張 PNG',
+    captured: (count: number) => `已儲存 ${count} 張 PNG`,
     captureFailed: '截圖失敗',
   },
 } as const
@@ -32,6 +32,7 @@ export function ShareToolbar() {
   const [pressed, setPressed] = useState(false)
   const [captureState, setCaptureState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
   const [capturePath, setCapturePath] = useState('')
+  const [captureCount, setCaptureCount] = useState(0)
   const labels = copy[language as Language]
 
   return (
@@ -63,6 +64,7 @@ export function ShareToolbar() {
               mosaic: shareMosaicMode,
             })
             setCapturePath(String(result.output_dir || ''))
+            setCaptureCount(result.files.length)
             setCaptureState('done')
           } catch {
             setCaptureState('error')
@@ -72,7 +74,7 @@ export function ShareToolbar() {
         {captureState === 'running'
           ? labels.capturing
           : captureState === 'done'
-            ? labels.captured
+            ? labels.captured(captureCount)
             : captureState === 'error'
               ? labels.captureFailed
               : labels.capture}

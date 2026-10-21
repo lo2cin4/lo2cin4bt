@@ -22,6 +22,100 @@ from app.api.backtest_detail_contract import (
 CID = "s:single_backtest:fixed"
 
 
+@pytest.mark.parametrize("candidate, expected", [
+    (CID, "ordinary"),
+    ("s:parameter_matrix:n_3", "matrix"),
+    ("invalid", "invalid"),
+])
+def test_detail_workflow_boundary_keeps_ordinary_and_matrix_contracts(candidate, expected):
+    from types import SimpleNamespace
+    from app.api.service import AppAPIService
+    from app.runtime.result_package import ResultPackageError
+
+    calls = []
+
+    def matrix_read(run_id):
+        calls.append(run_id)
+        raise ResultPackageError("artifact_identity_mismatch", "sentinel strict matrix failure")
+
+    service = SimpleNamespace(payloads=SimpleNamespace(load_persisted_parameter_matrix_payload=matrix_read))
+    if expected == "ordinary":
+        assert AppAPIService._matrix_detail_state(service, "run", candidate) == (False, False)
+        assert calls == []
+    elif expected == "matrix":
+        with pytest.raises(ResultPackageError, match="sentinel strict matrix failure"):
+            AppAPIService._matrix_detail_state(service, "run", candidate)
+        assert calls == ["run"]
+    else:
+        with pytest.raises(ValueError, match="candidate_id"):
+            AppAPIService._matrix_detail_state(service, "run", candidate)
+        assert calls == []
+
+
+def test_bounded_columnar_pages_skip_before_python_records_and_keep_verified_refs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.api.candidate_detail_contract import CandidateDetailContractService
+    from app.runtime.result_package import ResultPackageStore
+
+    managed = tmp_path / "managed_artifacts"
+    managed.mkdir()
+    count = 8300
+    other = "other:single_backtest:fixed"
+    times = pd.date_range("2026-06-01", periods=count * 2, freq="min", tz="UTC") + pd.Timedelta(17, unit="ns")
+    frame = pd.DataFrame({"Backtest_id": [CID] * count + [other] * count,
+        "Time": times, "Equity_value": [100.0] * (count * 2)})
+    source = managed / "curve.parquet"
+    frame.to_parquet(source)
+    index = managed / "index.parquet"
+    pd.DataFrame([{"schema_version": "candidate_detail_index.v1", "storage_run_id": "storage",
+        "candidate_id": candidate, "candidate_count": 2, "candidate_index": ordinal,
+        "table_name": "equity_curve", "path": str(source), "row_count": count}
+        for ordinal, candidate in enumerate([CID, other])]).to_parquet(index)
+    metadata = {"schema_version": "shared_matrix_artifact_metadata.v2", "storage_run_id": "storage",
+        "candidate_count": 2, "index_schema": "candidate_detail_index.v1", "index_path": str(index),
+        "index_content_hash": "sha256:" + hashlib.sha256(index.read_bytes()).hexdigest(), "hash_algorithm": "sha256"}
+    store = ResultPackageStore(tmp_path)
+    store.publish(run_id="storage", workflow="matrix", candidates=[{"candidate_id": value} for value in [CID, other]],
+        artifacts=[{"path": path, "artifact_type": role, "schema_version": schema, "row_count": rows}
+            for path, role, schema, rows in [(index, "candidate_detail_index", "candidate_detail_index.v1", 2),
+                (source, "shared_result_table", "rust_shared_result_table.v1", count * 2)]])
+    registry = SimpleNamespace(result_packages=store, resolve_run_paths=lambda _: {"snapshot_dir": tmp_path})
+    service = CandidateDetailContractService(registry)
+    original_read = pd.read_parquet
+
+    def forbid_full_source(path, *args, **kwargs):
+        assert Path(path) != source, "page reader must not materialize the complete shared source"
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, "read_parquet", forbid_full_source)
+    descriptor = {"index_schema": "candidate_detail_index.v1", "storage_mode": "shared_columnar"}
+    matrix = {"shared_artifact_metadata": metadata}
+    page = service._load_shared_columnar("storage", CID, {}, descriptor, matrix,
+        table_ranges={"equity_curve": (8190, 8210)})
+    values = page["timeline"]["result_tables"]["equity_curve"]
+    assert len(values) == 20
+    assert [row["Time"] for row in values] == [value.isoformat() for value in times[8190:8210]]
+    assert page["table_row_counts"]["equity_curve"] == count
+    refs = service._load_shared_columnar("storage", CID, {}, descriptor, matrix,
+        table_limits={"equity_curve": None}, columnar_projection=True)
+    assert refs["timeline"]["result_tables"]["equity_curve"] == []
+    reference = refs["columnar_source"]["tables"]["equity_curve"][0]
+    assert reference["row_count"] == count and reference["total_row_count"] == count * 2
+    assert reference["content_hash"] == store.verify_artifact_path("storage", source)["content_hash"]
+
+
+def test_native_bounded_counts_and_derived_trade_pages_remain_truthful():
+    from app.api.static_result_projections import project_candidate_artifact_detail
+
+    rows = [{"rank": rank} for rank in range(100, 123)]
+    rich = {"trade_rows": rows, "projection_section_counts": {"trade_rows": 123},
+        "projection_section_page": {"section": "trade_rows", "page": 3, "page_size": 50}}
+    result = project_candidate_artifact_detail(run_id="run", candidate_id=CID,
+        candidate_api_payload={}, matrix_row={}, strategy_summary={}, benchmark_series=None,
+        benchmark_status={}, rich_detail_payload=rich, section_page=("trade_rows", 3, 50))
+    assert result["rows"] == rows and result["total_rows"] == 123 and not result["has_next"]
+
+
 def _indexed(tmp_path, *, count=2, candidate=CID, name="unrelated_name.parquet"):
     frame = pd.DataFrame(
         {
@@ -186,6 +280,14 @@ def test_old_portfolio_projection_cannot_silently_serve_empty_panels():
         BacktestDetailContractService._require_current_projection(index)
     assert error.value.reason_code == "projection_stale"
     index["payload"]["projection_revision"] = "indexed_detail.v1"
+    with pytest.raises(BacktestDetailUnavailableError) as error:
+        BacktestDetailContractService._require_current_projection(index)
+    assert error.value.reason_code == "projection_stale"
+    index["payload"]["projection_revision"] = "indexed_detail.v2"
+    with pytest.raises(BacktestDetailUnavailableError) as error:
+        BacktestDetailContractService._require_current_projection(index)
+    assert error.value.reason_code == "projection_stale"
+    index["payload"]["projection_revision"] = "indexed_detail.v3"
     BacktestDetailContractService._require_current_projection(index)
 
 
@@ -280,3 +382,19 @@ def test_reprojection_replaces_the_published_role_without_duplicate_locators(
     assert record["artifact_type"] == artifact_type
     assert path == new
     assert old.read_text(encoding="utf-8") == content
+def test_columnar_initial_uses_actual_persisted_benchmark_count():
+    from app.api.static_result_projections import project_candidate_artifact_detail
+
+    result = project_candidate_artifact_detail(
+        run_id="run", candidate_id="candidate",
+        candidate_api_payload={"columnar_source": {}, "table_row_counts": {}},
+        matrix_row={}, strategy_summary={},
+        benchmark_series={"x": ["2020-01-01", "2020-01-02"], "y": [100.0, 101.0]},
+        benchmark_status={},
+        rich_detail_payload={"benchmark_series": [], "projection_section_counts": {"benchmark_series": 0}},
+    )
+    assert result["benchmark_series"] == [
+        {"time": "2020-01-01", "value": 100.0},
+        {"time": "2020-01-02", "value": 101.0},
+    ]
+    assert result["data_delivery"]["sections"]["benchmark_series"]["total_rows"] == 2

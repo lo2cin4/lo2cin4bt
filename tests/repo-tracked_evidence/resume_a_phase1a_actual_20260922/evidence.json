@@ -1,0 +1,250 @@
+{
+  "schema_version": "resume_a_phase1a_actual_evidence.v1",
+  "status": "actual_green",
+  "actual_command": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\.venv\\Scripts\\python.exe -m pytest -q -s tests/test_resume_a_phase1a_actual.py",
+  "test_stdout_result": "1 passed in 141.72s (0:02:21)",
+  "workload_fidelity": {
+    "note": "Matches the recorded phase1a candidate/row/symbol/retention shape; it is not a claim about the original private strategy or data.",
+    "original_config_used": false,
+    "source_data_claim": false,
+    "strategy_semantics_faithful": false,
+    "workload_shape_faithful": true
+  },
+  "workload": {
+    "artifact_retention": 112,
+    "candidate_count": 112,
+    "explicit_timeout_seconds": 300,
+    "result_materialization": "full",
+    "route": "parameter_matrix",
+    "row_count": 4103,
+    "row_definition": "session rows per symbol grid",
+    "symbol_count": 2,
+    "symbols": [
+      "phase1a_asset_a",
+      "phase1a_asset_b"
+    ]
+  },
+  "route": {
+    "allocation_method": "equal_weight",
+    "batch_shape_requirement": "one complete grouped Rust batch",
+    "caller_chunking_allowed": false,
+    "caller_single_fallback_allowed": false,
+    "candidate_order": "preserve request order and candidate identity",
+    "unsupported_response_action": "typed unsupported result; no fallback"
+  },
+  "timeout_oracle": {
+    "admission_budget_seconds": 510,
+    "capacity_decision": "run",
+    "client_wall_clock_timeout": null,
+    "effective_deadline_seconds": null,
+    "estimate_only": true,
+    "healthy_work_is_not_killed_at_300_seconds": true,
+    "idle_heartbeat_timeout": "required",
+    "no_artificial_sleep": true,
+    "timeout_source": "informational_estimate"
+  },
+  "explicit_timeout_seconds": 300,
+  "deadline": "none",
+  "heartbeat": "progress callback captured by harness; no full client heartbeat transcript persisted",
+  "single_complete_batch": true,
+  "caller_side_single_or_chunk": false,
+  "python_fallback": false,
+  "sealed_bundle": {
+    "content_hash": "bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052",
+    "manifest_path": "\\\\?\\C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\sealed-bundle\\mdbv3-sha256-bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052\\manifest.json"
+  },
+  "independent_replay": {
+    "aggregation_route": "shared_rust_bar_aggregation_or_direct_source",
+    "batch_count": 3,
+    "bundle_id": "mdbv3-sha256-bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052",
+    "content_hash": "bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052",
+    "peak_batch_rows": 8192,
+    "policy": "non_circular_recompute",
+    "row_count": 12309,
+    "row_group_count": 2,
+    "schema_version": "market_data_bundle.v3",
+    "scratch_peak_bytes": 1765376,
+    "seal_state": "sealed",
+    "sealed_identity": "bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052",
+    "stale_scratch_recovered": 0,
+    "status": "pass",
+    "table_count": 2,
+    "tables": [
+      {
+        "batch_count": 2,
+        "logical_rows_hash": "32a5c15c00c092c638c67dcba27a310b3d619b6270141183fa1a48e4f4b0cacf",
+        "role": "execution_rows",
+        "row_count": 8206,
+        "row_group_count": 1,
+        "table_id": "execution_rows"
+      },
+      {
+        "batch_count": 1,
+        "logical_rows_hash": "0fb9c3f0d923c1e53b7cb0e267494f31d9281868a75eb62cb23669454a357068",
+        "role": "session_windows",
+        "row_count": 4103,
+        "row_group_count": 1,
+        "table_id": "session_windows.XNYS"
+      }
+    ]
+  },
+  "candidate_count": 112,
+  "row_count": 4103,
+  "symbol_count": 2,
+  "request_hash_count": 112,
+  "request_hashes_sha256": "1babbdd55438821f2181fbbbba30490578535921be13996450c9c249e1a8dfba",
+  "request_hash_samples": [
+    "abf355c86cbb57914abd6c6736cd89f404ab837c22ddacf52d675ff73a03aa18",
+    "7b08f225c714dc21ae1bdf5149b3e16b9b8394ee519dec4eec31ce7cc9586177",
+    "633773af477b14dfe8edcb8a8450c5a29a4b8a5d7475337c649f0177d0cddcb6",
+    "70aa69f31c496822150d6c573f6664c86cdf259ec2b3474a16e8cfc51a22dba6"
+  ],
+  "result_candidate_count": 112,
+  "result_candidate_ids_sha256": "3bc27597399295777a810c3f19b16fdaea0f79066626368aaf5640f48295ab09",
+  "result_candidate_samples": [
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_1",
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_2",
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_111",
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_112"
+  ],
+  "result_request_hash_count": 112,
+  "result_request_hashes_sha256": "1babbdd55438821f2181fbbbba30490578535921be13996450c9c249e1a8dfba",
+  "result_request_hash_samples": [
+    "abf355c86cbb57914abd6c6736cd89f404ab837c22ddacf52d675ff73a03aa18",
+    "7b08f225c714dc21ae1bdf5149b3e16b9b8394ee519dec4eec31ce7cc9586177",
+    "633773af477b14dfe8edcb8a8450c5a29a4b8a5d7475337c649f0177d0cddcb6",
+    "70aa69f31c496822150d6c573f6664c86cdf259ec2b3474a16e8cfc51a22dba6"
+  ],
+  "artifact_candidate_count": 112,
+  "artifact_candidate_ids_sha256": "3bc27597399295777a810c3f19b16fdaea0f79066626368aaf5640f48295ab09",
+  "artifact_candidate_samples": [
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_1",
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_2",
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_111",
+    "resume_a_phase1a_faithful:parameter_matrix:momentum_period_112"
+  ],
+  "artifact_candidate_index_path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_candidate_detail_index.parquet",
+  "artifact_candidate_index_sha256": "b37a1ee8f6dd4a712ee6c03805c2fc934ed8aa760ea74c790ac89aaf9bff4450",
+  "artifact_count": 14,
+  "artifact_files": [
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_asset_fill_ledger.parquet",
+      "bytes": 2564751,
+      "sha256": "59a203be06fea5f2153578be813bdae43e24b273456ef29f366afa2ffeb97b66"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_asset_ledger_summary.parquet",
+      "bytes": 13196,
+      "sha256": "2d5506a5b4e8edf369e2cf2be336d694584344c3943d728ddb4ef4fc69f3b0cb"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_asset_pnl_ledger.parquet",
+      "bytes": 10097709,
+      "sha256": "8559513333642fd6289ae09a047e252813dc335d229b541cb39fe3a87cc67ec2"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_asset_trade_ledger.parquet",
+      "bytes": 3100891,
+      "sha256": "eef329f43544614b1ea94d9823ef7c1df7b730d71cc30fbcb134a98bedaa0ee6"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_candidate_detail_index.parquet",
+      "bytes": 11119,
+      "sha256": "b37a1ee8f6dd4a712ee6c03805c2fc934ed8aa760ea74c790ac89aaf9bff4450"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_equity_curve.parquet",
+      "bytes": 12628497,
+      "sha256": "c9ffa09b8d278a2d5a67125dbb75ebaba118374bc9278200ebf687e2c96940e1"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_execution_equity_curve.parquet",
+      "bytes": 12628497,
+      "sha256": "c9ffa09b8d278a2d5a67125dbb75ebaba118374bc9278200ebf687e2c96940e1"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_holdings.parquet",
+      "bytes": 8839628,
+      "sha256": "c1be5c722d23a757b85e12d9ab18d72fdf31d1f567932549696a3a24fa554001"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_portfolio_matrix_metadata.json",
+      "bytes": 1592997,
+      "sha256": "7b936b54c13d23b20f8fac81a9d9d47a76ae270dc08a9d8a025a3dfdb5130e2c"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_portfolio_matrix_run_validation_report.json",
+      "bytes": 635662,
+      "sha256": "ee9fc666ec4aac9eded4abf17a11a79754624ac997ec72deb864c628a9b9412a"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_rebalance_audit.parquet",
+      "bytes": 6392889,
+      "sha256": "977632f459564e75473e631ceeff9d112b19915473934752654f26e871c625ee"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_rebalance_trades.parquet",
+      "bytes": 6497779,
+      "sha256": "764c9d244257c1035cdff95a5d2280a3c657c8a6b1cdfd656803e3f98cc47e78"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_risk_gate_events.parquet",
+      "bytes": 952,
+      "sha256": "9403e3500e2dc461cad1392d3335d6657dad4187316d23e222ddb123b68d01f2"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\full-artifacts\\resume_a_phase1a_faithful_5521158e672db621_settlements.parquet",
+      "bytes": 265798,
+      "sha256": "cd9a50835cc9fb934d9ade87c13f9f701bc8555cd647ed62db3fac561697c1d4"
+    }
+  ],
+  "sealed_bundle_file_count": 4,
+  "sealed_bundle_files": [
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\sealed-bundle\\.lo2cin4bt-mdbv3-recovery.lock",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\sealed-bundle\\mdbv3-sha256-bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052\\execution_rows.parquet",
+      "bytes": 825785,
+      "sha256": "fa7be5ae916b2204e3f6ff4e5b0382d2c03d9aec2baef6be828dacd5297e8a37"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\sealed-bundle\\mdbv3-sha256-bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052\\manifest.json",
+      "bytes": 7950,
+      "sha256": "0adaf9b1ae9a2c43145b96afe2c21e9bdcdc79c774a223e6de259b423b4720ff"
+    },
+    {
+      "path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\sealed-bundle\\mdbv3-sha256-bfb5427ab652631c0e33da3206bce646a66ea358bf84fcf8db3bea25b6f8e052\\session_windows_xnys.parquet",
+      "bytes": 144864,
+      "sha256": "65a04098cc72c43b21787ad4e8924cdf8e158cd2997b190e6983dec816025e94"
+    }
+  ],
+  "engine_elapsed_seconds": 123.3869382000048,
+  "binary_after_run": {
+    "exists_after_run": true,
+    "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\rust\\lo2cin4bt_core\\target\\release\\engine_service_cli.exe",
+    "sha256_after_run": "6e0a4cf42b30e5509c52079fad98d33d67ccfd8468ff86f91a28f02cdb0c0eb8"
+  },
+  "bridge_command_selected_before_run": [
+    "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\rust\\lo2cin4bt_core\\target\\release\\engine_service_cli.exe"
+  ],
+  "client_command_capture": "full bridge client command was not captured by this harness; no command inferred",
+  "source_build_provenance": "not captured; binary source/build provenance is intentionally unknown",
+  "source_hashes": [
+    {
+      "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\backtester\\ExecutionCapabilityPreflight_backtester.py",
+      "sha256": "4cc89bf6f6f1f70cc6c7dce7e38c851d3bf5a8d7db07f5d11f48177ffb29d6a3"
+    },
+    {
+      "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\backtester\\UnifiedBacktestRunner_backtester.py",
+      "sha256": "1d172c23d08dc928a446e9ec0f3efb022a7751c777c0e86dff2441fdac73c06f"
+    },
+    {
+      "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\test_resume_a_phase1a_actual.py",
+      "sha256": "1e8709c7f72ce82656b46c0efc74271879285e97243420690613b871bfa4f848"
+    }
+  ],
+  "partial_evidence_path": "C:\\Users\\oneti\\AppData\\Local\\Temp\\pytest-of-oneti\\pytest-240\\test_resume_a_phase1a_actual_f0\\phase1a-actual-partial-evidence.json"
+}

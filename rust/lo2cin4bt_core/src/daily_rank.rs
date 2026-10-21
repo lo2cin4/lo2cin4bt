@@ -4,6 +4,7 @@ use crate::accounting::{
 use crate::artifact_tables::{shared_locator_manifest, write_result_rows_parquet};
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::simple_return;
+use crate::computed_fields::StoredField;
 use crate::computed_fields::{compute_fields, ComputedFieldError, ComputedFieldSpec};
 use crate::metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsError};
 use crate::result_validator::{
@@ -294,7 +295,7 @@ fn map_computed_field_error(error: ComputedFieldError) -> DailyRankAccountingErr
             DailyRankAccountingError::UnsupportedFeature(operation)
         }
         ComputedFieldError::UnknownField(field) => DailyRankAccountingError::UnknownField(field),
-        invalid @ ComputedFieldError::InvalidParameter(_) => {
+        invalid @ (ComputedFieldError::InvalidParameter(_) | ComputedFieldError::Resource(_)) => {
             DailyRankAccountingError::ComputedField(invalid)
         }
     }
@@ -1132,7 +1133,8 @@ fn materialize_rust_producer_fields(
         input.score = fields
             .get(&rank_by)
             .ok_or_else(|| DailyRankAccountingError::UnknownField(rank_by.clone()))?
-            .clone();
+            .as_slice()
+            .to_vec();
     }
     if input.target_change {
         input.rebalance = target_change_flags(RankSelectionInput {
@@ -1151,7 +1153,7 @@ fn materialize_rust_producer_fields(
     Ok(())
 }
 
-fn target_change_flags(
+pub(crate) fn target_change_flags(
     selection_input: RankSelectionInput,
 ) -> Result<Vec<bool>, DailyRankAccountingError> {
     let rows = selection_input.rows;
@@ -1178,7 +1180,7 @@ pub(crate) fn compute_feature_fields(
     rows: usize,
     cols: usize,
     feature_specs: &[DailyRankFeatureSpec],
-) -> Result<BTreeMap<String, Vec<f64>>, DailyRankAccountingError> {
+) -> Result<BTreeMap<String, StoredField>, DailyRankAccountingError> {
     compute_feature_fields_with_market_fields(close, &BTreeMap::new(), rows, cols, feature_specs)
 }
 
@@ -1188,7 +1190,7 @@ pub(crate) fn compute_feature_fields_with_market_fields(
     rows: usize,
     cols: usize,
     feature_specs: &[DailyRankFeatureSpec],
-) -> Result<BTreeMap<String, Vec<f64>>, DailyRankAccountingError> {
+) -> Result<BTreeMap<String, StoredField>, DailyRankAccountingError> {
     compute_feature_fields_with_dates_and_market_fields(
         close,
         market_fields,
@@ -1206,41 +1208,111 @@ pub(crate) fn compute_feature_fields_with_dates_and_market_fields(
     rows: usize,
     cols: usize,
     feature_specs: &[DailyRankFeatureSpec],
-) -> Result<BTreeMap<String, Vec<f64>>, DailyRankAccountingError> {
+) -> Result<BTreeMap<String, StoredField>, DailyRankAccountingError> {
     compute_fields(close, market_fields, dates, rows, cols, feature_specs)
         .map_err(map_computed_field_error)
 }
 
-pub(crate) fn evaluate_condition(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConditionTruth {
+    True,
+    False,
+    Unknown,
+}
+
+impl ConditionTruth {
+    fn from_bool(value: bool) -> Self {
+        if value {
+            Self::True
+        } else {
+            Self::False
+        }
+    }
+
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::False, _) | (_, Self::False) => Self::False,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::True, Self::True) => Self::True,
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::True, _) | (_, Self::True) => Self::True,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::False, Self::False) => Self::False,
+        }
+    }
+
+    fn not(self) -> Self {
+        match self {
+            Self::True => Self::False,
+            Self::False => Self::True,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
+pub(crate) fn evaluate_condition<F: AsRef<[f64]>>(
     rule: &DailyRankConditionInput,
-    fields: &BTreeMap<String, Vec<f64>>,
+    fields: &BTreeMap<String, F>,
     rows: usize,
     cols: usize,
 ) -> Result<Vec<bool>, DailyRankAccountingError> {
+    Ok(evaluate_condition_tristate(rule, fields, rows, cols)?
+        .into_iter()
+        .map(|value| matches!(value, ConditionTruth::True))
+        .collect())
+}
+
+pub(crate) fn evaluate_condition_at<F: AsRef<[f64]>>(
+    rule: &DailyRankConditionInput,
+    fields: &BTreeMap<String, F>,
+    row: usize,
+    cols: usize,
+    col: usize,
+) -> Result<ConditionTruth, DailyRankAccountingError> {
+    evaluate_condition_tristate(rule, fields, row + 1, cols)?
+        .into_iter()
+        .nth(row * cols + col)
+        .ok_or_else(|| {
+            DailyRankAccountingError::InvalidCondition(
+                "condition readiness row is outside the materialized fields".to_string(),
+            )
+        })
+}
+
+fn evaluate_condition_tristate<F: AsRef<[f64]>>(
+    rule: &DailyRankConditionInput,
+    fields: &BTreeMap<String, F>,
+    rows: usize,
+    cols: usize,
+) -> Result<Vec<ConditionTruth>, DailyRankAccountingError> {
     if !rule.all.is_empty() {
-        let mut output = vec![true; rows * cols];
+        let mut output = vec![ConditionTruth::True; rows * cols];
         for child in &rule.all {
-            let mask = evaluate_condition(child, fields, rows, cols)?;
+            let mask = evaluate_condition_tristate(child, fields, rows, cols)?;
             for (value, child_value) in output.iter_mut().zip(mask) {
-                *value = *value && child_value;
+                *value = value.and(child_value);
             }
         }
         return Ok(output);
     }
     if !rule.any.is_empty() {
-        let mut output = vec![false; rows * cols];
+        let mut output = vec![ConditionTruth::False; rows * cols];
         for child in &rule.any {
-            let mask = evaluate_condition(child, fields, rows, cols)?;
+            let mask = evaluate_condition_tristate(child, fields, rows, cols)?;
             for (value, child_value) in output.iter_mut().zip(mask) {
-                *value = *value || child_value;
+                *value = value.or(child_value);
             }
         }
         return Ok(output);
     }
     if let Some(child) = &rule.not {
-        return Ok(evaluate_condition(child, fields, rows, cols)?
+        return Ok(evaluate_condition_tristate(child, fields, rows, cols)?
             .into_iter()
-            .map(|value| !value)
+            .map(ConditionTruth::not)
             .collect());
     }
     let left_name = rule
@@ -1257,7 +1329,8 @@ pub(crate) fn evaluate_condition(
         .to_lowercase();
     let left = fields
         .get(&left_name)
-        .ok_or_else(|| DailyRankAccountingError::UnknownField(left_name.clone()))?;
+        .ok_or_else(|| DailyRankAccountingError::UnknownField(left_name.clone()))?
+        .as_ref();
     let right_field = rule
         .right_field
         .as_deref()
@@ -1266,7 +1339,8 @@ pub(crate) fn evaluate_condition(
         Some(
             fields
                 .get(&name)
-                .ok_or_else(|| DailyRankAccountingError::UnknownField(name.clone()))?,
+                .ok_or_else(|| DailyRankAccountingError::UnknownField(name.clone()))?
+                .as_ref(),
         )
     } else {
         None
@@ -1289,46 +1363,56 @@ pub(crate) fn evaluate_condition(
         })?
         .trim()
         .to_lowercase();
-    let mut output = vec![false; rows * cols];
+    let mut output = vec![ConditionTruth::False; rows * cols];
     for idx in 0..rows * cols {
         let left_value = left[idx];
         let right_value = right_values.map_or(scalar, |values| values[idx]);
         output[idx] = if !left_value.is_finite() || !right_value.is_finite() {
-            false
+            ConditionTruth::Unknown
         } else {
             match op.as_str() {
-                "gt" | ">" => left_value > right_value,
-                "ge" | ">=" => left_value >= right_value,
-                "lt" | "<" => left_value < right_value,
-                "le" | "<=" => left_value <= right_value,
-                "eq" | "==" => (left_value - right_value).abs() <= f64::EPSILON,
-                "ne" | "!=" => (left_value - right_value).abs() > f64::EPSILON,
+                "gt" | ">" => ConditionTruth::from_bool(left_value > right_value),
+                "ge" | ">=" => ConditionTruth::from_bool(left_value >= right_value),
+                "lt" | "<" => ConditionTruth::from_bool(left_value < right_value),
+                "le" | "<=" => ConditionTruth::from_bool(left_value <= right_value),
+                "eq" | "==" => {
+                    ConditionTruth::from_bool((left_value - right_value).abs() <= f64::EPSILON)
+                }
+                "ne" | "!=" => {
+                    ConditionTruth::from_bool((left_value - right_value).abs() > f64::EPSILON)
+                }
                 "crosses_above" | "cross_up" => {
                     let row = idx / cols;
                     if row == 0 {
-                        false
+                        ConditionTruth::False
                     } else {
                         let previous = idx - cols;
                         let previous_left = left[previous];
                         let previous_right = right_values.map_or(scalar, |values| values[previous]);
-                        previous_left.is_finite()
-                            && previous_right.is_finite()
-                            && previous_left <= previous_right
-                            && left_value > right_value
+                        if !previous_left.is_finite() || !previous_right.is_finite() {
+                            ConditionTruth::Unknown
+                        } else {
+                            ConditionTruth::from_bool(
+                                previous_left <= previous_right && left_value > right_value,
+                            )
+                        }
                     }
                 }
                 "crosses_below" | "cross_down" => {
                     let row = idx / cols;
                     if row == 0 {
-                        false
+                        ConditionTruth::False
                     } else {
                         let previous = idx - cols;
                         let previous_left = left[previous];
                         let previous_right = right_values.map_or(scalar, |values| values[previous]);
-                        previous_left.is_finite()
-                            && previous_right.is_finite()
-                            && previous_left >= previous_right
-                            && left_value < right_value
+                        if !previous_left.is_finite() || !previous_right.is_finite() {
+                            ConditionTruth::Unknown
+                        } else {
+                            ConditionTruth::from_bool(
+                                previous_left >= previous_right && left_value < right_value,
+                            )
+                        }
                     }
                 }
                 _ => return Err(DailyRankAccountingError::UnsupportedComparator(op)),
@@ -2219,6 +2303,122 @@ mod tests {
         assert_eq!(
             evaluate_condition(&rule, &fields, 3, 1).unwrap(),
             vec![true, false, true]
+        );
+    }
+
+    #[test]
+    fn condition_kernel_maps_unavailable_operands_to_non_actionable_after_nested_tri_state_logic() {
+        let fields = BTreeMap::from([
+            ("known".to_string(), vec![1.0]),
+            ("unavailable".to_string(), vec![f64::NAN]),
+        ]);
+        let known_true = DailyRankConditionInput {
+            left: Some("known".to_string()),
+            op: Some("gt".to_string()),
+            right: Some(0.0),
+            ..Default::default()
+        };
+        let unavailable = DailyRankConditionInput {
+            left: Some("unavailable".to_string()),
+            op: Some("gt".to_string()),
+            right: Some(0.0),
+            ..Default::default()
+        };
+        let not_unavailable = DailyRankConditionInput {
+            not: Some(Box::new(unavailable.clone())),
+            ..Default::default()
+        };
+        let unknown_or_false = DailyRankConditionInput {
+            any: vec![
+                unavailable.clone(),
+                DailyRankConditionInput {
+                    left: Some("known".to_string()),
+                    op: Some("lt".to_string()),
+                    right: Some(0.0),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let true_and_unknown = DailyRankConditionInput {
+            all: vec![known_true.clone(), unavailable.clone()],
+            ..Default::default()
+        };
+        let true_or_unknown = DailyRankConditionInput {
+            any: vec![known_true, unavailable],
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_condition(&not_unavailable, &fields, 1, 1).unwrap(),
+            vec![false]
+        );
+        assert_eq!(
+            evaluate_condition(&unknown_or_false, &fields, 1, 1).unwrap(),
+            vec![false]
+        );
+        assert_eq!(
+            evaluate_condition(&true_and_unknown, &fields, 1, 1).unwrap(),
+            vec![false]
+        );
+        assert_eq!(
+            evaluate_condition(&true_or_unknown, &fields, 1, 1).unwrap(),
+            vec![true]
+        );
+    }
+
+    #[test]
+    fn condition_kernel_tri_state_truth_table_preserves_unknown_through_composition() {
+        let fields = BTreeMap::from([
+            ("true_value".to_string(), vec![1.0]),
+            ("false_value".to_string(), vec![0.0]),
+            ("unknown_value".to_string(), vec![f64::NAN]),
+        ]);
+        let leaf = |field: &str| DailyRankConditionInput {
+            left: Some(field.to_string()),
+            op: Some("gt".to_string()),
+            right: Some(0.0),
+            ..Default::default()
+        };
+        let evaluate = |rule: &DailyRankConditionInput| {
+            evaluate_condition_tristate(rule, &fields, 1, 1).unwrap()[0]
+        };
+
+        assert_eq!(evaluate(&leaf("true_value")), ConditionTruth::True);
+        assert_eq!(evaluate(&leaf("false_value")), ConditionTruth::False);
+        assert_eq!(
+            evaluate(&DailyRankConditionInput {
+                not: Some(Box::new(leaf("unknown_value"))),
+                ..Default::default()
+            }),
+            ConditionTruth::Unknown
+        );
+        assert_eq!(
+            evaluate(&DailyRankConditionInput {
+                all: vec![leaf("true_value"), leaf("unknown_value")],
+                ..Default::default()
+            }),
+            ConditionTruth::Unknown
+        );
+        assert_eq!(
+            evaluate(&DailyRankConditionInput {
+                all: vec![leaf("false_value"), leaf("unknown_value")],
+                ..Default::default()
+            }),
+            ConditionTruth::False
+        );
+        assert_eq!(
+            evaluate(&DailyRankConditionInput {
+                any: vec![leaf("true_value"), leaf("unknown_value")],
+                ..Default::default()
+            }),
+            ConditionTruth::True
+        );
+        assert_eq!(
+            evaluate(&DailyRankConditionInput {
+                any: vec![leaf("false_value"), leaf("unknown_value")],
+                ..Default::default()
+            }),
+            ConditionTruth::Unknown
         );
     }
 

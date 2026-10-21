@@ -1,12 +1,15 @@
-use super::{field, scalar_or_field, ComputedFieldError, ComputedFieldSpec};
+use super::{
+    collect_history, field, scalar_or_field, ComputedFieldError, ComputedFieldSpec, NumericHistory,
+    StoredField,
+};
 use std::collections::BTreeMap;
 
 pub(crate) fn compute(
     op: &str,
     spec: &ComputedFieldSpec,
-    fields: &BTreeMap<String, Vec<f64>>,
+    fields: &BTreeMap<String, StoredField>,
     len: usize,
-) -> Result<Vec<f64>, ComputedFieldError> {
+) -> Result<NumericHistory, ComputedFieldError> {
     let left = field(
         fields,
         spec.source
@@ -14,8 +17,8 @@ pub(crate) fn compute(
             .ok_or_else(|| ComputedFieldError::InvalidParameter(format!("{op} requires source")))?,
     )?;
     match op {
-        "math.negate" => Ok(left.iter().map(|value| -value).collect()),
-        "math.abs" => Ok(left.iter().map(|value| value.abs()).collect()),
+        "math.negate" => collect_history(left.iter().map(|value| -value), len),
+        "math.abs" => collect_history(left.iter().map(|value| value.abs()), len),
         "math.clip" => {
             let lower = spec.lower.ok_or_else(|| {
                 ComputedFieldError::InvalidParameter("math.clip requires lower".to_string())
@@ -28,14 +31,12 @@ pub(crate) fn compute(
                     "math.clip requires lower <= upper".to_string(),
                 ));
             }
-            Ok(left.iter().map(|value| value.clamp(lower, upper)).collect())
+            collect_history(left.iter().map(|value| value.clamp(lower, upper)), len)
         }
         "math.add" | "math.subtract" | "math.multiply" | "math.divide" => {
             let right = scalar_or_field(fields, spec.right_source.as_deref(), spec.value, len)?;
-            Ok(left
-                .iter()
-                .zip(right)
-                .map(|(left, right)| {
+            collect_history(
+                left.iter().zip(right).map(|(left, right)| {
                     if !left.is_finite() || !right.is_finite() {
                         return f64::NAN;
                     }
@@ -47,8 +48,9 @@ pub(crate) fn compute(
                         "math.divide" => f64::NAN,
                         _ => unreachable!(),
                     }
-                })
-                .collect())
+                }),
+                len,
+            )
         }
         _ => Err(ComputedFieldError::UnsupportedOperation(op.to_string())),
     }

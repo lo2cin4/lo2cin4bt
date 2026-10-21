@@ -51,12 +51,17 @@ Backtests are local research artifacts only. They are not investment advice, tra
 1. Confirm config path exists.
 2. Confirm schema version and workflow.
 3. Confirm provider, symbol, typed execution/decision `BarSpec`, session calendar, and benchmark.
-4. Confirm costs and slippage are explicit or intentionally defaulted.
-5. Confirm `metricstracker.time_unit` and `metricstracker.risk_free_rate`; defaults are 252 for traditional daily assets, 365 for crypto, and 0.04 risk-free rate.
-6. Confirm output path is local.
-7. Confirm no live trading or broker order path is involved.
-8. Confirm `platform.display_label` follows the strategy identity contract and agrees with `universe.symbols`, `data.provider`, and the executable strategy concept.
-
+4. Resolve the execution calendar's first available session and fail before data loading when `start_date` is earlier; also check provider/universe inception dates and reference-feature coverage.
+5. Confirm costs and slippage are explicit or intentionally defaulted.
+6. Confirm `metricstracker.time_unit` and `metricstracker.risk_free_rate`; defaults are 252 for traditional daily assets, 365 for crypto, and 0.04 risk-free rate.
+7. Confirm output path is local.
+8. Confirm no live trading or broker order path is involved.
+9. Confirm `platform.display_label` follows the strategy identity contract and agrees with `universe.symbols`, `data.provider`, and the executable strategy concept.
+10. Preserve separate requested score bounds, Rust effective bounds, and
+    `history_start`. `cold_start` keeps waiting NAV rows without
+    indicator-dependent trades; `prehistory` seeds readiness without pre-score
+    financial output. Required-raw coverage is not indicator readiness, and
+    comparison-only references must not clip the strategy window.
 ## Procedure
 1. Run the smallest relevant validation first.
 2. Use the single public route: normalized `strategy_run` -> persistent Rust engine -> mandatory Rust result validator -> Rust metrics/PlotBundle -> app-managed artifacts and API payloads. Do not revive a strategy-family producer or Python result calculator.

@@ -80,13 +80,13 @@ pub fn compose(
         let mut gross_notional = 0.0;
         // No opening fee: index 100 is the common starting capital. No terminal
         // rebalance: there is no next interval to which it could apply.
-        if index > 0
+        let rebalance_scheduled = index > 0
             && index + 1 < aligned.times.len()
             && input
                 .config
                 .rebalance_schedule
-                .is_some_and(|schedule| due(schedule, last_rebalance, time_ms))
-        {
+                .is_some_and(|schedule| due(schedule, last_rebalance, time_ms));
+        if rebalance_scheduled {
             let (after_values, paid_fee, notional) = rebalance(
                 &values,
                 &weights,
@@ -134,13 +134,17 @@ pub fn compose(
                     .sum()
             })
         };
+        let mut asset_gross_weights = None;
         let asset_weights = if observations.iter().all(|o| o.asset_weights.is_some()) {
             let mut assets = BTreeMap::new();
+            let mut gross_assets = BTreeMap::new();
             for (observation, weight) in observations.iter().zip(&actual) {
                 for (asset, value) in observation.asset_weights.as_ref().unwrap() {
                     *assets.entry(asset.clone()).or_insert(0.0) += value * weight;
+                    *gross_assets.entry(asset.clone()).or_insert(0.0) += value.abs() * weight;
                 }
             }
+            asset_gross_weights = Some(gross_assets);
             Some(assets)
         } else {
             None
@@ -149,6 +153,8 @@ pub fn compose(
         let short_exposure = exposure(|o| o.short_exposure);
         let cash_weight = exposure(|o| o.cash_weight);
         rows.push(CompositionRow {
+            rebalance_scheduled,
+            asset_gross_weights,
             time_ms,
             equity,
             period_return: if index == 0 {
@@ -185,7 +191,18 @@ pub fn compose(
     progress("composition_statistics", 1, 1);
     let monthly_returns = diagnostics::calendar_returns(&rows, false);
     let yearly_returns = diagnostics::calendar_returns(&rows, true);
+    let metric_definitions = super::metrics_v2::definitions(
+        &metrics,
+        &cash_attribution,
+        &trade_statistics,
+        &rows,
+        monthly_returns.len(),
+        &trades,
+        &attributed_trades,
+    )?;
     Ok(CompositionOutput {
+        metric_contract_version: "composition_metrics.v2",
+        metric_definitions,
         schema_version: CONTRACT,
         config: input.config,
         identities: input.sources.iter().map(|s| s.identity.clone()).collect(),

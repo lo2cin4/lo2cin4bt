@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -8,6 +9,7 @@ from app.api.payloads import AppPayloadService
 from app.api.shared_chart_series import SharedChartSeriesStore
 from app.runtime.registry import AppRegistry
 from app.runtime.result_package import ResultPackageError
+from runtime_contracts.windows_path_io import io_path
 
 
 def test_ai_readable_output_keeps_shared_metrics_series_indexed(tmp_path: Path) -> None:
@@ -312,3 +314,65 @@ def test_ai_readable_output_does_not_profile_manifest_paths_outside_repo(
                 }
             ],
         )
+
+
+def test_ai_readable_profiles_long_cash_valuation_parquet(tmp_path: Path) -> None:
+    registry = AppRegistry(tmp_path)
+    service = AppPayloadService(tmp_path, registry)
+    run_id = "cash-ai-long-valuation-profile"
+    long_dir = registry.app_paths["root"] / "managed_artifacts" / "cash"
+    while len(str(long_dir / "cash_valuation_series.v1.parquet")) <= 280:
+        long_dir = long_dir / (
+            f"long-path-segment-{len(long_dir.parts):02d}-0123456789"
+        )
+    os.makedirs(io_path(long_dir), exist_ok=True)
+    table_path = long_dir / "cash_valuation_series.v1.parquet"
+    pd.DataFrame(
+        {
+            "stable_mark_event_id": ["request-1::mark:1", "request-1::mark:2"],
+            "event_time_ns": [1_720_209_600_000_000_000, 1_720_296_000_000_000_000],
+            "cash_atoms": [1_000_000, 1_005_000],
+            "nav_atoms": [1_000_000, 1_025_000],
+        }
+    ).to_parquet(io_path(table_path), index=False)
+    assert len(str(table_path)) > 260
+
+    registry.publish_result_package(
+        run_id=run_id,
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "candidate-a"}],
+        artifacts=[
+            {
+                "artifact_type": "cash_valuation_series.v1",
+                "path": table_path,
+                "schema_version": "cash_valuation_series.v1",
+                "row_count": 2,
+                "candidate_id": "candidate-a",
+            }
+        ],
+    )
+
+    output_path = service.ensure_ai_readable_output(run_id, module="autorunner")
+    output = json.loads(output_path.read_text(encoding="utf-8"))
+    profile = next(
+        item
+        for item in output["artifact_table_profiles"]
+        if item["artifact_type"] == "cash_valuation_series.v1"
+    )
+
+    assert profile["status"] == "profiled"
+    assert profile["row_count"] == 2
+    assert profile["column_count"] == 4
+    assert profile["columns"] == [
+        "stable_mark_event_id",
+        "event_time_ns",
+        "cash_atoms",
+        "nav_atoms",
+    ]
+    assert profile["numeric_summary"]["nav_atoms"] == {
+        "count": 2,
+        "min": 1_000_000.0,
+        "max": 1_025_000.0,
+        "mean": 1_012_500.0,
+        "last": 1_025_000.0,
+    }

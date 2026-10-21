@@ -16,6 +16,7 @@ from typing import Any
 import pyarrow.parquet as pq
 
 from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
+from runtime_contracts.windows_path_io import io_path, is_file as io_is_file
 from .result_package import ResultPackageStore
 
 RESULT_ROLES = frozenset(
@@ -88,7 +89,7 @@ class CompositionSources:
                 current = current / part
                 if self.packages._is_directory_link(current):
                     raise ValueError("symlink")
-            if path.resolve(strict=True) != path or not path.is_file():
+            if self.packages._resolve_existing_path(path) != path or not io_is_file(path):
                 raise ValueError("redirected file")
             if self.packages._is_directory_link(expected.parent):
                 raise ValueError("symlink")
@@ -104,7 +105,7 @@ class CompositionSources:
         path = self._path(run_id, record["relative_path"])
         if record["size_bytes"] > MAX_CONTROL_BYTES:
             _fail("source_metadata_budget", "Source metadata exceeds the read budget")
-        with path.open("rb") as handle:
+        with open(io_path(path), "rb") as handle:
             data = handle.read(MAX_CONTROL_BYTES + 1)
         if len(data) != record["size_bytes"] or hashlib.sha256(
             data
@@ -290,7 +291,7 @@ class CompositionSources:
                 run_id, manifest_path.parent / ref["path"], ref["row_count"]
             )
         nav_path = self.root / tables["execution_equity_curve"]["relative_path"]
-        columns = set(pq.ParquetFile(nav_path).schema_arrow.names)
+        columns = set(pq.ParquetFile(io_path(nav_path)).schema_arrow.names)
         symbols = stream["symbols"]
         if not {
             "Observation_basis",
@@ -324,7 +325,7 @@ class CompositionSources:
                 "Candidate index exceeds the control-plane budget",
             )
         self.packages.verify_artifact_path(run_id, index_path)
-        index_meta = pq.ParquetFile(index_path).metadata
+        index_meta = pq.ParquetFile(io_path(index_path)).metadata
         if (
             record["size_bytes"] > 4 * 1024 * 1024
             or index_meta.num_rows > 50000

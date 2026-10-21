@@ -20,6 +20,13 @@ from zoneinfo import ZoneInfo
 import pyarrow as pa  # type: ignore[import-untyped]
 
 from runtime_contracts.provider_authority import MarketDataContractError
+from runtime_contracts.windows_path_io import io_path, is_file as io_is_file, read_bytes as io_read_bytes
+from runtime_contracts.calendar_windows import (
+    CalendarWindowError,
+    session_window_records,
+    validate_session_window_records,
+    resolve_calendar_window,
+)
 
 
 PRODUCTION_BATCH_ROWS = 8_192
@@ -152,14 +159,14 @@ class ScratchTransportOwner:
         cls, scratch_root: Path | str, *, request_id: str
     ) -> "ScratchTransportOwner":
         base = Path(scratch_root)
-        base.mkdir(parents=True, exist_ok=True)
+        Path(io_path(base)).mkdir(parents=True, exist_ok=True)
         resolved_base = base.resolve()
         for _attempt in range(16):
             token = secrets.token_hex(32)
             safe_request = hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:12]
             root = resolved_base / f"{safe_request}-{secrets.token_hex(12)}"
             try:
-                root.mkdir(mode=0o700, exist_ok=False)
+                Path(io_path(root)).mkdir(mode=0o700, exist_ok=False)
             except FileExistsError:
                 continue
             if root.parent.resolve() != resolved_base:
@@ -174,7 +181,8 @@ class ScratchTransportOwner:
 
     def cleanup(self) -> None:
         if self.root.exists() and self.root.parent.resolve() == self.scratch_root:
-            shutil.rmtree(self.root)
+            from dataloader.ingress_descriptors import _IngressDescriptorMixin
+            _IngressDescriptorMixin._cleanup_v3_ingress_roots([self.root])
 
 
 EXECUTION_SCHEMA = pa.schema(
@@ -283,7 +291,7 @@ class TransportSession:
             if request["stream_role"] == "reference"
             else EXECUTION_SCHEMA
         )
-        self._handle = self.transport_path.open("xb")
+        self._handle = open(io_path(self.transport_path), "xb")
         self._writer: Any | None = None
         self._builder_factory = builder_factory
         self._writer_factory = writer_factory
@@ -352,7 +360,7 @@ class TransportSession:
                 provider=str(self.request["provider_id"]),
             )
         self._close_writer()
-        transport_hash = hashlib.sha256(self.transport_path.read_bytes()).hexdigest()
+        transport_hash = hashlib.sha256(io_read_bytes(self.transport_path)).hexdigest()
         request_identity = {
             key: self.request[key]
             for key in (
@@ -371,7 +379,6 @@ class TransportSession:
         # than a weekday/regular-hours approximation.
         request_identity["session_windows"] = _transport_session_windows(
             self.request,
-            accepted_event_labels=self._accepted_event_labels,
         )
         if self.request.get("stream_role") == "reference":
             request_identity["availability_assumption"] = self.request[
@@ -426,7 +433,7 @@ class TransportSession:
             "batches": self.batches,
             "transport_content_hash": transport_hash,
         }
-        with self.manifest_path.open("x", encoding="utf-8", newline="\n") as handle:
+        with open(io_path(self.manifest_path), "x", encoding="utf-8", newline="\n") as handle:
             json.dump(manifest, handle, sort_keys=True, separators=(",", ":"))
             handle.flush()
             os.fsync(handle.fileno())
@@ -482,104 +489,79 @@ def _transport_session_windows(
     regular close.
     """
 
-    existing = request.get("session_windows")
-    if isinstance(existing, list):
-        values = [dict(item) for item in existing if isinstance(item, Mapping)]
-        if accepted_event_labels and str((request.get("bar_spec") or {}).get("unit")) == "day":
-            values = [
-                item
-                for item in values
-                if str(item.get("session_label") or "") in accepted_event_labels
-            ]
-        return values
     calendar_id = str(request.get("source_calendar_id") or "")
     window = request.get("window") or {}
     try:
-        start = datetime.fromisoformat(str(window["start"]).replace("Z", "+00:00"))
-        end = datetime.fromisoformat(str(window["end_exclusive"]).replace("Z", "+00:00"))
-    except (KeyError, TypeError, ValueError):
-        return []
-    if start.tzinfo is None:
-        start = start.replace(tzinfo=timezone.utc)
-    else:
-        start = start.astimezone(timezone.utc)
-    if end.tzinfo is None:
-        end = end.replace(tzinfo=timezone.utc)
-    else:
-        end = end.astimezone(timezone.utc)
-    if not start < end:
-        return []
-    if calendar_id == "CRYPTO_24_7":
-        labels = []
-        current = start.date()
-        last = (end - timedelta(microseconds=1)).date()
-        while current <= last:
-            labels.append(current)
-            current += timedelta(days=1)
-        values = [
-            {
-                "session_label": label.isoformat(),
-                "open_timestamp": datetime(
-                    label.year, label.month, label.day, tzinfo=timezone.utc
-                ).isoformat().replace("+00:00", "Z"),
-                "close_timestamp": (
-                    datetime(label.year, label.month, label.day, tzinfo=timezone.utc)
-                    + timedelta(days=1)
-                ).isoformat().replace("+00:00", "Z"),
-            }
-            for label in labels
-        ]
-        if accepted_event_labels:
-            values = [
-                item
-                for item in values
-                if str(item.get("session_label") or "") in accepted_event_labels
-            ]
-        return values
-    try:
-        import exchange_calendars as xcals  # type: ignore[import-untyped]
+        resolution = resolve_calendar_window(
+            calendar_id,
+            window["start"],
+            window["end_exclusive"],
+        )
+        expected = session_window_records(resolution)
+        existing = request.get("session_windows")
+        if existing is not None:
+            return validate_session_window_records(
+                calendar_id,
+                window["start"],
+                window["end_exclusive"],
+                existing,
+            )
+        return expected
+    except (CalendarWindowError, KeyError, TypeError) as exc:
+        raise MarketDataContractError(
+            "python_connector_calendar_metadata_invalid",
+            f"explicit session schedule is invalid: {exc}",
+            provider=str(request.get("provider_id") or ""),
+            details={"calendar_id": calendar_id},
+        ) from exc
 
-        calendar = xcals.get_calendar(calendar_id)
-        sessions = calendar.sessions_in_range(start.date(), (end - timedelta(microseconds=1)).date())
-    except Exception:
-        # Unsupported calendars are rejected by the Rust certified-calendar
-        # gate; do not invent a schedule here.
-        return []
-    values = [
-        {
-            "session_label": str(session.date()),
-            "open_timestamp": calendar.session_open(session)
-            .tz_convert("UTC")
-            .isoformat()
-            .replace("+00:00", "Z"),
-            "close_timestamp": calendar.session_close(session)
-            .tz_convert("UTC")
-            .isoformat()
-            .replace("+00:00", "Z"),
-        }
-        for session in sessions
-    ]
-    if accepted_event_labels and str((request.get("bar_spec") or {}).get("unit")) == "day":
-        values = [
-            item
-            for item in values
-            if str(item.get("session_label") or "") in accepted_event_labels
-        ]
-    return values
+
+def validate_session_windows(
+    request: Mapping[str, Any],
+    records: Any,
+    *,
+    row_labels: set[str] | None = None,
+) -> list[dict[str, str]]:
+    """Validate transport metadata and optional row-label coverage."""
+
+    calendar_id = str(request.get("source_calendar_id") or "")
+    window = request.get("window") or {}
+    try:
+        return validate_session_window_records(
+            calendar_id,
+            window["start"],
+            window["end_exclusive"],
+            records,
+            row_labels=row_labels,
+        )
+    except (CalendarWindowError, KeyError, TypeError) as exc:
+        raise MarketDataContractError(
+            "python_connector_calendar_metadata_invalid",
+            f"explicit session schedule is invalid: {exc}",
+            provider=str(request.get("provider_id") or ""),
+            details={"calendar_id": calendar_id},
+        ) from exc
 
 
 def _produce_transport(
     request: Mapping[str, Any],
     *,
     scratch_root: Path | str,
+    output_root: Path | str,
     adapter: Any,
     cancellation_check: Callable[[], bool],
 ) -> dict[str, Any]:
-    return adapter.produce_transport(
-        request,
-        scratch_root=scratch_root,
-        cancellation_check=cancellation_check,
-    )
+    kwargs = {
+        "scratch_root": scratch_root,
+        "cancellation_check": cancellation_check,
+    }
+    cash_capability = request.get("cash_quantity_capability")
+    if (
+        isinstance(cash_capability, Mapping)
+        and cash_capability.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+    ):
+        kwargs["output_root"] = output_root
+    return adapter.produce_transport(request, **kwargs)
 
 
 def run_python_connector_ingress_via_cli(payload: dict[str, Any]) -> dict[str, Any]:
@@ -608,14 +590,15 @@ def run_python_arrow_ingress(
     produced = _produce_transport(
         request,
         scratch_root=scratch_root,
+        output_root=output_root,
         adapter=adapter,
         cancellation_check=cancellation_check,
     )
     scratch = Path(scratch_root)
     manifest_path = scratch / produced["transport_manifest"]
     manifest_hash = (
-        hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-        if manifest_path.exists()
+        hashlib.sha256(io_read_bytes(manifest_path)).hexdigest()
+        if io_is_file(manifest_path)
         else "0" * 64
     )
     ingress_request = {
@@ -646,6 +629,12 @@ def run_python_arrow_ingress(
         },
     }
     result = run_python_connector_ingress_via_cli(ingress_request)
+    stock_evidence = produced.get("stock_basis_action_evidence_artifact")
+    if isinstance(stock_evidence, Mapping):
+        result["stock_basis_action_evidence_artifact"] = dict(stock_evidence)
+    cash_evidence = produced.get("cash_execution_evidence_artifact")
+    if isinstance(cash_evidence, Mapping):
+        result["cash_execution_evidence_artifact"] = dict(cash_evidence)
     ownership = request.get("ownership_capability")
     artifact = result.get("artifact")
     if isinstance(ownership, Mapping) and isinstance(artifact, dict):

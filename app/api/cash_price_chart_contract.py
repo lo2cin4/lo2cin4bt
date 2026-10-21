@@ -1,0 +1,277 @@
+"""Display-only cash OHLC/fills, bound to committed results and a sealed source."""
+import hashlib
+import json
+import math
+import re
+import struct
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pyarrow as pa
+
+from runtime_contracts.windows_path_io import io_path, read_text
+from .cash_financial_detail_contract import CashFinancialDetailError
+
+
+class CashPriceChartContract:
+    MAX_SOURCE_ROWS = 250_000
+    MAX_BYTES = 2 * 1024 * 1024
+
+    def __init__(self, service):
+        self.service = service
+
+    @staticmethod
+    def _hash(path):
+        digest = hashlib.sha256()
+        with open(io_path(path), 'rb') as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b''):
+                digest.update(block)
+        return digest.hexdigest()
+
+    @staticmethod
+    def _same_row(execution, evidence):
+        return all(execution[left] == evidence[right] for left, right in (
+            ('symbol', 'symbol'), ('session_label', 'session_label'),
+            ('_event_timestamp_ns', '_event_timestamp_ns'), ('_available_timestamp_ns', '_available_timestamp_ns'),
+            ('execution_stream_id', 'stream_id')))
+
+    def load(self, run_id, candidate_id):
+        try:
+            return self._load(run_id, candidate_id)
+        except CashFinancialDetailError:
+            raise
+        except Exception as exc:
+            raise CashFinancialDetailError('cash_price_chart_invalid', str(exc)) from exc
+
+    def _load(self, run_id, candidate_id):
+        from dataloader.market_data_bundle import MarketDataBundleV3, validate_market_data_bundle_v3_replay
+        from runtime_transport.rust_core_bridge import run_plot_bundle_via_cli
+        service = self.service
+        package = service.registry.result_packages
+        snapshot = service.registry.resolve_run_paths(run_id)['snapshot_dir'].resolve()
+        cash = service._cash_ledger_projection(run_id, candidate_id)
+        if cash is None:
+            raise ValueError('one validated cash candidate is required')
+        if cash['validation'].get('cash_ledger_status') == 'no_trade':
+            return dict(available=False, reason='no_trade_price_route_not_verified')
+        # Price availability is independent of a performance report. Bind the
+        # committed native validation and ledger/valuation identities directly.
+        identity = cash['candidate']['cash_valuation']
+        if (identity.get('candidate_id') != candidate_id or cash['validation'].get('run_id') != run_id
+            or cash['validation'].get('candidate_id') != candidate_id
+            or any(identity.get(k) != cash['validation'].get(k) for k in ('source_bundle_id', 'source_content_hash'))
+            or any(not re.fullmatch('[a-f0-9]{64}', str(identity.get(k, ''))) for k in ('request_hash', 'source_content_hash'))):
+            raise ValueError('cash ledger/source identity differs')
+        sources, refs = [], []
+
+        def artifact(path):
+            path = Path(path)
+            path.resolve().relative_to(snapshot)
+            record = package.verify_artifact_path(run_id, path)
+            sources.append(record['content_hash'].removeprefix('sha256:'))
+            refs.append(path.relative_to(snapshot).as_posix())
+            return record
+
+        canonical_path = snapshot / 'canonical_result_bundle.json'
+        artifact(canonical_path)
+        canonical = json.loads(read_text(canonical_path, encoding='utf-8'))
+        if canonical.get('artifact_type') != 'cash_spot_bundle' or canonical.get('validation', {}).get('status') != 'valid':
+            raise ValueError('cash canonical validation unavailable')
+        matches = [n for n in canonical['candidates'] if n['strategy_id'] == candidate_id]
+        if len(matches) != 1:
+            raise ValueError('cash native candidate is not unique')
+        native = matches[0]
+        report = native['run_validation']['result_validation']
+        if (native.get('result_type') != 'cash_spot' or report['status'] != 'valid'
+            or report['result_hash'] not in canonical['result_hashes']
+            or any(native[k] != identity[k] for k in ('request_hash', 'source_bundle_id', 'source_content_hash'))):
+            raise ValueError('cash native identity differs')
+        # Ignore saved absolute source paths. This run's relative sealed copy is authoritative.
+        bundle_id, source_hash = identity['source_bundle_id'], identity['source_content_hash']
+        if bundle_id != 'mdbv3-sha256-' + source_hash:
+            raise ValueError('invalid sealed identity')
+        manifest_path = snapshot / 'market_data_bundle' / bundle_id / 'manifest.json'
+        manifest_path.resolve().relative_to(snapshot)
+        if Path(io_path(manifest_path)).is_symlink() or Path(io_path(manifest_path.parent)).is_symlink():
+            raise ValueError('sealed source cannot be a symlink')
+        ref = json.loads(read_text(snapshot / 'market_data_bundle_ref.json', encoding='utf-8'))
+        entry = service.registry.load_registry_entry(run_id)
+        if (ref['bundle_id'] != bundle_id or ref['content_hash'] != source_hash
+            or entry['market_data_bundle_id'] != bundle_id or entry['market_data_bundle_hash'] != source_hash):
+            raise ValueError('registry/source reference identity differs')
+        bundle = MarketDataBundleV3.open(io_path(manifest_path))
+        manifest = bundle.read_manifest()
+        if manifest['bundle_id'] != bundle_id or manifest['seal']['content_hash'] != source_hash:
+            raise ValueError('sealed identity differs')
+        replay = validate_market_data_bundle_v3_replay(manifest, Path(io_path(manifest_path.parent)), batch_rows=200, timeout=30)
+        if replay.get('status') != 'pass' or replay.get('content_hash') != source_hash:
+            raise ValueError('sealed replay did not verify source')
+        sources.extend([source_hash, self._hash(manifest_path)])
+        refs.append(manifest_path.relative_to(snapshot).as_posix())
+
+        def table(name):
+            descriptor = manifest['tables'][name]
+            relative = Path(descriptor['path'])
+            if relative.is_absolute() or '..' in relative.parts:
+                raise ValueError('source table path escapes seal')
+            path = manifest_path.parent / relative
+            path.resolve().relative_to(manifest_path.parent.resolve())
+            if Path(io_path(path)).is_symlink():
+                raise ValueError('source table cannot be symlink')
+            parquet = pq.ParquetFile(io_path(path))
+            if parquet.metadata.num_rows != descriptor['row_count'] or parquet.metadata.num_rows > self.MAX_SOURCE_ROWS:
+                raise ValueError('source table row count/budget differs')
+            sources.append(self._hash(path)); refs.append(path.relative_to(snapshot).as_posix())
+            for batch in parquet.iter_batches(batch_size=200):
+                times = {key: batch.column(batch.schema.get_field_index(key)).cast(pa.timestamp('ns', tz='UTC')).cast(pa.int64()).to_pylist()
+                    for key in ('event_timestamp', 'available_timestamp') if key in batch.schema.names}
+                for index, row in enumerate(batch.to_pylist()):
+                    for key, values in times.items():
+                        if type(values[index]) is not int:
+                            raise ValueError('source time must be exact nanoseconds')
+                        row['_' + key + '_ns'] = values[index]
+                    yield row
+
+        stream = manifest['execution_stream']
+        if not {'execution_rows', 'cash_execution_evidence', 'stock_basis_action_evidence'} <= set(manifest['tables']):
+            return dict(available=False, reason='unsupported_price_basis')
+        if stream['timestamp_semantics'] != dict(timestamp_convention='bar_close', interval_boundary='left_open_right_closed', availability_policy='bar_close'):
+            return dict(available=False, reason='unsupported_price_basis')
+        executions, evidence, quotes = {}, {}, {}
+        for row in table('execution_rows'):
+            key = row['source_row_id']
+            if key in executions:
+                raise ValueError('duplicate execution source_row_id')
+            executions[key] = row
+        for row in table('cash_execution_evidence'):
+            key = row['source_row_id']
+            if key in evidence:
+                raise ValueError('duplicate cash source_row_id')
+            evidence[key] = row
+        # No implicit provider/share-unit transform. All evidence, including the
+        # out-of-window tail, must prove the supported no-split policy.
+        for row in table('stock_basis_action_evidence'):
+            if row['source_basis'] != 'provider_split_adjusted' or row['stock_splits'] != 0:
+                return dict(available=False, reason='unsupported_price_basis')
+            if row['evidence_scope'] == 'execution_parent':
+                key = row['source_row_id']
+                if key in quotes:
+                    raise ValueError('duplicate stock execution_parent')
+                quotes[key] = row
+        if set(executions) != set(evidence) or set(executions) != set(quotes) or not executions:
+            raise ValueError('source_row_id sets differ')
+        valuation = service.cash_valuation_detail_contract.load_page(run_id, candidate_id)
+        if any(valuation.get(k) != identity.get(k) for k in ('candidate_id', 'request_hash', 'source_bundle_id', 'source_content_hash', 'currency')):
+            raise ValueError('verified valuation identity differs')
+        first, last = valuation['window_start'], valuation['window_end']
+        sessions = service.perpetual_detail_contract._chart_sessions(manifest, manifest_path.parent,
+            {'history_start': first, 'start': first, 'end': last})
+        session_descriptor = manifest['tables']['session_windows'][stream['session_window_table']]
+        session_path = manifest_path.parent / session_descriptor['path']
+        sources.append(self._hash(session_path)); refs.append(session_path.relative_to(snapshot).as_posix())
+        executions = {k: r for k, r in executions.items() if first <= r['session_label'] <= last}
+        if len(executions) != int(valuation['observed_mark_count']):
+            raise ValueError('candidate valuation/source window differs')
+        instruments = {row['symbol'] for row in executions.values()}
+        if len(instruments) != 1:
+            return dict(available=False, reason='unsupported_multi_instrument_price_chart')
+        instrument = next(iter(instruments)); scales = set()
+        if native['config']['universe']['symbols'] != [instrument]:
+            raise ValueError('candidate instrument differs from sealed source')
+        bars, previous = [], None
+        for key, row in executions.items():
+            cash_row, quote = evidence[key], quotes[key]
+            if (not self._same_row(row, cash_row) or quote['symbol'] != row['symbol']
+                or quote['session_label'] != row['session_label'] or cash_row['instrument_id'] != instrument
+                or row['execution_stream_id'] != stream['stream_id'] or instrument not in stream['symbols']
+                or cash_row['settlement_currency'] != identity['currency']):
+                raise ValueError('cash/quote/execution row identity differs')
+            if cash_row['price_basis'] != 'raw_tradable':
+                return dict(available=False, reason='unsupported_price_basis')
+            # Replay already validates the formal atom/tick normalization. Match
+            # the exact pre-normalization float bits; do not invent a tolerance.
+            for field in ('open', 'close'):
+                bits = struct.pack('>d', quote['quote_' + field]).hex()
+                if bits != cash_row[field + '_source_f64_bits']:
+                    raise ValueError('stock quote is not the cash raw price source')
+            prices = [quote['quote_' + field] for field in ('open', 'high', 'low', 'close')]
+            if (any(not isinstance(p, (float, int)) or not math.isfinite(p) or p <= 0 for p in prices)
+                or prices[1] < max(prices) or prices[2] > min(prices)):
+                raise ValueError('invalid raw quote OHLC')
+            ns = row['_event_timestamp_ns']
+            opened, closed = sessions[row['session_label']]
+            if not opened < ns <= row['_available_timestamp_ns'] <= closed:
+                raise ValueError('source bar is outside its sealed session')
+            if previous is not None and ns <= previous:
+                raise ValueError('source bars not strictly ordered')
+            previous = ns; scales.add(cash_row['price_scale'])
+            bars.append(dict(start_time_ns=str(ns), end_time_ns=str(ns), open=prices[0], high=prices[1], low=prices[2], close=prices[3], source_row_count=1))
+        if len(scales) != 1:
+            raise ValueError('price scales differ')
+        _, financial_path = package.require_candidate_artifact(run_id, candidate_id, ('cash_financial_events.v1',))
+        financial_record = artifact(financial_path)
+        declared = {a['artifact_type']: a['sha256'] for a in cash['validation']['artifacts']}
+        if financial_record['content_hash'].removeprefix('sha256:') != declared['cash_financial_events.v1']:
+            raise ValueError('financial artifact differs from ledger validation')
+        for name in ('cash_fill_lineage.v1.parquet', 'cash_fill_lineage.v1.manifest.json'):
+            record = artifact(financial_path.parent / name)
+            kind = 'cash_fill_lineage_manifest.v1' if name.endswith('.json') else 'cash_fill_lineage.v1'
+            if record['content_hash'].removeprefix('sha256:') != declared[kind]:
+                raise ValueError('lineage artifact differs from ledger validation')
+        fills, fill_ids = [], set()
+        financial = service.cash_financial_detail_contract
+        parquet = pq.ParquetFile(io_path(financial_path))
+        if parquet.metadata.num_rows > self.MAX_SOURCE_ROWS:
+            raise ValueError('financial row budget exceeded')
+        for batch in parquet.iter_batches(batch_size=200, columns=list(financial.REQUIRED_COLUMNS)):
+            for row in batch.to_pylist():
+                base, payload = financial._validated_row(row)
+                if financial._family_for_row(base, payload) == 'fills':
+                    if payload.get('instrument', instrument) != instrument or payload.get('currency', identity['currency']) != identity['currency']:
+                        raise ValueError('native fill instrument/currency differs')
+                    fill_id = str(payload.get('fill_id') or base.get('fill_id') or '')
+                    if not fill_id or fill_id in fill_ids:
+                        raise ValueError('fill IDs not unique')
+                    fill_ids.add(fill_id); fills.append(dict(base, **financial._exact_payload_fields(payload)))
+        financial._load_lineage(financial_path=financial_path, run_id=run_id, candidate_id=candidate_id,
+            financial_hash=financial_record['content_hash'], expected_fill_ids=fill_ids, page_rows={'fills': fills})
+        if report['table_row_counts']['fill_lineage'] != len(fills):
+            raise ValueError('native validated fill count differs')
+        markers = []
+        for fill in fills:
+            key = fill.get('execution_source_row_id')
+            if key not in evidence:
+                raise ValueError('fill lineage is not in sealed execution rows')
+            raw = evidence[key]
+            ns = int(fill['effective_time_decimal'])
+            if not sessions[raw['session_label']][0] <= ns <= raw['_available_timestamp_ns']:
+                raise ValueError('fill time differs from lineage source')
+            # cash_financial_event.v1 names its exact integer atom string
+            # price_decimal. This is a field mapping, not price conversion.
+            price = fill['price_decimal']
+            if not isinstance(price, str) or not price.isdigit() or int(price) <= 0:
+                raise ValueError('fill price must be a positive exact atom string')
+            markers.append(dict(fill_id=fill['fill_id'], event_time_ns=str(ns), price_atoms=price,
+                side=fill['side'], **({'order_id': fill['order_id']} if fill.get('order_id') else {})))
+        count = len(bars); size = (count + 1999) // 2000; display = []
+        for offset in range(0, count, size):
+            group = bars[offset:offset+size]
+            display.append(dict(group[0], end_time_ns=group[-1]['end_time_ns'], high=max(b['high'] for b in group),
+                low=min(b['low'] for b in group), close=group[-1]['close'], source_row_count=len(group)))
+        kept = markers if len(markers) <= 6000 else [markers[i*(len(markers)-1)//5999] for i in range(6000)]
+        chart = dict(candidate_id=candidate_id, instrument=instrument, price_scale=next(iter(scales)),
+            source=dict(bundle_id=bundle_id, content_hash=source_hash), original_bar_count=count, displayed_bar_count=len(display),
+            original_fill_count=len(markers), displayed_fill_count=len(kept), display_mode='aggregated_bars_native_fills', bars=display, markers=kept)
+        payload = dict(run_id=run_id, chart_type='cash_spot_price', title=instrument, x_axis='UTC', y_axis='Raw tradable price (' + identity['currency'] + ')',
+            generated_at=datetime.now(timezone.utc).isoformat(), source_hashes=sources, artifact_source_refs=refs, price_chart=chart,
+            series=[dict(series_id=candidate_id, label=instrument, x=[b['end_time_ns'] for b in display], y=[b['close'] for b in display])])
+        if len(json.dumps(payload, allow_nan=False).encode()) > self.MAX_BYTES:
+            raise ValueError('cash price display budget exceeded')
+        response = run_plot_bundle_via_cli(payload, timeout=30)
+        if (response.get('chart_type') != 'cash_spot_price' or response.get('run_id') != run_id
+            or response.get('price_chart') != chart or response.get('source_hashes') != sources
+            or response.get('artifact_source_refs') != refs or response.get('schema_version') != 'plot_bundle.v1'
+            or len(json.dumps(response, allow_nan=False).encode()) > self.MAX_BYTES):
+            raise ValueError('Rust cash price projection differs')
+        return response

@@ -14,8 +14,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
+from runtime_contracts.windows_path_io import io_path
 
-DETAIL_PROJECTION_REVISION = "indexed_detail.v1"
+DETAIL_PROJECTION_REVISION = "indexed_detail.v3"
 DETAIL_TABLES = frozenset(
     {
         "equity_curve",
@@ -53,10 +54,10 @@ def load_indexed_detail_frames(
             verify_path(path)
         # Empty tables can have Arrow null identity columns. Only that case
         # permits an unfiltered read; an invalid nonempty table fails closed.
-        if pq.read_metadata(path).num_rows == 0:
-            frame = pd.read_parquet(path)
+        if pq.read_metadata(io_path(path)).num_rows == 0:
+            frame = pd.read_parquet(io_path(path))
         else:
-            frame = pd.read_parquet(path, filters=[("Backtest_id", "==", candidate_id)])
+            frame = pd.read_parquet(io_path(path), filters=[("Backtest_id", "==", candidate_id)])
         if "Backtest_id" not in frame.columns or (
             not frame.empty and not frame["Backtest_id"].eq(candidate_id).all()
         ):

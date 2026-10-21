@@ -166,6 +166,10 @@ def test_metrics_exporter_can_export_directly_from_parquet(tmp_path: Path) -> No
 
 
 def test_metrics_exporter_bounds_long_output_filenames(tmp_path: Path) -> None:
+    # Keep the deliberately long source fixture reachable on Windows even
+    # when pytest itself supplies a longer temporary parent directory.
+    if sys.platform == "win32":
+        tmp_path = Path("\\\\?\\" + str(tmp_path.resolve()))
     bridge = pytest.importorskip("runtime_transport.rust_core_bridge")
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")

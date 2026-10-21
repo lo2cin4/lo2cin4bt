@@ -1510,6 +1510,33 @@ input {
   overflow-wrap: anywhere;
 }
 
+.time-context-panel .metrics-strategy-line {
+  grid-template-columns: minmax(144px, max-content) minmax(0, 1fr);
+}
+
+.time-context-panel .metrics-strategy-line > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.time-context-panel > details {
+  min-width: 0;
+}
+
+.time-context-panel > details pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 600px) {
+  .time-context-panel .metrics-strategy-line {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
 .control-row-wrap {
   align-items: center;
 }
@@ -4108,3 +4135,102 @@ input {
   .composition-picker-candidates .composition-picker-back { margin-bottom: 0; }
   .composition-picker-footer { padding-top: 8px; padding-bottom: 8px; }
 }
+
+/* Native result privacy: opaque coverage also hides Plotly SVG/canvas and hover. */
+.share-mosaic-mode .perpetual-native-capture .section-body {
+  position: relative;
+  pointer-events: none;
+}
+.share-mosaic-mode .perpetual-native-capture .section-body > * {
+  visibility: hidden;
+}
+.share-mosaic-mode .perpetual-native-capture .section-body::after {
+  content: 'Mosaic';
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
+  background: #171b24;
+  border-radius: 12px;
+}
+.result-summary-grid { margin-block: 12px; }
+.result-summary-grid .metric-value { overflow-wrap: anywhere; line-height: 1.5; }
+.result-source-group { margin-block: 16px; min-width: 0; }
+.result-status-note { padding: 12px 14px; border-left: 2px solid var(--accent, #e8b97d); background: rgba(232,185,125,.06); border-radius: 8px; }
+.result-audit-details { margin-top: 14px; min-width: 0; }
+.result-audit-details pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tracking-id { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tracking-id code { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Backtest modules retain all rows inside bounded scroll areas. */
+.backtest-analysis-page .data-table-wrap,
+.backtest-analysis-page .table-scroll {
+  max-height: 380px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+}
+.backtest-analysis-page .data-table-wrap th,
+.backtest-analysis-page .table-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-night);
+}
+.backtest-analysis-page details pre {
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.source-health-panel {
+  padding: 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--bg-card);
+}
+.source-provider-list p { margin: 8px 0; overflow-wrap: anywhere; }
+.backtest-analysis-page [data-testid="trade-report-mean-amount"],
+.backtest-analysis-page [data-testid="trade-report-profit-factor"],
+.backtest-analysis-page [data-testid="trade-report-concentration"] {
+  padding: 14px 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+/* Scope completed Matrix reading flow without changing live-search controls. */
+.matrix-completed .research-overview-grid { grid-template-columns: minmax(0, 1fr); }
+.matrix-results-page .matrix-methods { min-width: 0; }
+.matrix-results-page .matrix-methods > summary { cursor: pointer; padding: 10px 0; }
+.matrix-results-page .matrix-methods[open] .research-overview-metrics { margin-top: 12px; }
+.matrix-results-page .matrix-candidate-source { margin-top: 8px; overflow-wrap: anywhere; }
+.matrix-results-page .research-detail-rows { max-height: 380px; overflow: auto; overscroll-behavior: contain; }
+.matrix-results-page .research-detail-json { max-height: 280px; overflow: auto; }
+
+/* Overview retains all rows and controls inside bounded table modules. */
+.metrics-overview-page .data-table-wrap {
+  max-height: 380px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+}
+.metrics-overview-page .data-table-wrap th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-night);
+}
+.metrics-overview-page .data-table-wrap td:nth-child(4) { min-width: 220px; max-width: 380px; overflow-wrap: anywhere; }
+
+.metrics-overview-page .overview-strategy-table { min-width: 1160px; table-layout: auto; }
+.metrics-overview-page .overview-strategy-table th,
+.metrics-overview-page .overview-strategy-table td:not(:nth-child(4)) { white-space: nowrap; word-break: normal; overflow-wrap: normal; }
+.metrics-overview-page .overview-utc-date { display: inline-block; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.metrics-overview-page .overview-date-range { display: flex; flex-direction: column; gap: 4px; white-space: nowrap; }

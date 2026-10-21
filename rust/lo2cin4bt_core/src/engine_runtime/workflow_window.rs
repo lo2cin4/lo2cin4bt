@@ -4,6 +4,11 @@ pub(super) fn canonical_workflow_window(
     request: &EngineRequestV2,
 ) -> Result<Option<CanonicalWorkflowWindow>, EngineRuntimeError> {
     let Some(window) = request.workflow.window.as_ref() else {
+        if request.data_requirements.evaluation_policy.is_some() {
+            return Err(EngineRuntimeError::InvalidRequest(
+                "evaluation_policy_requires_workflow_window".to_string(),
+            ));
+        }
         return Ok(None);
     };
     let parse = |value: &str| {
@@ -31,6 +36,86 @@ pub(super) fn canonical_workflow_window(
     }))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EvaluationSeedContext {
+    pub(crate) mode: EvaluationStartModeV1,
+    pub(crate) history_start: String,
+    pub(crate) scoring_start: String,
+    pub(crate) scoring_end: String,
+    pub(crate) computation_start: String,
+}
+
+pub(crate) fn evaluation_seed_context(
+    request: &EngineRequestV2,
+) -> Result<Option<EvaluationSeedContext>, EngineRuntimeError> {
+    let Some(policy) = request.data_requirements.evaluation_policy.as_ref() else {
+        return Ok(None);
+    };
+    let window = canonical_workflow_window(request)?.ok_or_else(|| {
+        EngineRuntimeError::InvalidRequest("evaluation_policy_requires_workflow_window".to_string())
+    })?;
+    let computation_start = match policy.start_mode {
+        EvaluationStartModeV1::ColdStart => window.start.clone(),
+        EvaluationStartModeV1::Prehistory => window.history_start.clone(),
+    };
+    Ok(Some(EvaluationSeedContext {
+        mode: policy.start_mode,
+        history_start: window.history_start,
+        scoring_start: window.start,
+        scoring_end: window.end,
+        computation_start,
+    }))
+}
+
+pub(super) fn evaluation_seed_context_for_effective_context(
+    request: &EngineRequestV2,
+    effective_context: Option<&EffectiveScoringContextV1>,
+) -> Result<Option<EvaluationSeedContext>, EngineRuntimeError> {
+    let mut seed_context = evaluation_seed_context(request)?;
+    let Some(effective_context) = effective_context else {
+        return Ok(seed_context);
+    };
+    let seed_context = seed_context.as_mut().ok_or_else(|| {
+        EngineRuntimeError::InvalidRequest(
+            "effective scoring context requires an evaluation seed policy".to_string(),
+        )
+    })?;
+    seed_context.scoring_start = effective_context.effective_score_start.clone();
+    seed_context.scoring_end = effective_context.effective_score_end.clone();
+    seed_context.computation_start = effective_context.computation_start.clone();
+    Ok(Some(seed_context.clone()))
+}
+
+/// Presentation metadata only: request policy is not external as-of admission.
+/// Never use observed bars, orders or fills to invent an evaluation policy.
+pub(super) fn perpetual_display_timing(
+    request: &EngineRequestV2,
+    effective_context: Option<&EffectiveScoringContextV1>,
+) -> Result<Value, EngineRuntimeError> {
+    let Some(seed) = evaluation_seed_context_for_effective_context(request, effective_context)? else {
+        return Ok(serde_json::json!({}));
+    };
+    if let Some(context) = effective_context {
+        let mut timing = serde_json::to_value(context)
+            .map_err(|error| EngineRuntimeError::InvalidRequest(error.to_string()))?;
+        timing["timing_source"] = Value::String("external_asof_admission".into());
+        timing["timing_scope"] = Value::String("admitted_effective_score_window".into());
+        return Ok(timing);
+    }
+    Ok(serde_json::json!({
+        "requested_start": seed.scoring_start,
+        "requested_end": seed.scoring_end,
+        "effective_score_start": seed.scoring_start,
+        "effective_score_end": seed.scoring_end,
+        "history_start": seed.history_start,
+        "mode": seed.mode,
+        "computation_start": seed.computation_start,
+        "timing_source": "validated_evaluation_policy",
+        "timing_scope": "requested_session_window",
+        "request_hash": request.request_hash,
+    }))
+}
+
 pub(super) fn slice_runtime_bundle_to_session_range(
     bundle: &mut RuntimeMarketDataBundle,
     start: &str,
@@ -39,34 +124,39 @@ pub(super) fn slice_runtime_bundle_to_session_range(
     let original_row_count = bundle.row_count;
     let timeline_name = bundle.execution_stream.timeline_table.clone();
     let timeline = read_bundle_table(bundle, &timeline_name)?;
-    let session_labels = table_string_column(
+    let session_labels = table_string_values(
         &timeline,
         &bundle
             .execution_stream
             .timestamp_semantics
             .session_label_column,
     )?;
-    let selected = session_labels
-        .iter()
-        .enumerate()
-        .filter_map(|(index, label)| {
-            (label.as_str() >= start && label.as_str() <= end).then_some(index)
-        })
-        .collect::<Vec<_>>();
-    let first = selected.first().copied().ok_or_else(|| {
+    let mut first = None;
+    let mut last = None;
+    let mut selected_count = 0;
+    for (index, label) in session_labels.iter().enumerate() {
+        // table_string_values has already rejected nulls across the full column.
+        let label = label.expect("session labels were validated");
+        if label >= start && label <= end {
+            first.get_or_insert(index);
+            last = Some(index);
+            selected_count += 1;
+        }
+    }
+    let first = first.ok_or_else(|| {
         EngineRuntimeError::InvalidRequest(format!(
             "workflow.window {start}..={end} does not intersect sealed execution sessions"
         ))
     })?;
-    let last = selected.last().copied().unwrap_or(first);
+    let last = last.unwrap_or(first);
     let length = last - first + 1;
-    if selected.len() != length {
+    if selected_count != length {
         return Err(EngineRuntimeError::InvalidBundle(
             "workflow.window execution sessions are not one contiguous sealed range".to_string(),
         ));
     }
 
-    let execution_keys = time_strings(
+    let execution_keys = validated_time_values(
         &timeline,
         &bundle.time_column,
         bundle.execution_stream.row_key_kind,
@@ -82,12 +172,14 @@ pub(super) fn slice_runtime_bundle_to_session_range(
         .map(|name| Ok((name.clone(), read_bundle_table(bundle, name)?)))
         .collect::<Result<Vec<_>, EngineRuntimeError>>()?;
     for (name, frame) in aligned_frames {
-        let frame_keys = time_strings(
+        let frame_keys = validated_time_values(
             &frame,
             &bundle.time_column,
             bundle.execution_stream.row_key_kind,
         )?;
-        if frame_keys != execution_keys {
+        if frame_keys.len() != execution_keys.len()
+            || !frame_keys.iter().eq(execution_keys.iter())
+        {
             return Err(EngineRuntimeError::InvalidBundle(format!(
                 "workflow.window requires execution-aligned table {name}"
             )));
@@ -114,7 +206,28 @@ pub(super) fn apply_workflow_history_window(
     let Some(window) = canonical_workflow_window(request)? else {
         return Ok(());
     };
-    slice_runtime_bundle_to_session_range(bundle, &window.history_start, &window.end)
+    let mut computation_start = bundle
+        .effective_scoring_context
+        .as_ref()
+        .map(|context| context.computation_start.clone())
+        .or_else(|| {
+            evaluation_seed_context(request)
+                .ok()
+                .flatten()
+                .map(|context| context.computation_start)
+        })
+        .unwrap_or(window.history_start);
+    let end = bundle
+        .effective_scoring_context
+        .as_ref()
+        .map(|context| context.effective_score_end.clone())
+        .unwrap_or(window.end);
+    if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| matches!(cap["execution_timing"]["reference_policy"].as_str(), Some("previous_completed_close" | "decision_completed_close"))) {
+        let prior = bundle.session_windows.iter().filter(|session| session.session_label < window.start)
+            .map(|session| session.session_label.clone()).max().ok_or_else(|| EngineRuntimeError::InvalidBundle("previous completed source session missing".into()))?;
+        computation_start = computation_start.min(prior);
+    }
+    slice_runtime_bundle_to_session_range(bundle, &computation_start, &end)
 }
 
 pub(super) fn evaluation_bundle(
@@ -123,7 +236,17 @@ pub(super) fn evaluation_bundle(
 ) -> Result<RuntimeMarketDataBundle, EngineRuntimeError> {
     let mut evaluation = bundle.clone();
     if let Some(window) = canonical_workflow_window(request)? {
-        slice_runtime_bundle_to_session_range(&mut evaluation, &window.start, &window.end)?;
+        let (start, end) = evaluation
+            .effective_scoring_context
+            .as_ref()
+            .map(|context| {
+                (
+                    context.effective_score_start.clone(),
+                    context.effective_score_end.clone(),
+                )
+            })
+            .unwrap_or((window.start, window.end));
+        slice_runtime_bundle_to_session_range(&mut evaluation, &start, &end)?;
     }
     Ok(evaluation)
 }
@@ -151,30 +274,46 @@ pub(super) fn evaluation_row_range(
     bundle: &RuntimeMarketDataBundle,
     frame: &DataFrame,
 ) -> Result<(usize, usize), EngineRuntimeError> {
-    let Some(window) = canonical_workflow_window(request)? else {
+    let Some(_window) = canonical_workflow_window(request)? else {
         return Ok((0, frame.height()));
     };
-    let event_times = bundle_time_strings(bundle, frame)?;
+    let event_times = validated_time_values(
+        frame, &bundle.time_column, bundle.execution_stream.row_key_kind,
+    )?;
     let labels_by_event_time = bundle_session_label_map(bundle, frame)?;
-    let selected = event_times
-        .iter()
-        .enumerate()
-        .filter_map(|(index, event_time)| {
-            labels_by_event_time.get(event_time).and_then(|label| {
-                (label.as_str() >= window.start.as_str() && label.as_str() <= window.end.as_str())
-                    .then_some(index)
-            })
-        })
-        .collect::<Vec<_>>();
-    let first = selected.first().copied().ok_or_else(|| {
+    let (window_start, window_end) =
+        if let Some(context) = bundle.effective_scoring_context.as_ref() {
+            (
+                context.effective_score_start.clone(),
+                context.effective_score_end.clone(),
+            )
+        } else {
+            let window = canonical_workflow_window(request)?
+                .expect("canonical workflow window was validated above");
+            (window.start, window.end)
+        };
+    let mut first = None;
+    let mut last = None;
+    let mut selected_count = 0;
+    for (index, event_time) in event_times.iter().enumerate() {
+        let event_time = event_time.expect("event times were validated");
+        if labels_by_event_time.get(event_time).is_some_and(|label| {
+            label >= window_start.as_str() && label <= window_end.as_str()
+        }) {
+            first.get_or_insert(index);
+            last = Some(index);
+            selected_count += 1;
+        }
+    }
+    let first = first.ok_or_else(|| {
         EngineRuntimeError::InvalidRequest(format!(
             "workflow.window {}..={} does not intersect sealed execution sessions",
-            window.start, window.end
+            window_start, window_end
         ))
     })?;
-    let last = selected.last().copied().unwrap_or(first);
+    let last = last.unwrap_or(first);
     let length = last - first + 1;
-    if selected.len() != length {
+    if selected_count != length {
         return Err(EngineRuntimeError::InvalidBundle(
             "workflow.window evaluation sessions are not one contiguous sealed range".to_string(),
         ));
@@ -381,4 +520,108 @@ pub(super) fn remap_signal_candidate_to_execution(
     candidate.entry_signal = entry_signal;
     candidate.exit_signal = exit_signal;
     Ok(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canonical_workflow_window, evaluation_seed_context, perpetual_display_timing};
+    use crate::engine_request::{EngineRequestV2, EvaluationStartModeV1};
+    use serde_json::{json, Value};
+
+    const REQUEST_FIXTURE: &str = include_str!(
+        "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+    );
+
+    fn request_with_policy(mode: &str) -> EngineRequestV2 {
+        let fixture: Value = serde_json::from_str(REQUEST_FIXTURE).expect("request fixture");
+        let mut value = fixture["requests"][0].clone();
+        value["data_requirements"]["evaluation_policy"] = json!({
+            "contract_version": "evaluation-policy.v1",
+            "start_mode": mode
+        });
+        value["workflow"]["window"] = json!({
+            "history_start": "2010-01-01",
+            "start": "2010-01-04",
+            "end": "2010-01-08"
+        });
+        serde_json::from_value(value).expect("typed evaluation request")
+    }
+
+    #[test]
+    fn evaluation_seed_context_keeps_cold_and_prehistory_boundaries_distinct() {
+        let cold = evaluation_seed_context(&request_with_policy("cold_start"))
+            .expect("cold context")
+            .expect("explicit context");
+        assert_eq!(cold.mode, EvaluationStartModeV1::ColdStart);
+        assert_eq!(cold.history_start, "2010-01-01");
+        assert_eq!(cold.scoring_start, "2010-01-04");
+        assert_eq!(cold.scoring_end, "2010-01-08");
+        assert_eq!(cold.computation_start, "2010-01-04");
+
+        let prehistory = evaluation_seed_context(&request_with_policy("prehistory"))
+            .expect("prehistory context")
+            .expect("explicit context");
+        assert_eq!(prehistory.mode, EvaluationStartModeV1::Prehistory);
+        assert_eq!(prehistory.computation_start, "2010-01-01");
+        assert_ne!(cold.computation_start, prehistory.computation_start);
+    }
+
+    #[test]
+    fn perpetual_timing_keeps_policy_provenance_and_null_legacy_route() {
+        for mode in ["cold_start", "prehistory"] {
+            let request = request_with_policy(mode);
+            let timing = perpetual_display_timing(&request, None).unwrap();
+            assert_eq!(timing["requested_start"], "2010-01-04");
+            assert_eq!(timing["requested_end"], "2010-01-08");
+            assert_eq!(timing["effective_score_start"], "2010-01-04");
+            assert_eq!(timing["effective_score_end"], "2010-01-08");
+            assert_eq!(timing["history_start"], "2010-01-01");
+            assert_eq!(timing["mode"], mode);
+            assert_eq!(timing["computation_start"], if mode == "cold_start" { "2010-01-04" } else { "2010-01-01" });
+            assert_eq!(timing["timing_source"], "validated_evaluation_policy");
+            assert_eq!(timing["timing_scope"], "requested_session_window");
+        }
+        let mut legacy = request_with_policy("cold_start");
+        legacy.data_requirements.evaluation_policy = None;
+        assert_eq!(perpetual_display_timing(&legacy, None).unwrap(), json!({}));
+        legacy.workflow.window = None;
+        assert_eq!(perpetual_display_timing(&legacy, None).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn perpetual_timing_preserves_external_admission_as_authority() {
+        let request = request_with_policy("prehistory");
+        let context: super::EffectiveScoringContextV1 = serde_json::from_value(json!({
+            "schema_version":"effective_scoring_context.v1", "request_hash":request.request_hash,
+            "bundle_id":"sealed-fixture", "bundle_content_hash":"a".repeat(64),
+            "coverage_facts_hash":"b".repeat(64), "roles_identity_hash":"c".repeat(64),
+            "planner_identity_hash":"d".repeat(64), "requested_start":"2010-01-04", "requested_end":"2010-01-08",
+            "effective_score_start":"2010-01-05", "effective_score_end":"2010-01-07",
+            "history_start":"2010-01-01", "mode":"prehistory", "computation_start":"2010-01-02",
+            "removed_leading":[], "removed_trailing":[]
+        })).unwrap();
+        let timing = perpetual_display_timing(&request, Some(&context)).unwrap();
+        let mut original = timing.clone();
+        original.as_object_mut().unwrap().remove("timing_source");
+        original.as_object_mut().unwrap().remove("timing_scope");
+        assert_eq!(original, serde_json::to_value(context).unwrap());
+        assert_eq!(timing["effective_score_start"], "2010-01-05");
+        assert_eq!(timing["timing_source"], "external_asof_admission");
+    }
+
+    #[test]
+    fn explicit_policy_without_window_fails_closed_at_context_admission() {
+        let mut value: Value = serde_json::from_str(REQUEST_FIXTURE).expect("request fixture");
+        value["requests"][0]["data_requirements"]["evaluation_policy"] = json!({
+            "contract_version": "evaluation-policy.v1",
+            "start_mode": "cold_start"
+        });
+        value["requests"][0]["workflow"]["window"] = Value::Null;
+        let request: EngineRequestV2 =
+            serde_json::from_value(value["requests"][0].clone()).expect("typed request");
+        let error = canonical_workflow_window(&request).expect_err("missing window is rejected");
+        assert!(error
+            .to_string()
+            .contains("evaluation_policy_requires_workflow_window"));
+    }
 }

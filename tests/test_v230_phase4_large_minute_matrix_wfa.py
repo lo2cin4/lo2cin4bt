@@ -35,7 +35,25 @@ CONTRACT_PATH = (
 
 
 def _strategy() -> dict:
-    return json.loads(STRATEGY_PATH.read_text(encoding="utf-8"))
+    strategy = json.loads(STRATEGY_PATH.read_text(encoding="utf-8"))
+    # Explicit historical domain keeps generic 620 coverage independent of default.
+    strategy["parameter_domains"] = {
+        "entry_drop_pct": {
+            "type": "range",
+            "start": 2.0,
+            "end": 5.0,
+            "step": 0.1,
+            "inclusive_end": True,
+        },
+        "hold_bars": {
+            "type": "range",
+            "start": 1,
+            "end": 20,
+            "step": 1,
+            "inclusive_end": True,
+        },
+    }
+    return strategy
 
 
 def _contract() -> dict:

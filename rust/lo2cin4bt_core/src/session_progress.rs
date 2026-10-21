@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use crate::session_labels::SessionLabelMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionObservation {
@@ -15,7 +15,7 @@ impl SessionProgress {
     pub(crate) fn observe(
         &mut self,
         event_time: &str,
-        labels_by_event_time: &BTreeMap<String, String>,
+        labels_by_event_time: &SessionLabelMap,
     ) -> Result<SessionObservation, String> {
         let label = resolve_session_label(event_time, labels_by_event_time)?;
         let advanced = match self.current.as_deref() {
@@ -38,7 +38,7 @@ impl SessionProgress {
 
 fn resolve_session_label<'a>(
     event_time: &'a str,
-    labels_by_event_time: &'a BTreeMap<String, String>,
+    labels_by_event_time: &'a SessionLabelMap,
 ) -> Result<&'a str, String> {
     if let Some(label) = labels_by_event_time.get(event_time) {
         if is_session_label(label) {
@@ -69,20 +69,20 @@ fn is_session_label(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::SessionProgress;
-    use std::collections::BTreeMap;
+    use crate::session_labels::SessionLabelMap;
 
     #[test]
     fn direct_daily_values_are_their_own_session_labels() {
         let mut progress = SessionProgress::default();
         assert!(
             !progress
-                .observe("2024-01-02", &BTreeMap::new())
+                .observe("2024-01-02", &SessionLabelMap::default())
                 .unwrap()
                 .advanced
         );
         assert!(
             progress
-                .observe("2024-01-03", &BTreeMap::new())
+                .observe("2024-01-03", &SessionLabelMap::default())
                 .unwrap()
                 .advanced
         );
@@ -92,7 +92,7 @@ mod tests {
     fn event_timestamps_require_explicit_labels() {
         let mut progress = SessionProgress::default();
         assert!(progress
-            .observe("2024-01-02T14:31:00Z", &BTreeMap::new())
+            .observe("2024-01-02T14:31:00Z", &SessionLabelMap::default())
             .is_err());
     }
 }

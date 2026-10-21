@@ -5,21 +5,25 @@ from __future__ import annotations
 import json
 import math
 import copy
+import hashlib
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import pandas as pd
 
 from app.runtime.registry import AppRegistry
+from app.runtime.artifact_coordination import serialized_projection
 from .shared_chart_series import SharedChartSeriesStore
 from .static_result_projections import build_benchmark_projection
 from .time_context import strategy_time_summary
+from .strategy_execution_summary import position_decision_labels, perpetual_execution_labels
 from backtester.EngineRequest_backtester import validate_canonical_candidate_id
 from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config
 from backtester.ops.support_checker import timeline_action_is_pre_session_known
+from runtime_contracts.windows_path_io import io_path, is_file as io_is_file, read_text as io_read_text
 
 
-METRICS_OVERVIEW_SCHEMA_VERSION = "1.28"
+METRICS_OVERVIEW_SCHEMA_VERSION = "1.32"
 METRIC_KEYS = {
     "total_return": "Total_return",
     "cagr": "Annualized_return (CAGR)",
@@ -65,11 +69,15 @@ CATEGORIES = {
 }
 
 
+_serialize_metrics_projection = serialized_projection("metrics")
+
 class MetricsContractPayloadService:
     def __init__(self, registry: AppRegistry):
         self.registry = registry
         self.shared_series = SharedChartSeriesStore(registry)
 
+    @_serialize_metrics_projection
+    @serialized_projection("projection")
     def ensure(self, run_id: str, *, force: bool = False) -> Path:
         output_path = (
             self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
@@ -88,7 +96,24 @@ class MetricsContractPayloadService:
                 f"metrics overview PlotBundle index not found for run {run_id}"
             )
         plot_index = self._read_json(plot_path, {})
-        plot_bundle = self.shared_series.materialize_plot_bundle(run_id, plot_index)
+        strategy_config_path = (
+            self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "strategy_run.json"
+        )
+        strategy_config = self._read_json(strategy_config_path, {})
+        if (
+            isinstance(strategy_config, dict)
+            and strategy_config.get("schema_version") == "strategy_run"
+            and isinstance(strategy_config.get("platform"), dict)
+        ):
+            strategy_config = normalize_strategy_run_config(strategy_config)
+        indexed_projection = None
+        if plot_index.get("schema_version") == "plot_bundle_index.v1":
+            indexed_projection = self._indexed_plot_projection(
+                run_id, plot_index, strategy_config
+            )
+            plot_bundle = indexed_projection["plot_bundle"]
+        else:
+            plot_bundle = self.shared_series.materialize_plot_bundle(run_id, plot_index)
         self._validate_plot_bundle(plot_bundle)
         canonical_path = self._validated_canonical_source(plot_bundle)
         metadata_path = self._artifact_path(run_id, "metricstracker_metadata")
@@ -97,11 +122,33 @@ class MetricsContractPayloadService:
                 "metrics contract requires metricstracker artifact metadata"
             )
         metadata_rows = self._read_json(metadata_path, [])
+        canonical = self._read_json(canonical_path, {})
+        if canonical.get("artifact_type") == "cash_spot_bundle":
+            metadata_rows = []
+            seen_paths = set()
+            manifest = self.registry.load_artifact_manifest(run_id)
+            for item in manifest.get("artifacts", []):
+                if item.get("artifact_type") != "metricstracker_metadata":
+                    continue
+                path = self.registry.verified_artifact_path(run_id, item)
+                if str(path) in seen_paths:
+                    continue
+                seen_paths.add(str(path))
+                values = self._read_json(path, [])
+                if not isinstance(values, list):
+                    raise ValueError("cash metrics metadata must be a row list")
+                metadata_rows.extend(values)
+            expected = {item["strategy_id"] for item in canonical.get("candidates", [])}
+            observed = [item.get("Backtest_id") for item in metadata_rows]
+            if len(observed) != len(expected) or set(observed) != expected:
+                raise ValueError("cash metrics metadata candidate exact-set differs")
         if not isinstance(metadata_rows, list) or not metadata_rows:
             raise FileNotFoundError(
                 "metrics contract metadata JSON is missing or empty"
             )
-        annualization = self._annualization_contract(metadata_rows)
+        perpetual_basis = self._perpetual_annualization(
+            run_id, metadata_rows, self._read_json(canonical_path, {}), plot_bundle)
+        annualization = perpetual_basis or self._annualization_contract(metadata_rows)
 
         matrix_path = self._artifact_path(run_id, "portfolio_matrix_summary_json")
         matrix_summary = (
@@ -123,6 +170,8 @@ class MetricsContractPayloadService:
             self._metric_row(item) for item in metadata_rows if isinstance(item, dict)
         ]
         for row in rows:
+            if perpetual_basis is not None:
+                row['annualization'] = copy.deepcopy(annualization)
             matrix_row = matrix_by_id.get(str(row.get("backtest_id") or ""))
             if not isinstance(matrix_row, dict):
                 continue
@@ -162,23 +211,13 @@ class MetricsContractPayloadService:
             ):
                 if row.get(key) is None and matrix_row.get(key) is not None:
                     row[key] = matrix_row[key]
-        strategy_config_path = (
-            self.registry.resolve_run_paths(run_id)["snapshot_dir"]
-            / "strategy_run.json"
-        )
-        strategy_config = self._read_json(strategy_config_path, {})
-        if (
-            isinstance(strategy_config, dict)
-            and strategy_config.get("schema_version") == "strategy_run"
-            and isinstance(strategy_config.get("platform"), dict)
-        ):
-            strategy_config = normalize_strategy_run_config(strategy_config)
         series = []
-        benchmark_projection = build_benchmark_projection(
-            strategy_config, plot_bundle["series"]
+        benchmark_projection = (
+            indexed_projection["benchmark_projection"] if indexed_projection else
+            build_benchmark_projection(strategy_config, plot_bundle["series"])
         )
         benchmark_series = benchmark_projection["benchmark_series"]
-        for item in plot_bundle["series"]:
+        for item in ([] if indexed_projection else plot_bundle["series"]):
             projected = {
                 "backtest_id": str(item["series_id"]),
                 "label": str(item["label"]),
@@ -189,6 +228,8 @@ class MetricsContractPayloadService:
                 continue
             else:
                 series.append(projected)
+        if indexed_projection:
+            series = indexed_projection["series"]
         series_by_id = {
             str(item.get("backtest_id") or ""): item
             for item in series
@@ -199,14 +240,16 @@ class MetricsContractPayloadService:
             x_values = (
                 source_series.get("x", []) if isinstance(source_series, dict) else []
             )
-            if isinstance(x_values, list) and x_values:
+            if indexed_projection and row["backtest_id"] in indexed_projection["date_ranges"]:
+                row["date_range_start"], row["date_range_end"] = indexed_projection["date_ranges"][row["backtest_id"]]
+            elif isinstance(x_values, list) and x_values:
                 row["date_range_start"] = str(x_values[0])
                 row["date_range_end"] = str(x_values[-1])
         categories = {
             category_id: [
                 str(row["backtest_id"])
                 for row in sorted(
-                    rows,
+                    [row for row in rows if self._finite(row.get(metric_key)) is not None],
                     key=lambda row: self._sort_value(row.get(metric_key)),
                     reverse=True,
                 )[:3]
@@ -214,7 +257,9 @@ class MetricsContractPayloadService:
             for category_id, (_label, metric_key) in CATEGORIES.items()
         }
         registry_entry = self.registry.load_registry_entry(run_id)
-        result_type = "portfolio" if matrix_rows else "single_asset"
+        cash_rows = self._read_json(self.registry.resolve_run_paths(run_id)['snapshot_dir'] / 'backtest_result_index.json', {}).get('backtests', [])
+        cash_account = bool(cash_rows) and all(row.get('result_type') == 'cash_ledger_only' for row in cash_rows)
+        result_type = 'cash_spot' if cash_account else ('usdt_perpetual' if perpetual_basis is not None else ("portfolio" if matrix_rows else "single_asset"))
         strategy_summary = self._strategy_summary(run_id, registry_entry)
         strategy_summary["annualization"] = copy.deepcopy(annualization)
         portfolio_runs = (
@@ -229,7 +274,7 @@ class MetricsContractPayloadService:
             "run_id": run_id,
             "result_type": result_type,
             "artifact_type": (
-                "multi_asset_portfolio_matrix_bundle"
+                'perpetual_backtest_bundle' if result_type == 'usdt_perpetual' else "multi_asset_portfolio_matrix_bundle"
                 if result_type == "portfolio"
                 else "single_asset_backtest"
             ),
@@ -270,12 +315,54 @@ class MetricsContractPayloadService:
                     "coverage": matrix_summary.get("coverage"),
                 },
             }
-        self.shared_series.write_json(
-            output_path,
-            self.shared_series.compact_metrics_overview(run_id, payload),
-        )
+        if indexed_projection:
+            compact_payload = dict(payload)
+            compact_payload.pop("series")
+            compact_payload.pop("benchmark_series")
+            overview_index = {
+                "schema_version": "metrics_overview_index.v1",
+                "contract_id": "lo2cin4bt.metrics_overview_index.v1",
+                "run_id": str(run_id), "payload": compact_payload,
+                "series": series, "benchmark_series": benchmark_series,
+            }
+        else:
+            overview_index = self.shared_series.compact_metrics_overview(run_id, payload)
+        self.shared_series.write_json(output_path, overview_index)
         return output_path
 
+    def _indexed_plot_projection(self, run_id, index, strategy_config):
+        """Reuse verified full curve refs without retaining every curve in Python."""
+        plot = dict(index.get("payload", {}))
+        plot["series"] = []
+        series, dates = [], {}
+        benchmark = build_benchmark_projection(strategy_config, [])
+        benchmark_seen = False
+        for ref_item, item in self.shared_series.iter_verified_plot_series(run_id, index):
+            plot["series"].append({
+                key: value for key, value in item.items() if key not in {"x", "y"}
+            })
+            if str(item.get("series_id")) == "benchmark":
+                if not benchmark_seen:
+                    benchmark = build_benchmark_projection(strategy_config, [item])
+                    value = benchmark["benchmark_series"]
+                    if value is not None:
+                        benchmark["benchmark_series"] = {
+                            key: field for key, field in value.items() if key not in {"x", "y"}
+                        }
+                        benchmark["benchmark_series"]["data_ref"] = dict(ref_item["data_ref"])
+                    del value
+                    benchmark_seen = True
+            else:
+                candidate = str(item["series_id"])
+                series.append({"backtest_id": candidate, "label": str(item["label"]),
+                               "data_ref": dict(ref_item["data_ref"])})
+                if item["x"]:
+                    dates[candidate] = (str(item["x"][0]), str(item["x"][-1]))
+            del item
+        return {"plot_bundle": plot, "series": series, "date_ranges": dates,
+                "benchmark_projection": benchmark}
+
+    @_serialize_metrics_projection
     def load(self, run_id: str, *, force: bool = False) -> Dict[str, Any]:
         output_path = (
             self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
@@ -314,6 +401,7 @@ class MetricsContractPayloadService:
             return None
         return summary
 
+    @_serialize_metrics_projection
     def load_series(
         self,
         run_id: str,
@@ -341,10 +429,11 @@ class MetricsContractPayloadService:
         trade_path = self._artifact_path(run_id, "portfolio_rebalance_trades_parquet")
         trades_by_id: Dict[str, list[Dict[str, Any]]] = {}
         if trade_path is not None:
-            frame = pd.read_parquet(trade_path)
+            frame = pd.read_parquet(io_path(trade_path))
             if "Backtest_id" in frame.columns:
                 for backtest_id, group in frame.groupby("Backtest_id", sort=False):
                     trades_by_id[str(backtest_id)] = self._records(group)
+        loaded_symbols = self._lineage_loaded_symbols(run_id)
         benchmark_label = str(strategy_summary.get("benchmark_label") or "Benchmark")
         runs: list[Dict[str, Any]] = []
         for row in rows:
@@ -367,11 +456,77 @@ class MetricsContractPayloadService:
                             else "unknown"
                         ),
                         "result_validation": validation,
+                        "loaded_symbols": loaded_symbols,
                     },
                     "benchmark_label": benchmark_label,
                 }
             )
         return runs
+
+    def _lineage_loaded_symbols(self, run_id: str) -> list[str]:
+        """Return observed runtime symbols only from an intact consumed snapshot."""
+
+        paths = self.registry.resolve_run_paths(run_id)
+        snapshot_dir = paths["snapshot_dir"].resolve()
+        manifest = self._read_json(snapshot_dir / "data_lineage_manifest.json", {})
+        if not (
+            isinstance(manifest, dict)
+            and manifest.get("schema_version") == "1.0"
+            and manifest.get("contract_id") == "lo2cin4bt-app-data-lineage-manifest-v1"
+            and manifest.get("run_id") == run_id
+        ):
+            return []
+
+        consumed = manifest.get("consumed_data_snapshot")
+        universe = manifest.get("universe_provenance")
+        if not (
+            isinstance(consumed, dict)
+            and consumed.get("schema_version") == "consumed_data_snapshot.v1"
+            and consumed.get("status") == "captured"
+            and isinstance(consumed.get("row_count"), int)
+            and consumed["row_count"] > 0
+            and isinstance(consumed.get("column_list"), list)
+            and all(isinstance(column, str) and column for column in consumed["column_list"])
+            and isinstance(universe, dict)
+            and universe.get("schema_version") == "universe_provenance.v1"
+            and isinstance(universe.get("runtime_symbols"), list)
+            and all(isinstance(symbol, str) and symbol for symbol in universe["runtime_symbols"])
+        ):
+            return []
+
+        expected_snapshot = (snapshot_dir / "consumed_market_data.parquet").resolve()
+        declared_path = consumed.get("path")
+        if not isinstance(declared_path, str) or not declared_path:
+            return []
+        declared_snapshot = Path(declared_path)
+        if not declared_snapshot.is_absolute():
+            declared_snapshot = (self.registry.repo_root / declared_snapshot).resolve()
+        else:
+            declared_snapshot = declared_snapshot.resolve()
+        if declared_snapshot != expected_snapshot or not expected_snapshot.is_file():
+            return []
+
+        declared_hash = consumed.get("content_hash")
+        if not (
+            isinstance(declared_hash, str)
+            and declared_hash.startswith("sha256:")
+            and len(declared_hash) == 71
+            and all(character in "0123456789abcdef" for character in declared_hash[7:])
+        ):
+            return []
+        digest = hashlib.sha256()
+        with expected_snapshot.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if "sha256:" + digest.hexdigest() != declared_hash:
+            return []
+
+        observed_columns = set(consumed["column_list"])
+        return list(dict.fromkeys(
+            symbol
+            for symbol in universe["runtime_symbols"]
+            if symbol in observed_columns
+        ))
 
     def _strategy_summary(
         self, run_id: str, registry_entry: Dict[str, Any]
@@ -423,6 +578,8 @@ class MetricsContractPayloadService:
                 if isinstance(benchmark, dict)
                 else str(benchmark or "")
             ),
+            **position_decision_labels(signals),
+            **perpetual_execution_labels(config),
         }
 
     @classmethod
@@ -517,6 +674,10 @@ class MetricsContractPayloadService:
                         "detail": cls._render_config_value(cost),
                     }
                 )
+        perpetual_labels = perpetual_execution_labels(config)
+        if perpetual_labels:
+            steps.append({"kind": "Costs", "label": "Trading costs",
+                          "detail": perpetual_labels['cost_label']})
         risk = config.get("risk")
         if isinstance(risk, dict) and risk:
             steps.append(
@@ -651,7 +812,7 @@ class MetricsContractPayloadService:
     def _validated_canonical_source(self, plot_bundle: Dict[str, Any]) -> Path:
         for raw_path in plot_bundle.get("artifact_source_refs", []):
             path = Path(str(raw_path))
-            if path.suffix.lower() != ".json" or not path.is_file():
+            if path.suffix.lower() != ".json" or not io_is_file(path):
                 continue
             payload = self._read_json(path, {})
             if (
@@ -700,6 +861,11 @@ class MetricsContractPayloadService:
             "last_trade_time": None,
             "annualization": copy.deepcopy(metric_row.get("Annualization")),
         }
+        if metric_row.get('result_type') == 'usdt_perpetual':
+            row.update(result_type='usdt_perpetual', closed_cycle_count=metric_row.get('Closed_cycle_count'),
+                closed_cycle_win_rate=metric_row.get('Closed_cycle_win_rate'),
+                closed_cycle_win_rate_reason=metric_row.get('Closed_cycle_win_rate_reason', 'not_generated'), fill_count=metric_row.get('Fill_count'),
+                closed_trade_statistics_available=metric_row.get('Closed_trade_statistics_available'))
         for public_key, rust_key in METRIC_KEYS.items():
             row[public_key] = MetricsContractPayloadService._finite(
                 metric_row.get(rust_key)
@@ -716,6 +882,49 @@ class MetricsContractPayloadService:
             value = MetricsContractPayloadService._finite(metric_row.get(rust_key))
             row[public_key] = int(value) if value is not None else None
         return row
+
+    def _perpetual_annualization(self, run_id, rows, canonical, plot):
+        """Bind metrics to committed native summaries through the original index."""
+        if not any(isinstance(row, dict) and row.get('result_type') == 'usdt_perpetual' for row in rows):
+            return None
+        if any(not isinstance(row, dict) or row.get('result_type') != 'usdt_perpetual' for row in rows):
+            raise ValueError('perpetual_metrics: mixed result models')
+        from .payloads import AppPayloadService
+        from .perpetual_detail_contract import PerpetualDetailContractService
+        metadata = AppPayloadService(self.registry.repo_root, self.registry).load_committed_candidate_index_metadata(run_id)
+        reader = PerpetualDetailContractService(self.registry)
+        candidates = {row['strategy_id']: row['run_validation']['result_validation']['result_hash']
+            for row in canonical.get('candidates', [])}
+        ids = [row['Backtest_id'] for row in rows]
+        if len(set(ids)) != len(ids) or set(ids) != {item['series_id'] for item in plot['series']} or set(ids) != set(candidates):
+            raise ValueError('perpetual_metrics: candidate/plot coverage differs')
+        basis = None
+        for row in rows:
+            native = reader.load_summary(run_id, row['Backtest_id'], metadata=metadata)['summary']
+            from metricstracker.MetricsArtifactWriter_metricstracker import _perpetual_closed_cycle_scalars
+            cycle_scalars = _perpetual_closed_cycle_scalars({'summary': native})
+            if (any(row.get(key, 'not_generated' if key.endswith('_reason') else None) != value
+                    for key, value in cycle_scalars.items())
+                or (row.get('Closed_cycle_count') is not None and type(row['Closed_cycle_count']) is not int)
+                or isinstance(row.get('Closed_cycle_win_rate'), bool)):
+                raise ValueError('perpetual_metrics: committed closed cycle metadata differs')
+            performance = native['performance']
+            if (not isinstance(performance, dict) or row.get('Perpetual_performance') != performance
+                or any(row.get(key) != value for key, value in performance.items())
+                or row.get('Metrics_kernel') != 'rust_perpetual_nav_performance.v1'
+                or row.get('Native_result_hash') != candidates[row['Backtest_id']]
+                or row.get('Native_result_hash') not in plot['source_hashes']
+                or row.get('Trade_count') is not None
+                or row.get('Fill_count') != native['actual_fills']
+                or row.get('Closed_trade_statistics_available') != native['closed_trade_statistics_available']):
+                raise ValueError('perpetual_metrics: native metrics identity differs')
+            current = dict(schema_version='perpetual_nav_annualization.v1',
+                basis='shared_account_source_availability', projection_policy=performance['valuation_projection'],
+                periods_per_year=performance['periods_per_year'], risk_free_rate_annual=performance['risk_free_rate_annual'])
+            if basis is not None and current != basis:
+                raise ValueError('perpetual_metrics: inconsistent time basis')
+            basis = current
+        return self._annualization_contract([{'Annualization': basis}])
 
     @staticmethod
     def _annualization_contract(metadata_rows: list[Any]) -> Dict[str, Any]:
@@ -739,11 +948,13 @@ class MetricsContractPayloadService:
             raise ValueError(
                 "metrics overview requires one consistent Annualization contract"
             )
-        if (
-            expected.get("schema_version") != "metrics_annualization.v1"
-            or expected.get("basis") != "session_close_projection"
-            or expected.get("projection_policy") != "last_accepted_equity_per_session"
-        ):
+        legacy_basis = (expected.get('schema_version') == 'metrics_annualization.v1'
+            and expected.get('basis') == 'session_close_projection'
+            and expected.get('projection_policy') == 'last_accepted_equity_per_session')
+        perpetual_basis = (expected.get('schema_version') == 'perpetual_nav_annualization.v1'
+            and expected.get('basis') == 'shared_account_source_availability'
+            and expected.get('projection_policy') == 'last_account_equity_per_source_session_with_opening_cash_anchor.v1')
+        if not (legacy_basis or perpetual_basis):
             raise ValueError("metrics overview Annualization contract is invalid")
         periods_per_year = MetricsContractPayloadService._finite(
             expected.get("periods_per_year")
@@ -777,9 +988,9 @@ class MetricsContractPayloadService:
 
     @staticmethod
     def _read_json(path: Path, default: Any) -> Any:
-        if not path.exists():
+        if not io_is_file(path):
             return default
         try:
-            return json.loads(path.read_text(encoding="utf-8-sig"))
+            return json.loads(io_read_text(path, encoding="utf-8-sig"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"Unable to read JSON artifact {path}: {exc}") from exc

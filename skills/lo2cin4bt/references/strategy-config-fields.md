@@ -184,6 +184,7 @@ Common patterns:
   `entry +N close set_target_weights` for the restore.
 - If a fresh entry signal should extend an active holding period, use
   `fill_model.position_policy.on_entry_signal_while_holding = "reset_timer"`.
+- `reset_timer` has a preflight requirement: declare `rebalance.trigger.op = "calendar.first_session"` and add one explicit baseline action with `signal = "rebalance"`, `offset_bars = 0`, `price = "open"`, and `action = "set_target_weights"`. Its weights must be the fallback allocation. Without this action, ordinary config shape checks can pass but `engine_prepare` must reject the request; do not infer the baseline from `allocation` or `metadata.notes`.
 - Close-to-close diagnostic parity:
   `entry +0 close enter` and `exit +0 close exit`.
 - Same-session event:

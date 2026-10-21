@@ -12,6 +12,7 @@ from dataloader.market_data_bundle import (
     MarketDataBundleV3,
     build_v3_atomic_draft_manifest,
 )
+from dataloader.cash_execution_evidence import CashInstrumentTerms
 from runtime_contracts.provider_authority import (
     MarketDataContractError,
     canonical_provider_id,
@@ -45,6 +46,142 @@ def classify_atomic_seal_failure_progress_kind(exc: Exception) -> str:
     return "bundle_seal_failed"
 
 
+def _cash_execution_terms_from_spec(
+    spec: Mapping[str, Any],
+) -> tuple[Mapping[str, Any] | None, list[CashInstrumentTerms]]:
+    """Validate explicit capability/instrument inputs for the v3 producer."""
+
+    capability = spec.get("cash_quantity_capability")
+    raw_terms = spec.get("instrument_terms")
+    if capability is None and raw_terms is None:
+        return None, []
+    if not isinstance(capability, Mapping):
+        raise MarketDataContractError(
+            "cash_execution_evidence_terms_missing",
+            "cash v3 loading requires an explicit cash_quantity_capability",
+            provider="market_data",
+        )
+    if capability.get("schema_version") not in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}:
+        if raw_terms is not None:
+            raise MarketDataContractError(
+                "cash_execution_evidence_version_mismatch",
+                "instrument_terms are only supported with cash capability v3",
+                provider="market_data",
+            )
+        return capability, []
+    timing = capability.get("execution_timing")
+    expected_timing = "scheduled_bar_proxy" if capability.get("schema_version") in {"cash_quantity_execution.v4","cash_quantity_execution.v5"} else "next_bar_open_proxy"
+    if not isinstance(timing, Mapping) or timing.get("mode") != expected_timing:
+        raise MarketDataContractError(
+            "cash_execution_evidence_timing_invalid",
+            "cash v3 evidence requires next_bar_open_proxy timing",
+            provider="market_data",
+        )
+    if not isinstance(raw_terms, list) or not raw_terms:
+        raise MarketDataContractError(
+            "cash_execution_evidence_terms_missing",
+            "cash v3 evidence requires explicit instrument_terms",
+            provider="market_data",
+        )
+    symbols = [str(item) for item in spec.get("symbols") or []]
+    if not symbols or len(symbols) != len(set(symbols)):
+        raise MarketDataContractError(
+            "cash_execution_evidence_instrument_identity_invalid",
+            "cash v3 evidence requires unique execution symbols",
+            provider="market_data",
+        )
+    base_currency = str(capability.get("base_currency") or "").strip()
+    raw_price = capability.get("raw_price_source")
+    currency_source = capability.get("settlement_currency_source")
+    capacity_policy = capability.get("capacity_policy")
+    if not isinstance(raw_price, Mapping) or not isinstance(currency_source, Mapping):
+        raise MarketDataContractError(
+            "cash_execution_evidence_source_identity_missing",
+            "cash v3 evidence requires explicit raw-price and currency source identities",
+            provider="market_data",
+        )
+    raw_identity = str(raw_price.get("source_identity") or "").strip()
+    currency_identity = str(currency_source.get("source_identity") or "").strip()
+    if not base_currency or not raw_identity or not currency_identity:
+        raise MarketDataContractError(
+            "cash_execution_evidence_source_identity_missing",
+            "cash v3 evidence requires explicit currency and source identities",
+            provider="market_data",
+        )
+    declared_basis = str(capability.get("price_basis") or "")
+    source_basis = str(raw_price.get("basis") or "")
+    if (
+        declared_basis != "raw_tradable"
+        or source_basis != declared_basis
+        or (str(spec.get("adjustment_policy") or "") != "raw" and not isinstance(capability.get("stock_price_basis_policy"), Mapping))
+        or raw_price.get("corporate_action_policy") != "reject_if_unresolved"
+    ):
+        raise MarketDataContractError(
+            "cash_execution_evidence_price_basis_mismatch",
+            "cash v3 producer requires matching raw_tradable basis and unresolved-action rejection",
+            provider="market_data",
+        )
+    if (
+        not isinstance(capacity_policy, Mapping)
+        or capacity_policy.get("kind") != "prior_completed_bar"
+        or capacity_policy.get("quantity_field") != "volume"
+    ):
+        raise MarketDataContractError(
+            "cash_execution_evidence_capacity_policy_invalid",
+            "cash v3 producer requires prior_completed_bar volume capacity",
+            provider="market_data",
+        )
+    parsed: list[CashInstrumentTerms] = []
+    for item in raw_terms:
+        if not isinstance(item, Mapping):
+            raise MarketDataContractError(
+                "cash_execution_evidence_instrument_identity_invalid",
+                "cash v3 instrument_terms entries must be objects",
+                provider="market_data",
+            )
+        try:
+            instrument = CashInstrumentTerms(
+                symbol=str(item.get("symbol") or ""),
+                instrument_id=str(item.get("instrument_id") or ""),
+                settlement_currency=str(item.get("settlement_currency") or ""),
+                price_scale=capability["price_scale"],
+                price_increment=capability["price_increment"],
+                quantity_scale=capability["quantity_scale"],
+                quantity_increment=capability["quantity_increment"],
+                money_scale=capability["money_scale"],
+                money_increment=capability["money_increment"],
+                price_basis=declared_basis,
+                corporate_action_status=str(
+                    item.get("corporate_action_status") or ""
+                ),
+                raw_price_source_identity=raw_identity,
+                capacity_source_identity=raw_identity,
+                currency_source_identity=currency_identity,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise MarketDataContractError(
+                "cash_execution_evidence_instrument_terms_invalid",
+                f"cash v3 instrument terms are incomplete or invalid: {exc}",
+                provider="market_data",
+            ) from exc
+        if instrument.settlement_currency != base_currency:
+            raise MarketDataContractError(
+                "cash_execution_evidence_currency_mismatch",
+                "cash v3 instrument settlement currency must match the declared single base currency",
+                provider="market_data",
+            )
+        parsed.append(instrument)
+    if len({item.symbol for item in parsed}) != len(parsed) or {
+        item.symbol for item in parsed
+    } != set(symbols):
+        raise MarketDataContractError(
+            "cash_execution_evidence_instrument_identity_invalid",
+            "cash v3 instrument_terms must cover each execution symbol exactly once",
+            provider="market_data",
+        )
+    return capability, parsed
+
+
 class _BundleLoaderMixin:
     def _collect_v3_atomic_ingress_handoff(
         self,
@@ -62,6 +199,7 @@ class _BundleLoaderMixin:
         _ = observer.reserve_before_materialize
         owned_roots: list[Path] = []
         try:
+            cash_capability, cash_terms = _cash_execution_terms_from_spec(spec)
             provider_raw = str(spec.get("provider") or spec.get("source") or "")
             try:
                 provider = canonical_provider_id(provider_raw)
@@ -74,6 +212,28 @@ class _BundleLoaderMixin:
                     provider=provider,
                     connector_id=str(authority["connector_id"]),
                 )
+                if cash_capability is not None and cash_terms:
+                    if cash_capability.get("execution_timing", {}).get("reference_policy") in {"previous_completed_close", "decision_completed_close"}:
+                        import pandas as pd
+                        original_start=pd.Timestamp(execution_request["window"]["start"])
+                        history_months=spec.get("completed_month_history",0)
+                        if history_months:
+                            source_start=original_start.replace(day=1)-pd.DateOffset(months=history_months)
+                            execution_request["financial_start"]=original_start.isoformat().replace("+00:00","Z")
+                        else:source_start=original_start-pd.Timedelta(days=8)
+                        execution_request["window"] = {**execution_request["window"], "start": source_start.isoformat().replace("+00:00", "Z")}
+                    execution_request["cash_quantity_capability"] = dict(
+                        cash_capability
+                    )
+                    execution_request["instrument_terms"] = [
+                        {
+                            "symbol": item.symbol,
+                            "instrument_id": item.instrument_id,
+                            "settlement_currency": item.settlement_currency,
+                            "corporate_action_status": item.corporate_action_status,
+                        }
+                        for item in cash_terms
+                    ]
                 execution = self._collect_v3_provider_descriptor(
                     request=execution_request,
                     provider=provider,
@@ -85,8 +245,19 @@ class _BundleLoaderMixin:
                 )
                 execution_window = execution_request["window"]
             else:
+                # Public bar-time sources are external to the engine. The raw
+                # file connector has a separate local_file descriptor contract.
+                # Adapt only this boundary; preserve the explicit provider ID so
+                # ingress still rejects a mismatch with the actual file suffix.
+                file_spec = dict(spec)
+                stream = dict(spec.get("execution_stream") or {})
+                source = dict(stream.get("source") or {})
+                if source.get("kind") == "external":
+                    source["kind"] = "local_file"
+                    stream["source"] = source
+                    file_spec["execution_stream"] = stream
                 execution = self._collect_v3_file_execution_descriptor(
-                    spec=spec,
+                    spec=file_spec,
                     config_file_path=config_file_path,
                     cancellation_check=cancellation_check,
                     observer=observer,
@@ -106,6 +277,10 @@ class _BundleLoaderMixin:
                 source = dict(feature.get("source") or {})
                 if source.get("kind") == "provider_bars":
                     request = self._provider_reference_request(feature)
+                    if (cash_capability is not None
+                        and cash_capability.get("execution_timing", {}).get("reference_policy") in {"previous_completed_close", "decision_completed_close"}
+                        and request.get("source_calendar_id") == execution_request.get("source_calendar_id")):
+                        request["window"] = {**request["window"], "start": execution_request["window"]["start"]}
                     references.append(
                         self._collect_v3_provider_descriptor(
                             request=request,
@@ -149,6 +324,16 @@ class _BundleLoaderMixin:
                     "v3 raw ingress handoff was canceled before atomic seal",
                     provider="market_data",
                 )
+            cash_artifact = execution.pop("cash_execution_evidence_artifact", None)
+            stock_artifact = execution.pop("stock_basis_action_evidence_artifact", None)
+            if isinstance(cash_capability, Mapping) and (isinstance(cash_capability.get("stock_price_basis_policy"), Mapping) or cash_capability.get("corporate_actions", {}).get("mode") == "source_required") and not isinstance(stock_artifact, Mapping):
+                raise MarketDataContractError("stock_basis_action_evidence_missing", "stock policy requires source-neutral evidence", provider="market_data")
+            if cash_capability is not None and cash_terms and cash_artifact is None:
+                raise MarketDataContractError(
+                    "cash_execution_evidence_artifact_missing",
+                    "cash capability v3 requires a connector-produced dual-price evidence artifact",
+                    provider="market_data",
+                )
             raw_request = {
                 "schema_version": "market_data_loader_v3_atomic_ingress_seal_request.v1",
                 "execution_artifact": execution,
@@ -156,17 +341,26 @@ class _BundleLoaderMixin:
                 "aggregate_metadata": {
                     "reserved_rows": sum(
                         int(item["metadata_accounting"]["reserved_rows"])
-                        for item in [execution, *references]
+                        for item in [execution, *references, *([stock_artifact] if isinstance(stock_artifact, Mapping) else [])]
                     ),
                     "reserved_encoded_bytes": sum(
                         int(item["metadata_accounting"]["reserved_encoded_bytes"])
-                        for item in [execution, *references]
+                        for item in [execution, *references, *([stock_artifact] if isinstance(stock_artifact, Mapping) else [])]
+                    )
+                    + (
+                        int(cash_artifact["metadata_accounting"]["reserved_encoded_bytes"])
+                        if isinstance(cash_artifact, Mapping)
+                        else 0
                     ),
                     "max_rows": _V3_HANDOFF_METADATA_MAX_ROWS,
                     "max_encoded_bytes": _V3_HANDOFF_METADATA_MAX_BYTES,
                     "reservation_mode": "streaming_before_materialize",
                 },
             }
+            if isinstance(cash_artifact, Mapping):
+                raw_request["cash_evidence_artifact"] = dict(cash_artifact)
+            if isinstance(stock_artifact, Mapping):
+                raw_request["stock_basis_action_evidence_artifact"] = dict(stock_artifact)
             request = build_v3_atomic_ingress_seal_request(raw_request)
             materialized = materialize_v3_atomic_ingress_seal_request(request)
             if progress_callback is not None:
@@ -175,12 +369,12 @@ class _BundleLoaderMixin:
             payload_valid = True
             try:
                 _validate_v3_atomic_ingress_payload(materialized)
-            except ValidationError:
-                # Keep the Rust endpoint as the authoritative rejection boundary.
-                # An empty draft cannot be published and avoids interpreting an
-                # invalid descriptor in Python before Rust validates the request.
-                draft_manifest: Dict[str, Any] = {}
-                payload_valid = False
+            except ValidationError as exc:
+                raise MarketDataContractError(
+                    "v3_atomic_handoff_schema_invalid", exc.message,
+                    provider="market_data",
+                    details={"path":list(exc.absolute_path),"schema_path":list(exc.absolute_schema_path)},
+                ) from exc
             else:
                 draft_manifest = build_v3_atomic_draft_manifest(spec, materialized)
             if progress_callback is not None and payload_valid:

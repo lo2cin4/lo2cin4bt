@@ -52,7 +52,7 @@ from .module_identity import VALIDATION_WORKFLOW_CANONICAL, module_matches
 
 INCLUDED_STRATEGY_EXAMPLE_FILENAMES = frozenset(
     {
-        "strategy-run-btcusd-binance-1m-sma-matrix-example.json",
+        "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
         "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
         "strategy-run-btcusdt-binance-1m-sma-10-20-example.json",
         "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",

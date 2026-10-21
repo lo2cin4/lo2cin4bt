@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import date, timedelta
 import hashlib
 import itertools
 from decimal import Decimal, InvalidOperation
@@ -29,6 +30,7 @@ from backtester.ops.registry import build_registry, materialize_operation_defaul
 from backtester.RuntimeContracts_backtester import build_normalized_strategy_plan
 from runtime_contracts.timeframe_contracts import (
     parse_external_feature_max_age_ns,
+    validate_calendar_window_start,
     validate_bar_time_contract,
 )
 
@@ -71,6 +73,9 @@ STRATEGY_PRESET_IDS = {
     "",
     "single_asset_signal",
 }
+
+EVALUATION_POLICY_CONTRACT_VERSION = "evaluation-policy.v1"
+EVALUATION_START_MODES = {"prehistory", "cold_start"}
 
 ALLOCATION_METHOD_IDS = {
     "",
@@ -200,6 +205,10 @@ def normalize_strategy_run_config(
     - already-normalized canonical schema
     """
 
+    from backtester.PerpetualConfig_backtester import validate_authoring
+    validate_authoring(raw_config)
+    from backtester.StockPriceBasisConfig_backtester import validate_authoring as validate_stock_authoring
+    validate_stock_authoring(raw_config)
     raw = deepcopy(dict(raw_config or {}))
     if is_strategy_run_schema_version(
         raw.get("schema_version")
@@ -428,12 +437,174 @@ def validate_strategy_run_config(config: Mapping[str, Any]) -> None:
     _finalize_normalized(dict(config or {}))
 
 
+def validate_evaluation_policy_contract(payload: Any) -> None:
+    """Validate the optional evaluation start policy without inferring defaults."""
+
+    if not isinstance(payload, Mapping):
+        raise StrategyRunConfigError(
+            "data.evaluation_policy must be an object when supplied"
+        )
+    expected = {"contract_version", "start_mode"}
+    unknown = sorted(set(payload) - expected)
+    missing = sorted(expected - set(payload))
+    if unknown or missing:
+        raise StrategyRunConfigError(
+            "data.evaluation_policy fields are invalid: "
+            f"missing={missing}, unknown={unknown}"
+        )
+    if (
+        not isinstance(payload["contract_version"], str)
+        or payload["contract_version"] != EVALUATION_POLICY_CONTRACT_VERSION
+    ):
+        raise StrategyRunConfigError(
+            "data.evaluation_policy.contract_version must be "
+            f"{EVALUATION_POLICY_CONTRACT_VERSION}"
+        )
+    if (
+        not isinstance(payload["start_mode"], str)
+        or payload["start_mode"] not in EVALUATION_START_MODES
+    ):
+        raise StrategyRunConfigError(
+            "data.evaluation_policy.start_mode must be one of: "
+            "cold_start, prehistory"
+        )
+
+
+def validate_evaluation_window_contract(
+    payload: Any, *, data: Mapping[str, Any], policy: Mapping[str, Any] | None
+) -> None:
+    """Validate explicit scoring bounds against acquisition and session identity."""
+
+    if not isinstance(payload, Mapping):
+        raise StrategyRunConfigError(
+            "data.evaluation_window must be an object when supplied"
+        )
+    expected = {"history_start", "score_start", "score_end"}
+    unknown = sorted(set(payload) - expected)
+    missing = sorted(expected - set(payload))
+    if unknown or missing:
+        raise StrategyRunConfigError(
+            "data.evaluation_window fields are invalid: "
+            f"missing={missing}, unknown={unknown}"
+        )
+    if policy is None:
+        raise StrategyRunConfigError(
+            "data.evaluation_window requires data.evaluation_policy"
+        )
+
+    parsed: Dict[str, date] = {}
+    for field in ("history_start", "score_start", "score_end"):
+        value = payload.get(field)
+        if not isinstance(value, str):
+            raise StrategyRunConfigError(
+                f"data.evaluation_window.{field} must be canonical YYYY-MM-DD"
+            )
+        try:
+            parsed[field] = date.fromisoformat(value)
+        except ValueError as exc:
+            raise StrategyRunConfigError(
+                f"data.evaluation_window.{field} must be canonical YYYY-MM-DD"
+            ) from exc
+        if parsed[field].isoformat() != value:
+            raise StrategyRunConfigError(
+                f"data.evaluation_window.{field} must be canonical YYYY-MM-DD"
+            )
+
+    acquisition: Dict[str, date] = {}
+    for field in ("start_date", "end_date"):
+        value = data.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise StrategyRunConfigError(
+                f"data.evaluation_window requires explicit data.{field}"
+            )
+        try:
+            acquisition[field] = date.fromisoformat(value)
+        except ValueError as exc:
+            raise StrategyRunConfigError(
+                f"data.{field} must be canonical YYYY-MM-DD when evaluation_window is supplied"
+            ) from exc
+        if acquisition[field].isoformat() != value:
+            raise StrategyRunConfigError(
+                f"data.{field} must be canonical YYYY-MM-DD when evaluation_window is supplied"
+            )
+
+    history_start = parsed["history_start"]
+    score_start = parsed["score_start"]
+    score_end = parsed["score_end"]
+    if not (
+        acquisition["start_date"]
+        <= history_start
+        <= score_start
+        <= score_end
+        < acquisition["end_date"]
+    ):
+        raise StrategyRunConfigError(
+            "data.evaluation_window requires data.start_date <= history_start "
+            "<= score_start <= score_end < data.end_date"
+        )
+
+    start_mode = policy.get("start_mode")
+    if start_mode == "cold_start" and history_start != score_start:
+        raise StrategyRunConfigError(
+            "cold_start requires evaluation_window.history_start == score_start"
+        )
+    if start_mode == "prehistory" and history_start >= score_start:
+        raise StrategyRunConfigError(
+            "prehistory requires evaluation_window.history_start < score_start"
+        )
+
+    session_model = _dict(_dict(data.get("bar_time")).get("session_model"))
+    calendar_id = str(session_model.get("calendar_id") or "").strip()
+    if not calendar_id:
+        raise StrategyRunConfigError(
+            "data.evaluation_window requires a declared session calendar"
+        )
+    from runtime_contracts.calendar_windows import resolve_calendar_window
+
+    for field, session_date in parsed.items():
+        try:
+            resolution = resolve_calendar_window(
+                calendar_id,
+                session_date.isoformat(),
+                (session_date + timedelta(days=1)).isoformat(),
+            )
+        except ValueError as exc:
+            raise StrategyRunConfigError(
+                f"data.evaluation_window.{field} is invalid for declared calendar "
+                f"{calendar_id}: {exc}"
+            ) from exc
+        if not any(
+            item.session_label == session_date.isoformat()
+            for item in resolution.sessions
+        ):
+            raise StrategyRunConfigError(
+                f"data.evaluation_window.{field} must be a {calendar_id} session label"
+            )
+
+
 def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     out = deepcopy(config)
     out["schema_version"] = SCHEMA_VERSION
     out["platform"] = _dict(out.get("platform"))
     out["data"] = _dict(out.get("data"))
+    if "tradable_benchmark" in out["data"]:
+        from backtester.PerpetualBenchmark_backtester import validate_declaration
+        validate_declaration(out)
+    if "evaluation_policy" in out["data"]:
+        validate_evaluation_policy_contract(out["data"]["evaluation_policy"])
+    if "sealed_bundle_reuse" in out["data"]:
+        _validate_sealed_bundle_reuse_contract(out["data"]["sealed_bundle_reuse"])
     _validate_data_time_contract(out["data"])
+    if "evaluation_window" in out["data"]:
+        validate_evaluation_window_contract(
+            out["data"]["evaluation_window"],
+            data=out["data"],
+            policy=(
+                out["data"].get("evaluation_policy")
+                if isinstance(out["data"].get("evaluation_policy"), Mapping)
+                else None
+            ),
+        )
     out["universe"] = _dict(out.get("universe"))
     if _dict(out.get("factor_pipeline")):
         raise StrategyRunConfigError(
@@ -493,6 +664,7 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
         out["risk"]["gate_action"] = gate_action
     out["parameter_domains"] = _dict(out.get("parameter_domains"))
     out["combo_limits"] = _dict(out.get("combo_limits"))
+    _validate_execution_selection(out)
     out["metricstracker"] = _dict(out.get("metricstracker"))
     out["statanalyser"] = _dict(out.get("statanalyser"))
     out["outputs"] = _dict(out.get("outputs"))
@@ -515,13 +687,14 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
         account_type_explicit=account_type_explicit,
         leverage_limit_explicit=leverage_limit_explicit,
     )
-    margin = _dict(_dict(out.get("fill_model")).get("margin"))
-    account = _dict(_dict(out.get("simulation")).get("account"))
-    margin.setdefault(
-        "maintenance_margin_ratio",
-        1.0 if account.get("account_type") == "cash" else 0.25,
-    )
-    out["fill_model"]["margin"] = margin
+    if "perpetual_execution_config" not in out["simulation"]:
+        margin = _dict(_dict(out.get("fill_model")).get("margin"))
+        account = _dict(_dict(out.get("simulation")).get("account"))
+        margin.setdefault(
+            "maintenance_margin_ratio",
+            1.0 if account.get("account_type") == "cash" else 0.25,
+        )
+        out["fill_model"]["margin"] = margin
 
     allocation_method = str(out["allocation"].get("method") or "").strip().lower()
     if allocation_method not in ALLOCATION_METHOD_IDS:
@@ -565,10 +738,11 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     out["universe"]["symbols"] = [
         str(item).strip().upper() for item in symbols if str(item).strip()
     ]
-    runtime_cost = _dict(_dict(out.get("fill_model")).get("cost"))
-    runtime_cost.setdefault("short_borrow_rate_annual", 0.0)
-    runtime_cost.setdefault("borrow_day_count", 252)
-    out["fill_model"]["cost"] = runtime_cost
+    if "perpetual_execution_config" not in out["simulation"]:
+        runtime_cost = _dict(_dict(out.get("fill_model")).get("cost"))
+        runtime_cost.setdefault("short_borrow_rate_annual", 0.0)
+        runtime_cost.setdefault("borrow_day_count", 252)
+        out["fill_model"]["cost"] = runtime_cost
     _validate_strategy_profile(out)
     _validate_position_decision_contract(out)
     _validate_timeline_target_action_contract(out)
@@ -578,6 +752,38 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     except StrategyBuildingBlockSupportError as exc:
         raise StrategyRunConfigError(str(exc)) from exc
     return out
+
+
+def _validate_sealed_bundle_reuse_contract(payload: Any) -> None:
+    if not isinstance(payload, Mapping):
+        raise StrategyRunConfigError("data.sealed_bundle_reuse must be an object")
+    expected = {"source_run_id", "bundle_id", "content_hash"}
+    unknown = sorted(set(payload) - expected)
+    missing = sorted(expected - set(payload))
+    if unknown or missing:
+        raise StrategyRunConfigError(
+            "data.sealed_bundle_reuse fields are invalid: "
+            f"missing={missing}, unknown={unknown}"
+        )
+    source_run_id = payload.get("source_run_id")
+    bundle_id = payload.get("bundle_id")
+    content_hash = payload.get("content_hash")
+    if not isinstance(source_run_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,80}", source_run_id
+    ):
+        raise StrategyRunConfigError(
+            "data.sealed_bundle_reuse.source_run_id is invalid"
+        )
+    if not isinstance(bundle_id, str) or not re.fullmatch(
+        r"mdbv3-sha256-[0-9a-f]{64}", bundle_id
+    ):
+        raise StrategyRunConfigError("data.sealed_bundle_reuse.bundle_id is invalid")
+    if not isinstance(content_hash, str) or not re.fullmatch(
+        r"[0-9a-f]{64}", content_hash
+    ):
+        raise StrategyRunConfigError(
+            "data.sealed_bundle_reuse.content_hash is invalid"
+        )
 
 
 def _validate_timeline_target_action_contract(config: Mapping[str, Any]) -> None:
@@ -653,7 +859,7 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
     retired_direct_target_field = "_".join(("target", "weight", "field"))
     legacy_fields = sorted(
         field
-        for field in ("entry", "exit", retired_direct_target_field)
+        for field in ("entry", "exit", retired_direct_target_field, "target_weight")
         if field in signals
     )
     if legacy_fields:
@@ -662,15 +868,19 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
             "or entry/exit routes: " + ", ".join(legacy_fields)
         )
 
+    kind = raw_decision.get("kind")
+    if kind not in ("long_short_flat", "long_flat"):
+        raise StrategyRunConfigError("signals.position_decision.kind is unsupported")
+    long_flat = kind == "long_flat"
     expected = {
-        "kind": "long_short_flat",
+        "kind": kind,
         "positive": "long",
-        "negative": "short",
-        "zero": "flat",
+        "negative": "flat" if long_flat else "short",
         "missing": "no_action",
     }
-    unknown = sorted(set(raw_decision) - ({"field"} | set(expected)))
-    missing = sorted(({"field"} | set(expected)) - set(raw_decision))
+    known_fields = {"field", "same_target_policy", "zero"} | set(expected)
+    unknown = sorted(set(raw_decision) - known_fields)
+    missing = sorted(({"field", "zero"} | set(expected)) - set(raw_decision))
     if unknown or missing:
         raise StrategyRunConfigError(
             "signals.position_decision fields are invalid: "
@@ -681,6 +891,15 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
             raise StrategyRunConfigError(
                 f"signals.position_decision.{field} must be {required}"
             )
+    if raw_decision["zero"] not in ("flat", "no_action"):
+        raise StrategyRunConfigError(
+            "signals.position_decision.zero must be flat or no_action"
+        )
+    same_target_policy = raw_decision.get("same_target_policy", "reapply_target")
+    if same_target_policy not in ("reapply_target", "hold_until_change"):
+        raise StrategyRunConfigError(
+            "signals.position_decision.same_target_policy must be reapply_target or hold_until_change"
+        )
     source_field = str(raw_decision.get("field") or "").strip()
     computed_names = {
         str(item.get("name") or "").strip()
@@ -699,9 +918,13 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
         )
     required_weights = {
         "long_weight": lambda value: value > 0.0,
-        "short_weight": lambda value: value < 0.0,
         "flat_weight": lambda value: value == 0.0,
     }
+    if long_flat:
+        if "short_weight" in allocation:
+            raise StrategyRunConfigError("long_flat must not declare allocation.short_weight")
+    else:
+        required_weights["short_weight"] = lambda value: value < 0.0
     for name, predicate in required_weights.items():
         raw_value = allocation.get(name)
         if not isinstance(raw_value, (int, float)) or isinstance(raw_value, bool):
@@ -718,7 +941,7 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
             raise StrategyRunConfigError(
                 f"allocation.{name} has an invalid long/short/flat value"
             )
-    if not bool(_dict(config.get("risk")).get("allow_short", False)):
+    if not long_flat and not bool(_dict(config.get("risk")).get("allow_short", False)):
         raise StrategyRunConfigError(
             "position_decision with a negative short_weight requires "
             "risk.allow_short=true",
@@ -752,6 +975,21 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
         raise StrategyRunConfigError(
             "position_decision requires either same-session open/close actions "
             "or one next-open apply_position_decision action"
+        )
+    if same_target_policy == "hold_until_change" and actions != next_open_actions:
+        raise StrategyRunConfigError(
+            "signals.position_decision.same_target_policy=hold_until_change requires next-open actions"
+        )
+    capability = _dict(_dict(config.get("simulation")).get("cash_quantity_capability"))
+    if capability and capability.get("schema_version") != "cash_quantity_execution.v5" and (
+        capability.get("schema_version") != "cash_quantity_execution.v3"
+        or not long_flat
+        or same_target_policy != "hold_until_change"
+        or actions != next_open_actions
+        or allocation.get("long_weight") != 1
+    ):
+        raise StrategyRunConfigError(
+            "cash position_decision requires v3 long_flat, hold_until_change, next-open and long_weight=1"
         )
 
 
@@ -837,6 +1075,15 @@ def _validate_external_feature_time_contract(data: Mapping[str, Any]) -> None:
         return
     if not isinstance(raw_features, list):
         raise StrategyRunConfigError("data.external_features must be a list")
+    session_model = _dict(_dict(data.get("bar_time")).get("session_model"))
+    try:
+        validate_calendar_window_start(
+            data.get("start_date"),
+            session_model.get("calendar_id"),
+            field="data.start_date",
+        )
+    except ValueError as exc:
+        raise StrategyRunConfigError(str(exc)) from exc
     for index, feature in enumerate(raw_features):
         if not isinstance(feature, Mapping):
             raise StrategyRunConfigError(
@@ -868,6 +1115,18 @@ def _validate_external_feature_time_contract(data: Mapping[str, Any]) -> None:
                 f"data.external_features[{index}].availability.available_time_field "
                 "must be available_timestamp"
             )
+        source = feature.get("source")
+        if isinstance(source, Mapping) and source.get("kind") == "provider_bars":
+            window = source.get("window")
+            if isinstance(window, Mapping):
+                try:
+                    validate_calendar_window_start(
+                        window.get("start"),
+                        feature.get("calendar_id"),
+                        field=f"data.external_features[{index}].source.window.start",
+                    )
+                except ValueError as exc:
+                    raise StrategyRunConfigError(str(exc)) from exc
 
 
 def validate_computed_field_evaluation_domains(
@@ -972,8 +1231,38 @@ def validate_computed_field_evaluation_domains(
 
 
 def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
-    simulation = _dict(raw_simulation)
-    unknown_sections = sorted(set(simulation) - {"account", "venue", "clock"})
+    simulation = deepcopy(_dict(raw_simulation))
+    legacy_actions = False
+    capability = simulation.get("cash_quantity_capability")
+    if isinstance(capability, dict):
+        legacy = capability.pop("stock_basis_action_policy", None)
+        if legacy is not None:
+            if "stock_price_basis_policy" in capability or "corporate_actions" in capability or legacy.get("dividend_policy") != "ex_date_receivable_not_spendable":
+                raise StrategyRunConfigError("conflicting legacy stock policy")
+            price = dict(legacy); price.pop("dividend_policy")
+            capability["stock_price_basis_policy"] = price
+            capability["corporate_actions"] = {"mode":"source_required", "source":"same_provider"}
+        actions = capability.get("corporate_actions")
+        if actions is not None and actions.get("schema_version") not in {"corporate_action_policy.v2", "corporate_action_policy.v3"}:
+            if actions not in ({"mode":"disabled"}, {"mode":"source_required","source":"same_provider"}):
+                raise StrategyRunConfigError("invalid legacy corporate_actions")
+            legacy_actions = actions["mode"] == "source_required"
+            if "stock_price_basis_policy" in capability:
+                capability["corporate_actions"] = {"schema_version":"corporate_action_policy.v2", "event_clock_policy":"ex_date_open_assumed",
+                    "dividends": {"mode":"source_required","source":"same_provider"} if legacy_actions else {"mode":"not_modeled"},
+                    "splits":{"mode":"verified_none","source":"same_provider"}}
+        elif actions is not None:
+            if set(actions) != {"schema_version","event_clock_policy","dividends","splits"} or actions["event_clock_policy"] != "ex_date_open_assumed":
+                raise StrategyRunConfigError("invalid corporate_action_policy.v2")
+            if actions["dividends"] not in ({"mode":"not_modeled"}, {"mode":"source_required","source":"same_provider"}):
+                raise StrategyRunConfigError("invalid dividends policy")
+            allowed_splits = ({"mode":"source_required","source":"same_provider","fractional_share_policy":"simulated_cash_in_lieu_at_effective_open"},) if actions["schema_version"] == "corporate_action_policy.v3" else ({"mode":"verified_none","source":"same_provider"}, {"mode":"source_required","source":"same_provider"})
+            if actions["splits"] not in allowed_splits:
+                raise StrategyRunConfigError("invalid splits policy")
+    unknown_sections = sorted(
+        set(simulation)
+        - {"account", "venue", "clock", "cash_quantity_capability", "instrument_terms", "perpetual_execution_config"}
+    )
     if unknown_sections:
         raise StrategyRunConfigError(
             "Unknown simulation fields: " + ", ".join(unknown_sections)
@@ -1002,6 +1291,38 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
         "tie_breaker": "source_then_sequence",
         **_dict(simulation.get("clock")),
     }
+    actions = _dict(_dict(simulation.get("cash_quantity_capability")).get("corporate_actions"))
+    from backtester.StockPriceBasisConfig_backtester import dividends_required as any_required_dividends
+    required_dividends = any_required_dividends(_dict(simulation.get("cash_quantity_capability")))
+    if legacy_actions and "dividend_settlement_policy" not in account:
+        account["dividend_settlement_policy"] = {"schema_version":"dividend_settlement_policy.v2", "kind":"simulated_after_ex_date", "delay_calendar_days":30}
+        account["dividend_settlement_provenance"] = "legacy_default_materialized"
+    policy = account.get("dividend_settlement_policy")
+    if policy is not None and policy.get("schema_version") == "simulated_dividend_settlement.v1":
+        legacy_constants = {"schema_version":"simulated_dividend_settlement.v1", "kind":"ex_date_calendar_delay",
+            "session_rule":"first_available_session_open_on_or_after_due", "settlement_source":"simulation_policy_not_provider_payment"}
+        if set(policy) != {*legacy_constants,"delay_calendar_days"} or any(policy.get(key) != value for key,value in legacy_constants.items()):
+            raise StrategyRunConfigError("invalid explicit legacy dividend settlement policy")
+        if not legacy_actions:
+            raise StrategyRunConfigError("legacy settlement conflicts with new corporate policy")
+        account["dividend_settlement_policy"] = policy = {"schema_version":"dividend_settlement_policy.v2", "kind":"simulated_after_ex_date", "delay_calendar_days":policy["delay_calendar_days"]}
+        account["dividend_settlement_provenance"] = "legacy_explicit_converted"
+    if required_dividends and policy is None:
+        raise StrategyRunConfigError("source_required dividends require explicit settlement policy")
+    if not required_dividends and policy is not None:
+        raise StrategyRunConfigError("not_modeled dividends cannot settle")
+    if policy is not None:
+        only = policy == {"schema_version":"dividend_settlement_policy.v2", "kind":"receivable_only"}
+        delayed = (set(policy) == {"schema_version","kind","delay_calendar_days"} and policy.get("schema_version") == "dividend_settlement_policy.v2" and policy.get("kind") == "simulated_after_ex_date" and type(policy.get("delay_calendar_days")) is int and 1 <= policy["delay_calendar_days"] <= 3660)
+        if (account.get("account_type") != "cash" and not (account.get("account_type")=="margin" and _dict(simulation.get("cash_quantity_capability")).get("schema_version")=="cash_quantity_execution.v5")) or not (only or delayed):
+            raise StrategyRunConfigError("invalid dividend_settlement_policy.v2")
+    if policy is not None:
+        account.setdefault("dividend_settlement_provenance","explicit")
+    reinvestment = account.setdefault("dividend_reinvestment_policy", {"schema_version":"dividend_reinvestment_policy.v1", "mode":"none"})
+    if not isinstance(reinvestment, dict) or set(reinvestment) != {"schema_version","mode"} or reinvestment.get("schema_version") != "dividend_reinvestment_policy.v1" or reinvestment.get("mode") not in {"none","simulated_same_asset"}:
+        raise StrategyRunConfigError("invalid dividend_reinvestment_policy.v1")
+    if reinvestment["mode"] == "simulated_same_asset" and (not required_dividends or account.get("account_type") != "cash" or not policy or policy.get("kind") != "simulated_after_ex_date"):
+        raise StrategyRunConfigError("simulated_same_asset requires cash source_required dividends and simulated_after_ex_date settlement")
     _reject_unknown_fields(
         account,
         {
@@ -1011,6 +1332,9 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
             "position_mode",
             "account_type",
             "leverage_limit",
+            "dividend_settlement_policy",
+            "dividend_reinvestment_policy",
+            "dividend_settlement_provenance",
         },
         section="simulation.account",
     )
@@ -1043,15 +1367,15 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
     venue["routing"] = str(venue["routing"]).strip().lower()
     clock = {key: str(value).strip().lower() for key, value in clock.items()}
 
-    if not re.fullmatch(r"[A-Z]{3}", account["base_currency"]):
+    if not re.fullmatch(r"[A-Z]{3,12}", account["base_currency"]):
         raise StrategyRunConfigError(
-            "simulation.account.base_currency must be a 3-letter code"
+            "simulation.account.base_currency must be a 3 to 12 letter currency identifier"
         )
     if account["balance_mode"] not in {"normalized_equity", "cash"}:
         raise StrategyRunConfigError("Unknown simulation.account.balance_mode")
     if account["position_mode"] not in {"netting", "hedging"}:
         raise StrategyRunConfigError("Unknown simulation.account.position_mode")
-    if account["account_type"] not in {"cash", "margin"}:
+    if account["account_type"] not in {"cash", "margin", "usdt_perpetual"}:
         raise StrategyRunConfigError("Unknown simulation.account.account_type")
     if (
         not math.isfinite(account["starting_balance"])
@@ -1084,7 +1408,22 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
         "tie_breaker": "source_then_sequence",
     }:
         raise StrategyRunConfigError("Unknown simulation.clock semantics")
-    return {"account": account, "venue": venue, "clock": clock}
+    materialized = {"account": account, "venue": venue, "clock": clock}
+    if "perpetual_execution_config" in simulation:
+        materialized["perpetual_execution_config"] = deepcopy(simulation["perpetual_execution_config"])
+    if "cash_quantity_capability" in simulation:
+        capability = simulation["cash_quantity_capability"]
+        if not isinstance(capability, Mapping):
+            raise StrategyRunConfigError(
+                "simulation.cash_quantity_capability must be an object"
+            )
+        materialized["cash_quantity_capability"] = deepcopy(dict(capability))
+    if "instrument_terms" in simulation:
+        terms = simulation["instrument_terms"]
+        if not isinstance(terms, list) or any(not isinstance(item, Mapping) for item in terms):
+            raise StrategyRunConfigError("simulation.instrument_terms must be an array of objects")
+        materialized["instrument_terms"] = deepcopy(terms)
+    return materialized
 
 
 def _align_simulated_account_with_risk(
@@ -1103,7 +1442,7 @@ def _align_simulated_account_with_risk(
         account["account_type"] = "margin"
     if requires_margin and not leverage_limit_explicit:
         account["leverage_limit"] = required_leverage
-    if requires_margin and account.get("account_type") != "margin":
+    if requires_margin and account.get("account_type") not in {"margin", "usdt_perpetual"}:
         raise StrategyRunConfigError(
             "Short or leveraged strategies require simulation.account.account_type=margin"
         )
@@ -1340,7 +1679,8 @@ def _apply_strategy_profile_defaults(config: Dict[str, Any]) -> None:
             allocation["method"] = "position_state"
         if signals.get("position_decision"):
             allocation.setdefault("long_weight", 1.0)
-            allocation.setdefault("short_weight", -1.0)
+            if _dict(signals["position_decision"]).get("kind") != "long_flat":
+                allocation.setdefault("short_weight", -1.0)
             allocation.setdefault("flat_weight", 0.0)
         else:
             allocation.setdefault("target_weight", 1.0)
@@ -1355,6 +1695,10 @@ def _apply_strategy_profile_defaults(config: Dict[str, Any]) -> None:
 def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
     """Materialize one explicit simulation contract for every strategy profile."""
 
+    if "perpetual_execution_config" in _dict(config.get("simulation")):
+        from backtester.PerpetualConfig_backtester import validate_fill
+        validate_fill(_dict(config.get("fill_model")))
+        return
     fill_model = _dict(config.get("fill_model"))
     fill_model.setdefault("timing", "signal_close_for_next_bar")
     fill_model.setdefault("price", "close_to_close")
@@ -1438,7 +1782,10 @@ def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
             signal.setdefault("months", list(range(1, 13)))
         if signal:
             signals[signal_name] = signal
-    if allocation_method == "position_state":
+    if (
+        allocation_method == "position_state"
+        and not signals.get("position_decision")
+    ):
         signals.setdefault("target_weight", float(allocation["target_weight"]))
 
     config["fill_model"] = fill_model
@@ -1871,6 +2218,63 @@ def _param_axes(config: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return axes
 
 
+def _validate_execution_selection(config: Dict[str, Any]) -> None:
+    limits = config["combo_limits"]
+    if "execution_selection" not in limits:
+        return
+    if config["platform"]["workflow_id"] != "parameter_matrix":
+        raise StrategyRunConfigError("execution_selection is parameter_matrix-only")
+    selected = limits["execution_selection"]
+    domains = config["parameter_domains"]
+    if not isinstance(selected, list) or not selected or not domains:
+        raise StrategyRunConfigError(
+            "execution_selection requires a nonempty combo list and domains"
+        )
+    from backtester.EngineRequest_backtester import canonical_parameter_suffix
+
+    normalized, seen = [], set()
+    for combo in selected:
+        if not isinstance(combo, dict) or set(combo) != set(domains):
+            raise StrategyRunConfigError(
+                "execution_selection keys must exactly match parameter_domains"
+            )
+        values = {}
+        for name, value in combo.items():
+            axis = parameter_domain_values(domains[name])
+            if isinstance(value, bool) and any(
+                isinstance(v, (int, float)) and not isinstance(v, bool) for v in axis
+            ):
+                raise StrategyRunConfigError(
+                    "execution_selection bool cannot stand for a number"
+                )
+            signature = canonical_parameter_suffix({name: value})
+            matches = [
+                v
+                for v in axis
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    and Decimal(str(value)) == Decimal(str(v))
+                )
+                or canonical_parameter_suffix({name: v}) == signature
+            ]
+            if not matches:
+                raise StrategyRunConfigError(
+                    f"execution_selection value outside domain: {name}"
+                )
+            values[name] = matches[0]
+        signature = canonical_parameter_suffix(values)
+        if signature in seen:
+            raise StrategyRunConfigError(
+                "execution_selection contains duplicate canonical combos"
+            )
+        seen.add(signature)
+        normalized.append(values)
+    limits["execution_selection"] = normalized
+
+
 def _combo_guard(config: Mapping[str, Any]) -> Dict[str, Any]:
     combo_limits = _dict(config.get("combo_limits"))
     domains = _dict(config.get("parameter_domains"))
@@ -1888,6 +2292,9 @@ def _combo_guard(config: Mapping[str, Any]) -> Dict[str, Any]:
         "warn_combos": combo_limits.get("warn_combos"),
         "hard_cap_combos": combo_limits.get("hard_cap_combos"),
         "estimated_total_combos": total_combos,
+        "domain_count": total_combos,
+        "selected_count": len(combo_limits["execution_selection"]) if "execution_selection" in combo_limits else total_combos,
+        **({"execution_selection":deepcopy(combo_limits["execution_selection"])} if "execution_selection" in combo_limits else {}),
         "window_cap_combos": combo_limits.get("window_cap_combos"),
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine_request::ExternalFeatureAlignmentPolicyV1;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,7 +27,38 @@ pub struct MarketDataBundleV3AtomicIngressSealRequest {
     pub schema_version: String,
     pub execution_artifact: AtomicIngressArtifactDescriptor,
     pub reference_artifacts: Vec<AtomicIngressArtifactDescriptor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_cash_evidence_artifact"
+    )]
+    pub cash_evidence_artifact: Option<AtomicIngressArtifactDescriptor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_cash_open_quote_artifact"
+    )]
+    pub cash_open_quote_artifact: Option<AtomicIngressArtifactDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_optional_cash_evidence_artifact")]
+    pub stock_basis_action_evidence_artifact: Option<AtomicIngressArtifactDescriptor>,
     pub aggregate_metadata: AtomicIngressAggregateMetadata,
+}
+
+fn deserialize_optional_cash_open_quote_artifact<'de, D>(
+    deserializer: D,
+) -> Result<Option<AtomicIngressArtifactDescriptor>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "cash_open_quote_artifact must be omitted or a non-null descriptor",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -52,8 +84,57 @@ pub struct AtomicIngressArtifactDescriptor {
     pub source_identity: Value,
     pub session_windows: Vec<Value>,
     pub calendar_rules_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_schema_version: Option<String>,
     #[serde(default)]
     pub feature_spec: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_stream_request_coverage"
+    )]
+    pub request_coverage: Option<Value>,
+}
+
+fn deserialize_optional_cash_evidence_artifact<'de, D>(
+    deserializer: D,
+) -> Result<Option<AtomicIngressArtifactDescriptor>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "cash_evidence_artifact must be omitted or a non-null descriptor",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+fn deserialize_optional_stream_request_coverage<'de, D>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    if let Some(value) = &value {
+        validate_stream_request_coverage_value(value).map_err(serde::de::Error::custom)?;
+    }
+    Ok(value)
+}
+
+pub(crate) fn validate_stream_request_coverage_value(value: &Value) -> Result<(), String> {
+    let stream: crate::engine_request::StreamRequestCoverageV1 =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    let contract = crate::engine_request::RequestCoverageContractV1 {
+        contract_version: "xm2c-1".to_string(),
+        execution: stream,
+        references: BTreeMap::new(),
+    };
+    contract.validate().map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -155,6 +236,8 @@ pub struct MarketDataBundleV3SealReport {
 pub struct MarketDataBundleV3 {
     pub schema_version: String,
     pub contract_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_coverage_contract_version: Option<String>,
     pub bundle_id: String,
     pub seal: SealSpec,
     pub ingress_contract: String,
@@ -191,6 +274,10 @@ pub struct AggregationPolicy {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionStream {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_optional_account_inputs")]
+    pub account_inputs: Option<crate::perpetual_account_data::AccountInputDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_type: Option<crate::binance_market_data_ingress::BinanceMarket>,
     pub stream_id: String,
     pub role: String,
     pub symbols: Vec<String>,
@@ -204,6 +291,12 @@ pub struct ExecutionStream {
     pub timestamp_semantics: ExecutionTimestampSemantics,
     pub table: String,
     pub session_window_table: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_stream_request_coverage"
+    )]
+    pub request_coverage: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -212,6 +305,11 @@ pub struct ExecutionTimestampSemantics {
     pub timestamp_convention: BarTimestampConventionV1,
     pub interval_boundary: BarIntervalBoundaryV1,
     pub availability_policy: BarAvailabilityPolicyV1,
+}
+
+fn deserialize_optional_account_inputs<'de, D>(deserializer: D) -> Result<Option<crate::perpetual_account_data::AccountInputDescriptor>, D::Error>
+where D: serde::Deserializer<'de> {
+    crate::perpetual_account_data::AccountInputDescriptor::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -230,6 +328,12 @@ pub struct ReferenceStream {
     pub source_row_id_field: String,
     pub table: String,
     pub session_window_table: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_stream_request_coverage"
+    )]
+    pub request_coverage: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -332,11 +436,95 @@ pub struct ExternalFeatureAlignmentIdentity {
     pub destination_execution_stream_id: String,
     pub destination_calendar_id: String,
     pub destination_timezone: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_external_feature_alignment_identity_policy_version",
+        skip_serializing_if = "crate::engine_request::is_legacy_alignment_policy"
+    )]
+    pub policy_version: ExternalFeatureAlignmentPolicyV1,
     pub session_relation: String,
     pub carry_policy: String,
     pub order_cutoff: ExternalFeatureOrderCutoffIdentity,
     pub close_action: String,
     pub missing_destination_close: String,
+}
+
+fn deserialize_external_feature_alignment_identity_policy_version<'de, D>(
+    deserializer: D,
+) -> Result<ExternalFeatureAlignmentPolicyV1, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    match value.as_str() {
+        "asof_available.v1" => Ok(ExternalFeatureAlignmentPolicyV1::AsofAvailableV1),
+        _ => Err(serde::de::Error::custom(format!(
+            "unsupported explicit external feature alignment identity policy_version: {value}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod xm1b_tests {
+    use super::*;
+
+    fn alignment_value() -> Value {
+        serde_json::json!({
+            "destination_execution_stream_id": "execution_daily",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+        })
+    }
+
+    #[test]
+    fn xm1b_identity_round_trips_asof_and_omits_legacy_default() {
+        let legacy: ExternalFeatureAlignmentIdentity =
+            serde_json::from_value(alignment_value()).unwrap();
+        assert!(!serde_json::to_value(&legacy)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("policy_version"));
+
+        let mut asof = alignment_value();
+        asof["policy_version"] = serde_json::json!("asof_available.v1");
+        asof["session_relation"] = serde_json::json!("latest_available_at_destination_cutoff");
+        asof["carry_policy"] = serde_json::json!("bounded_by_max_age");
+        let parsed: ExternalFeatureAlignmentIdentity = serde_json::from_value(asof).unwrap();
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["policy_version"],
+            "asof_available.v1"
+        );
+    }
+
+    #[test]
+    fn xm1b_identity_rejects_noncanonical_or_invalid_explicit_policy_values() {
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!("future.v9"),
+            serde_json::json!("legacy_strict"),
+            serde_json::json!("asof_available_v1"),
+            serde_json::json!(7),
+        ] {
+            let displayed_value = value.to_string();
+            let mut alignment = alignment_value();
+            alignment["policy_version"] = value;
+            assert!(
+                serde_json::from_value::<ExternalFeatureAlignmentIdentity>(alignment).is_err(),
+                "unexpectedly accepted explicit policy_version {displayed_value}"
+            );
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -373,11 +561,67 @@ pub struct BundleTables {
     pub reference_rows: BTreeMap<String, TableSpec>,
     pub session_windows: BTreeMap<String, TableSpec>,
     pub eligibility_mapping: Option<TableSpec>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_cash_execution_evidence"
+    )]
+    pub cash_execution_evidence: Option<TableSpec>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_cash_open_quote_evidence"
+    )]
+    pub cash_open_quote_evidence: Option<TableSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_optional_cash_execution_evidence")]
+    pub stock_basis_action_evidence: Option<TableSpec>,
+}
+
+fn deserialize_optional_cash_open_quote_evidence<'de, D>(
+    deserializer: D,
+) -> Result<Option<TableSpec>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "cash_open_quote_evidence must be omitted or a non-null table",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+fn deserialize_optional_cash_execution_evidence<'de, D>(
+    deserializer: D,
+) -> Result<Option<TableSpec>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "cash_execution_evidence must be omitted or a non-null table",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct SourceDerivationInput { pub path: String, pub sha256: String }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_derivation_input: Option<SourceDerivationInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_price_basis_policy: Option<Value>,
     pub table_id: String,
     pub role: String,
     pub transport: String,

@@ -282,11 +282,6 @@ class ConfigLoader:
             "universe": copy.deepcopy(universe),
         }
 
-    @classmethod
-    def _strategy_run_uses_internal_market_loader(cls, config: Dict[str, Any]) -> bool:
-        platform = cls._dict_section(config, "platform")
-        mode = str(platform.get("strategy_mode_id") or "").strip().lower()
-        return mode == "multi_asset_portfolio"
 
     def _strategy_run_dataloader_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         data = self._dict_section(config, "data")

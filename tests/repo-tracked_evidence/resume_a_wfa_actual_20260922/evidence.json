@@ -1,0 +1,70 @@
+{
+  "schema_version": "resume_a_wfa_actual_evidence.v1",
+  "date": "2026-09-22",
+  "test_command": "C:/Company/data/trading/lo2cin4bt/Repo/.venv/Scripts/python.exe -m pytest tests/test_resume_a_wfa_actual.py -q",
+  "test_result": "2 passed in 8.42s",
+  "binary": {
+    "path": "C:/Company/data/trading/lo2cin4bt/Repo/rust/lo2cin4bt_core/target/release/engine_service_cli.exe",
+    "sha256": "F4130BE150BA3F974AC4BAA901657FE5541DDFF2DCFDD113444F577AD50A1463",
+    "prior_python_evidence_sha256": "20039B18E59B06EEB3A038520808E6777EEBCC2A104CC3395B48E60102E10369"
+  },
+  "fixture": {
+    "kind": "sealed_execution_only_v3",
+    "source": "tests.test_unified_portfolio_wfa_runner._wfa_runner -> seal_execution_only_v3_bundle",
+    "bundle_id": "mdbv3-sha256-85c1ea0a8de0c535b3417cae27ac095ff0cf6bb3dcb4c52c65d76bf5247469fa",
+    "content_hash": "85c1ea0a8de0c535b3417cae27ac095ff0cf6bb3dcb4c52c65d76bf5247469fa",
+    "asof_sealed": false,
+    "effective_context_route": "not_exercised_execution_only_no_external_reference",
+    "effective_context_supported": false,
+    "fake_client": false,
+    "monkeypatch": false,
+    "python_fallback": false,
+    "seed": null,
+    "windowing": {"train_size": 20, "test_size": 5, "step_size": 20, "target_window_count": 1},
+    "candidate_grid": {"threshold": [100, 101]},
+    "persisted_result_artifacts": false
+  },
+  "modes": {
+    "cold_start": {
+      "fold": {"train_start": "2023-01-03", "train_end": "2023-01-31", "test_start": "2023-02-01", "test_end": "2023-02-07", "train_session_count": 20, "test_session_count": 5, "candidate_count": 2, "candidate_viability": "both passed; selection_constraints_disabled", "train_backend_counts": {"signal_rust_engine_request_batch": 1}, "selected_params": {"threshold": 100}, "selected_rank": 1,
+        "train_requests": [
+          {"candidate_id": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_100", "request_hash": "84c59bb96855a466b1071ba13859be0636f949a471de15309d0a85dc35ed475a"},
+          {"candidate_id": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_101", "request_hash": "eac9a3beacdf6692220e57c7209523331135b105d6aaa16d620d4de82ab33971"}
+        ],
+        "oos_request": {"candidate_id": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_100", "request_hash": "d5699bb4c5b4c8396a4ba989679532ea4dd4285ffaacb472d792a763e3f7ab22", "result_identity": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_100 / MultiAssetBacktestResult"},
+        "context_grid": {"route": "execution_only", "policy_mode": "cold_start", "effective_context_validation": "not_applicable"}
+      }
+    },
+    "prehistory": {
+      "fold": {"train_start": "2023-01-03", "train_end": "2023-01-31", "test_start": "2023-02-01", "test_end": "2023-02-07", "train_session_count": 20, "test_session_count": 5, "candidate_count": 2, "candidate_viability": "both passed; selection_constraints_disabled", "train_backend_counts": {"signal_rust_engine_request_batch": 1}, "selected_params": {"threshold": 100}, "selected_rank": 1,
+        "train_requests": [
+          {"candidate_id": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_100", "request_hash": "94f3d93df445846b7826b5d36235b90f17ccebb16dd6b2a02030f948058254a0"},
+          {"candidate_id": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_101", "request_hash": "9dd1c39d2fc9b99b65beb6af47bdfaea78283e3dd0c08a1a7085866b9eff79e1"}
+        ],
+        "oos_request": {"candidate_id": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_100", "request_hash": "1a963fc84953789d577721e8c80891554bcbbcf890e0ac3af43421041c856c66", "result_identity": "resume_a_wfa_two_mode_actual:walk_forward_analysis:threshold_100 / MultiAssetBacktestResult"},
+        "context_grid": {"route": "execution_only", "policy_mode": "prehistory", "effective_context_validation": "not_applicable"}
+      }
+    }
+  },
+  "separate_failures": [
+    {"case": "KOSPI same-session", "error": "StrategyRunConfigError: A data-dependent offset_bars=0 action requires a sealed pre-session dependency proof", "classification": "normalization_harness_boundary", "product_fix_claimed": false},
+    {"case": "KOSPI next-open position_decision matrix", "error": "unsupported_engine_request_shape: Rust could not compile this DecisionPlan; no Python producer fallback is available", "classification": "genuine_runtime_guard", "product_fix_claimed": false},
+    {"case": "SMA prehistory", "error": "prehistory_dependency_not_ready: root=entry field=sma_fast decision_row=0", "classification": "genuine_runtime_guard", "product_fix_claimed": false},
+    {"case": "signal param_ref matrix", "error": "invalid daily rank condition: leaf condition requires right_field, right, or value", "classification": "genuine_runtime_guard", "product_fix_claimed": false}
+  ],
+  "cargo": {
+    "b_source_sha256": "0FBF0E670298085406A75D32BCB6E9C740632DEC454A2DF1E4C6E4B20A8B88B1",
+    "b_command": "cargo test --manifest-path rust/lo2cin4bt_core/Cargo.toml --test f6_core_sink_contract --test f6_core_sink_review --test v230_cash_quantity_reducer --test v230_cash_execution_matcher --test v230_cash_execution_matcher_f3b2 --test v230_cash_execution_matcher_f4_review",
+    "b_result": "3 + 5 + 17 + 14 + 7 + 8 passed; 0 failed",
+    "c_command": "cargo test --manifest-path rust/lo2cin4bt_core/Cargo.toml --test v230_cash_quantity_engine_request_binding",
+    "c_result": "5 passed; 0 failed",
+    "c_source_sha256": {
+      "cash_quantity_contract.rs": "61CDED81AAB041E70932CF4991761699097CDD08A94DD791127023E3536CCBC4",
+      "engine_request.rs": "9A6C1AD86F8108CC01FAE3CA59A49F606B14F8633F703614B21EEBC683D441FD",
+      "lib.rs": "8F1A0B7A34C08E2387416183B2EF313A8116A3036B817949077FC2A32B09C7B1",
+      "runtime_route.rs": "C4DCE8FBD4F9BDDC4BD94F54F5BDCD9F124FF7F6B971E6E3092FB596B26EDFA4",
+      "engine_runtime.rs": "CF441A7F561A3E733161B79AC61AB1DE3F4D40544F748CFBAFEDC5CABB39A091"
+    }
+  },
+  "recovery": {"test_backup": "C:/Company/.trash/20260922-120915000/data/trading/lo2cin4bt/Repo/tests/test_resume_a_wfa_actual.py", "a_did_not_edit_b_or_c_source": true}
+}

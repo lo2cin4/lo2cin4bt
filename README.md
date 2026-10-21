@@ -40,6 +40,8 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 請列出目前有哪些代理（agents）與技能（skills）、它們分別負責甚麼，以及作為新手我可以怎樣使用你。整個流程只做本機研究、回測與學習；不要做實盤交易、下單或要求我提供券商密碼。
 ```
 
+以上提示詞適用於獨立下載或 clone 的 standalone repo。若此 repo 位於由上層 instructions 管理的 managed workspace，應先讀取上層 instructions，並由上層決定 runtime agent；`agents/lo2cin4bt_PM.agent.md` 仍是公開 standalone repo 的入口，不取代上層 authority。
+
 ## ✅ 新手做得到的事
 
 - 成功啟動 lo2cin4bt。
@@ -200,8 +202,8 @@ cp backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-y
 | --- | --- |
 | QQQ 日線均線交叉 | 單資產訊號與擇時 |
 | BTCUSDT 1 分鐘 SMA(10,20) | 完整月份分鐘線、下一根開市成交與日內資金曲線 |
-| BTCUSD 1 分鐘 SMA 參數矩陣 | 分鐘線 SMA 參數研究與 WFA 工作流程 |
-| BTCUSDT 1 分鐘跌幅／持有矩陣 | 620 個有界候選、top-10 重播與 WFA 選擇 |
+| BTCUSDT 1 分鐘 SMA 參數矩陣 | USDT 結算永續合約的 110 組 SMA 參數研究 |
+| BTCUSDT 1 分鐘跌幅／持有矩陣 | 跌幅 2%、持有 1 或 20 根 K 線，共 2 組候選；另有 WFA 設定 |
 | KOSPI→SNDK 跨市場方向 | 來源市場時序、官方交易日、無沿用與同日帶正負號目標 |
 | BTC 月內第 N 個星期事件 | 日曆與交易時段事件 |
 | QQQ、TLT、GLD 月度避險覆蓋 | 多腿事件與避險配置 |

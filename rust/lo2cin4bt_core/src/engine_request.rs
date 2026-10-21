@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::candidate_identity::{
@@ -27,6 +27,8 @@ pub const EXTERNAL_FEATURE_TIME_SCHEMA_VERSION: &str = "external_feature_time.v1
 pub const EXTERNAL_FEATURE_TIME_CONTRACT_ID: &str = "lo2cin4bt.external_feature_time.v1";
 pub const EXTERNAL_FEATURE_ORDER_CUTOFF_COMPARISON: &str =
     "available_time <= order_cutoff < destination_session_open";
+pub const EVALUATION_POLICY_CONTRACT_VERSION: &str = "evaluation-policy.v1";
+pub const REQUEST_COVERAGE_CONTRACT_VERSION: &str = "xm2c-1";
 const EXTERNAL_FEATURE_REPLAY_EVIDENCE_FIELDS: [&str; 9] = [
     "source_row_id",
     "value",
@@ -57,6 +59,19 @@ pub struct EngineRequestV2 {
 impl EngineRequestV2 {
     /// Validates contract invariants which JSON shape validation alone cannot prove.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_internal(false)
+    }
+
+    /// Validates the request before the sealed v3 reference proof is available.
+    ///
+    /// This is deliberately crate-private: V2 callers and external consumers
+    /// must continue using `validate`, while only the v3 preparation path may
+    /// defer an as-of offset-zero proof to the sealed runtime bundle.
+    pub(crate) fn validate_v3_preparation(&self) -> Result<(), ConfigError> {
+        self.validate_internal(true)
+    }
+
+    fn validate_internal(&self, defer_asof_proof: bool) -> Result<(), ConfigError> {
         ensure(
             self.schema_version == ENGINE_REQUEST_SCHEMA_VERSION,
             format!("schema_version must be {ENGINE_REQUEST_SCHEMA_VERSION}"),
@@ -117,6 +132,14 @@ impl EngineRequestV2 {
             &self.data_requirements.provider,
             &self.strategy.stream_binding,
         )?;
+        if let Some(policy) = self.data_requirements.evaluation_policy.as_ref() {
+            policy.validate()?;
+        }
+        if let Some(coverage) = self.data_requirements.request_coverage.as_ref() {
+            coverage
+                .validate()
+                .map_err(ConfigError::InvalidEngineRequest)?;
+        }
         let session_model = &self.data_requirements.bar_time.session_model;
         let mut external_feature_ids = BTreeSet::new();
         for feature in &self.data_requirements.external_features {
@@ -145,6 +168,21 @@ impl EngineRequestV2 {
                 "cash accounts require leverage_limit=1",
             )?;
         }
+        let stock_actions=self.simulation.cash_quantity_capability.as_ref()
+            .map(crate::cash_quantity_contract::corporate_actions_enabled).transpose().map_err(|e|ConfigError::InvalidEngineRequest(e.to_string()))?.unwrap_or(false);
+        ensure(!stock_actions || self.simulation.account.dividend_settlement_policy.is_some(),
+            "stock cash requires explicit normalized dividend settlement account policy")?;
+        let reinvestment_enabled = crate::cash_quantity_contract::reinvestment_enabled(self.simulation.account.dividend_reinvestment_policy.as_ref()).map_err(ConfigError::InvalidEngineRequest)?;
+        ensure(!reinvestment_enabled || (stock_actions && self.simulation.account.account_type == AccountType::Cash && self.simulation.account.dividend_settlement_policy.as_ref().is_some_and(|policy| policy["kind"] == "simulated_after_ex_date")), "reinvestment requires cash source_required dividends and simulated settlement")?;
+        ensure(stock_actions || self.simulation.account.dividend_settlement_policy.is_none(),"disabled corporate actions cannot settle dividends")?;
+        if let Some(policy)=&self.simulation.account.dividend_settlement_policy {
+            ensure(self.simulation.account.account_type==AccountType::Cash || (self.simulation.account.account_type==AccountType::Margin && self.simulation.cash_quantity_capability.as_ref().is_some_and(|c|c["schema_version"]=="cash_quantity_execution.v5")),"dividend settlement requires cash or explicit stock margin")?;
+            crate::cash_quantity_contract::parse_dividend_settlement_policy(policy)
+                .map_err(|e|ConfigError::InvalidEngineRequest(e.to_string()))?;
+        }
+        crate::perpetual_request_contract::validate_binding(self)?;
+        validate_cash_quantity_binding(self)?;
+        validate_instrument_terms_binding(self)?;
         ensure(
             self.simulation.account.position_mode == self.simulation.venue.oms_type,
             "simulation.account.position_mode must match venue.oms_type",
@@ -196,7 +234,7 @@ impl EngineRequestV2 {
             "strategy.decision_plan.required_actions must be unique",
         )?;
         validate_position_decision_contract(self)?;
-        validate_timeline_target_actions(self)?;
+        validate_timeline_target_actions(self, defer_asof_proof)?;
         validate_simultaneous_signal_policy(self)?;
         validate_allocation_route(self)?;
 
@@ -839,6 +877,24 @@ pub struct ExternalFeatureTimeV1 {
     pub validator_replay: ExternalFeatureValidatorReplayV1,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExternalFeatureAlignmentPolicyV1 {
+    #[serde(rename = "legacy_strict")]
+    LegacyStrict,
+    #[serde(rename = "asof_available.v1", alias = "asof_available_v1")]
+    AsofAvailableV1,
+}
+
+impl Default for ExternalFeatureAlignmentPolicyV1 {
+    fn default() -> Self {
+        Self::LegacyStrict
+    }
+}
+
+pub fn is_legacy_alignment_policy(policy: &ExternalFeatureAlignmentPolicyV1) -> bool {
+    matches!(policy, ExternalFeatureAlignmentPolicyV1::LegacyStrict)
+}
+
 impl ExternalFeatureTimeV1 {
     fn validate(
         &self,
@@ -1138,6 +1194,8 @@ pub struct ExternalFeatureAlignmentV1 {
     pub destination_execution_stream_id: String,
     pub destination_calendar_id: String,
     pub destination_timezone: String,
+    #[serde(default, skip_serializing_if = "is_legacy_alignment_policy")]
+    pub policy_version: ExternalFeatureAlignmentPolicyV1,
     pub session_relation: String,
     pub carry_policy: String,
     pub order_cutoff: ExternalFeatureOrderCutoffV1,
@@ -1152,12 +1210,21 @@ impl ExternalFeatureAlignmentV1 {
         binding: &StrategyStreamBindingV1,
         session_model: &BarSessionModelV1,
     ) -> Result<(), ConfigError> {
+        let alignment_policy_valid = match self.policy_version {
+            ExternalFeatureAlignmentPolicyV1::LegacyStrict => {
+                self.session_relation == "same_official_session_label"
+                    && self.carry_policy == "forbidden"
+            }
+            ExternalFeatureAlignmentPolicyV1::AsofAvailableV1 => {
+                self.session_relation == "latest_available_at_destination_cutoff"
+                    && self.carry_policy == "bounded_by_max_age"
+            }
+        };
         ensure(
             self.destination_execution_stream_id == binding.execution_stream_id
                 && self.destination_calendar_id == session_model.calendar_id
                 && self.destination_timezone == session_model.timezone
-                && self.session_relation == "same_official_session_label"
-                && self.carry_policy == "forbidden"
+                && alignment_policy_valid
                 && self.order_cutoff.model == "explicit_utc_timestamp_evidence"
                 && self.order_cutoff.timestamp_field == "order_cutoff_timestamp"
                 && self.order_cutoff.destination_open_field == "destination_open_timestamp"
@@ -1203,6 +1270,538 @@ impl ExternalFeatureValidatorReplayV1 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaluationStartModeV1 {
+    Prehistory,
+    ColdStart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvaluationPolicyV1 {
+    pub contract_version: String,
+    pub start_mode: EvaluationStartModeV1,
+}
+
+impl EvaluationPolicyV1 {
+    fn validate(&self) -> Result<(), ConfigError> {
+        ensure(
+            self.contract_version == EVALUATION_POLICY_CONTRACT_VERSION,
+            format!(
+                "data_requirements.evaluation_policy.contract_version must be {EVALUATION_POLICY_CONTRACT_VERSION}"
+            ),
+        )
+    }
+}
+
+fn deserialize_optional_evaluation_policy<'de, D>(
+    deserializer: D,
+) -> Result<Option<EvaluationPolicyV1>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "evaluation_policy must not be null",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+fn deserialize_optional_cash_quantity_capability<'de, D>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom("capability_null"));
+    }
+    let mut simulation = Map::new();
+    simulation.insert(
+        crate::cash_quantity_contract::CAPABILITY_FIELD.to_string(),
+        value.clone(),
+    );
+    crate::cash_quantity_contract::parse_optional_capability(&Value::Object(simulation))
+        .map_err(serde::de::Error::custom)?;
+    Ok(Some(value))
+}
+
+fn deserialize_optional_nonnull_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::String(value) => Ok(Some(value)),
+        Value::Null => Err(serde::de::Error::custom(
+            "starting_balance_atoms must not be null",
+        )),
+        _ => Err(serde::de::Error::custom(
+            "starting_balance_atoms must be a string",
+        )),
+    }
+}
+
+fn deserialize_optional_perpetual_execution<'de, D>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    crate::perpetual_request_contract::decode(&value).map_err(serde::de::Error::custom)?;
+    Ok(Some(value))
+}
+
+fn deserialize_optional_instrument_terms<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<InstrumentTermV1>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "instrument_terms must not be null",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+fn validate_cash_quantity_binding(request: &EngineRequestV2) -> Result<(), ConfigError> {
+    if request.simulation.account.account_type == AccountType::UsdtPerpetual {
+        return Ok(()); // The perpetual binder already verified the exact wallet.
+    }
+    match (
+        request.simulation.cash_quantity_capability.as_ref(),
+        request.simulation.account.starting_balance_atoms.as_deref(),
+    ) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(ConfigError::InvalidEngineRequest(
+            "starting_balance_atoms requires cash_quantity_capability".to_string(),
+        )),
+        (Some(_), None) => Err(ConfigError::InvalidEngineRequest(
+            "cash_quantity_capability requires simulation.account.starting_balance_atoms"
+                .to_string(),
+        )),
+        (Some(capability), Some(atoms)) => {
+            let mut simulation = Map::new();
+            simulation.insert(
+                crate::cash_quantity_contract::CAPABILITY_FIELD.to_string(),
+                capability.clone(),
+            );
+            let parsed = crate::cash_quantity_contract::parse_optional_capability(&Value::Object(
+                simulation,
+            ))
+            .map_err(|error| ConfigError::InvalidEngineRequest(error.to_string()))?
+            .ok_or_else(|| {
+                ConfigError::InvalidEngineRequest("cash capability is absent".to_string())
+            })?;
+            ensure(request.simulation.perpetual_execution_spec.is_none(),"cash quantity and perpetual models are mutually exclusive")?;
+            if capability["schema_version"]=="cash_quantity_execution.v5" {
+                let policy=crate::stock_margin::StockMarginPolicy::parse(&capability["stock_margin_policy"]).map_err(|e|ConfigError::InvalidEngineRequest(format!("{e:?}")))?;
+                ensure(request.simulation.account.account_type==AccountType::Margin && request.simulation.account.leverage_limit*(policy.initial_bps as f64)==10000.0,"stock margin account/leverage policy differs")?;
+                ensure(request.simulation.fill_model["margin"]["maintenance_margin_ratio"].as_f64()==Some(policy.maintenance_bps as f64/10000.0),"stock maintenance policy differs")?;
+                ensure(request.simulation.fill_model["cost"]["short_borrow_rate_annual"]==capability["stock_margin_policy"]["short_borrow_rate_annual"] && request.simulation.fill_model["cost"]["borrow_day_count"]==capability["stock_margin_policy"]["borrow_day_count"],"stock borrow cost policy differs")?;
+            } else {ensure(request.simulation.account.account_type==AccountType::Cash,"cash quantity capability requires cash account")?;}
+            let money_scale = parsed
+                .raw
+                .get("money_scale")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| {
+                    ConfigError::InvalidEngineRequest(
+                        "cash capability money_scale is invalid".to_string(),
+                    )
+                })?;
+            crate::cash_quantity_contract::validate_starting_balance_compatibility(
+                atoms,
+                money_scale,
+                Some(request.simulation.account.starting_balance),
+            )
+            .map_err(|error| ConfigError::InvalidEngineRequest(error.to_string()))
+        }
+    }
+}
+
+fn validate_instrument_terms_binding(request: &EngineRequestV2) -> Result<(), ConfigError> {
+    let capability_version = request
+        .simulation
+        .cash_quantity_capability
+        .as_ref()
+        .and_then(|capability| capability.get("schema_version"))
+        .and_then(Value::as_str);
+    let terms = request.simulation.instrument_terms.as_ref();
+    if !matches!(capability_version, Some("cash_quantity_execution.v3" | "cash_quantity_execution.v4" | "cash_quantity_execution.v5")) {
+        return ensure(
+            terms.is_none(),
+            "simulation.instrument_terms is only valid for cash v3",
+        );
+    }
+    let terms = terms.ok_or_else(|| {
+        ConfigError::InvalidEngineRequest(
+            "simulation.instrument_terms is required for cash v3".to_string(),
+        )
+    })?;
+    ensure(
+        !terms.is_empty(),
+        "simulation.instrument_terms must be a non-empty array for cash v3",
+    )?;
+    let base_currency = request
+        .simulation
+        .cash_quantity_capability
+        .as_ref()
+        .and_then(|capability| capability.get("base_currency"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ConfigError::InvalidEngineRequest(
+                "cash v3 capability base_currency is invalid".to_string(),
+            )
+        })?;
+    let mut symbols = BTreeSet::new();
+    for term in terms {
+        ensure(
+            !term.symbol.trim().is_empty(),
+            "simulation.instrument_terms symbol must not be empty",
+        )?;
+        ensure(
+            symbols.insert(term.symbol.as_str()),
+            format!(
+                "simulation.instrument_terms contains duplicate symbol {}",
+                term.symbol
+            ),
+        )?;
+        ensure(
+            !term.instrument_id.trim().is_empty(),
+            "simulation.instrument_terms instrument_id must not be empty",
+        )?;
+        ensure(
+            term.settlement_currency.len() == 3
+                && term
+                    .settlement_currency
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase()),
+            "simulation.instrument_terms settlement_currency must be an uppercase ISO code",
+        )?;
+        ensure(
+            term.corporate_action_status == "none" || (
+                term.corporate_action_status == "stock_basis_action_evidence"
+                && request.simulation.cash_quantity_capability.as_ref().is_some_and(|capability|
+                    matches!(capability["schema_version"].as_str(), Some("cash_quantity_execution.v3" | "cash_quantity_execution.v4" | "cash_quantity_execution.v5"))
+                    && matches!(capability["stock_price_basis_policy"]["schema_version"].as_str(),Some("stock_basis_action_evidence.v1" | "stock_price_basis_policy.v2" | "stock_price_basis_authoring.v1" | "stock_price_basis_policy.v3" | "stock_price_basis_authoring.v2")))
+            ),
+            "simulation.instrument_terms corporate_action_status requires none or declared cash v3 stock evidence policy",
+        )?;
+        ensure(
+            term.settlement_currency == base_currency,
+            "cash v3 instrument settlement currencies must match capability base_currency",
+        )?;
+    }
+    let requested_symbols = request
+        .data_requirements
+        .symbols
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    ensure(
+        symbols == requested_symbols,
+        "simulation.instrument_terms symbols must exactly match data_requirements.symbols",
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowIdentityKindV1 {
+    Instant,
+    SessionDate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowIdentityBoundaryV1 {
+    LeftClosedRightOpen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowIdentityV1 {
+    pub kind: WindowIdentityKindV1,
+    pub start: String,
+    pub end_exclusive: String,
+    pub boundary: WindowIdentityBoundaryV1,
+    pub calendar_id: String,
+    pub timezone: String,
+    pub calendar_rules_version: String,
+    pub calendar_logical_rows_hash: String,
+    pub identity_hash: String,
+}
+
+impl WindowIdentityV1 {
+    pub fn computed_identity_hash(&self) -> Result<String, String> {
+        let mut value = serde_json::to_value(self)
+            .map_err(|error| format!("window identity serialization failed: {error}"))?;
+        value
+            .as_object_mut()
+            .ok_or_else(|| "window identity is not an object".to_string())?
+            .remove("identity_hash");
+        let encoded = serde_jcs::to_vec(&value)
+            .map_err(|error| format!("window identity canonicalization failed: {error}"))?;
+        Ok(format!("{:x}", Sha256::digest(encoded)))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.start.trim().is_empty()
+            || self.end_exclusive.trim().is_empty()
+            || self.calendar_id.trim().is_empty()
+            || self.timezone.trim().is_empty()
+            || self.calendar_rules_version.trim().is_empty()
+        {
+            return Err("request window identity fields must not be empty".to_string());
+        }
+        if !is_sha256_hex(&self.calendar_logical_rows_hash) || !is_sha256_hex(&self.identity_hash) {
+            return Err("request window identity hash is invalid".to_string());
+        }
+        if self.boundary != WindowIdentityBoundaryV1::LeftClosedRightOpen {
+            return Err("request window identity boundary is unknown".to_string());
+        }
+        match self.kind {
+            WindowIdentityKindV1::SessionDate => {
+                let start = NaiveDate::parse_from_str(&self.start, "%Y-%m-%d")
+                    .map_err(|_| "request window session_date bounds are invalid".to_string())?;
+                let end = NaiveDate::parse_from_str(&self.end_exclusive, "%Y-%m-%d")
+                    .map_err(|_| "request window session_date bounds are invalid".to_string())?;
+                if start >= end {
+                    return Err("request window start must be before end_exclusive".to_string());
+                }
+            }
+            WindowIdentityKindV1::Instant => {
+                let start = DateTime::parse_from_rfc3339(&self.start)
+                    .map_err(|_| "request window start must be RFC3339".to_string())?;
+                let end = DateTime::parse_from_rfc3339(&self.end_exclusive)
+                    .map_err(|_| "request window end_exclusive must be RFC3339".to_string())?;
+                if start >= end {
+                    return Err("request window start must be before end_exclusive".to_string());
+                }
+            }
+        }
+        if self.computed_identity_hash()? != self.identity_hash {
+            return Err(
+                "request window identity_hash does not match canonical content".to_string(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarIdentityV1 {
+    pub calendar_id: String,
+    pub timezone: String,
+    pub calendar_rules_version: String,
+    pub logical_rows_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterializedCoverageV1 {
+    pub coverage_kind: String,
+    pub calendar_identity: CalendarIdentityV1,
+    pub requested_window_identity_hash: String,
+    pub session_window_table: String,
+    pub session_window_table_logical_hash: String,
+    pub first_session_label: Option<String>,
+    pub last_session_label: Option<String>,
+    pub session_count: u64,
+    pub row_count: u64,
+    pub coverage_identity_hash: String,
+}
+
+impl MaterializedCoverageV1 {
+    pub fn computed_identity_hash(&self) -> Result<String, String> {
+        let mut value = serde_json::to_value(self)
+            .map_err(|error| format!("materialized coverage serialization failed: {error}"))?;
+        value
+            .as_object_mut()
+            .ok_or_else(|| "materialized coverage is not an object".to_string())?
+            .remove("coverage_identity_hash");
+        let encoded = serde_jcs::to_vec(&value)
+            .map_err(|error| format!("materialized coverage canonicalization failed: {error}"))?;
+        Ok(format!("{:x}", Sha256::digest(encoded)))
+    }
+
+    fn validate(&self, window: &WindowIdentityV1) -> Result<(), String> {
+        if self.coverage_kind != "session_windows" {
+            return Err("materialized_coverage coverage_kind is unknown".to_string());
+        }
+        let expected_calendar = CalendarIdentityV1 {
+            calendar_id: window.calendar_id.clone(),
+            timezone: window.timezone.clone(),
+            calendar_rules_version: window.calendar_rules_version.clone(),
+            logical_rows_hash: window.calendar_logical_rows_hash.clone(),
+        };
+        if self.calendar_identity != expected_calendar {
+            return Err(
+                "materialized_coverage calendar identity does not match request window".to_string(),
+            );
+        }
+        if self.requested_window_identity_hash != window.identity_hash {
+            return Err("materialized_coverage requested window identity mismatch".to_string());
+        }
+        if self.session_window_table.trim().is_empty()
+            || !is_sha256_hex(&self.session_window_table_logical_hash)
+            || !is_sha256_hex(&self.coverage_identity_hash)
+        {
+            return Err("materialized_coverage identity fields are invalid".to_string());
+        }
+        match self.session_count {
+            0 if self.row_count == 0
+                && self.first_session_label.is_none()
+                && self.last_session_label.is_none() => {}
+            0 => {
+                return Err(
+                    "materialized_coverage empty coverage must have null session labels"
+                        .to_string(),
+                )
+            }
+            _ => {
+                let first = self.first_session_label.as_deref().ok_or_else(|| {
+                    "materialized_coverage non-empty coverage requires session labels".to_string()
+                })?;
+                let last = self.last_session_label.as_deref().ok_or_else(|| {
+                    "materialized_coverage non-empty coverage requires session labels".to_string()
+                })?;
+                let first_date = NaiveDate::parse_from_str(first, "%Y-%m-%d")
+                    .map_err(|_| "materialized_coverage session labels are invalid".to_string())?;
+                let last_date = NaiveDate::parse_from_str(last, "%Y-%m-%d")
+                    .map_err(|_| "materialized_coverage session labels are invalid".to_string())?;
+                if first_date > last_date
+                    || !label_in_window(first, window)
+                    || !label_in_window(last, window)
+                {
+                    return Err(
+                        "materialized_coverage session labels exceed request window".to_string()
+                    );
+                }
+            }
+        }
+        if self.computed_identity_hash()? != self.coverage_identity_hash {
+            return Err(
+                "materialized_coverage coverage_identity_hash does not match canonical content"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamRequestCoverageV1 {
+    pub declared_request_window: WindowIdentityV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized_coverage: Option<MaterializedCoverageV1>,
+}
+
+impl StreamRequestCoverageV1 {
+    pub fn validate(&self) -> Result<(), String> {
+        self.declared_request_window.validate()?;
+        if let Some(coverage) = self.materialized_coverage.as_ref() {
+            coverage.validate(&self.declared_request_window)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestCoverageContractV1 {
+    pub contract_version: String,
+    pub execution: StreamRequestCoverageV1,
+    pub references: BTreeMap<String, StreamRequestCoverageV1>,
+}
+
+impl RequestCoverageContractV1 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.contract_version != REQUEST_COVERAGE_CONTRACT_VERSION {
+            return Err(format!(
+                "request_coverage contract_version must be {REQUEST_COVERAGE_CONTRACT_VERSION}"
+            ));
+        }
+        self.execution.validate()?;
+        for (feature_id, coverage) in &self.references {
+            if feature_id.trim().is_empty() {
+                return Err("request_coverage reference id must not be empty".to_string());
+            }
+            coverage.validate()?;
+        }
+        Ok(())
+    }
+}
+
+fn deserialize_optional_request_coverage<'de, D>(
+    deserializer: D,
+) -> Result<Option<RequestCoverageContractV1>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "request_coverage must not be null",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && value == value.to_ascii_lowercase()
+}
+
+fn label_in_window(label: &str, window: &WindowIdentityV1) -> bool {
+    let Ok(label) = NaiveDate::parse_from_str(label, "%Y-%m-%d") else {
+        return false;
+    };
+    match window.kind {
+        WindowIdentityKindV1::SessionDate => {
+            let Ok(start) = NaiveDate::parse_from_str(&window.start, "%Y-%m-%d") else {
+                return false;
+            };
+            let Ok(end) = NaiveDate::parse_from_str(&window.end_exclusive, "%Y-%m-%d") else {
+                return false;
+            };
+            start <= label && label < end
+        }
+        WindowIdentityKindV1::Instant => {
+            let Some(start) = window.start.get(..10) else {
+                return false;
+            };
+            let Some(end) = window.end_exclusive.get(..10) else {
+                return false;
+            };
+            let Ok(start) = NaiveDate::parse_from_str(start, "%Y-%m-%d") else {
+                return false;
+            };
+            let Ok(end) = NaiveDate::parse_from_str(end, "%Y-%m-%d") else {
+                return false;
+            };
+            start <= label && label < end
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataRequirementsV2 {
@@ -1215,8 +1814,20 @@ pub struct DataRequirementsV2 {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub start_policy: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_evaluation_policy"
+    )]
+    pub evaluation_policy: Option<EvaluationPolicyV1>,
     pub external_features: Vec<ExternalFeatureTimeV1>,
     pub benchmark: Value,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_request_coverage"
+    )]
+    pub request_coverage: Option<RequestCoverageContractV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1227,6 +1838,33 @@ pub struct SimulationRequestV2 {
     pub clock: ClockRequestV1,
     pub fill_model: Value,
     pub risk: Value,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_perpetual_execution"
+    )]
+    pub perpetual_execution_spec: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_cash_quantity_capability"
+    )]
+    pub cash_quantity_capability: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_instrument_terms"
+    )]
+    pub instrument_terms: Option<Vec<InstrumentTermV1>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstrumentTermV1 {
+    pub symbol: String,
+    pub instrument_id: String,
+    pub settlement_currency: String,
+    pub corporate_action_status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1235,9 +1873,21 @@ pub struct AccountRequestV1 {
     pub base_currency: String,
     pub balance_mode: BalanceMode,
     pub starting_balance: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nonnull_string"
+    )]
+    pub starting_balance_atoms: Option<String>,
     pub position_mode: PositionMode,
     pub account_type: AccountType,
     pub leverage_limit: f64,
+    #[serde(default,skip_serializing_if="Option::is_none",deserialize_with="deserialize_optional_dividend_settlement_policy")]
+    pub dividend_settlement_policy: Option<Value>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub dividend_settlement_provenance: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub dividend_reinvestment_policy: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1305,6 +1955,7 @@ pub enum PositionMode {
 pub enum AccountType {
     Cash,
     Margin,
+    UsdtPerpetual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1398,7 +2049,10 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
     )
 }
 
-fn validate_timeline_target_actions(request: &EngineRequestV2) -> Result<(), ConfigError> {
+fn validate_timeline_target_actions(
+    request: &EngineRequestV2,
+    defer_asof_proof: bool,
+) -> Result<(), ConfigError> {
     let Some(actions) = request
         .simulation
         .fill_model
@@ -1419,14 +2073,19 @@ fn validate_timeline_target_actions(request: &EngineRequestV2) -> Result<(), Con
             .get("allow_short")
             .and_then(Value::as_bool)
             .unwrap_or(false)
-        && request.simulation.account.account_type == AccountType::Margin;
+        && matches!(
+            request.simulation.account.account_type,
+            AccountType::Margin | AccountType::UsdtPerpetual
+        );
 
     for action in actions {
         let offset = action.get("offset_bars").and_then(Value::as_u64);
         if offset == Some(0)
             && !timeline_action_is_pre_session_known(action, request)
             && !timeline_action_has_sealed_pre_session_proof(action, request)
-            && !timeline_action_is_sealed_same_session_flatten(action, request)
+            && !timeline_action_is_sealed_same_session_flatten(action, request, defer_asof_proof)
+            && !(defer_asof_proof
+                && timeline_action_has_deferred_asof_reference_dependency(action, request))
         {
             return Err(ConfigError::PreSessionDependencyProofInvalid(
                 "data-dependent offset_bars=0 action lacks one sealed reference proof".to_string(),
@@ -1495,7 +2154,12 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
         ConfigError::InvalidEngineRequest("signals.position_decision must be an object".to_string())
     })?;
     let retired_direct_target_field = ["target", "weight", "field"].join("_");
-    for legacy in ["entry", "exit", retired_direct_target_field.as_str()] {
+    for legacy in [
+        "entry",
+        "exit",
+        retired_direct_target_field.as_str(),
+        "target_weight",
+    ] {
         ensure(
             decision_plan.signals.get(legacy).is_none(),
             format!(
@@ -1503,16 +2167,36 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
             ),
         )?;
     }
+    let kind = position
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    ensure(
+        matches!(kind, "long_short_flat" | "long_flat"),
+        "signals.position_decision.kind is unsupported",
+    )?;
+    let long_flat = kind == "long_flat";
     let expected = [
-        ("kind", "long_short_flat"),
+        ("kind", kind),
         ("positive", "long"),
-        ("negative", "short"),
-        ("zero", "flat"),
+        ("negative", if long_flat { "flat" } else { "short" }),
         ("missing", "no_action"),
     ];
     ensure(
-        position.len() == expected.len() + 1,
-        "signals.position_decision must contain only kind, field, positive, negative, zero and missing",
+        position.len() == expected.len() + 2 + usize::from(position.contains_key("same_target_policy")),
+        "signals.position_decision must contain only kind, field, positive, negative, zero, missing and optional same_target_policy",
+    )?;
+    let same_target_policy = match position.get("same_target_policy") {
+        None => "reapply_target",
+        Some(value) => value.as_str().ok_or_else(|| {
+            ConfigError::InvalidEngineRequest(
+                "signals.position_decision.same_target_policy must be a string".to_string(),
+            )
+        })?,
+    };
+    ensure(
+        matches!(same_target_policy, "reapply_target" | "hold_until_change"),
+        "signals.position_decision.same_target_policy is unsupported",
     )?;
     for (field, required) in expected {
         ensure(
@@ -1520,6 +2204,13 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
             format!("signals.position_decision.{field} must be {required}"),
         )?;
     }
+    ensure(
+        matches!(
+            position.get("zero").and_then(Value::as_str),
+            Some("flat" | "no_action")
+        ),
+        "signals.position_decision.zero must be flat or no_action",
+    )?;
     let source_field = position
         .get("field")
         .and_then(Value::as_str)
@@ -1560,10 +2251,17 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
         long_weight.is_some_and(|value| value.is_finite() && value > 0.0),
         "allocation.long_weight must be positive and finite",
     )?;
-    ensure(
-        short_weight.is_some_and(|value| value.is_finite() && value < 0.0),
-        "allocation.short_weight must be negative and finite",
-    )?;
+    if long_flat {
+        ensure(
+            decision_plan.allocation.get("short_weight").is_none(),
+            "long_flat must not declare allocation.short_weight",
+        )?;
+    } else {
+        ensure(
+            short_weight.is_some_and(|value| value.is_finite() && value < 0.0),
+            "allocation.short_weight must be negative and finite",
+        )?;
+    }
     ensure(
         flat_weight == Some(0.0),
         "allocation.flat_weight must be zero",
@@ -1592,9 +2290,20 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
         && actions[0].get("action").and_then(Value::as_str) == Some("apply_position_decision")
         && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(1)
         && actions[0].get("price").and_then(Value::as_str) == Some("open");
+    if let Some(capability) = &request.simulation.cash_quantity_capability {
+        ensure(capability.get("schema_version").and_then(Value::as_str) == Some("cash_quantity_execution.v3")
+            && long_flat && same_target_policy == "hold_until_change" && next_open_actions
+            && long_weight == Some(1.0)
+            || (capability["schema_version"]=="cash_quantity_execution.v5" && same_session_actions && request.simulation.account.account_type==AccountType::Margin),
+            "cash position_decision requires v3 long_flat, hold_until_change, next-open and long_weight=1")?;
+    }
     ensure(
         same_session_actions || next_open_actions,
         "position_decision requires same-session open/close actions or one next-open apply_position_decision action",
+    )?;
+    ensure(
+        same_target_policy != "hold_until_change" || next_open_actions,
+        "signals.position_decision.same_target_policy=hold_until_change requires next-open actions",
     )?;
     Ok(())
 }
@@ -1686,6 +2395,157 @@ fn condition_has_sealed_reference_proof(
         .is_some_and(|field| field_has_sealed_reference_proof(field, request))
 }
 
+fn timeline_action_has_deferred_asof_reference_dependency(
+    action: &Value,
+    request: &EngineRequestV2,
+) -> bool {
+    if action.get("price").and_then(Value::as_str) != Some("open") {
+        return false;
+    }
+    let signal_name = action
+        .get("signal")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if action.get("action").and_then(Value::as_str) == Some("apply_position_decision") {
+        let Some(field_name) = request
+            .strategy
+            .decision_plan
+            .signals
+            .get(signal_name)
+            .and_then(|value| value.get("field"))
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        return field_has_deferred_asof_reference_dependency(field_name, request);
+    }
+    action.get("action").and_then(Value::as_str) == Some("set_target_weights")
+        && condition_has_deferred_asof_reference_dependency(
+            request.strategy.decision_plan.signals.get(signal_name),
+            request,
+        )
+}
+
+fn condition_has_deferred_asof_reference_dependency(
+    condition: Option<&Value>,
+    request: &EngineRequestV2,
+) -> bool {
+    let Some(condition) = condition else {
+        return false;
+    };
+    for key in ["all", "any"] {
+        if let Some(children) = condition.get(key).and_then(Value::as_array) {
+            return !children.is_empty()
+                && children.iter().all(|child| {
+                    condition_has_deferred_asof_reference_dependency(Some(child), request)
+                });
+        }
+    }
+    if let Some(child) = condition.get("not") {
+        return condition_has_deferred_asof_reference_dependency(Some(child), request);
+    }
+    condition
+        .get("field")
+        .and_then(Value::as_str)
+        .is_some_and(|field| field_has_deferred_asof_reference_dependency(field, request))
+}
+
+fn field_has_deferred_asof_reference_dependency(
+    field_name: &str,
+    request: &EngineRequestV2,
+) -> bool {
+    let feature_id = request
+        .strategy
+        .decision_plan
+        .computed_fields
+        .iter()
+        .find(|field| field.get("name").and_then(Value::as_str) == Some(field_name))
+        .and_then(|field| field.get("evaluation_domain"))
+        .filter(|domain| domain.get("kind").and_then(Value::as_str) == Some("reference_stream"))
+        .and_then(|domain| domain.get("feature_id"))
+        .and_then(Value::as_str)
+        .unwrap_or(field_name);
+    request
+        .data_requirements
+        .external_features
+        .iter()
+        .any(|feature| {
+            feature.feature_id == feature_id
+                && matches!(
+                    feature.alignment.policy_version,
+                    ExternalFeatureAlignmentPolicyV1::AsofAvailableV1
+                )
+                && feature.alignment.carry_policy == "bounded_by_max_age"
+                && feature.alignment.order_cutoff.comparison
+                    == EXTERNAL_FEATURE_ORDER_CUTOFF_COMPARISON
+        })
+}
+
+pub(crate) fn v3_deferred_reference_dependency_fields(
+    request: &EngineRequestV2,
+) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    let Some(actions) = request
+        .simulation
+        .fill_model
+        .get("actions")
+        .and_then(Value::as_array)
+    else {
+        return fields;
+    };
+    for action in actions {
+        if action.get("offset_bars").and_then(Value::as_u64) != Some(0)
+            || !timeline_action_has_deferred_asof_reference_dependency(action, request)
+        {
+            continue;
+        }
+        let signal_name = action
+            .get("signal")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if action.get("action").and_then(Value::as_str) == Some("apply_position_decision") {
+            if let Some(field) = request
+                .strategy
+                .decision_plan
+                .signals
+                .get(signal_name)
+                .and_then(|value| value.get("field"))
+                .and_then(Value::as_str)
+            {
+                fields.insert(field.to_string());
+            }
+        } else if let Some(condition) = request.strategy.decision_plan.signals.get(signal_name) {
+            collect_deferred_condition_fields(condition, request, &mut fields);
+        }
+    }
+    fields
+}
+
+fn collect_deferred_condition_fields(
+    condition: &Value,
+    request: &EngineRequestV2,
+    fields: &mut BTreeSet<String>,
+) {
+    if let Some(children) = condition.get("all").and_then(Value::as_array) {
+        for child in children {
+            collect_deferred_condition_fields(child, request, fields);
+        }
+    }
+    if let Some(children) = condition.get("any").and_then(Value::as_array) {
+        for child in children {
+            collect_deferred_condition_fields(child, request, fields);
+        }
+    }
+    if let Some(child) = condition.get("not") {
+        collect_deferred_condition_fields(child, request, fields);
+    }
+    if let Some(field) = condition.get("field").and_then(Value::as_str) {
+        if field_has_deferred_asof_reference_dependency(field, request) {
+            fields.insert(field.to_string());
+        }
+    }
+}
+
 fn field_has_sealed_reference_proof(field_name: &str, request: &EngineRequestV2) -> bool {
     let feature_id = request
         .strategy
@@ -1713,6 +2573,7 @@ fn field_has_sealed_reference_proof(field_name: &str, request: &EngineRequestV2)
 fn timeline_action_is_sealed_same_session_flatten(
     action: &Value,
     request: &EngineRequestV2,
+    defer_asof_proof: bool,
 ) -> bool {
     if action.get("action").and_then(Value::as_str) != Some("flatten")
         || action.get("price").and_then(Value::as_str) != Some("close")
@@ -1728,7 +2589,11 @@ fn timeline_action_is_sealed_same_session_flatten(
         .is_some_and(|actions| {
             actions.iter().any(|candidate| {
                 candidate.get("signal").and_then(Value::as_str) == signal
-                    && timeline_action_has_sealed_pre_session_proof(candidate, request)
+                    && (timeline_action_has_sealed_pre_session_proof(candidate, request)
+                        || (defer_asof_proof
+                            && timeline_action_has_deferred_asof_reference_dependency(
+                                candidate, request,
+                            )))
             })
         })
 }
@@ -2429,6 +3294,71 @@ mod tests {
     }
 
     #[test]
+    fn r1_stock_policy_versions_bind_declared_instrument_terms() {
+        let mut request: EngineRequestV2 = serde_json::from_value(request_v2_value()).unwrap();
+        request.simulation.instrument_terms = Some(request.data_requirements.symbols.iter().map(|symbol|
+            InstrumentTermV1 { symbol: symbol.clone(), instrument_id: symbol.clone(), settlement_currency: "USD".into(), corporate_action_status: "stock_basis_action_evidence".into() }
+        ).collect());
+        for version in ["stock_price_basis_policy.v2", "stock_price_basis_policy.v3", "stock_price_basis_authoring.v1", "stock_price_basis_authoring.v2"] {
+            request.simulation.cash_quantity_capability = Some(serde_json::json!({"schema_version":"cash_quantity_execution.v4", "base_currency":"USD", "stock_price_basis_policy":{"schema_version":version}}));
+            validate_instrument_terms_binding(&request).unwrap();
+        }
+        request.simulation.cash_quantity_capability.as_mut().unwrap()["stock_price_basis_policy"]["schema_version"] = serde_json::json!("unknown");
+        assert!(validate_instrument_terms_binding(&request).is_err());
+    }
+
+    fn signed_position_request() -> EngineRequestV2 {
+        let mut value = request_v2_value();
+        value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([
+            {"name": "close_minus_sma_50", "op": "math.subtract", "inputs": ["close", "sma_50"]}
+        ]);
+        value["strategy"]["decision_plan"]["signals"] = serde_json::json!({
+            "position_decision": {
+                "kind": "long_short_flat",
+                "field": "close_minus_sma_50",
+                "positive": "long",
+                "negative": "short",
+                "zero": "flat",
+                "missing": "no_action"
+            }
+        });
+        value["strategy"]["decision_plan"]["allocation"] = serde_json::json!({
+            "method": "position_state",
+            "long_weight": 1.0,
+            "short_weight": -1.0,
+            "flat_weight": 0.0
+        });
+        value["simulation"]["fill_model"]["actions"] = serde_json::json!([
+            {
+                "signal": "position_decision",
+                "offset_bars": 1,
+                "price": "open",
+                "action": "apply_position_decision"
+            }
+        ]);
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn signed_position_rejects_all_legacy_signal_routes() {
+        for legacy in ["entry", "exit", "target_weight_field", "target_weight"] {
+            let mut request = signed_position_request();
+            request.strategy.decision_plan.signals[legacy] = serde_json::json!(1.0);
+
+            assert!(
+                matches!(
+                    validate_position_decision_contract(&request),
+                    Err(ConfigError::InvalidEngineRequest(message))
+                        if message == format!(
+                            "signals.position_decision cannot be combined with legacy route field {legacy}"
+                        )
+                ),
+                "legacy signal route {legacy} was not rejected"
+            );
+        }
+    }
+
+    #[test]
     fn engine_request_v2_direct_daily_deserializes_and_validates() {
         let request: EngineRequestV2 = serde_json::from_value(request_v2_value()).unwrap();
 
@@ -2453,6 +3383,70 @@ mod tests {
         }
 
         assert_eq!(profiles.len(), 6);
+    }
+
+    #[test]
+    fn absent_additive_policy_and_coverage_preserve_legacy_shape_and_hash() {
+        let value = request_v2_value();
+        let request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+        request.validate().unwrap();
+
+        let serialized = serde_json::to_value(&request).unwrap();
+        let data = serialized["data_requirements"].as_object().unwrap();
+        assert!(!data.contains_key("evaluation_policy"));
+        assert!(!data.contains_key("request_coverage"));
+        assert_eq!(request.computed_hash().unwrap(), request.request_hash);
+    }
+
+    #[test]
+    fn evaluation_policy_is_typed_and_rejects_null_unknown_or_missing_fields() {
+        let mut valid = request_v2_value();
+        valid["data_requirements"]["evaluation_policy"] = serde_json::json!({
+            "contract_version": EVALUATION_POLICY_CONTRACT_VERSION,
+            "start_mode": "prehistory"
+        });
+        let mut request: EngineRequestV2 = serde_json::from_value(valid).unwrap();
+        request.request_hash = request.computed_hash().unwrap();
+        request.validate().unwrap();
+        assert_eq!(
+            request.data_requirements.evaluation_policy,
+            Some(EvaluationPolicyV1 {
+                contract_version: EVALUATION_POLICY_CONTRACT_VERSION.to_string(),
+                start_mode: EvaluationStartModeV1::Prehistory,
+            })
+        );
+
+        let mut null_policy = request_v2_value();
+        null_policy["data_requirements"]["evaluation_policy"] = Value::Null;
+        assert!(serde_json::from_value::<EngineRequestV2>(null_policy).is_err());
+
+        let mut unknown_policy = request_v2_value();
+        unknown_policy["data_requirements"]["evaluation_policy"] = serde_json::json!({
+            "contract_version": EVALUATION_POLICY_CONTRACT_VERSION,
+            "start_mode": "cold_start",
+            "unknown": true
+        });
+        assert!(serde_json::from_value::<EngineRequestV2>(unknown_policy).is_err());
+
+        let mut missing_mode = request_v2_value();
+        missing_mode["data_requirements"]["evaluation_policy"] = serde_json::json!({
+            "contract_version": EVALUATION_POLICY_CONTRACT_VERSION
+        });
+        assert!(serde_json::from_value::<EngineRequestV2>(missing_mode).is_err());
+    }
+
+    #[test]
+    fn request_coverage_optional_field_rejects_null_and_preserves_absence() {
+        let request: EngineRequestV2 = serde_json::from_value(request_v2_value()).unwrap();
+        let serialized = serde_json::to_value(&request).unwrap();
+        assert!(!serialized["data_requirements"]
+            .as_object()
+            .unwrap()
+            .contains_key("request_coverage"));
+
+        let mut null_coverage = request_v2_value();
+        null_coverage["data_requirements"]["request_coverage"] = Value::Null;
+        assert!(serde_json::from_value::<EngineRequestV2>(null_coverage).is_err());
     }
 
     #[test]
@@ -2651,4 +3645,10 @@ mod tests {
 
         assert!(serde_json::from_value::<MarketDataBundleV2>(value).is_err());
     }
+}
+
+fn deserialize_optional_dividend_settlement_policy<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<Value>,D::Error> {
+    let value=Value::deserialize(deserializer)?;
+    crate::cash_quantity_contract::parse_dividend_settlement_policy(&value).map_err(serde::de::Error::custom)?;
+    Ok(Some(value))
 }

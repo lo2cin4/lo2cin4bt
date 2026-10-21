@@ -51,14 +51,17 @@ def test_phase6_drop_hold_matrix_and_wfa_are_public_rebuildable_templates() -> N
     assert config["metadata"]["example"] is True
     assert config["data"]["provider"] == "binance"
     assert config["universe"]["symbols"] == ["BTCUSDT"]
-    assert len(expand_parameter_combinations(config["parameter_domains"])) == 620
+    assert expand_parameter_combinations(config["parameter_domains"]) == [
+        {"entry_drop_pct": 2.0, "hold_bars": 1},
+        {"entry_drop_pct": 2.0, "hold_bars": 20},
+    ]
     assert config["fill_model"]["matrix_result_retention"] == 10
     assert config["fill_model"]["rust_batch_chunk_size"] == 10
 
     workflow = _json(wfa_path)
     assert workflow["schema_version"] == "wfa_run"
     assert workflow["strategy_run_path"] == f"workspace/runs/{DROP_HOLD_NAME}"
-    assert workflow["optimizer"]["candidate_limit"] == 620
+    assert workflow["optimizer"]["candidate_limit"] == 2
     assert workflow["platform"]["is_default"] is False
     assert DROP_HOLD_NAME in INCLUDED_STRATEGY_EXAMPLE_FILENAMES
 

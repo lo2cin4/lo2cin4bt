@@ -18,6 +18,8 @@ pub(crate) struct LogicalRecordBatchHasher {
 impl LogicalRecordBatchHasher {
     pub(crate) fn new(ordered_fields: Vec<LogicalField>, row_count: usize) -> Result<Self, String> {
         let spec = TableSpec {
+        source_derivation_input: None,
+        stock_price_basis_policy: None,
             table_id: "market_data_ingress_batch".to_string(),
             role: "ingress".to_string(),
             transport: "arrow_record_batch".to_string(),

@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Explicit perpetual authoring model; runtime identities and wallet derived by compiler",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "account",
+    "cost",
+    "open_eligibility",
+    "capacity_policy",
+    "liquidation_policy"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "perpetual_execution_config.v2"
+    },
+    "account": {
+      "$ref": "#/$defs/account"
+    },
+    "cost": {
+      "$ref": "#/$defs/cost"
+    },
+    "open_eligibility": {
+      "enum": [
+        "exact_next_bar"
+      ]
+    },
+    "capacity_policy": {
+      "const": "known_completed_volume.v1"
+    },
+    "liquidation_policy": {
+      "const": "reject_unsupported.v1"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "positiveAtom": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "maxLength": 19
+    },
+    "nonnegativeAtom": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 19
+    },
+    "scale": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9
+    },
+    "scales": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "money_scale",
+        "price_scale",
+        "quantity_scale",
+        "money_increment",
+        "price_increment",
+        "quantity_increment"
+      ],
+      "properties": {
+        "money_scale": {
+          "$ref": "#/$defs/scale"
+        },
+        "price_scale": {
+          "$ref": "#/$defs/scale"
+        },
+        "quantity_scale": {
+          "$ref": "#/$defs/scale"
+        },
+        "money_increment": {
+          "$ref": "#/$defs/positiveAtom"
+        },
+        "price_increment": {
+          "$ref": "#/$defs/positiveAtom"
+        },
+        "quantity_increment": {
+          "$ref": "#/$defs/positiveAtom"
+        }
+      }
+    },
+    "account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scales",
+        "initial_margin_bps",
+        "maintenance_margin_bps",
+        "terms_policy",
+        "max_mark_age_ns",
+        "same_timestamp",
+        "max_events"
+      ],
+      "properties": {
+        "scales": {
+          "$ref": "#/$defs/scales"
+        },
+        "initial_margin_bps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "maintenance_margin_bps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "terms_policy": {
+          "$ref": "#/$defs/id"
+        },
+        "max_mark_age_ns": {
+          "$ref": "#/$defs/nonnegativeAtom"
+        },
+        "same_timestamp": {
+          "enum": [
+            "FundingBeforeFill",
+            "FillBeforeFunding"
+          ]
+        },
+        "max_events": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fee",
+        "slippage",
+        "max_fills_per_order"
+      ],
+      "properties": {
+        "fee": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fixed_fee",
+            "notional_bps"
+          ],
+          "properties": {
+            "fixed_fee": {
+              "$ref": "#/$defs/nonnegativeAtom"
+            },
+            "notional_bps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000
+            }
+          }
+        },
+        "slippage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bps"
+          ],
+          "properties": {
+            "bps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9999
+            }
+          }
+        },
+        "max_fills_per_order": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    }
+  }
+}

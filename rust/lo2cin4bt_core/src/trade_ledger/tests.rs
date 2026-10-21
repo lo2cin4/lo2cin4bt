@@ -647,3 +647,200 @@ fn canonical_validator_hashes_ledger_and_checks_cost_against_independent_equity_
         .0
         .contains("does not match equity"));
 }
+
+#[test]
+fn retained_ledger_rejects_oversized_identity_before_retaining_history() {
+    let mut ledger=AssetTradeLedger::new(100.).unwrap();
+    let time="x".repeat(65537);let before=w(&[]);let after=w(&[("A",1.)]);
+    let result=ledger.execute(&time,"close",100.,100.,&before,&after,&orders("t1",&before,&after));
+    assert!(result.is_err(),"unbounded identity was accepted into retained ledger");
+    assert!(result.unwrap_err().0.contains("resource budget"));
+    assert_eq!(ledger.cycles.len(),0);assert_eq!(ledger.fills.len(),0);
+    assert!(ledger.finish(100.).is_err());
+}
+
+#[test]
+fn retained_ledger_byte_budget_blocks_finalization_without_truncating_rows() {
+    let mut ledger=AssetTradeLedger::new(100.).unwrap();ledger.retained_limit=1;
+    let before=w(&[]);let after=w(&[("A",1.)]);
+    let error=ledger.execute("t1","close",100.,100.,&before,&after,&orders("t1",&before,&after)).unwrap_err();
+    assert!(error.0.contains("resource budget"));assert!(ledger.finish(100.).is_err());
+}
+
+#[test]
+fn repeatable_disk_ledger_sources_preserve_financial_checks() {
+    use crate::result_validator::{JsonLinesResultWriter, SliceResultRows};
+    let tables = published_fixture();
+    let directory = tempfile::tempdir().unwrap();
+    let spool = |name: &str, rows: &Rows| {
+        let mut writer = JsonLinesResultWriter::create(directory.path().join(name), 1024*1024).unwrap();
+        for row in rows { writer.append(row).unwrap(); }
+        writer.finish().unwrap()
+    };
+    let cycles = spool("cycles.jsonl", &tables.cycles);
+    let fills = spool("fills.jsonl", &tables.fills);
+    let pnl = SliceResultRows(&tables.pnl);
+    validate_ledger_sources(LedgerSourceView {cycles: &cycles, fills: &fills,
+        summary: &tables.summary, pnl: Some(&pnl)}).unwrap();
+    let mut changed = tables.fills.clone();
+    changed.last_mut().unwrap().insert("Position_trade_id".into(), json!("unknown-owner"));
+    let changed = spool("bad-fills.jsonl", &changed);
+    assert!(validate_ledger_sources(LedgerSourceView {cycles: &cycles, fills: &changed,
+        summary: &tables.summary, pnl: Some(&pnl)}).is_err());
+}
+
+#[test]
+fn staged_complete_ledger_preserves_canonical_hash_and_independent_nav_reconciliation() {
+    use crate::result_validator::{JsonLinesResultWriter, ResultTableSourceView,
+        validate_result_table_sources_with_ledger};
+    let original = run_timeline_accounting(TimelineAccountingInput {
+        config: TimelineAccountingConfig {cost_rate: 0.01, ..Default::default()},
+        checkpoints: vec![
+            checkpoint("2026-01-01", "open", w(&[]), Some(w(&[("A",0.25),("B",0.75)]))),
+            checkpoint("2026-01-02", "close", w(&[("A",0.1),("B",-0.1)]), Some(w(&[]))),
+        ],
+    }).unwrap();
+    let t = &original.result_tables;
+    let directory = tempfile::tempdir().unwrap();
+    let spool = |name: &str, rows: &Rows| {
+        let mut writer = JsonLinesResultWriter::create(directory.path().join(name), 1024*1024).unwrap();
+        for row in rows { writer.append(row).unwrap(); }
+        writer.finish().unwrap()
+    };
+    let mut sources = BTreeMap::new();
+    for (name, rows) in [
+        ("equity_curve",&t.equity_curve), ("execution_equity_curve",&t.execution_equity_curve),
+        ("holdings",&t.holdings), ("rebalance_audit",&t.rebalance_audit),
+        ("rebalance_trades",&t.rebalance_trades), ("risk_gate_events",&t.risk_gate_events),
+        ("settlements",&t.settlements), ("cycles",&t.asset_trade_ledger),
+        ("fills",&t.asset_fill_ledger), ("pnl",&t.asset_pnl_ledger),
+    ] { sources.insert(name,spool(name,rows)); }
+    let validate = |execution: &dyn crate::result_validator::ResultRowSource| {
+        validate_result_table_sources_with_ledger(ResultTableSourceView {
+            result_schema_version:"rust_timeline_result_tables.v1",
+            equity_curve:&sources["equity_curve"], execution_equity_curve:execution,
+            holdings:&sources["holdings"], rebalance_audit:&sources["rebalance_audit"],
+            rebalance_trades:&sources["rebalance_trades"], risk_gate_events:&sources["risk_gate_events"],
+            settlements:&sources["settlements"], asset_ledger:None,
+        },Some(LedgerSourceView {cycles:&sources["cycles"],fills:&sources["fills"],
+            summary:&t.asset_ledger_summary,pnl:Some(&sources["pnl"])}),&|_|{})
+    };
+    assert_eq!(serde_json::to_value(validate(&sources["execution_equity_curve"]).unwrap()).unwrap(),
+        serde_json::to_value(&original.result_validation).unwrap());
+    let mut changed = t.execution_equity_curve.clone();
+    let amount = n(&changed[0],"Equity_value");
+    changed[0].insert("Equity_value".into(),json!(amount+1.0));
+    let changed = spool("altered-nav",&changed);
+    assert!(validate(&changed).unwrap_err().0.contains("valuation P&L/NAV"));
+}
+
+#[test]
+fn ledger_source_failure_is_lazy_and_declared_row_counts_are_checked() {
+    use crate::result_validator::{SliceResultRows, ResultRowSource, ResultValidationError};
+    struct NeverRead;
+    impl ResultRowSource for NeverRead {
+        fn row_count(&self)->usize {0}
+        fn visit(&self,_:&mut dyn FnMut(&BTreeMap<String,Value>)->Result<(),ResultValidationError>)
+            ->Result<(),ResultValidationError> {panic!("invalid cycles must fail before reading fills")}
+    }
+    let mut tables=published_fixture();
+    tables.cycles[0].insert("Net_pnl".into(),json!(999.0));
+    assert!(validate_ledger_sources(LedgerSourceView {cycles:&SliceResultRows(&tables.cycles),
+        fills:&NeverRead,summary:&tables.summary,pnl:None}).unwrap_err().0.contains("cycle P&L"));
+    struct WrongCount<'a>(&'a Rows);
+    impl ResultRowSource for WrongCount<'_> {
+        fn row_count(&self)->usize {self.0.len()+1}
+        fn visit(&self,visitor:&mut dyn FnMut(&BTreeMap<String,Value>)->Result<(),ResultValidationError>)
+            ->Result<(),ResultValidationError> {self.0.iter().try_for_each(visitor)}
+    }
+    let tables=published_fixture();
+    assert!(validate_ledger_sources(LedgerSourceView {cycles:&WrongCount(&tables.cycles),
+        fills:&NeverRead,summary:&tables.summary,pnl:None}).unwrap_err().0.contains("missing ledger source rows"));
+}
+
+fn compare_staged_rows(source:&dyn crate::result_validator::ResultRowSource,expected:&Rows) {
+    let mut position=0;
+    source.visit(&mut |row| {
+        assert_eq!(serde_json::to_vec(row).unwrap(),serde_json::to_vec(&expected[position]).unwrap());
+        position+=1;Ok(())
+    }).unwrap();
+    assert_eq!(position,expected.len());assert_eq!(source.row_count(),position);
+}
+
+#[test]
+fn disk_cycle_eviction_keeps_exact_rows_and_late_borrow_ownership() {
+    let mut inline=AssetTradeLedger::new(100.0).unwrap();
+    let mut staged=AssetTradeLedger::new_staged(100.0).unwrap();
+    let mut first_owner=None;
+    for i in 0..2100 {
+        let entry=chrono::DateTime::from_timestamp(i*2,0).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let exit=chrono::DateTime::from_timestamp(i*2+1,0).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        for ledger in [&mut inline,&mut staged] {
+            execute(ledger,&entry,&w(&[]),&w(&[("A",-1.0)]),100.0,0.0);
+            if i==0 {first_owner=Some(ledger.owners());}
+            ledger.checkpoint(&entry,100.0).unwrap();
+            execute(ledger,&exit,&w(&[("A",-1.0)]),&w(&[]),100.0,0.0);
+            ledger.checkpoint(&exit,100.0).unwrap();
+        }
+    }
+    let (rows,bytes)=staged.cycles.retained_cache();
+    assert!(rows<=1024);assert!(bytes<=8*1024*1024);
+    assert!(staged.fills.is_empty() && staged.fill_ids.is_empty() && staged.marks.rows.is_empty());
+    for ledger in [&mut inline,&mut staged] {
+        ledger.accrue(&w(&[]),&w(&[("A",0.125)]),first_owner.as_ref(),99.875).unwrap();
+        ledger.checkpoint("1970-01-01T02:00:00Z",99.875).unwrap();
+    }
+    let expected=inline.finish(99.875).unwrap();
+    let LedgerOutput::Staged(actual)=staged.finish_output(99.875,&||false,&|_|{}).unwrap() else {panic!("missing staged ledger");};
+    validate_ledger_sources(actual.view()).unwrap();
+    compare_staged_rows(&actual.cycles,&expected.cycles);
+    compare_staged_rows(&actual.fills,&expected.fills);
+    compare_staged_rows(&actual.pnl,&expected.pnl);
+    assert_eq!(serde_json::to_vec(&actual.summary).unwrap(),serde_json::to_vec(&expected.summary).unwrap());
+    let path=actual.pnl.path.clone();drop(actual);assert!(!path.exists());
+}
+
+#[test]
+fn staged_ledger_retains_all_rows_beyond_the_old_history_limits() {
+    use crate::result_validator::ResultRowSource;
+    const ROWS:usize=65537;
+    let mut staged=AssetTradeLedger::new_staged(100.0).unwrap();
+    let mut inline=AssetTradeLedger::new(100.0).unwrap();
+    let before=w(&[]);let after=w(&[("A",1.0)]);
+    execute(&mut staged,"1970-01-01T00:00:00Z",&before,&after,100.0,0.0);
+    execute(&mut inline,"1970-01-01T00:00:00Z",&before,&after,100.0,0.0);
+    let mut equity=100.0;let mut rejected=None;
+    for i in 0..ROWS {
+        let time=chrono::DateTime::from_timestamp(i as i64,0).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        if i>0 {
+            equity+=0.001;
+            staged.accrue(&w(&[("A",0.001)]),&w(&[]),None,equity).unwrap();
+            if rejected.is_none() {inline.accrue(&w(&[("A",0.001)]),&w(&[]),None,equity).unwrap();}
+        }
+        staged.checkpoint(&time,equity).unwrap();
+        if rejected.is_none() && inline.checkpoint(&time,equity).is_err() {rejected=Some(i);}
+        let (cached,bytes)=staged.cycles.retained_cache();
+        assert!(cached<=1024 && bytes<=8*1024*1024);
+        assert!(staged.fills.is_empty() && staged.marks.rows.is_empty() && staged.fill_ids.is_empty());
+        assert_eq!(staged.retained_bytes,0);
+    }
+    assert!(rejected.is_some(),"regression no longer crosses the old retained-history limit");
+    assert!(inline.finish(equity).is_err());
+    let LedgerOutput::Staged(actual)=staged.finish_output(equity,&||false,&|_|{}).unwrap() else {panic!("missing complete staged ledger");};
+    assert_eq!(actual.pnl.row_count(),ROWS);
+    assert_eq!(actual.summary[0]["Pnl_row_count"],json!(ROWS));
+    validate_ledger_sources(actual.view()).unwrap();
+    let mut count=0;
+    actual.pnl.visit(&mut |row| {
+        assert_eq!(row["Sequence"],json!(count));count+=1;Ok(())
+    }).unwrap();assert_eq!(count,ROWS);
+    println!("STAGED_LEDGER_LONG {{\"rows\":{ROWS},\"old_rejected_at\":{},\"retained_cycle_cache_limit\":8388608}}",rejected.unwrap());
+}
+
+#[test]
+fn staged_ledger_finish_cancellation_returns_no_successful_sources() {
+    let mut ledger=AssetTradeLedger::new_staged(100.0).unwrap();
+    execute(&mut ledger,"1970-01-01T00:00:00Z",&w(&[]),&w(&[("A",1.0)]),100.0,0.0);
+    ledger.checkpoint("1970-01-01T00:00:00Z",100.0).unwrap();
+    assert!(ledger.finish_output(100.0,&||true,&|_|panic!("no progress after cancellation")).unwrap_err().0.contains("canceled"));
+}

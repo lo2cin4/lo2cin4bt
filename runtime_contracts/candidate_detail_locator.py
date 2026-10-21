@@ -7,9 +7,17 @@ import hashlib
 import json
 import os
 import tempfile
+from jsonschema.exceptions import ValidationError
 from typing import Any, Dict, List
 
 import pandas as pd
+
+from runtime_contracts.windows_path_io import (
+    io_path,
+    is_file as io_is_file,
+    read_bytes as io_read_bytes,
+    read_text as io_read_text,
+)
 
 
 LOCATOR_SCHEMA_VERSION = "candidate_detail_locator.v1"
@@ -76,6 +84,41 @@ class CandidateDetailLocatorError(ValueError):
         }
 
 
+def _validated_summary_reference(ref: Dict[str, Any], candidate_id: str, managed_root: Path) -> Dict[str, Any]:
+    """A verified immutable Summary is a record, never a fabricated detail table."""
+    if ref.get("result_materialization") != "summary_only" or ref.get("detail_available") is not False or ref.get("tables") != {}:
+        raise CandidateDetailLocatorError("artifact_locator_invalid", "Summary no-detail state is not explicit")
+    path = Path(str(ref.get("summary_path") or "")).resolve()
+    try:
+        path.relative_to(managed_root.resolve())
+    except ValueError as exc:
+        raise CandidateDetailLocatorError("artifact_path_escape", "Summary escapes managed artifacts") from exc
+    if not io_is_file(path):
+        raise CandidateDetailLocatorError("artifact_unavailable", "native Summary is missing")
+    raw = io_read_bytes(path)
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != ref.get("summary_sha256"):
+        raise CandidateDetailLocatorError("artifact_hash_mismatch", "native Summary hash differs")
+    try:
+        native = json.loads(raw)
+        envelope = json.loads(io_read_text(path.with_name("normal_execution_result.json"), encoding="utf-8"))
+        # Reuse the real native schema and mandatory-check contract, no new financial validator.
+        from backtester.PerpetualResult_backtester import _validate_native_report
+        _validate_native_report(native, envelope.get("result_validation"))
+        if envelope.get("perpetual_backtest_result") != native or native.get("table_row_counts") != envelope["result_validation"].get("table_row_counts"):
+            raise ValueError("saved Summary/report differs")
+        if native.get("candidate_id") != candidate_id or native.get("result_materialization") != "summary_only" or native.get("detail_available") is not False:
+            raise ValueError("Summary candidate/mode differs")
+        for key in ("request_hash", "source_content_hash", "execution_spec"):
+            if not ref.get(key) or native.get(key) != ref[key]:
+                raise ValueError("Summary immutable identity differs")
+    except (OSError, ValueError, KeyError, TypeError, ValidationError) as exc:
+        raise CandidateDetailLocatorError("artifact_identity_mismatch", "native Summary ownership/validation differs") from exc
+    return {"result_materialization": "summary_only", "detail_available": False,
+            "summary_path": str(path), "summary_sha256": ref["summary_sha256"],
+            "request_hash": ref["request_hash"], "source_content_hash": ref["source_content_hash"],
+            "execution_spec": ref["execution_spec"]}
+
+
 def write_candidate_detail_index(
     context: Dict[str, Any], *, managed_root: Path
 ) -> Dict[str, Any]:
@@ -97,7 +140,22 @@ def write_candidate_detail_index(
     for candidate_id, candidate_ref in candidate_refs.items():
         ref = candidate_ref if isinstance(candidate_ref, dict) else {}
         tables = ref.get("tables") if isinstance(ref.get("tables"), dict) else {}
+        if ref.get("result_materialization") == "summary_only":
+            summary = _validated_summary_reference(ref, str(candidate_id), managed_root)
+            rows.append({"schema_version":"candidate_detail_index.v1",
+                         "storage_run_id":str(context.get("storage_run_id") or ""),
+                         "candidate_count":int(context.get("candidate_count") or 0),
+                         "candidate_id":str(candidate_id),"candidate_index":int(ref.get("candidate_index") or 0),
+                         "table_name":"verified_summary","path":summary["summary_path"],"row_count":1,
+                         "record_kind":"verified_summary","detail_available":False,
+                         "summary_sha256":summary["summary_sha256"],"request_hash":summary["request_hash"],
+                         "source_content_hash":summary["source_content_hash"],
+                         "execution_spec_json":json.dumps(summary["execution_spec"],sort_keys=True)})
+            continue
+        if ref.get("detail_available") is False:
+            raise CandidateDetailLocatorError("artifact_locator_invalid", "Full candidate declares no detail")
         validate_asset_ledger_roles(tables)
+        validate_required_candidate_detail_tables(set(tables))
         for table_name, table_ref in tables.items():
             item = table_ref if isinstance(table_ref, dict) else {}
             rows.append(
@@ -116,28 +174,34 @@ def write_candidate_detail_index(
         raise CandidateDetailLocatorError(
             "artifact_locator_invalid", "shared locator has no table references"
         )
-    validate_required_candidate_detail_tables({str(row["table_name"]) for row in rows})
     suffix = "_candidate_detail_locator.json"
     index_name = (
-        locator_path.name[: -len(suffix)] + "_candidate_detail_index.parquet"
-        if locator_path.name.endswith(suffix)
-        else locator_path.stem + "_candidate_detail_index.parquet"
+        "candidate_detail_index.parquet"
+        if locator_path.name == "candidate_detail_locator.json"
+        else (
+            locator_path.name[: -len(suffix)] + "_candidate_detail_index.parquet"
+            if locator_path.name.endswith(suffix)
+            else locator_path.stem + "_candidate_detail_index.parquet"
+        )
     )
     index_path = locator_path.with_name(index_name)
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            prefix=index_path.name + ".", suffix=".tmp", dir=index_path.parent, delete=False
+            prefix=index_path.name + ".",
+            suffix=".tmp",
+            dir=io_path(index_path.parent),
+            delete=False,
         ) as handle:
             temporary_path = Path(handle.name)
-        pd.DataFrame(rows).to_parquet(temporary_path, index=False)
-        os.replace(temporary_path, index_path)
+        pd.DataFrame(rows).to_parquet(io_path(temporary_path), index=False)
+        os.replace(io_path(temporary_path), io_path(index_path))
         temporary_path = None
     finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
-    digest = "sha256:" + hashlib.sha256(index_path.read_bytes()).hexdigest()
-    locator_path.unlink()
+        if temporary_path is not None and io_is_file(temporary_path):
+            os.unlink(io_path(temporary_path))
+    digest = "sha256:" + hashlib.sha256(io_read_bytes(index_path)).hexdigest()
+    os.unlink(io_path(locator_path))
     return {
         "schema_version": "shared_matrix_artifact_metadata.v2",
         "storage_run_id": str(context.get("storage_run_id") or ""),
@@ -191,17 +255,17 @@ def load_candidate_detail_index(
         raise CandidateDetailLocatorError(
             "artifact_path_escape", "shared candidate index escapes managed artifacts"
         ) from exc
-    if not index_path.is_file():
+    if not io_is_file(index_path):
         raise CandidateDetailLocatorError(
             "artifact_unavailable", "shared candidate index is missing"
         )
-    actual_hash = "sha256:" + hashlib.sha256(index_path.read_bytes()).hexdigest()
+    actual_hash = "sha256:" + hashlib.sha256(io_read_bytes(index_path)).hexdigest()
     if actual_hash != str(metadata.get("index_content_hash") or ""):
         raise CandidateDetailLocatorError(
             "artifact_hash_mismatch", "shared candidate index hash does not match metadata"
         )
     try:
-        frame = pd.read_parquet(index_path)
+        frame = pd.read_parquet(io_path(index_path))
     except Exception as exc:
         raise CandidateDetailLocatorError(
             "artifact_unavailable", "shared candidate index cannot be read"
@@ -236,7 +300,28 @@ def load_candidate_detail_index(
             )
     tables: Dict[str, Dict[str, Any]] = {}
     table_paths: Dict[str, List[str]] = {}
-    for _, group in frame.groupby("candidate_id", sort=False):
+    summary_refs: Dict[str, Dict[str, Any]] = {}
+    summary_mask = frame["record_kind"].eq("verified_summary") if "record_kind" in frame else pd.Series(False, index=frame.index)
+    for candidate, group in frame.groupby("candidate_id", sort=False):
+        summary_group = group.loc[summary_mask.loc[group.index]]
+        if not summary_group.empty:
+            if len(group) != 1:
+                raise CandidateDetailLocatorError("artifact_identity_mismatch", "Summary has mixed detail records")
+            record = summary_group.iloc[0].to_dict()
+            try:
+                ref = {"result_materialization":"summary_only","detail_available":False,
+                       "tables":{},"summary_path":record["path"],"summary_sha256":record["summary_sha256"],
+                       "request_hash":record["request_hash"],"source_content_hash":record["source_content_hash"],
+                       "execution_spec":json.loads(record["execution_spec_json"])}
+                if record["detail_available"] != False or record["table_name"] != "verified_summary" or record["row_count"] != 1:
+                    raise ValueError("invalid Summary index record")
+                ref["detail_available"] = False
+                summary_refs[str(candidate)] = _validated_summary_reference(ref,str(candidate),managed_root)
+            except (KeyError, ValueError, TypeError) as exc:
+                if isinstance(exc, CandidateDetailLocatorError): raise
+                raise CandidateDetailLocatorError("artifact_locator_invalid", "Summary index record invalid") from exc
+            continue
+        validate_required_candidate_detail_tables(set(group["table_name"].astype(str)))
         ledger_group = group.loc[group["table_name"].isin(ASSET_LEDGER_TABLES)]
         if ledger_group["table_name"].duplicated().any():
             raise CandidateDetailLocatorError(
@@ -248,7 +333,7 @@ def load_candidate_detail_index(
             if str(row["table_name"]) in ASSET_LEDGER_TABLES
         }
         validate_asset_ledger_roles(ledger_refs)
-    for record in frame.to_dict(orient="records"):
+    for record in frame.loc[~summary_mask].to_dict(orient="records"):
         table_name = str(record["table_name"])
         if candidate_id is not None and table_name in tables:
             raise CandidateDetailLocatorError(
@@ -262,7 +347,7 @@ def load_candidate_detail_index(
             raise CandidateDetailLocatorError(
                 "artifact_path_escape", "shared candidate table escapes managed artifacts"
             ) from exc
-        if not path.is_file():
+        if not io_is_file(path):
             raise CandidateDetailLocatorError(
                 "artifact_unavailable", f"shared candidate table is missing: {table_name}"
             )
@@ -276,6 +361,8 @@ def load_candidate_detail_index(
         "candidate_id": candidate_id,
         "tables": tables,
         "table_paths": table_paths,
+        "summary_refs": summary_refs,
+        "detail_available": candidate_id not in summary_refs if candidate_id is not None else not bool(summary_refs),
     }
 
 
@@ -295,7 +382,7 @@ def load_validated_shared_locator(
     try:
         resolved_locator = locator_path.resolve()
         resolved_locator.relative_to(managed_root.resolve())
-        manifest = json.loads(resolved_locator.read_text(encoding="utf-8"))
+        manifest = json.loads(io_read_text(resolved_locator, encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise CandidateDetailLocatorError(
             "artifact_unavailable", "shared candidate locator cannot be read"
@@ -320,6 +407,7 @@ def load_validated_shared_locator(
             manifest.get("table_paths"),
             managed_root=managed_root,
             allow_scalar=False,
+            allow_empty=bool(raw_candidates) and all(isinstance(ref,dict) and ref.get("result_materialization") == "summary_only" for ref in raw_candidates),
         )
     except CandidateDetailLocatorError:
         raise
@@ -337,6 +425,11 @@ def load_validated_shared_locator(
             raise CandidateDetailLocatorError(
                 "artifact_identity_mismatch", "shared candidate locator candidate ids are invalid"
             )
+        if raw_candidate.get("result_materialization") == "summary_only":
+            summary = _validated_summary_reference(raw_candidate,candidate_id,managed_root)
+            candidate_refs[candidate_id] = {"candidate_index":int(raw_candidate.get("candidate_index") or 0),
+                                            "tables":{}, **summary}
+            continue
         raw_tables = raw_candidate.get("tables")
         if not isinstance(raw_tables, dict):
             raise CandidateDetailLocatorError(
@@ -394,6 +487,7 @@ def resolve_shared_locator_table_paths(
     *,
     managed_root: Path,
     allow_scalar: bool = True,
+    allow_empty: bool = False,
 ) -> Dict[str, List[Path]]:
     """Normalize and validate shared locator table parts without opening them.
 
@@ -403,6 +497,8 @@ def resolve_shared_locator_table_paths(
     current list-of-parts shape.  Only path containment and file existence are
     checked here; Parquet contents remain the detail reader's responsibility.
     """
+    if isinstance(raw_table_paths,dict) and not raw_table_paths and allow_empty:
+        return {}
     if not isinstance(raw_table_paths, dict) or not raw_table_paths:
         raise CandidateDetailLocatorError(
             "artifact_locator_invalid",
@@ -453,7 +549,7 @@ def resolve_shared_locator_table_paths(
                     "artifact_path_escape",
                     f"shared result table escapes managed output root: {table_name}",
                 ) from exc
-            if not resolved_path.is_file():
+            if not io_is_file(resolved_path):
                 raise CandidateDetailLocatorError(
                     "artifact_unavailable",
                     f"shared result table does not exist: {table_name}",

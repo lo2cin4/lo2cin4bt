@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from runtime_contracts.windows_path_io import io_path, is_file, read_text
 
 from utils.path_resolver import (
     build_app_run_paths,
@@ -29,10 +32,10 @@ class AppRegistry:
 
     @staticmethod
     def _read_json(path: Path, default: Any) -> Any:
-        if not path.exists():
+        if not is_file(path):
             return default
         try:
-            text = path.read_text(encoding="utf-8-sig").strip()
+            text = read_text(path, encoding="utf-8-sig").strip()
             if not text:
                 raise ValueError(f"JSON artifact is empty: {path}")
             return json.loads(text)
@@ -41,11 +44,9 @@ class AppRegistry:
 
     @staticmethod
     def _write_json(path: Path, payload: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, default=str),
-            encoding="utf-8",
-        )
+        os.makedirs(io_path(path.parent), exist_ok=True)
+        with open(io_path(path), 'w', encoding='utf-8') as stream:
+            stream.write(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
 
     def build_run_paths(self, run_id: str) -> Dict[str, Path]:
         return build_app_run_paths(self.repo_root, run_id, create=True)
@@ -366,5 +367,11 @@ class AppRegistry:
     def _refresh_latest_runs_cache(self) -> List[Dict[str, Any]]:
         with self._latest_runs_lock:
             summaries = self._registry_summaries()
-            self._write_json(self.app_paths["latest_runs"], summaries[:100])
+            cache_path = self.app_paths["latest_runs"]
+            try:
+                cached = self._read_json(cache_path, None)
+            except ValueError:
+                cached = None
+            if cached != summaries[:100]:
+                self._write_json(cache_path, summaries[:100])
             return summaries

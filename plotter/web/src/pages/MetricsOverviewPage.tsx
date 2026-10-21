@@ -11,11 +11,13 @@ import { Plot, preloadPlotly } from '../components/LazyPlot'
 import { MetricsSeriesConfirmDialog } from '../components/MetricsSeriesConfirmDialog'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
+import { SelectedNativeAnalysis,useSelectedCandidateDetail } from '../components/SelectedNativeAnalysis'
 import { localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
 import { TimeContextPanel } from '../components/TimeContextPanel'
 import { TradeMarkerInfoPanel } from '../components/TradeMarkerInfoPanel'
 import { TradeMarkersToggleButton } from '../components/TradeMarkersToggleButton'
 import { useAppStore } from '../store'
+import { savedStrategySummaryValue, removePositionStateDefaultWeight } from '../strategyPresentation'
 import {
   PinnedTradeMarker,
   buildTradeMarkerTraces,
@@ -155,6 +157,8 @@ const zhLabelMap: Record<string, string> = {
   'Backtest Window': '回測區間',
   'Ranking Basis': '排名依據',
   'Trades / Win Rate': '交易次數 / 勝率',
+  'Actual Fills': '實際成交',
+  'Observation End': '觀測結束',
   'Excess vs BAH': '相對買入持有超額報酬',
   'Primary KPI': '主要指標',
   'Strategy Rules': '策略規則',
@@ -314,6 +318,14 @@ const pageText = (language: Language, page: number, totalPages: number) =>
 const thresholdText = (language: Language, label: string) => `${labelText(language, label)} ≥ `
 
 const metricHelp: Record<string, Record<Language, string>> = {
+  'Actual Fills': {
+    en: 'Saved executed fills. One order can have multiple fills; this is not a trade or completed-cycle count.',
+    'zh-Hant': '保存的實際成交紀錄筆數；一筆委託可有多筆成交，不等同交易或已平倉週期數。',
+  },
+  'Observation End': {
+    en: 'End time of the saved observations; it does not identify the last fill.',
+    'zh-Hant': '保存曲線的觀測結束時間；不代表最後成交時間。',
+  },
   'Total Return': {
     en: 'Total percentage gain or loss over the selected backtest period after the configured cost and slippage assumptions.',
     'zh-Hant': '選定回測期間內的總百分比盈虧，已按目前設定的成本與滑價假設計算。',
@@ -494,22 +506,58 @@ function seriesLineColor(index: number): string {
   return `hsl(${Math.round((index * 137.508) % 360)} 72% 66%)`
 }
 
+function formatOverviewUtc(value: unknown, language: Language): string {
+  const unavailable = language === 'zh-Hant' ? '未提供有效日期' : 'Valid date unavailable'
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) return unavailable
+  const calendar = new Date(value.slice(0, 10) + 'T00:00:00Z')
+  const parsed = new Date(value)
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 10) !== value.slice(0, 10) || !Number.isFinite(parsed.getTime())) return unavailable
+  return parsed.toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+}
+
+export function hasUnavailableNativeBenchmark(payload: any): boolean {
+  return payload?.result_type === 'usdt_perpetual' && payload?.benchmark_status?.status === 'unavailable'
+}
+
+function publishedOverviewCategories(payload: any): any[] {
+  const ids = new Set((payload?.rows || []).map((row: any) => row.backtest_id))
+  return (payload?.available_categories || []).filter((category: any) =>
+    (payload?.categories?.[category.id] || []).some((id: string) => ids.has(id)))
+}
+
+function overviewCandidateLabel(row: any, summary: any, candidates: any[] = []): string {
+  const label = String(row?.label || '')
+  if (label && label !== row?.backtest_id && !candidates.some(other => other.backtest_id !== row?.backtest_id && other.label === label)) return label
+  const savedParams = (candidate: any) => {
+    const combo = candidate?.semantic_combo
+    const params = combo && typeof combo === 'object' && Object.keys(combo).length ? combo : candidate?.params
+    return params && typeof params === 'object' ? Object.keys(params).sort().map(key => `${key}=${typeof params[key] === 'object' ? JSON.stringify(params[key]) : String(params[key])}`).join(' | ') : ''
+  }
+  const suffix = savedParams(row)
+  const base = String(summary?.display_label || label || row?.backtest_id || '—')
+  const name = suffix ? `${base} · ${suffix}` : base
+  const duplicate = candidates.some(other => other.backtest_id !== row?.backtest_id && savedParams(other) === suffix)
+  return candidates.length > 1 && duplicate ? `${name} · ${row?.backtest_id || '—'}` : name
+}
+
 function formatFixedCell(value: any, fallback: string = '-') {
   if (typeof value === 'number') {
     if (Number.isNaN(value)) return fallback
     if (!Number.isFinite(value)) return value > 0 ? 'inf' : fallback
-    return value.toFixed(3)
+    return value.toFixed(2)
   }
   if (value === null || value === undefined || value === '') return fallback
   return String(value)
 }
 
-function formatPercentCell(value: any, fallback: string = '-', digits = 1) {
+function formatPercentCell(value: any, fallback: string = '-', digits = 2) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return fallback
   const numeric = Number(value)
   return Number.isFinite(numeric) ? `${(numeric * 100).toFixed(digits)}%` : fallback
 }
 
 function formatCountCell(value: any, fallback: string = '-') {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return fallback
   const numeric = Number(value)
   return Number.isFinite(numeric) ? numeric.toLocaleString(undefined, { maximumFractionDigits: 0 }) : fallback
 }
@@ -539,6 +587,7 @@ export function MetricsOverviewPage() {
   const [minCalmar, setMinCalmar] = useState('')
   const [maxMdd, setMaxMdd] = useState('')
   const [minWinRate, setMinWinRate] = useState('')
+  const [minCycleWinPercent, setMinCycleWinPercent] = useState('')
   const [minTradeCount, setMinTradeCount] = useState('')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
@@ -569,6 +618,14 @@ export function MetricsOverviewPage() {
     gcTime: 0,
   })
 
+  const nativeOverview = overviewQuery.data?.result_type as string | undefined === 'usdt_perpetual'
+  const publishedCategories = useMemo(() => publishedOverviewCategories(overviewQuery.data), [overviewQuery.data])
+  const effectiveCategory = publishedCategories.some(category => category.id === selectedCategory)
+    ? selectedCategory : publishedCategories[0]?.id || ''
+  useEffect(() => {
+    if (overviewQuery.data && effectiveCategory !== selectedCategory) setSelectedCategory(effectiveCategory)
+  }, [overviewQuery.data, effectiveCategory, selectedCategory])
+
   const seriesQuery = useQuery({
     queryKey: ['metrics-series', runId, selectedIds.join('|')],
     queryFn: ({ signal }) => api.metricsSeries(runId, selectedIds, signal),
@@ -594,36 +651,37 @@ export function MetricsOverviewPage() {
   useEffect(() => {
     if (overviewQuery.data) {
       setPage((current) => (current === 1 ? current : 1))
-      const categoryIds = overviewQuery.data.categories?.[selectedCategory] || []
+      const categoryIds = overviewQuery.data.categories?.[effectiveCategory] || []
       const nextIds = categoryIds.slice(0, 1)
       setSelectedIds((current) => (sameStringArray(current, nextIds) ? current : nextIds))
     }
-  }, [overviewQuery.data, selectedCategory])
+  }, [overviewQuery.data, effectiveCategory])
 
   useEffect(() => {
     setLoadAll((current) => (current ? false : current))
     setPage((current) => (current === 1 ? current : 1))
-  }, [selectedCategory, runId])
+  }, [effectiveCategory, runId])
 
   const rows = overviewQuery.data?.rows || []
   const filteredRows = useMemo(() => {
-    const categoryIds = new Set(overviewQuery.data?.categories?.[selectedCategory] || [])
-    const objective = CATEGORY_OBJECTIVES[selectedCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
+    const categoryIds = new Set(overviewQuery.data?.categories?.[effectiveCategory] || [])
+    const objective = CATEGORY_OBJECTIVES[effectiveCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
     return rows
-      .filter((row: any) => loadAll || categoryIds.size === 0 || categoryIds.has(row.backtest_id))
+      .filter((row: any) => loadAll || categoryIds.has(row.backtest_id))
       .filter((row: any) => (minSharpe ? (row.sharpe ?? Number.NEGATIVE_INFINITY) >= Number(minSharpe) : true))
       .filter((row: any) => (minReturn ? (row.total_return ?? Number.NEGATIVE_INFINITY) >= Number(minReturn) : true))
       .filter((row: any) => (minCalmar ? (row.calmar ?? Number.NEGATIVE_INFINITY) >= Number(minCalmar) : true))
       .filter((row: any) => (maxMdd ? (row.max_drawdown ?? Number.POSITIVE_INFINITY) >= Number(maxMdd) : true))
-      .filter((row: any) => (minWinRate ? (row.win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minWinRate) : true))
-      .filter((row: any) => (minTradeCount ? (row.trade_count ?? Number.NEGATIVE_INFINITY) >= Number(minTradeCount) : true))
+      .filter((row: any) => (!nativeOverview || !minCycleWinPercent || (row.closed_cycle_win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minCycleWinPercent) / 100))
+      .filter((row: any) => (nativeOverview || (minWinRate ? (row.win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minWinRate) : true)))
+      .filter((row: any) => (minTradeCount ? ((nativeOverview ? row.fill_count : row.trade_count) ?? Number.NEGATIVE_INFINITY) >= Number(minTradeCount) : true))
       .sort((left: any, right: any) => {
         const lv = typeof left[objective.key] === 'number' ? left[objective.key] : Number.NEGATIVE_INFINITY
         const rv = typeof right[objective.key] === 'number' ? right[objective.key] : Number.NEGATIVE_INFINITY
         if (rv !== lv) return rv - lv
         return String(left.label).localeCompare(String(right.label))
       })
-  }, [overviewQuery.data, rows, selectedCategory, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minTradeCount, loadAll])
+  }, [overviewQuery.data, rows, effectiveCategory, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minCycleWinPercent, minTradeCount, loadAll, nativeOverview])
 
   useEffect(() => {
     if (!filteredRows.length) return
@@ -633,7 +691,9 @@ export function MetricsOverviewPage() {
   }, [filteredRows, selectedBacktestId, setSelectedBacktestId])
 
   const selectedRow = filteredRows.find((row: any) => row.backtest_id === selectedBacktestId) || filteredRows[0]
-  const objective = CATEGORY_OBJECTIVES[selectedCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
+  const selectedDetail=useSelectedCandidateDetail(runId,selectedRow?.backtest_id||'',Boolean(hasResolvedRun && selectedRow && overviewQuery.data?.result_type!=='portfolio'))
+  const nativeSelected=selectedDetail.data?.result_type==='usdt_perpetual'
+  const objective = CATEGORY_OBJECTIVES[effectiveCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
   const pageRows = filteredRows.slice((page - 1) * pageSize, page * pageSize)
 
@@ -657,7 +717,7 @@ export function MetricsOverviewPage() {
         y: item.y,
         type: 'scatter',
         mode: 'lines',
-        name: item.label,
+        name: overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, overviewQuery.data?.strategy_summary, rows),
         customdata: item.backtest_id,
         line: { color: seriesLineColor(index) },
       }))
@@ -672,7 +732,7 @@ export function MetricsOverviewPage() {
       })
     }
     return series
-  }, [benchmarkVisible, seriesQuery.data])
+  }, [benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary])
 
   const formatCell = formatFixedCell
 
@@ -687,30 +747,38 @@ export function MetricsOverviewPage() {
   }
 
   return (
-    <div className="page-stack">
+    <div className="page-stack metrics-overview-page">
       <TimeContextPanel summary={overviewQuery.data.strategy_summary} />
       <SectionCard
         captureId="equity_curve"
         title={t('metricsOverview.title')}
-        subtitle={t('metricsOverview.subtitle')}
+        subtitle={language==='zh-Hant' ? '比較同一保存結果的曲線；基準只在有保存來源時顯示。' : 'Compare saved curves; a benchmark is shown only when its saved source is available.'}
       >
         <div className="control-row control-row-wrap">
-          <select className="text-input" value={selectedCategory} onChange={(event) => setSelectedCategory(event.target.value)}>
-            {(overviewQuery.data.available_categories || []).map((category: any) => (
-              <option key={category.id} value={category.id}>{category.label}</option>
+          <select className="text-input" aria-label={language==='zh-Hant'?'策略分組':'Strategy category'} value={effectiveCategory} onChange={(event) => setSelectedCategory(event.target.value)}>
+            {publishedCategories.map((category: any) => (
+              <option key={category.id} value={category.id}>{nativeOverview && language === 'zh-Hant'
+                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 3 名' : `${labelText(language, CATEGORY_OBJECTIVES[category.id]?.label || category.label)}前 3 名`
+                : category.label || category.id}</option>
             ))}
+            {!publishedCategories.length ? <option value="">{language === 'zh-Hant' ? '未提供排名分組' : 'Ranking unavailable'}</option> : null}
           </select>
-          <BenchmarkToggleButton
+          {hasUnavailableNativeBenchmark(overviewQuery.data) ? <span className="muted" data-testid="native-benchmark-unavailable">
+            {language === 'zh-Hant' ? '基準未提供' : 'Benchmark unavailable'}{' '}
+            <InfoHint label={language === 'zh-Hant' ? '基準比較' : 'Benchmark comparison'} body={language === 'zh-Hant'
+              ? '這份結果沒有獨立模擬的可交易基準。市場價格參考線只能比較價格走勢，不能用來比較交易報酬。'
+              : 'This result has no independently simulated tradable benchmark. A market-price reference shows price movements and is not a trading-return comparison.'} />
+          </span> : <BenchmarkToggleButton
             visible={benchmarkVisible}
             language={language}
             onChange={setBenchmarkVisible}
-          />
+          />}
         </div>
         <Plot
           data={plotData}
           layout={makeChartLayout({
-            xTitle: 'Time',
-            yTitle: 'Normalized Equity',
+            xTitle: language==='zh-Hant' ? '時間' : 'Time',
+            yTitle: language==='zh-Hant' ? '保存曲線值' : 'Saved curve value',
             legend: { orientation: 'h' },
           })}
           config={plotConfig}
@@ -734,7 +802,7 @@ export function MetricsOverviewPage() {
               {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{pageSizeText(language, size)}</option>)}
             </select>
             <button className="ghost-button backtest-load-all-button" onClick={() => { setLoadAll((current) => !current); setPage(1) }}>
-              {loadAllBacktestButtonLabel(language, loadAll)}
+              {loadAll ? (language === 'zh-Hant' ? '返回所選排名' : 'Return to selected ranking') : loadAllBacktestButtonLabel(language, false)}
             </button>
             <button className="ghost-button" onClick={selectAllSeries}>{t('common.selectAll')}</button>
             <button className="ghost-button" onClick={() => setSelectedIds([])}>{t('common.clearAll')}</button>
@@ -746,11 +814,15 @@ export function MetricsOverviewPage() {
           <input className="text-input" placeholder={thresholdText(language, 'Return')} value={minReturn} onChange={(event) => { setMinReturn(event.target.value); setPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'Calmar')} value={minCalmar} onChange={(event) => { setMinCalmar(event.target.value); setPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'MDD')} value={maxMdd} onChange={(event) => { setMaxMdd(event.target.value); setPage(1) }} />
-          <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />
-          <input className="text-input" placeholder={thresholdText(language, 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />
+          {nativeOverview && <label>
+            <input className="text-input" type="number" min="0" max="100" placeholder={language === 'zh-Hant' ? '最低已平倉週期勝率（%）' : 'Minimum closed-cycle win rate (%)'} aria-label={language === 'zh-Hant' ? '最低已平倉週期勝率（%）' : 'Minimum closed-cycle win rate (%)'} value={minCycleWinPercent} onChange={(event) => { setMinCycleWinPercent(event.target.value); setPage(1) }} />
+            <InfoHint label={language === 'zh-Hant' ? '已平倉週期勝率' : 'Closed-cycle win rate'} body={language === 'zh-Hant' ? '原生已平倉週期淨損益大於 0 的週期數，除以全部已平倉週期數；包含損益為 0 的週期，不含未平倉週期。輸入 50 代表 50%。' : 'Native completed cycles with net realized PnL above zero / all completed cycles, including flat cycles and excluding open cycles. Enter 50 for 50%.'} />
+          </label>}
+          {!nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
+          <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />
         </div>
         <div className="data-table-wrap">
-          <table className="data-table">
+          <table className="data-table overview-strategy-table">
             <thead>
               <tr>
                 <th>{t('common.show')}</th>
@@ -758,16 +830,16 @@ export function MetricsOverviewPage() {
                 <th>{t('common.number')}</th>
                 <th>{t('common.label')}</th>
                 <th>{metricLabel(language, objective.label)}</th>
-                <th>{metricLabel(language, 'Trades')}</th>
-                <th>{metricLabel(language, 'Exposure')}</th>
-                <th>{metricLabel(language, 'Profit Factor')}</th>
-                <th>{t('metricsTable.lastTrade')}</th>
+                <th>{metricLabel(language, nativeOverview ? 'Actual Fills' : 'Trades')}</th>
+                <th>{metricLabel(language, nativeOverview ? 'Max Drawdown' : 'Exposure')}</th>
+                <th>{metricLabel(language, nativeOverview ? 'Sortino' : 'Profit Factor')}</th>
+                <th>{nativeOverview ? metricLabel(language, 'Observation End') : t('metricsTable.lastTrade')}</th>
                 <th className="action-column-header">{t('common.actions')}</th>
               </tr>
             </thead>
             <tbody>
               {pageRows.map((row: any, index: number) => (
-                <tr key={row.backtest_id} className={row.backtest_id === selectedBacktestId ? 'row-selected' : ''} onClick={() => setSelectedBacktestId(row.backtest_id)}>
+                <tr key={row.backtest_id} className={row.backtest_id === selectedBacktestId ? 'row-selected' : ''} tabIndex={0} onKeyDown={event=>{if(event.key==='Enter' && event.target===event.currentTarget)setSelectedBacktestId(row.backtest_id)}} onClick={() => setSelectedBacktestId(row.backtest_id)}>
                   <td onClick={(event) => event.stopPropagation()}>
                     <input
                       type="checkbox"
@@ -788,12 +860,12 @@ export function MetricsOverviewPage() {
                     />
                   </td>
                   <td>{(page - 1) * pageSize + index + 1}</td>
-                  <td><span className="mosaic-private-text" data-private-strategy>{row.label}</span></td>
+                  <td><span className="mosaic-private-text" data-private-strategy title={row.backtest_id}>{overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}</span></td>
                   <td>{formatMetricValue(objective.key, row[objective.key])}</td>
-                  <td>{row.trade_count}</td>
-                  <td>{formatMetricValue('exposure_time', row.exposure_time)}</td>
-                  <td>{formatCell(row.profit_factor)}</td>
-                  <td>{row.last_trade_time ? String(row.last_trade_time) : '-'}</td>
+                  <td>{formatCountCell(nativeOverview ? row.fill_count : row.trade_count)}</td>
+                  <td>{nativeOverview ? formatMetricValue('max_drawdown', row.max_drawdown) : formatMetricValue('exposure_time', row.exposure_time)}</td>
+                  <td>{formatCell(nativeOverview ? row.sortino : row.profit_factor)}</td>
+                  <td>{nativeOverview ? <time className="overview-utc-date" title={typeof row.date_range_end === 'string' ? row.date_range_end : undefined}>{formatOverviewUtc(row.date_range_end, language)}</time> : row.last_trade_time ? String(row.last_trade_time) : '-'}</td>
                   <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
                   <div className="row-actions row-actions-compact">
                     <button className="inline-action-button inline-action-button-compact" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{labelText(language, 'Backtest')}</button>
@@ -854,33 +926,38 @@ export function MetricsOverviewPage() {
         return (
           <SectionCard
             title={t('metricsOverview.selectedStrategySummary')}
-            subtitle={<span className="mosaic-private-text" data-private-strategy>{`${t('metricsOverview.currentSelection')}: ${selectedRow.label}`}</span>}
+            subtitle={<span className="mosaic-private-text" data-private-strategy>{`${t('metricsOverview.currentSelection')}: ${overviewCandidateLabel(selectedRow, strategySummary, rows)}`}</span>}
           >
             <div className="snapshot-hero-shell">
               <div className="snapshot-identity-card">
                 <div className="snapshot-eyebrow">{labelText(language, 'Current Selection')}</div>
-                <div className="snapshot-strategy-title">{selectedRow.label}</div>
+                <div className="snapshot-strategy-title" title={selectedRow.backtest_id}>{overviewCandidateLabel(selectedRow, strategySummary, rows)}</div>
                 <div className="snapshot-strategy-subtitle">
                   {language === 'zh-Hant'
-                    ? '先閱讀目前策略的核心表現，再查看交易品質、風險與基準比較等分組資訊。'
+                    ? '目前候選的保存績效；缺少的指標保留為未提供。'
                     : 'Headline read of the active strategy before drilling into charts. Start with return, growth, sharpe, and drawdown; then use the grouped panels for trade quality, risk, and benchmark context.'}
                 </div>
                 <div className="snapshot-meta-grid">
+                  {nativeOverview && <div className="snapshot-meta-pill">
+                    <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉週期勝率 / 週期數' : 'Closed-cycle win rate / count'}</span>
+                    <span className="snapshot-meta-value">{selectedRow.closed_cycle_win_rate == null ? '—' : `${(Number(selectedRow.closed_cycle_win_rate) * 100).toFixed(2)}%`} / {formatCountCell(selectedRow.closed_cycle_count)}{selectedRow.closed_cycle_win_rate == null && <span>{language === 'zh-Hant' ? (selectedRow.closed_cycle_win_rate_reason === 'no_completed_cycles' ? '（尚無已平倉週期）' : '（保存來源未提供）') : ' (unavailable in saved source)'}</span>}</span>
+                  </div>}
+
                   <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{labelText(language, 'Backtest Window')}</span>
-                    <span className="snapshot-meta-value">{selectionWindow}</span>
+                    <span className="snapshot-meta-value" title={selectionWindow}>{nativeOverview ? <span className="overview-date-range"><time title={String(selectedRow.date_range_start ?? '')}>{formatOverviewUtc(selectedRow.date_range_start, language)}</time><time title={String(selectedRow.date_range_end ?? '')}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time></span> : selectionWindow}</span>
                   </div>
                   <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{labelText(language, 'Ranking Basis')}</span>
-                    <span className="snapshot-meta-value">{labelText(language, objective.label)}</span>
+                    <span className="snapshot-meta-value">{metricLabel(language, objective.label)}</span>
                   </div>
                   <div className="snapshot-meta-pill">
-                    <span className="snapshot-meta-label">{labelText(language, 'Trades / Win Rate')}</span>
-                    <span className="snapshot-meta-value">{formatMetricValue('trade_count', selectedRow.trade_count)} / {formatMetricValue('win_rate', selectedRow.win_rate)}</span>
+                    <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Actual Fills') : labelText(language, 'Trades / Win Rate')}</span>
+                    <span className="snapshot-meta-value">{nativeOverview ? formatCountCell(selectedRow.fill_count) : `${formatMetricValue('trade_count', selectedRow.trade_count)} / ${formatMetricValue('win_rate', selectedRow.win_rate)}`}</span>
                   </div>
                   <div className="snapshot-meta-pill">
-                    <span className="snapshot-meta-label">{labelText(language, 'Excess vs BAH')}</span>
-                    <span className="snapshot-meta-value">{formatMetricValue('excess_return', selectedRow.excess_return)}</span>
+                    <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Observation End') : labelText(language, 'Excess vs BAH')}</span>
+                    <span className="snapshot-meta-value">{nativeOverview ? <time className="overview-utc-date" title={typeof selectedRow.date_range_end === 'string' ? selectedRow.date_range_end : undefined}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time> : formatMetricValue('excess_return', selectedRow.excess_return)}</span>
                   </div>
                 </div>
               </div>
@@ -888,37 +965,42 @@ export function MetricsOverviewPage() {
               <div className="snapshot-primary-grid">
                 {summaryPrimary.map(([label, key], index) => (
                   <div key={label} className="snapshot-primary-card">
-                    <div className="snapshot-primary-accent">{labelText(language, 'Primary KPI')} {index + 1}</div>
+                    {!nativeOverview && <div className="snapshot-primary-accent">{labelText(language, 'Primary KPI')} {index + 1}</div>}
                     <div className="snapshot-primary-label">{metricLabel(language, label)}</div>
                     <div className="snapshot-primary-value">{formatMetricValue(key, selectedRow[key])}</div>
+                    {!nativeOverview && (
                     <div className="snapshot-primary-meta">
-                      {label === 'Total Return' && `${labelText(language, 'Profit Factor')} ${formatCell(selectedRow.profit_factor)}`}
+                      {label === 'Total Return' && !nativeSelected && `${labelText(language, 'Profit Factor')} ${formatCell(selectedRow.profit_factor)}`}
                       {label === 'CAGR' && `${labelText(language, 'BAH CAGR')} ${formatMetricValue('bah_cagr', selectedRow.bah_cagr)}`}
                       {label === 'Sharpe' && `${labelText(language, 'Sortino')} ${formatCell(selectedRow.sortino)}`}
-                      {label === 'Max Drawdown' && `${labelText(language, 'Average Drawdown')} ${formatMetricValue('average_drawdown', selectedRow.average_drawdown)}`}
+                      {label === 'Max Drawdown' && !nativeSelected && `${labelText(language, 'Average Drawdown')} ${formatMetricValue('average_drawdown', selectedRow.average_drawdown)}`}
                     </div>
+                    )}
+                    {!nativeOverview && (
                     <div className="snapshot-primary-delta">
                       {label === 'Total Return' && `${labelText(language, 'Trades')} ${formatMetricValue('trade_count', selectedRow.trade_count)}`}
                       {label === 'CAGR' && `${labelText(language, 'Exposure')} ${formatMetricValue('exposure_time', selectedRow.exposure_time)}`}
                       {label === 'Sharpe' && `${labelText(language, 'Win Rate')} ${formatMetricValue('win_rate', selectedRow.win_rate)}`}
                       {label === 'Max Drawdown' && `${labelText(language, 'Calmar')} ${formatCell(selectedRow.calmar)}`}
                     </div>
+                    )}
                   </div>
                 ))}
               </div>
             </div>
 
             <div className="snapshot-context-grid">
+              {nativeSelected ? <SelectedNativeAnalysis key={`${runId}:${selectedRow.backtest_id}`} detail={selectedDetail.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} /> : null}
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Strategy Rules')}</div>
                 <div className="kpi-compact-list">
                   <div className="kpi-compact-row">
-                    <span className="kpi-compact-label">{labelText(language, 'Entry')}</span>
-                    <span className="kpi-compact-value">{strategySummary.entry_rule || '-'}</span>
+                    <span className="kpi-compact-label">{labelText(language, 'Entry')} {nativeOverview ? <InfoHint label={language==='zh-Hant'?'保存的訊號規則':'Saved signal rules'} body={language==='zh-Hant'?'僅按保存步驟的左右欄位與運算呈現；缺少完整訊號資料時不提供規則。參數名稱保留原值，原始規則可在頁首策略來源查看。':'Rules use only saved step operands and operators. Incomplete signal evidence is unavailable; exact parameter names and raw rules remain in the strategy source disclosure.'} /> : null}</span>
+                    <span className="kpi-compact-value" title={nativeOverview ? String(strategySummary.entry_rule || '') : undefined}>{nativeOverview ? localizeStrategyRuleValue('entry_rule', savedStrategySummaryValue(strategySummary,'entry_rule',language) ?? String(strategySummary.entry_rule || '-'), language) : strategySummary.entry_rule || '-'}</span>
                   </div>
                   <div className="kpi-compact-row">
                     <span className="kpi-compact-label">{labelText(language, 'Exit')}</span>
-                    <span className="kpi-compact-value">{strategySummary.exit_rule || '-'}</span>
+                    <span className="kpi-compact-value" title={nativeOverview ? String(strategySummary.exit_rule || '') : undefined}>{nativeOverview ? localizeStrategyRuleValue('exit_rule', savedStrategySummaryValue(strategySummary,'exit_rule',language) ?? String(strategySummary.exit_rule || '-'), language) : strategySummary.exit_rule || '-'}</span>
                   </div>
                   <div className="kpi-compact-row">
                     <span className="kpi-compact-label">{labelText(language, 'Search Domain')}</span>
@@ -926,10 +1008,11 @@ export function MetricsOverviewPage() {
                   </div>
                 </div>
               </div>
+              {!nativeOverview && (
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Trade Quality')}</div>
                 <div className="kpi-compact-list">
-                  {tradeQuality.map(([label, key]) => (
+                  {tradeQuality.filter(([,key])=>!nativeSelected || !['profit_factor','recovery_factor'].includes(key)).map(([label, key]) => (
                     <div key={label} className="kpi-compact-row">
                       <span className="kpi-compact-label">{metricLabel(language, label)}</span>
                       <span className="kpi-compact-value">{formatMetricValue(key, selectedRow[key])}</span>
@@ -937,11 +1020,12 @@ export function MetricsOverviewPage() {
                   ))}
                 </div>
               </div>
+              )}
 
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Risk & Stability')}</div>
                 <div className="kpi-compact-list">
-                  {riskAndStability.map(([label, key]) => (
+                  {riskAndStability.filter(([,key])=>!nativeOverview || selectedRow[key] !== null && selectedRow[key] !== undefined).map(([label, key]) => (
                     <div key={label} className="kpi-compact-row">
                       <span className="kpi-compact-label">{metricLabel(language, label)}</span>
                       <span className="kpi-compact-value">{formatMetricValue(key, selectedRow[key])}</span>
@@ -950,6 +1034,7 @@ export function MetricsOverviewPage() {
                 </div>
               </div>
 
+              {!nativeOverview && (
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Benchmark Context')}</div>
                 <div className="kpi-compact-list">
@@ -961,6 +1046,7 @@ export function MetricsOverviewPage() {
                   ))}
                 </div>
               </div>
+              )}
             </div>
 
             <details className="advanced-metrics">
@@ -969,13 +1055,14 @@ export function MetricsOverviewPage() {
                 <span>{labelText(language, 'Show Advanced Raw Metrics')}</span>
               </summary>
               <div className="metric-grid">
-                {ADVANCED_KPIS.map(([label, key]) => (
+                {ADVANCED_KPIS.filter(([,key])=>!nativeOverview || !['average_drawdown','recovery_factor'].includes(key)).map(([label, key]) => (
                   <div key={label} className="metric-card compact">
                     <div className="metric-label">{metricLabel(language, label)}</div>
                     <div className="metric-value">{formatMetricValue(key, selectedRow[key])}</div>
                   </div>
                 ))}
               </div>
+              {nativeOverview ? <pre>{JSON.stringify(selectedRow, null, 2)}</pre> : null}
             </details>
           </SectionCard>
         )
@@ -1088,7 +1175,7 @@ function PortfolioMetricsOverview({
   }
   const formatPortfolioPercent = (value: any) => {
     const numeric = Number(value)
-    return Number.isFinite(numeric) ? `${(numeric * 100).toFixed(1)}%` : '-'
+    return Number.isFinite(numeric) ? `${(numeric * 100).toFixed(2)}%` : '-'
   }
   const portfolioMetricDisplay = (row: any, key: string) => {
     if (key === 'avg_gross_exposure') return formatPortfolioPercent(portfolioExposure(row))
@@ -1145,7 +1232,7 @@ function PortfolioMetricsOverview({
       y: (item.y || []).map((value: unknown) => chartValue(value, equityScale)),
       type: 'scatter',
       mode: 'lines',
-      name: item.label || (language === 'zh-Hant' ? `投資組合 ${index + 1}` : `Portfolio ${index + 1}`),
+      name: overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, strategySummary, rows),
       line: { color: seriesLineColor(index) },
       legendgroup: `portfolio-${String(item?.backtest_id || index)}`,
     })),
@@ -1198,7 +1285,7 @@ function PortfolioMetricsOverview({
         const actionNumber = kind === 'Action' ? String(step.label || '').match(/\d+/)?.[0] : undefined
         return [
           actionNumber ? `${kind} ${actionNumber}` : kind,
-          logicDetailText(language, String(step.detail)),
+          logicDetailText(language, removePositionStateDefaultWeight(String(step.detail))),
         ] as const
       })
     : [
@@ -1268,7 +1355,7 @@ function PortfolioMetricsOverview({
   }, [portfolioTotalPages])
 
   return (
-    <div className="page-stack">
+    <div className="page-stack metrics-overview-page">
       <TimeContextPanel summary={strategySummary} />
       <SectionCard
         captureId="equity_curve"
@@ -1380,7 +1467,7 @@ function PortfolioMetricsOverview({
                   onChange={handlePortfolioSort}
                 />
                 <PortfolioSortableHeader
-                  label={t('metricsTable.checkpoints')}
+                  label={metricLabel(language, 'Checkpoints')}
                   sortKey="rebalance_count"
                   activeKey={portfolioSortKey}
                   direction={portfolioSortDirection}
@@ -1412,7 +1499,7 @@ function PortfolioMetricsOverview({
             </thead>
             <tbody>
               {portfolioPageRows.map((row: any, index: number) => (
-                <tr key={row.backtest_id} className={row.backtest_id === selectedPortfolioId ? 'row-selected' : ''} onClick={() => setSelectedPortfolioId(row.backtest_id)}>
+                <tr key={row.backtest_id} className={row.backtest_id === selectedPortfolioId ? 'row-selected' : ''} tabIndex={0} onKeyDown={event=>{if(event.key==='Enter' && event.target===event.currentTarget)setSelectedPortfolioId(row.backtest_id)}} onClick={() => setSelectedPortfolioId(row.backtest_id)}>
                   <td onClick={(event) => event.stopPropagation()}>
                     <input
                       type="checkbox"
@@ -1435,7 +1522,7 @@ function PortfolioMetricsOverview({
                     />
                   </td>
                   <td>{(portfolioPage - 1) * portfolioPageSize + index + 1}</td>
-                  <td><span className="mosaic-private-text" data-private-strategy>{row.label}</span></td>
+                  <td><span className="mosaic-private-text" data-private-strategy title={row.backtest_id}>{overviewCandidateLabel(row, strategySummary, rows)}</span></td>
                   <td>{formatCell(row.sharpe)}</td>
                   <td>{formatMetricValue('rebalance_count', row.rebalance_count)}</td>
                   <td>{formatPortfolioPercent(portfolioExposure(row))}</td>
@@ -1461,7 +1548,7 @@ function PortfolioMetricsOverview({
 
       <SectionCard
         title={t('metricsOverview.selectedStrategySummary')}
-        subtitle={<span className="mosaic-private-text" data-private-strategy>{`${t('metricsOverview.currentSelection')}: ${summary.label || selectedPortfolioId || (language === 'zh-Hant' ? '投資組合' : 'Portfolio')}`}</span>}
+        subtitle={<span className="mosaic-private-text" data-private-strategy>{`${t('metricsOverview.currentSelection')}: ${overviewCandidateLabel(summary, strategySummary, rows) || selectedPortfolioId || (language === 'zh-Hant' ? '投資組合' : 'Portfolio')}`}</span>}
       >
         <div className="portfolio-command-summary">
           <div className="portfolio-headline-strip">

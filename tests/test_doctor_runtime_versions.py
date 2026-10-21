@@ -73,6 +73,7 @@ def test_doctor_prefers_project_rust_home(tmp_path, monkeypatch) -> None:
 
 def test_doctor_detects_missing_rust_release_bins(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "missing-rust-target"))
 
     assert not doctor._rust_release_bins_ready()
 

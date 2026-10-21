@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 type CustomSelectOption = {
   value: string
   label: string
+  title?: string
 }
 
 type CustomSelectProps = {
@@ -49,6 +50,7 @@ export function CustomSelect({
         className="custom-select-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
+        title={selected?.title}
         onClick={() => setOpen((current) => !current)}
       >
         <span className="custom-select-label" data-private-strategy={redactValues ? 'identity' : undefined}>
@@ -66,7 +68,7 @@ export function CustomSelect({
               data-private-strategy={redactValues ? 'identity' : undefined}
               role="option"
               aria-selected={option.value === value}
-              title={option.label}
+              title={option.title || option.label}
               onClick={() => {
                 onChange(option.value)
                 setOpen(false)

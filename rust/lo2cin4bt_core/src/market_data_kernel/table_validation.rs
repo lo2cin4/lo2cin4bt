@@ -190,7 +190,26 @@ pub(super) fn insert_unique_row_id(
         .prepare_cached("INSERT INTO row_identities(table_id, source_row_id) VALUES (?1, ?2)")
         .and_then(|mut statement| statement.execute(params![table_id, row_id]))
         .map(|_| ())
-        .map_err(|error| format!("{table_id} contains duplicate source_row_id: {error}"))
+        .map_err(|error| evidence_sqlite_error(error, &format!("{table_id} contains duplicate source_row_id")))
+}
+
+pub(super) fn evidence_sqlite_error(error: rusqlite::Error, context: &str) -> String {
+    if matches!(&error, rusqlite::Error::SqliteFailure(failure, _)
+        if failure.code == rusqlite::ffi::ErrorCode::DiskFull)
+    {
+        return "scratch_resource_limit: evidence database exhausted its bounded disk quota or scratch filesystem capacity".to_string();
+    }
+    format!("{context}: {error}")
+}
+
+pub(super) fn evidence_scratch_page_budget(declared_rows: usize) -> Result<usize, String> {
+    let bytes = declared_rows.checked_mul(SQLITE_EVIDENCE_BYTES_PER_ROW)
+        .ok_or_else(|| "scratch_resource_limit: declared evidence size overflows".to_string())?;
+    let pages = bytes.div_ceil(SQLITE_PAGE_SIZE).max(SQLITE_MIN_PAGE_COUNT);
+    if pages > SQLITE_MAX_PAGE_COUNT {
+        return Err("scratch_resource_limit: declared evidence exceeds the supported 8 GiB scratch disk budget".to_string());
+    }
+    Ok(pages)
 }
 
 pub(super) fn prepare_evidence_database(
@@ -215,11 +234,13 @@ pub(super) fn prepare_evidence_database(
              PRAGMA mmap_size=0;
              PRAGMA cache_size=-2048;
              CREATE TABLE row_identities(table_id TEXT COLLATE BINARY NOT NULL, source_row_id TEXT COLLATE BINARY NOT NULL, PRIMARY KEY(table_id, source_row_id)) STRICT, WITHOUT ROWID;
-             CREATE TABLE execution_rows(source_row_id TEXT COLLATE BINARY NOT NULL PRIMARY KEY, stream_id TEXT COLLATE BINARY NOT NULL, symbol TEXT COLLATE BINARY NOT NULL, session_label TEXT COLLATE BINARY NOT NULL, event_ns INTEGER NOT NULL, available_ns INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+             CREATE TABLE execution_rows(source_row_id TEXT COLLATE BINARY NOT NULL PRIMARY KEY, stream_id TEXT COLLATE BINARY NOT NULL, symbol TEXT COLLATE BINARY NOT NULL, session_label TEXT COLLATE BINARY NOT NULL, event_ns INTEGER NOT NULL, available_ns INTEGER NOT NULL, sequence INTEGER NOT NULL, open_price REAL NOT NULL, close_price REAL NOT NULL, volume REAL NOT NULL) STRICT, WITHOUT ROWID;
+             CREATE INDEX execution_sequence ON execution_rows(stream_id COLLATE BINARY, symbol COLLATE BINARY, sequence DESC);
              CREATE TABLE sessions(calendar_id TEXT COLLATE BINARY NOT NULL, session_label TEXT COLLATE BINARY NOT NULL, open_ns INTEGER NOT NULL, close_ns INTEGER NOT NULL, PRIMARY KEY(calendar_id, session_label)) STRICT, WITHOUT ROWID;
              CREATE TABLE reference_rows(feature_id TEXT COLLATE BINARY NOT NULL, symbol TEXT COLLATE BINARY NOT NULL, session_label TEXT COLLATE BINARY NOT NULL, source_row_id TEXT COLLATE BINARY NOT NULL, event_ns INTEGER NOT NULL, available_ns INTEGER NOT NULL, PRIMARY KEY(feature_id, session_label, source_row_id)) STRICT, WITHOUT ROWID;
              CREATE INDEX reference_selection ON reference_rows(feature_id COLLATE BINARY, session_label COLLATE BINARY, available_ns DESC, event_ns DESC, source_row_id COLLATE BINARY ASC);
-             CREATE TABLE eligibility_actual(feature_id TEXT COLLATE BINARY NOT NULL, session_label TEXT COLLATE BINARY NOT NULL, source_row_id TEXT COLLATE BINARY NOT NULL, destination_session_label TEXT COLLATE BINARY, cutoff_ns INTEGER, destination_open_ns INTEGER, selected_event_ns INTEGER NOT NULL, selected_available_ns INTEGER NOT NULL, eligible INTEGER NOT NULL CHECK(eligible IN (0, 1)), reason TEXT COLLATE BINARY NOT NULL, PRIMARY KEY(feature_id, session_label)) STRICT, WITHOUT ROWID;",
+             CREATE INDEX reference_asof_selection ON reference_rows(feature_id COLLATE BINARY, available_ns DESC, event_ns DESC, source_row_id COLLATE BINARY ASC, session_label COLLATE BINARY);
+             CREATE TABLE eligibility_actual(feature_id TEXT COLLATE BINARY NOT NULL, session_label TEXT COLLATE BINARY NOT NULL, source_session_label TEXT COLLATE BINARY NOT NULL, source_row_id TEXT COLLATE BINARY NOT NULL, destination_session_label TEXT COLLATE BINARY, cutoff_ns INTEGER, destination_open_ns INTEGER, selected_event_ns INTEGER NOT NULL, selected_available_ns INTEGER NOT NULL, eligible INTEGER NOT NULL CHECK(eligible IN (0, 1)), reason TEXT COLLATE BINARY NOT NULL, PRIMARY KEY(feature_id, session_label)) STRICT, WITHOUT ROWID;",
         )
         .map_err(|error| error.to_string())?;
     let page_size: i64 = database

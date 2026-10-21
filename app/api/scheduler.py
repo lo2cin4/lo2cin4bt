@@ -155,6 +155,45 @@ class AppBatchScheduler:
         rows.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return rows
 
+    def submit_selected_replay(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
+        from app.runtime.selected_replay import SelectedReplayService, _read_json, _write_json
+        service = SelectedReplayService(self.registry)
+        with self._condition:
+            plan = service.prepare_candidate(run_id, candidate_id)
+            record = _read_json(plan.stage_dir / 'request.json')
+            if record.get('batch_id') in self._batches:
+                return self._public_batch(self._batches[record['batch_id']], include_events=True)
+            batch_id = self._new_batch_id()
+            now = self._now_iso()
+            job = {'job_id':batch_id + '_01', 'module':'selected_replay', 'config_path':'',
+                   'label':candidate_id, 'display_label':candidate_id, 'label_badges':[], 'weight':1,
+                   'status':'queued', 'stage':'queued', 'stage_message':'Selected replay queued',
+                   'run_id':run_id, 'created_at':now, 'queued_monotonic':time.monotonic(),
+                   'started_at':None, 'updated_at':now, 'stage_started_at':now, 'stage_durations':{},
+                   'completed_at':None, 'logs':[], 'log_events':[], 'error':None,
+                   'cancel_requested':False, 'cancel_requested_at':None,
+                   'process':{'exit_observed':False}, 'resources':{'network_active':False,
+                    'capacity_held':False, 'unsealed_temp_artifacts':0}, 'result_refs':{}, 'replay_plan':plan}
+            self._batches[batch_id] = {'batch_id':batch_id,'module':'selected_replay','status':'queued',
+                'created_at':now,'updated_at':now,'completed_at':None,'jobs':[job],'events':[]}
+            record.update(batch_id=batch_id, job_id=job['job_id'])
+            _write_json(plan.stage_dir / 'request.json', record)
+            active_path = self.registry.app_paths['root'] / 'selected_replay_attempts' / (record['stable_key'] + '.json')
+            _write_json(active_path, record)
+            self._pending.append({'batch_id':batch_id,'job_id':job['job_id']})
+            self._append_event(batch_id,'batch_submitted',{'job_count':1})
+            self._condition.notify_all()
+            return self._public_batch(self._batches[batch_id], include_events=True)
+
+    def selected_replay_status(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
+        from app.runtime.selected_replay import _digest, _read_json
+        self.registry.result_packages.require_candidate(run_id, candidate_id)
+        stable = _digest({'source_run_id':run_id, 'source_candidate_id':candidate_id})
+        record = _read_json(self.registry.app_paths['root'] / 'selected_replay_attempts' / (stable + '.json'))
+        if not record:
+            return {'status':'not_started', 'batch_id':None}
+        return {'status':record['status'], 'batch_id':record.get('batch_id'), 'attempt_id':record['attempt_id']}
+
     def get_batch(self, batch_id: str) -> Dict[str, Any]:
         with self._lock:
             self._report_stale_cancellations_locked()
@@ -184,6 +223,9 @@ class AppBatchScheduler:
             for job in batch["jobs"]:
                 status = str(job.get("status") or "")
                 if status == "queued":
+                    if job.get('replay_plan'):
+                        from app.runtime.selected_replay import SelectedReplayService
+                        SelectedReplayService(self.registry).cancel(job['replay_plan'], reason='Canceled before execution')
                     job["status"] = "canceled"
                     job["stage"] = "canceled"
                     job["stage_message"] = "Canceled before execution"
@@ -343,7 +385,10 @@ class AppBatchScheduler:
                     raise BatchCancellationRequested("Canceled by user request")
             module = str(job["module"])
             config_path = str(job["config_path"])
-            if module == "autorunner":
+            if module == 'selected_replay':
+                result = self.runtime.run_selected_replay(job['replay_plan'], emit)
+                payload_module = None
+            elif module == "autorunner":
                 result = self.runtime.run_autorunner_config(config_path, emit)
                 payload_module = "autorunner"
             elif module == "wfa":
@@ -441,7 +486,24 @@ class AppBatchScheduler:
                     self._record_stage_duration(live_job, now)
                     cleanup_run_id = exc.run_id or str(live_job.get("run_id") or "")
                     cleanup_log = ""
-                    if cleanup_run_id:
+                    if live_job.get("module") == "selected_replay":
+                        from app.runtime.selected_replay import SelectedReplayService, _read_json
+                        plan = live_job["replay_plan"]
+                        try:
+                            if _read_json(plan.stage_dir / "status.json").get("status") == "active":
+                                SelectedReplayService(self.registry).cancel(
+                                    plan, reason=cancellation_message
+                                )
+                        except Exception as close_error:
+                            live_job.update(status="failed", stage="failed",
+                                            stage_message=str(close_error), error=str(close_error),
+                                            updated_at=now, completed_at=now)
+                            self._append_job_log(live_job, "failed", str(close_error))
+                            self._append_event(batch_id, "job_finished", {
+                                "job_id": job_id, "status": "failed"
+                            })
+                            return
+                    elif cleanup_run_id:
                         removed_paths = self.registry.delete_run_artifacts(
                             cleanup_run_id
                         )
@@ -761,19 +823,6 @@ class AppBatchScheduler:
         del job_module, config_path
         return 1
 
-    def _job_dispatch_priority(
-        self, job: Dict[str, Any], *, pending_index: int
-    ) -> tuple[Any, ...]:
-        return (
-            int(job.get("weight") or 1),
-            str(job.get("created_at") or ""),
-            pending_index,
-        )
-
-    @staticmethod
-    def _is_heavy_job(job: Dict[str, Any]) -> bool:
-        module = str(job.get("module") or "")
-        return int(job.get("weight") or 1) > int(JOB_WEIGHTS.get(module, 1))
 
     def _queue_message(self, job_module: str, weight: int) -> str:
         del job_module, weight
@@ -789,51 +838,6 @@ class AppBatchScheduler:
             raise ValueError(f"Config {config_path} must contain a JSON object")
         return payload
 
-    def _wfa_candidate_count(self, config: Dict[str, Any], config_path: Path) -> int:
-        strategy_config = self._workflow_strategy_run_config(config, config_path)
-        raw_domains = strategy_config.get("parameter_domains")
-        domains: Dict[str, Any] = raw_domains if isinstance(raw_domains, dict) else {}
-        raw_count = self._parameter_variant_count(domains)
-        if raw_count <= 1:
-            return raw_count
-        raw_optimizer = config.get("optimizer")
-        optimizer: Dict[str, Any] = (
-            raw_optimizer if isinstance(raw_optimizer, dict) else {}
-        )
-        raw_budget = self._first_present(
-            optimizer.get("max_candidates"),
-            optimizer.get("candidate_limit"),
-            optimizer.get("n_trials"),
-            config.get("max_candidates"),
-            config.get("candidate_limit"),
-        )
-        budget = self._positive_int(raw_budget, default=0)
-        if budget <= 0:
-            return raw_count
-        return min(raw_count, budget)
-
-    def _workflow_strategy_run_config(
-        self, config: Dict[str, Any], config_path: Path
-    ) -> Dict[str, Any]:
-        if not isinstance(config, dict):
-            return {}
-        value = config.get("strategy_run_config")
-        if isinstance(value, dict):
-            return value
-        relative_path = self.runtime._workflow_strategy_run_path(  # noqa: SLF001 - single compatibility entrypoint.
-            config,
-            config_file=config_path,
-        )
-        if not relative_path:
-            return {}
-        try:
-            strategy_path = (self.runtime.repo_root / relative_path).resolve()
-            strategy_path.relative_to(self.runtime.repo_root)
-        except (ValueError, OSError):
-            return {}
-        if strategy_path == config_path or not strategy_path.exists():
-            return {}
-        return self._load_json_config(strategy_path)
 
     @staticmethod
     def _record_stage_duration(job: Dict[str, Any], ended_at: str) -> None:
@@ -853,17 +857,6 @@ class AppBatchScheduler:
             job["stage_durations"] = durations
         durations[stage] = round(float(durations.get(stage, 0.0)) + elapsed, 3)
 
-    @classmethod
-    def _parameter_variant_count(cls, domains: Dict[str, Any]) -> int:
-        if not domains:
-            return 1
-        total = 1
-        for spec in domains.values():
-            values = cls._parameter_domain_values(spec)
-            if not values:
-                continue
-            total *= len(values)
-        return total
 
     @staticmethod
     def _parameter_domain_values(spec: Any) -> List[Any]:

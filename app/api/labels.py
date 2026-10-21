@@ -391,8 +391,10 @@ def _portfolio_artifact_name(
     short_id: str,
     ext: str,
 ) -> str:
-    safe_prefix = _bounded_filename_part(prefix, max_length=80)
-    source_stem = _bounded_filename_part(Path(source_name).stem, max_length=48)
+    # Keep the deployed Windows snapshot path below MAX_PATH, including the
+    # longer execution-equity role. Hash suffixes retain truncated identities.
+    safe_prefix = _bounded_filename_part(prefix, max_length=48)
+    source_stem = _bounded_filename_part(Path(source_name).stem, max_length=16)
     source_hash = _short_hash(source_name)
     return f"{safe_prefix}_{artifact_label}_{source_stem}_{source_hash}_{short_id}{ext}"
 

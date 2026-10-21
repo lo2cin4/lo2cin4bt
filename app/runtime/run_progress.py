@@ -196,3 +196,24 @@ def publish_progress(
     structured = getattr(emit, "progress", None)
     if callable(structured):
         structured(stage, message, validated)
+
+
+def native_backtest_work_progress(event):
+    """Present completed native work prefixes without inventing finished candidates."""
+    if event.get('phase') != 'grouped_timeline_work':
+        return None
+    operation = event.get('operation')
+    messages = {
+        'checkpoint_preparation': 'Preparing trade instructions',
+        'checkpoint_validation': 'Checking trade instructions',
+        'checkpoint_execution': 'Simulating trades and account changes',
+        'result_materialization_started': 'Preparing result tables',
+        'result_materialization_completed': 'Result tables prepared',
+        'result_validation_completed': 'Result tables verified',
+        'artifact_rows_written': 'Writing result tables',
+        'result_release_rows': 'Releasing completed trade detail',
+    }
+    if operation not in messages:
+        return None
+    return dict(substep='accounting', substep_current=4, status='running',
+        message=messages[operation], rows_current=max(0,int(event.get('processed_items') or 0)))

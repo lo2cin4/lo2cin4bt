@@ -8,9 +8,11 @@ from pathlib import Path
 from typing import Any, Dict
 
 from app.runtime.registry import AppRegistry
+from app.runtime.artifact_coordination import serialized_projection
 from .shared_chart_series import SharedChartSeriesStore
 from app.runtime.result_package import ResultPackageError
 from app.runtime.detail_sources import DETAIL_PROJECTION_REVISION
+from runtime_contracts.windows_path_io import is_file as io_is_file, read_text as io_read_text
 
 
 class BacktestDetailUnavailableError(FileNotFoundError):
@@ -48,6 +50,7 @@ class BacktestDetailContractService:
             / f"backtest_detail_{safe_id or 'result'}.json"
         )
 
+    @serialized_projection("projection")
     def path(self, run_id: str, backtest_id: str) -> Path:
         try:
             _, path = self.registry.result_packages.require_candidate_artifact(
@@ -67,6 +70,7 @@ class BacktestDetailContractService:
         self._validate_canonical_source(payload)
         return path
 
+    @serialized_projection("projection")
     def load(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
         path = self.path(run_id, backtest_id)
         return self.shared_series.materialize_backtest_detail(
@@ -74,6 +78,7 @@ class BacktestDetailContractService:
             self._read_json(path),
         )
 
+    @serialized_projection("projection")
     def load_initial(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
         """Load only the bounded initial view from a v2 detail index."""
 
@@ -104,6 +109,7 @@ class BacktestDetailContractService:
         self._validate_canonical_source(payload)
         return payload
 
+    @serialized_projection("projection")
     def load_section_page(
         self,
         run_id: str,
@@ -261,7 +267,7 @@ class BacktestDetailContractService:
     def _validate_canonical_source(payload: Dict[str, Any]) -> None:
         for raw_path in payload.get("artifact_source_refs", []):
             path = Path(str(raw_path))
-            if path.suffix.lower() != ".json" or not path.is_file():
+            if path.suffix.lower() != ".json" or not io_is_file(path):
                 continue
             source = BacktestDetailContractService._read_json(path)
             if (
@@ -278,7 +284,7 @@ class BacktestDetailContractService:
     @staticmethod
     def _read_json(path: Path) -> Dict[str, Any]:
         try:
-            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            payload = json.loads(io_read_text(path, encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
             raise FileNotFoundError(
                 f"backtest detail contract is unavailable: {path}"

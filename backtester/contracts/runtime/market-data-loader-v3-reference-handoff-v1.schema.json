@@ -145,7 +145,7 @@
         "connector_batch_rows": 8192,
         "connector_batch_decoded_bytes": 67108864,
         "connector_batch_scope": "each_connector_batch_before_decode",
-        "max_python_handoff_metadata_rows": 32768,
+        "max_python_handoff_metadata_rows": 65536,
         "max_python_handoff_metadata_bytes": 67108864,
         "python_handoff_metadata_scope": "execution_and_all_reference_artifact_descriptors_and_session_windows_combined",
         "python_handoff_metadata_enforcement": "before_python_list_arrow_or_json_materialization",
@@ -205,7 +205,9 @@
         "aggregate_metadata"
       ],
       "properties": {
-        "execution_artifact": {"$ref": "#/$defs/executionArtifact"},
+        "execution_artifact": {
+          "$ref": "#/$defs/executionArtifact"
+        },
         "external_features": {
           "type": "array",
           "minItems": 2,
@@ -216,13 +218,71 @@
         "reference_artifacts": {
           "type": "array",
           "minItems": 2,
-          "items": {"$ref": "#/$defs/referenceArtifact"}
+          "items": {
+            "$ref": "#/$defs/referenceArtifact"
+          }
         },
-        "aggregate_metadata": {"$ref": "#/$defs/aggregateMetadata"}
+        "aggregate_metadata": {
+          "$ref": "#/$defs/aggregateMetadata"
+        }
       }
     }
   },
   "$defs": {
+    "accountInputDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "path",
+        "content_hash",
+        "byte_count",
+        "event_count",
+        "start_ms",
+        "end_exclusive_ms",
+        "mark_interval"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "perpetual_account_inputs.v1"
+        },
+        "path": {
+          "const": "perpetual_account_inputs.json"
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "byte_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "event_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_exclusive_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mark_interval": {
+          "enum": [
+            "1m",
+            "3m",
+            "5m",
+            "15m",
+            "30m",
+            "1h"
+          ]
+        }
+      }
+    },
     "sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
@@ -236,9 +296,18 @@
         "close_timestamp"
       ],
       "properties": {
-        "session_label": {"type": "string", "minLength": 1},
-        "open_timestamp": {"type": "string", "format": "date-time"},
-        "close_timestamp": {"type": "string", "format": "date-time"}
+        "session_label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "open_timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "close_timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
     },
     "sourceIdentity": {
@@ -253,12 +322,42 @@
         "connector_id"
       ],
       "properties": {
-        "schema_version": {"const": "connector_source_identity.v1"},
-        "stream_role": {"enum": ["execution", "reference"]},
-        "source_kind": {"enum": ["provider_bars", "local_file"]},
-        "canonical_source_id": {"type": "string", "minLength": 1},
-        "provider_id": {"type": "string", "minLength": 1},
-        "connector_id": {"type": "string", "minLength": 1}
+        "schema_version": {
+          "const": "connector_source_identity.v1"
+        },
+        "stream_role": {
+          "enum": [
+            "execution",
+            "reference"
+          ]
+        },
+        "source_kind": {
+          "enum": [
+            "provider_bars",
+            "local_file"
+          ]
+        },
+        "canonical_source_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "market_type": {
+          "enum": [
+            "spot",
+            "usdt_perpetual"
+          ]
+        },
+        "account_inputs": {
+          "$ref": "#/$defs/accountInputDescriptor"
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "artifactCapability": {
@@ -275,14 +374,37 @@
         "cleanup_authority"
       ],
       "properties": {
-        "schema_version": {"const": "loader_artifact_capability.v1"},
-        "ownership_token": {"type": "string", "pattern": "^loader-cap-[a-z0-9-]+$"},
-        "allocator_root": {"type": "string", "minLength": 1},
-        "artifact_relative_path": {"type": "string", "minLength": 1},
-        "expected_hash": {"$ref": "#/$defs/sha256"},
-        "stream_role": {"enum": ["execution", "reference"]},
-        "canonical_source_id": {"type": "string", "minLength": 1},
-        "cleanup_authority": {"const": "exact_allocator_issued_root_only"}
+        "schema_version": {
+          "const": "loader_artifact_capability.v1"
+        },
+        "ownership_token": {
+          "type": "string",
+          "pattern": "^loader-cap-[a-z0-9-]+$"
+        },
+        "allocator_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_relative_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "stream_role": {
+          "enum": [
+            "execution",
+            "reference"
+          ]
+        },
+        "canonical_source_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cleanup_authority": {
+          "const": "exact_allocator_issued_root_only"
+        }
       }
     },
     "metadataAccounting": {
@@ -294,9 +416,19 @@
         "reservation_phase"
       ],
       "properties": {
-        "reserved_rows": {"type": "integer", "minimum": 1, "maximum": 8192},
-        "reserved_encoded_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
-        "reservation_phase": {"const": "before_python_materialization"}
+        "reserved_rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        },
+        "reserved_encoded_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "reservation_phase": {
+          "const": "before_python_materialization"
+        }
       }
     },
     "aggregateMetadata": {
@@ -310,11 +442,25 @@
         "reservation_mode"
       ],
       "properties": {
-        "reserved_rows": {"type": "integer", "minimum": 1, "maximum": 32768},
-        "reserved_encoded_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
-        "max_rows": {"const": 32768},
-        "max_encoded_bytes": {"const": 67108864},
-        "reservation_mode": {"const": "streaming_before_materialize"}
+        "reserved_rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "reserved_encoded_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "max_rows": {
+          "const": 65536
+        },
+        "max_encoded_bytes": {
+          "const": 67108864
+        },
+        "reservation_mode": {
+          "const": "streaming_before_materialize"
+        }
       }
     },
     "executionArtifact": {
@@ -333,20 +479,225 @@
         "calendar_rules_version"
       ],
       "properties": {
-        "artifact_root": {"type": "string", "minLength": 1},
-        "artifact_relative_path": {"type": "string", "minLength": 1},
-        "content_hash": {"$ref": "#/$defs/sha256"},
-        "capability": {"$ref": "#/$defs/artifactCapability"},
-        "metadata_accounting": {"$ref": "#/$defs/metadataAccounting"},
-        "provider_id": {"type": "string", "minLength": 1},
-        "connector_id": {"type": "string", "minLength": 1},
-        "source_identity": {"$ref": "#/$defs/sourceIdentity"},
+        "artifact_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_relative_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "capability": {
+          "$ref": "#/$defs/artifactCapability"
+        },
+        "metadata_accounting": {
+          "$ref": "#/$defs/metadataAccounting"
+        },
+        "provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_identity": {
+          "$ref": "#/$defs/sourceIdentity"
+        },
         "session_windows": {
           "type": "array",
           "minItems": 1,
-          "items": {"$ref": "#/$defs/sessionWindow"}
+          "items": {
+            "$ref": "#/$defs/sessionWindow"
+          }
         },
-        "calendar_rules_version": {"type": "string", "minLength": 1}
+        "calendar_rules_version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "cashEvidenceArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_root",
+        "artifact_relative_path",
+        "content_hash",
+        "capability",
+        "metadata_accounting",
+        "connector_id",
+        "source_identity",
+        "session_windows",
+        "calendar_rules_version"
+      ],
+      "properties": {
+        "artifact_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_relative_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "capability": {
+          "$ref": "#/$defs/artifactCapability"
+        },
+        "metadata_accounting": {
+          "$ref": "#/$defs/metadataAccounting"
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "cash_execution_evidence"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "session_windows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/sessionWindow"
+          }
+        },
+        "calendar_rules_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_schema_version": {
+          "enum": [
+            "cash_execution_evidence.v2",
+            "cash_execution_evidence.v3"
+          ]
+        }
+      }
+    },
+    "cashOpenQuoteArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_root",
+        "artifact_relative_path",
+        "content_hash",
+        "capability",
+        "metadata_accounting",
+        "connector_id",
+        "source_identity",
+        "session_windows",
+        "calendar_rules_version"
+      ],
+      "properties": {
+        "artifact_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_relative_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "capability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ownership_token",
+            "allocator_root",
+            "artifact_relative_path",
+            "expected_hash"
+          ],
+          "properties": {
+            "ownership_token": {
+              "type": "string",
+              "minLength": 1
+            },
+            "allocator_root": {
+              "type": "string",
+              "minLength": 1
+            },
+            "artifact_relative_path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expected_hash": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "metadata_accounting": {
+          "$ref": "#/$defs/metadataAccounting"
+        },
+        "provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "session_windows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "session_label"
+            ],
+            "properties": {
+              "session_label": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "calendar_rules_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "feature_spec": {},
+        "request_coverage": {
+          "$ref": "https://lo2cin4bt/contracts/runtime/market-data-bundle-v3.schema.json#/$defs/streamRequestCoverage"
+        }
       }
     },
     "referenceArtifact": {
@@ -368,19 +719,41 @@
         "feature_spec": {
           "$ref": "https://lo2cin4bt/contracts/runtime/external-feature-time-v1.schema.json"
         },
-        "artifact_root": {"type": "string", "minLength": 1},
-        "artifact_relative_path": {"type": "string", "minLength": 1},
-        "content_hash": {"$ref": "#/$defs/sha256"},
-        "capability": {"$ref": "#/$defs/artifactCapability"},
-        "metadata_accounting": {"$ref": "#/$defs/metadataAccounting"},
-        "connector_id": {"type": "string", "minLength": 1},
-        "source_identity": {"$ref": "#/$defs/sourceIdentity"},
+        "artifact_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_relative_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "capability": {
+          "$ref": "#/$defs/artifactCapability"
+        },
+        "metadata_accounting": {
+          "$ref": "#/$defs/metadataAccounting"
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_identity": {
+          "$ref": "#/$defs/sourceIdentity"
+        },
         "session_windows": {
           "type": "array",
           "minItems": 1,
-          "items": {"$ref": "#/$defs/sessionWindow"}
+          "items": {
+            "$ref": "#/$defs/sessionWindow"
+          }
         },
-        "calendar_rules_version": {"type": "string", "minLength": 1}
+        "calendar_rules_version": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "atomicSealPayload": {
@@ -393,14 +766,276 @@
         "aggregate_metadata"
       ],
       "properties": {
-        "schema_version": {"const": "market_data_loader_v3_atomic_ingress_seal_request.v1"},
-        "execution_artifact": {"$ref": "#/$defs/executionArtifact"},
+        "schema_version": {
+          "const": "market_data_loader_v3_atomic_ingress_seal_request.v1"
+        },
+        "execution_artifact": {
+          "$ref": "#/$defs/executionArtifact"
+        },
         "reference_artifacts": {
           "type": "array",
           "minItems": 0,
-          "items": {"$ref": "#/$defs/referenceArtifact"}
+          "items": {
+            "$ref": "#/$defs/referenceArtifact"
+          }
         },
-        "aggregate_metadata": {"$ref": "#/$defs/aggregateMetadata"}
+        "cash_evidence_artifact": {
+          "$ref": "#/$defs/cashEvidenceArtifact"
+        },
+        "cash_open_quote_artifact": {
+          "$ref": "#/$defs/cashOpenQuoteArtifact"
+        },
+        "aggregate_metadata": {
+          "$ref": "#/$defs/aggregateMetadata"
+        },
+        "stock_basis_action_evidence_artifact": {
+          "$ref": "#/$defs/stockBasisActionEvidenceArtifact"
+        }
+      }
+    },
+    "stockBasisActionEvidenceArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_root",
+        "artifact_relative_path",
+        "content_hash",
+        "capability",
+        "metadata_accounting",
+        "connector_id",
+        "source_identity",
+        "session_windows",
+        "calendar_rules_version",
+        "evidence_schema_version"
+      ],
+      "properties": {
+        "artifact_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_relative_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "capability": {
+          "$ref": "#/$defs/artifactCapability"
+        },
+        "metadata_accounting": {
+          "$ref": "#/$defs/metadataAccounting"
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "stock_basis_action_evidence.v1",
+                "stock_basis_action_evidence.v2"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "session_windows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/sessionWindow"
+          }
+        },
+        "calendar_rules_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_schema_version": {
+          "enum": [
+            "stock_basis_action_evidence.v1",
+            "stock_basis_action_evidence.v2"
+          ]
+        },
+        "feature_spec": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stock_price_basis_policy"
+          ],
+          "properties": {
+            "stock_price_basis_policy": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "schema_version",
+                    "provider_quote_basis",
+                    "decision_basis",
+                    "execution_transform",
+                    "basis_asof",
+                    "source_cache_units",
+                    "basis_tail"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "stock_price_basis_policy.v2"
+                    },
+                    "provider_quote_basis": {
+                      "enum": [
+                        "provider_split_adjusted",
+                        "raw_tradable"
+                      ]
+                    },
+                    "decision_basis": {
+                      "enum": [
+                        "raw",
+                        "provider_split_dividend_adjusted"
+                      ]
+                    },
+                    "execution_transform": {
+                      "enum": [
+                        "identity_if_no_splits",
+                        "identity"
+                      ]
+                    },
+                    "basis_asof": {
+                      "type": "string"
+                    },
+                    "source_cache_units": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "basis_tail": {
+                      "type": "object"
+                    }
+                  },
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "schema_version": {
+                            "const": "stock_price_basis_policy.v2"
+                          }
+                        }
+                      },
+                      "then": {
+                        "oneOf": [
+                          {
+                            "properties": {
+                              "provider_quote_basis": {
+                                "const": "raw_tradable"
+                              },
+                              "execution_transform": {
+                                "const": "identity"
+                              }
+                            }
+                          },
+                          {
+                            "properties": {
+                              "provider_quote_basis": {
+                                "const": "provider_split_adjusted"
+                              },
+                              "execution_transform": {
+                                "const": "identity_if_no_splits"
+                              }
+                            }
+                          }
+                        ],
+                        "properties": {
+                          "decision_basis": {
+                            "enum": [
+                              "raw",
+                              "provider_split_dividend_adjusted"
+                            ]
+                          }
+                        }
+                      },
+                      "else": {
+                        "properties": {
+                          "provider_quote_basis": {
+                            "const": "provider_split_adjusted"
+                          },
+                          "decision_basis": {
+                            "const": "provider_split_dividend_adjusted"
+                          },
+                          "execution_transform": {
+                            "const": "identity_if_no_splits"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "schema_version",
+                    "provider_quote_basis",
+                    "decision_basis",
+                    "execution_transform",
+                    "basis_asof",
+                    "source_cache_units",
+                    "basis_tail",
+                    "source_unit_policy",
+                    "derived_price_normalization"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "stock_price_basis_policy.v3"
+                    },
+                    "provider_quote_basis": {
+                      "const": "provider_split_adjusted"
+                    },
+                    "decision_basis": {
+                      "enum": [
+                        "raw",
+                        "provider_split_dividend_adjusted"
+                      ]
+                    },
+                    "execution_transform": {
+                      "const": "restore_historical_share_units"
+                    },
+                    "basis_asof": {
+                      "type": "string"
+                    },
+                    "source_cache_units": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "basis_tail": {
+                      "type": "object"
+                    },
+                    "source_unit_policy": {
+                      "const": "split_adjusted_prices_dividends_volume_to_asof.v1"
+                    },
+                    "derived_price_normalization": {
+                      "const": "simulation_price_grid_half_up.v1"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
       }
     }
   }

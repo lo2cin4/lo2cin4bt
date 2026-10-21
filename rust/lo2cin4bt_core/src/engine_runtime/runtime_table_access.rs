@@ -54,6 +54,14 @@ pub(super) fn table_string_column(
     frame: &DataFrame,
     column: &str,
 ) -> Result<Vec<String>, EngineRuntimeError> {
+    Ok(table_string_values(frame, column)?
+        .iter().flatten().map(str::to_string).collect())
+}
+
+pub(super) fn table_string_values<'a>(
+    frame: &'a DataFrame,
+    column: &str,
+) -> Result<&'a StringChunked, EngineRuntimeError> {
     let source = frame
         .column(column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
@@ -62,26 +70,34 @@ pub(super) fn table_string_column(
             "execution_timeline column {column} must use the v2 String transport"
         )));
     }
-    source
+    let values = source
         .str()
-        .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
-        .iter()
-        .map(|value| {
-            value.map(str::to_string).ok_or_else(|| {
-                EngineRuntimeError::MarketData(format!("{column} contains a null value"))
-            })
-        })
-        .collect()
+        .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
+    // Preserve the original all-null preflight before any timestamp parsing.
+    if values.null_count() != 0 {
+        return Err(EngineRuntimeError::MarketData(format!("{column} contains a null value")));
+    }
+    Ok(values)
 }
 
+#[cfg(test)]
 pub(super) fn table_timestamp_column(
     frame: &DataFrame,
     column: &str,
 ) -> Result<Vec<String>, EngineRuntimeError> {
-    table_string_column(frame, column)?
-        .into_iter()
-        .map(|value| normalize_utc_timestamp(&value))
-        .collect()
+    Ok(table_timestamp_values(frame, column)?
+        .iter().flatten()
+        .map(str::to_string).collect())
+}
+
+pub(super) fn table_timestamp_values<'a>(
+    frame: &'a DataFrame, column: &str,
+) -> Result<&'a StringChunked, EngineRuntimeError> {
+    let values = table_string_values(frame, column)?;
+    for value in values.iter().flatten() {
+        parse_utc_nanos(value).map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
+    }
+    Ok(values)
 }
 
 pub(super) fn table_u64_column(
@@ -116,23 +132,29 @@ pub(super) fn table_numeric_column(
     frame: &DataFrame,
     column: &str,
 ) -> Result<Vec<f64>, EngineRuntimeError> {
+    Ok(table_numeric_values(frame, column)?.f64()
+        .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
+        .iter().flatten().collect())
+}
+
+pub(super) fn table_numeric_values(
+    frame: &DataFrame, column: &str,
+) -> Result<Column, EngineRuntimeError> {
     let casted = frame
         .column(column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
         .cast(&DataType::Float64)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-    casted
+    if casted
         .f64()
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
         .iter()
-        .map(|value| {
-            value.filter(|value| value.is_finite()).ok_or_else(|| {
-                EngineRuntimeError::MarketData(format!(
-                    "feature table contains invalid value for {column}"
-                ))
-            })
-        })
-        .collect()
+        .any(|value| !value.is_some_and(f64::is_finite)) {
+        return Err(EngineRuntimeError::MarketData(format!(
+            "feature table contains invalid value for {column}"
+        )));
+    }
+    Ok(casted)
 }
 
 pub(super) fn table_reference_numeric_column(

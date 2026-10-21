@@ -366,6 +366,153 @@ fn public_v3_service_computes_source_momentum_before_holiday_projection() {
 }
 
 #[test]
+fn public_v3_source_domain_period3_uses_authoritative_source_rows_once() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut request = source_domain_engine_request();
+    request["strategy"]["decision_plan"]["computed_fields"][0]["period"] = json!(3);
+    request = rehash_engine_request(request);
+    let result = execute_source_domain_single(&manifest, &bundle_root, request);
+    let score = july_fifth_score(&result["results"][0]);
+    assert!(
+        (score - (99.0 / 85.0 - 1.0)).abs() < 1e-12,
+        "period-3 source score must use three source observations (85, 100, 90, 99), got {score}"
+    );
+    assert!(!serde_json::to_string(&result)
+        .expect("serialize source period-3 result")
+        .contains("2024-07-04"));
+}
+
+#[test]
+fn public_v3_source_domain_cold_start_does_not_warm_from_repeated_destination_carry() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut request = source_domain_request_with_period(3);
+    request["workflow"]["parameter_domains"]["source_period"]["end"] = json!(3);
+    request["workflow"]["window"] = json!({
+        "history_start": "2024-07-01",
+        "start": "2024-07-03",
+        "end": "2024-07-05"
+    });
+    request["data_requirements"]["evaluation_policy"] = json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "cold_start"
+    });
+    request = rehash_engine_request(request);
+    let result = execute_source_domain_single(&manifest, &bundle_root, request);
+    let holdings = result["results"][0]["summary"]["result_tables"]["holdings"]
+        .as_array()
+        .expect("source-domain holdings rows");
+    assert!(
+        holdings.iter().all(|row| {
+            row["Time"]
+                .as_str()
+                .is_none_or(|time| !time.contains("2024-07-05"))
+        }),
+        "a single source observation carried across destination rows must not make source SMA3 ready"
+    );
+    assert!(!serde_json::to_string(&result)
+        .expect("serialize cold source-domain result")
+        .contains("2024-07-04"));
+}
+
+#[test]
+fn public_v3_batch_keeps_pre_history_and_cold_source_contexts_isolated() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut prehistory = source_domain_request_with_period_and_label(1, Some("pre"));
+    let mut cold_start = source_domain_request_with_period_and_label(1, Some("cold"));
+    for (request, start_mode) in [
+        (&mut prehistory, "prehistory"),
+        (&mut cold_start, "cold_start"),
+    ] {
+        request["workflow"]["window"] = json!({
+            "history_start": "2024-07-01",
+            "start": "2024-07-03",
+            "end": "2024-07-05"
+        });
+        request["data_requirements"]["evaluation_policy"] = json!({
+            "contract_version": "evaluation-policy.v1",
+            "start_mode": start_mode
+        });
+        *request = rehash_engine_request(request.clone());
+    }
+    let batch = execute_source_domain_batch(&manifest, &bundle_root, vec![prehistory, cold_start]);
+    assert_source_domain_cache(&batch, 2, 2);
+    assert_eq!(batch["source_domain_cache"]["materialization_count"], 2);
+    assert_eq!(batch["source_domain_cache"]["feature_compute_count"], 2);
+    assert_ne!(
+        batch["result"]["results"][0], batch["result"]["results"][1],
+        "different start modes must not reuse one source-domain result"
+    );
+}
+
+#[test]
+fn public_v3_batch_same_cold_start_keeps_distinct_authoritative_seed_boundaries() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut early_seed = source_domain_request_with_period_and_label(1, Some("seed_early"));
+    let mut late_seed = source_domain_request_with_period_and_label(1, Some("seed_late"));
+    for (request, start) in [
+        (&mut early_seed, "2024-07-03"),
+        (&mut late_seed, "2024-07-05"),
+    ] {
+        request["strategy"]["decision_plan"]["computed_fields"][0]["op"] =
+            json!("indicator.momentum");
+        request["strategy"]["decision_plan"]["required_operations"] =
+            json!(["calendar.every_session", "gt", "indicator.momentum"]);
+        request["workflow"]["window"] = json!({
+            "history_start": "2024-07-01",
+            "start": start,
+            "end": "2024-07-05"
+        });
+        request["data_requirements"]["evaluation_policy"] = json!({
+            "contract_version": "evaluation-policy.v1",
+            "start_mode": "cold_start"
+        });
+        *request = rehash_engine_request(request.clone());
+    }
+
+    let early_single = execute_source_domain_single(&manifest, &bundle_root, early_seed.clone());
+    let late_single = execute_source_domain_single(&manifest, &bundle_root, late_seed.clone());
+    let early_holdings = early_single["results"][0]["summary"]["result_tables"]["holdings"]
+        .as_array()
+        .expect("early cold holdings rows");
+    let late_holdings = late_single["results"][0]["summary"]["result_tables"]["holdings"]
+        .as_array()
+        .expect("late cold holdings rows");
+    assert!(
+        early_holdings.iter().any(|row| {
+            row["Time"]
+                .as_str()
+                .is_some_and(|time| time.contains("2024-07-05"))
+        }),
+        "the 2024-07-03 cold seed must make the 2024-07-05 period-1 momentum decision ready"
+    );
+    assert!(
+        late_holdings.iter().all(|row| {
+            row["Time"]
+                .as_str()
+                .is_none_or(|time| !time.contains("2024-07-05"))
+        }),
+        "the 2024-07-05 cold seed must not warm momentum from the 2024-07-03/04 source observations"
+    );
+
+    let forward = execute_source_domain_batch(
+        &manifest,
+        &bundle_root,
+        vec![early_seed.clone(), late_seed.clone()],
+    );
+    assert_eq!(forward["execution_mode"], "sequential");
+    assert_source_domain_cache(&forward, 2, 2);
+    assert_eq!(forward["results"][0]["result"], early_single);
+    assert_eq!(forward["results"][1]["result"], late_single);
+
+    let reversed =
+        execute_source_domain_batch(&manifest, &bundle_root, vec![late_seed, early_seed]);
+    assert_eq!(reversed["execution_mode"], "sequential");
+    assert_source_domain_cache(&reversed, 2, 2);
+    assert_eq!(reversed["results"][0]["result"], late_single);
+    assert_eq!(reversed["results"][1]["result"], early_single);
+}
+
+#[test]
 fn public_seal_service_returns_a_typed_error_for_out_of_order_source_rows() {
     let ingress = raw_ingress(ReferenceLayout::OutOfOrder);
     let output = tempfile::tempdir().expect("seal output tempdir");
@@ -889,6 +1036,154 @@ fn review_non_daily_same_plan_requests_keep_the_grouped_runtime() {
         assert_eq!(batch["shape"], expected_shape);
         assert_source_domain_cache(&batch, 2, 1);
     }
+}
+
+#[test]
+fn f2b2c_top_level_reset_timer_prehistory_rejects_insufficient_root() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut request = source_domain_reset_timer_request(4);
+    request["workflow"]["window"] = json!({
+        "history_start": "2024-07-03",
+        "start": "2024-07-03",
+        "end": "2024-07-03"
+    });
+    request["workflow"]["parameter_domains"]["source_period"]["end"] = json!(4);
+    request["data_requirements"]["evaluation_policy"] = json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "prehistory"
+    });
+    request = rehash_engine_request(request);
+
+    let response = handle_engine_service_request(service_request(
+        EngineServiceCommand::ExecuteEngineRequest,
+        None,
+        json!({
+            "engine_request": request,
+            "market_data_bundle": manifest,
+            "market_data_bundle_root": bundle_root,
+            "artifact_output_dir": null,
+            "artifact_run_id": null
+        }),
+    ));
+    assert_eq!(
+        response.status,
+        EngineServiceStatus::Error,
+        "unexpected status: {:?}, error: {:?}, result: {:?}",
+        response.status,
+        response.error,
+        response.result
+    );
+    let error = response.error.expect("strict reset admission error");
+    assert!(
+        error.message.contains("prehistory_dependency_not_ready"),
+        "unexpected strict reset admission error: {}",
+        error.message
+    );
+}
+
+#[test]
+fn f2b2c_top_level_reset_timer_prehistory_sufficient_root_executes() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut request = source_domain_reset_timer_request(1);
+    request["workflow"]["window"] = json!({
+        "history_start": "2024-07-03",
+        "start": "2024-07-03",
+        "end": "2024-07-05"
+    });
+    request["data_requirements"]["evaluation_policy"] = json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "prehistory"
+    });
+    request = rehash_engine_request(request);
+
+    let response = handle_engine_service_request(service_request(
+        EngineServiceCommand::ExecuteEngineRequest,
+        None,
+        json!({
+            "engine_request": request,
+            "market_data_bundle": manifest,
+            "market_data_bundle_root": bundle_root,
+            "artifact_output_dir": null,
+            "artifact_run_id": null
+        }),
+    ));
+    assert_eq!(
+        response.status,
+        EngineServiceStatus::Ok,
+        "sufficient sealed reset root should execute: {:?}",
+        response.error
+    );
+}
+
+#[test]
+fn f2b2c_top_level_reset_timer_cold_start_keeps_cash_when_root_is_nan() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut request = source_domain_reset_timer_request(4);
+    request["workflow"]["window"] = json!({
+        "history_start": "2024-07-03",
+        "start": "2024-07-03",
+        "end": "2024-07-03"
+    });
+    request["workflow"]["parameter_domains"]["source_period"]["end"] = json!(4);
+    request["data_requirements"]["evaluation_policy"] = json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "cold_start"
+    });
+    request = rehash_engine_request(request);
+
+    let result = execute_source_domain_single(&manifest, &bundle_root, request);
+    let candidate = &result["results"][0];
+    assert_eq!(candidate["timeline"]["start_equity"], json!(100.0));
+    assert_eq!(candidate["timeline"]["final_equity"], json!(100.0));
+}
+
+#[test]
+fn f2b2c_top_level_reset_timer_prehistory_batch_matches_ready_singles() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut first = source_domain_reset_timer_request(1);
+    let mut second = source_domain_reset_timer_request(2);
+    for request in [&mut first, &mut second] {
+        request["workflow"]["window"] = json!({
+            "history_start": "2024-07-03",
+            "start": "2024-07-03",
+            "end": "2024-07-05"
+        });
+        request["data_requirements"]["evaluation_policy"] = json!({
+            "contract_version": "evaluation-policy.v1",
+            "start_mode": "prehistory"
+        });
+    }
+    first = rehash_engine_request(first);
+    second = rehash_engine_request(second);
+    let single_first = execute_source_domain_single(&manifest, &bundle_root, first.clone());
+    let single_second = execute_source_domain_single(&manifest, &bundle_root, second.clone());
+    let batch = execute_source_domain_batch(&manifest, &bundle_root, vec![first, second]);
+    assert_eq!(batch["execution_mode"], "sequential");
+    assert_eq!(batch["results"][0]["result"], single_first);
+    assert_eq!(batch["results"][1]["result"], single_second);
+}
+
+#[test]
+fn f2b2c_calendar_schedule_ignores_unused_nan_under_prehistory() {
+    let (_sealed_output, manifest, bundle_root) = seal_source_domain_fixture();
+    let mut request = source_domain_calendar_request(4, 3);
+    request["workflow"]["window"] = json!({
+        "history_start": "2024-07-03",
+        "start": "2024-07-03",
+        "end": "2024-07-05"
+    });
+    request["workflow"]["parameter_domains"]["source_period"]["end"] = json!(4);
+    request["data_requirements"]["evaluation_policy"] = json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "prehistory"
+    });
+    request = rehash_engine_request(request);
+
+    let result = execute_source_domain_single(&manifest, &bundle_root, request);
+    assert_eq!(
+        result["results"][0]["timeline"]["start_equity"],
+        json!(100.0)
+    );
 }
 
 #[test]

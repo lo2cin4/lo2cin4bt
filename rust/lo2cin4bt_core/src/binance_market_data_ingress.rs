@@ -1,4 +1,4 @@
-//! Binance Spot kline ingress.
+//! Binance market-selected kline ingress (spot or USDT linear perpetual).
 //!
 //! Binance is deliberately kept as one provider-specific edge connector.  It
 //! only fetches and decodes the provider's twelve-field kline payload; the
@@ -6,13 +6,15 @@
 //! remain in the Rust ingress kernel.
 
 use chrono::{DateTime, Duration, Utc};
+use arrow_array::{Array, Float64Array, RecordBatch, StringArray, TimestampNanosecondArray};
+use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::WriterProperties;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
@@ -47,6 +49,63 @@ pub const BINANCE_KLINE_FIELDS: [&str; 12] = [
     "ignore",
 ];
 const BINANCE_ENDPOINT: &str = "https://api.binance.com/api/v3/klines";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinanceMarket {
+    #[default]
+    Spot,
+    UsdtPerpetual,
+}
+
+impl BinanceMarket {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Spot => "spot", Self::UsdtPerpetual => "usdt_perpetual" }
+    }
+
+    pub fn kline_endpoint(self) -> &'static str {
+        match self {
+            Self::Spot => BINANCE_ENDPOINT,
+            Self::UsdtPerpetual => "https://fapi.binance.com/fapi/v1/klines",
+        }
+    }
+}
+
+/// Bind the typed manifest to the provider artifact, including old spot files
+/// that predate market metadata. A perpetual artifact cannot be relabelled spot.
+pub fn validate_market_artifact(path: &Path, expected: BinanceMarket) -> Result<(), String> {
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let observed = match reader.schema().metadata().get("market_type") {
+        None => BinanceMarket::Spot,
+        Some(value) => serde_json::from_value(Value::String(value.clone()))
+            .map_err(|_| "invalid Binance market_type metadata")?,
+    };
+    if expected != observed { return Err("Binance market_type artifact mismatch".into()); }
+    Ok(())
+}
+
+fn market_execution_schema(market: BinanceMarket) -> Arc<Schema> {
+    let schema = execution_schema();
+    if market == BinanceMarket::Spot { return schema; }
+    // Arrow schema metadata survives canonical sealing/re-encoding, whereas
+    // incidental Parquet footer keys do not. Keep old spot artifacts stable.
+    Arc::new(schema.as_ref().clone().with_metadata(std::collections::HashMap::from([
+        ("market_type".to_string(), market.as_str().to_string()),
+    ])))
+}
+
+/// The USD-M API also contains delivery and non-USDT contracts. Do not infer
+/// perpetual identity from a ticker suffix or the host alone.
+pub fn usdt_perpetual_symbols(exchange_info: &Value) -> Result<std::collections::BTreeSet<String>, BinanceHttpError> {
+    let symbols = exchange_info.get("symbols").and_then(Value::as_array)
+        .ok_or_else(|| BinanceHttpError::Network("invalid futures exchangeInfo".into()))?;
+    Ok(symbols.iter().filter(|item| {
+        item.get("contractType").and_then(Value::as_str) == Some("PERPETUAL")
+            && item.get("quoteAsset").and_then(Value::as_str) == Some("USDT")
+            && item.get("marginAsset").and_then(Value::as_str) == Some("USDT")
+    }).filter_map(|item| item.get("symbol").and_then(Value::as_str).map(str::to_string)).collect())
+}
 /// Binance Spot omits intervals with no trades.  Those intervals are valid
 /// market time, so the Rust edge fills them with a zero-volume, unchanged
 /// close candle after at least one real candle has established a price.
@@ -159,6 +218,10 @@ pub struct BinanceHttpResponse {
 }
 
 pub trait BinanceKlineTransport {
+    fn market(&self) -> BinanceMarket { BinanceMarket::Spot }
+
+    fn prepare_symbol(&mut self, _symbol: &str) -> Result<(), BinanceHttpError> { Ok(()) }
+
     fn fetch_klines(
         &mut self,
         symbol: &str,
@@ -180,14 +243,48 @@ pub trait BinanceKlineTransport {
     }
 }
 
-/// The only network connector for Binance Spot.  The endpoint family is
-/// fixed; callers cannot silently switch host, API or frequency.
+/// One connector with a closed set of market endpoints; no arbitrary hosts.
 pub struct BinanceReqwestTransport {
     client: reqwest::blocking::Client,
+    market: BinanceMarket,
+    perpetual_symbols: Option<std::collections::BTreeSet<String>>,
 }
 
 impl BinanceReqwestTransport {
+    pub fn account_inputs(
+        &mut self,
+        config: &crate::perpetual_account_data::AccountInputConfig,
+        symbols: &[String], start_ms: i64, end_ms: i64,
+        root: &std::path::Path, canceled: &dyn Fn() -> bool,
+    ) -> Result<crate::perpetual_account_data::AccountInputDescriptor, String> {
+        if self.market != BinanceMarket::UsdtPerpetual { return Err("account_inputs requires usdt_perpetual".into()); }
+        for symbol in symbols { self.prepare_symbol(symbol).map_err(|e| e.to_string())?; }
+        let pack = crate::perpetual_account_data::collect(config, symbols, start_ms, end_ms, Utc::now().timestamp_millis(),
+            |kind, symbol, start, end| {
+                let endpoint = match kind {
+                    "fundingRate" => "https://fapi.binance.com/fapi/v1/fundingRate",
+                    "markPriceKlines" => "https://fapi.binance.com/fapi/v1/markPriceKlines",
+                    _ => return Err("unknown account_inputs endpoint".into()),
+                };
+                let mut query = vec![("symbol", symbol.to_string()), ("startTime", start.to_string()), ("endTime", end.to_string()), ("limit", "1000".into())];
+                if kind == "markPriceKlines" { query.push(("interval", config.mark_interval.clone())); }
+                let response = self.client.get(endpoint).query(&query).send().map_err(|e|e.to_string())?
+                    .error_for_status().map_err(|e|e.to_string())?;
+                use std::io::Read;
+                let mut body=Vec::new();
+                response.take(2*1024*1024+1).read_to_end(&mut body).map_err(|e|e.to_string())?;
+                if body.len()>2*1024*1024 { return Err("account_inputs page exceeds 2MiB".into()); }
+                serde_json::from_slice(&body).map_err(|e|e.to_string())
+            }, canceled)?;
+        if canceled() { return Err("account_inputs download canceled".into()); }
+        crate::perpetual_account_data::write_artifact(root, &pack)
+    }
+
     pub fn new() -> Result<Self, BinanceHttpError> {
+        Self::for_market(BinanceMarket::Spot)
+    }
+
+    pub fn for_market(market: BinanceMarket) -> Result<Self, BinanceHttpError> {
         let client = reqwest::blocking::Client::builder()
             // Bound each provider page independently.  The outer CLI deadline
             // covers the whole historical request; this prevents one stalled
@@ -195,11 +292,34 @@ impl BinanceReqwestTransport {
             .timeout(StdDuration::from_secs(30))
             .build()
             .map_err(|error| BinanceHttpError::Network(error.to_string()))?;
-        Ok(Self { client })
+        Ok(Self { client, market, perpetual_symbols: None })
     }
 }
 
 impl BinanceKlineTransport for BinanceReqwestTransport {
+    fn market(&self) -> BinanceMarket { self.market }
+
+    fn prepare_symbol(&mut self, symbol: &str) -> Result<(), BinanceHttpError> {
+        if self.market == BinanceMarket::Spot { return Ok(()); }
+        if self.perpetual_symbols.is_none() {
+            let response = self.client.get("https://fapi.binance.com/fapi/v1/exchangeInfo")
+                .send().map_err(|e| BinanceHttpError::Network(e.to_string()))?
+                .error_for_status().map_err(|e| BinanceHttpError::Network(e.to_string()))?;
+            // Bound metadata independently of history paging.
+            use std::io::Read;
+            let mut body = String::new();
+            response.take(4 * 1024 * 1024 + 1).read_to_string(&mut body)
+                .map_err(|e| BinanceHttpError::Network(e.to_string()))?;
+            if body.len() > 4 * 1024 * 1024 { return Err(BinanceHttpError::Network("exchangeInfo exceeds 4MiB".into())); }
+            let info: Value = serde_json::from_str(&body).map_err(|e| BinanceHttpError::Network(e.to_string()))?;
+            self.perpetual_symbols = Some(usdt_perpetual_symbols(&info)?);
+        }
+        if !self.perpetual_symbols.as_ref().is_some_and(|symbols| symbols.contains(symbol)) {
+            return Err(BinanceHttpError::Network(format!("symbol is not a verified USDT perpetual: {symbol}")));
+        }
+        Ok(())
+    }
+
     fn fetch_klines(
         &mut self,
         symbol: &str,
@@ -210,7 +330,7 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
         let end_ms = window.end.timestamp_millis();
         let response = self
             .client
-            .get(BINANCE_ENDPOINT)
+            .get(self.market.kline_endpoint())
             .query(&[
                 ("symbol", symbol.to_string()),
                 ("interval", interval.to_string()),
@@ -248,10 +368,11 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
             .cloned()
             .map(|window| {
                 let client = self.client.clone();
+                let market = self.market;
                 let symbol = symbol.to_string();
                 let interval = interval.to_string();
                 std::thread::spawn(move || {
-                    let mut transport = BinanceReqwestTransport { client };
+                    let mut transport = BinanceReqwestTransport { client, market, perpetual_symbols: None };
                     fetch_page_with_retry(&mut transport, &symbol, &window, &interval, max_attempts)
                 })
             })
@@ -286,6 +407,7 @@ pub struct BinanceIngressProgress {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinanceMarketDataIngressInput {
+    pub market: BinanceMarket,
     pub symbol: String,
     pub source_identity: String,
     pub start: DateTime<Utc>,
@@ -302,6 +424,7 @@ pub struct BinanceMarketDataIngressInput {
 /// Python layer never joins provider results.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinanceMultiMarketDataIngressInput {
+    pub market: BinanceMarket,
     pub symbols: Vec<String>,
     pub source_identity: String,
     pub start: DateTime<Utc>,
@@ -361,6 +484,589 @@ pub const BINANCE_INGRESS_CONTRACT: &str = "lo2cin4bt.market_data_ingress_batch.
 pub const BINANCE_PROVIDER_ID: &str = "binance";
 pub const BINANCE_CONNECTOR_ID: &str = "binance_rust_v1";
 
+const CASH_EXECUTION_EVIDENCE_V2: &str = "cash_execution_evidence.v2";
+const CASH_EXECUTION_EVIDENCE_V2_ROLE: &str = "cash_execution_evidence";
+
+#[derive(Clone, Debug)]
+struct BinanceCashEvidenceTerms {
+    instrument_id: String,
+    settlement_currency: String,
+    corporate_action_status: String,
+    price_scale: usize,
+    price_increment: i128,
+    quantity_scale: usize,
+    quantity_increment: i128,
+    money_scale: usize,
+    money_increment: i128,
+    price_basis: String,
+    price_source_identity: String,
+    capacity_source_identity: String,
+    currency_source_identity: String,
+}
+
+pub(crate) struct ValidatedBinanceCashEvidenceRequest {
+    capability: Value,
+    output_root: String,
+    terms_by_symbol: std::collections::HashMap<String, BinanceCashEvidenceTerms>,
+    session_labels: std::collections::HashSet<String>,
+}
+
+struct BinanceCashEvidenceRow {
+    source_row_id: String,
+    stream_id: String,
+    symbol: String,
+    instrument_id: String,
+    event_ns: i64,
+    available_ns: i64,
+    session_label: String,
+    open_price_atoms: String,
+    close_price_atoms: String,
+    terms: BinanceCashEvidenceTerms,
+    capacity_atoms: String,
+    capacity_completed_ns: i64,
+    capacity_source_row_id: String,
+}
+
+pub(crate) fn validate_binance_cash_evidence_request(
+    value: &Value,
+    source_identity: &str,
+    connector_id: &str,
+    session_windows: &Value,
+    calendar_rules_version: &str,
+) -> Result<ValidatedBinanceCashEvidenceRequest, String> {
+    if value.get("schema_version").and_then(Value::as_str) != Some(CASH_EXECUTION_EVIDENCE_V2) {
+        return Err("cash evidence schema_version must be cash_execution_evidence.v2".into());
+    }
+    if source_identity.trim().is_empty() || !matches!(connector_id, BINANCE_CONNECTOR_ID | "coinbase_rust_v1") {
+        return Err("cash evidence source or connector identity is invalid".into());
+    }
+    if calendar_rules_version.trim().is_empty() {
+        return Err("cash evidence calendar_rules_version is required".into());
+    }
+    let windows = session_windows
+        .as_array()
+        .filter(|windows| !windows.is_empty())
+        .ok_or_else(|| "cash evidence session_windows must be a non-empty array".to_string())?;
+    for (index, window) in windows.iter().enumerate() {
+        for field in ["session_label", "open_timestamp", "close_timestamp"] {
+            if window.get(field).and_then(Value::as_str).is_none_or(str::is_empty) {
+                return Err(format!("cash evidence session_windows[{index}].{field} is required"));
+            }
+        }
+    }
+    let session_labels = windows
+        .iter()
+        .filter_map(|window| window.get("session_label").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect::<std::collections::HashSet<_>>();
+    let capability = value
+        .get("capability")
+        .filter(|capability| capability.is_object())
+        .ok_or_else(|| "cash evidence ownership capability is required".to_string())?;
+    let output_root = value
+        .get("output_root")
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| "cash evidence output_root is required".to_string())?
+        .to_string();
+    let cap_root = capability
+        .get("allocator_root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "cash evidence capability allocator_root is required".to_string())?;
+    if Path::new(cap_root).canonicalize().ok() != Path::new(&output_root).canonicalize().ok()
+        || capability.get("schema_version").and_then(Value::as_str)
+            != Some("loader_connector_ownership_capability.v1")
+        || capability.get("stream_role").and_then(Value::as_str) != Some("execution")
+        || capability.get("canonical_source_id").and_then(Value::as_str) != Some(source_identity)
+        || capability.get("cleanup_authority").and_then(Value::as_str)
+            != Some("exact_allocator_issued_root_only")
+        || capability
+            .get("ownership_token")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    {
+        return Err("cash evidence ownership capability does not bind this output".into());
+    }
+    let cash_capability = value
+        .get("cash_quantity_capability")
+        .filter(|capability| capability.is_object())
+        .ok_or_else(|| "cash quantity capability is required".to_string())?;
+    if cash_capability.get("schema_version").and_then(Value::as_str)
+         .is_none_or(|version| !matches!(version, "cash_quantity_execution.v3" | "cash_quantity_execution.v4" | "cash_quantity_execution.v5"))
+        || cash_capability.get("price_basis").and_then(Value::as_str) != Some("raw_tradable")
+    {
+        return Err("cash evidence requires cash_quantity_execution.v3 raw_tradable terms".into());
+    }
+    let raw_source = cash_capability
+        .get("raw_price_source")
+        .filter(|source| source.is_object())
+        .ok_or_else(|| "cash evidence raw_price_source is required".to_string())?;
+    if raw_source.get("basis").and_then(Value::as_str) != Some("raw_tradable")
+        || raw_source.get("corporate_action_policy").and_then(Value::as_str)
+            != Some("reject_if_unresolved")
+    {
+        return Err("cash evidence raw price source must be raw_tradable and reject unresolved actions".into());
+    }
+    let price_source_identity = required_json_text(raw_source, "source_identity")?;
+    let settlement_source = cash_capability
+        .get("settlement_currency_source")
+        .filter(|source| source.is_object())
+        .ok_or_else(|| "cash evidence settlement_currency_source is required".to_string())?;
+    let currency_source_identity = required_json_text(settlement_source, "source_identity")?;
+    let capacity_policy = cash_capability
+        .get("capacity_policy")
+        .filter(|policy| policy.is_object())
+        .ok_or_else(|| "cash evidence capacity_policy is required".to_string())?;
+    if capacity_policy.get("kind").and_then(Value::as_str) != Some("prior_completed_bar")
+        || capacity_policy.get("quantity_field").and_then(Value::as_str) != Some("volume")
+    {
+        return Err("cash evidence capacity policy must use prior completed volume".into());
+    }
+    let quantity_source_identity = capacity_policy
+        .get("source_identity")
+        .and_then(Value::as_str)
+        .unwrap_or(&price_source_identity)
+        .to_string();
+    let scales = ("price_scale", "quantity_scale", "money_scale");
+    let increments = ("price_increment", "quantity_increment", "money_increment");
+    let price_scale = required_json_scale(cash_capability, scales.0)?;
+    let quantity_scale = required_json_scale(cash_capability, scales.1)?;
+    let money_scale = required_json_scale(cash_capability, scales.2)?;
+    let price_increment = required_json_increment(cash_capability, increments.0)?;
+    let quantity_increment = required_json_increment(cash_capability, increments.1)?;
+    let money_increment = required_json_increment(cash_capability, increments.2)?;
+    let base_currency = required_json_text(cash_capability, "base_currency")?;
+    let declared_terms = value
+        .get("instrument_terms")
+        .and_then(Value::as_array)
+        .filter(|terms| !terms.is_empty())
+        .ok_or_else(|| "cash evidence instrument_terms must be a non-empty array".to_string())?;
+    let mut terms_by_symbol = std::collections::HashMap::with_capacity(declared_terms.len());
+    for terms in declared_terms {
+        let symbol = required_json_text(terms, "symbol")?;
+        let term = BinanceCashEvidenceTerms {
+            instrument_id: required_json_text(terms, "instrument_id")?,
+            settlement_currency: required_json_text(terms, "settlement_currency")?,
+            corporate_action_status: required_json_text(terms, "corporate_action_status")?,
+            price_scale,
+            price_increment,
+            quantity_scale,
+            quantity_increment,
+            money_scale,
+            money_increment,
+            price_basis: "raw_tradable".to_string(),
+            price_source_identity: price_source_identity.clone(),
+            capacity_source_identity: quantity_source_identity.clone(),
+            currency_source_identity: currency_source_identity.clone(),
+        };
+        if (term.corporate_action_status != "none" && !(term.corporate_action_status == "stock_basis_action_evidence" && cash_capability.get("stock_price_basis_policy").and_then(Value::as_object).is_some())) || term.settlement_currency != base_currency {
+            return Err(format!("cash evidence instrument terms for {symbol} are incompatible with capability"));
+        }
+        if terms_by_symbol.insert(symbol.clone(), term).is_some() {
+            return Err(format!("cash evidence instrument_terms duplicate symbol {symbol}"));
+        }
+    }
+    Ok(ValidatedBinanceCashEvidenceRequest {
+        capability: capability.clone(),
+        output_root,
+        terms_by_symbol,
+        session_labels,
+    })
+}
+
+fn required_json_text(value: &Value, field: &str) -> Result<String, String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("cash evidence {field} is required"))
+}
+
+fn required_json_scale(value: &Value, field: &str) -> Result<usize, String> {
+    let scale = value
+        .get(field)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("cash evidence {field} must be an integer"))?;
+    if scale > 18 {
+        return Err(format!("cash evidence {field} must be between 0 and 18"));
+    }
+    Ok(scale as usize)
+}
+
+fn required_json_increment(value: &Value, field: &str) -> Result<i128, String> {
+    let increment = value
+        .get(field)
+        .and_then(Value::as_i64)
+        .filter(|increment| *increment > 0)
+        .ok_or_else(|| format!("cash evidence {field} must be a positive integer"))?;
+    Ok(i128::from(increment))
+}
+
+fn cash_execution_evidence_v2_arrow_schema() -> Arc<Schema> {
+    let timestamp = DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()));
+    Arc::new(Schema::new(vec![
+        Field::new("source_row_id", DataType::Utf8, false),
+        Field::new("stream_id", DataType::Utf8, false),
+        Field::new("symbol", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("event_timestamp", timestamp.clone(), false),
+        Field::new("available_timestamp", timestamp.clone(), false),
+        Field::new("session_label", DataType::Utf8, false),
+        Field::new("open_price_atoms", DataType::Utf8, false),
+        Field::new("close_price_atoms", DataType::Utf8, false),
+        Field::new("price_scale", DataType::Int64, false),
+        Field::new("price_increment", DataType::Int64, false),
+        Field::new("raw_price_source_identity", DataType::Utf8, false),
+        Field::new("price_basis", DataType::Utf8, false),
+        Field::new("corporate_action_status", DataType::Utf8, false),
+        Field::new("capacity_atoms", DataType::Utf8, false),
+        Field::new("quantity_scale", DataType::Int64, false),
+        Field::new("quantity_increment", DataType::Int64, false),
+        Field::new("capacity_completed_at", timestamp, false),
+        Field::new("capacity_source_row_id", DataType::Utf8, false),
+        Field::new("capacity_source_identity", DataType::Utf8, false),
+        Field::new("settlement_currency", DataType::Utf8, false),
+        Field::new("currency_source_identity", DataType::Utf8, false),
+        Field::new("money_scale", DataType::Int64, false),
+        Field::new("money_increment", DataType::Int64, false),
+    ]))
+}
+
+fn cash_execution_evidence_v2_record_batch(
+    rows: &[BinanceCashEvidenceRow],
+) -> Result<RecordBatch, String> {
+    let arrays = vec![
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.source_row_id.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.stream_id.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.symbol.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.instrument_id.as_str()))) as _,
+        Arc::new(TimestampNanosecondArray::from_iter_values(rows.iter().map(|row| row.event_ns)).with_timezone("UTC")) as _,
+        Arc::new(TimestampNanosecondArray::from_iter_values(rows.iter().map(|row| row.available_ns)).with_timezone("UTC")) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.session_label.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.open_price_atoms.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.close_price_atoms.as_str()))) as _,
+        Arc::new(arrow_array::Int64Array::from_iter_values(rows.iter().map(|row| row.terms.price_scale as i64))) as _,
+        Arc::new(arrow_array::Int64Array::from_iter_values(rows.iter().map(|row| row.terms.price_increment as i64))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.terms.price_source_identity.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.terms.price_basis.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.terms.corporate_action_status.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.capacity_atoms.as_str()))) as _,
+        Arc::new(arrow_array::Int64Array::from_iter_values(rows.iter().map(|row| row.terms.quantity_scale as i64))) as _,
+        Arc::new(arrow_array::Int64Array::from_iter_values(rows.iter().map(|row| row.terms.quantity_increment as i64))) as _,
+        Arc::new(TimestampNanosecondArray::from_iter_values(rows.iter().map(|row| row.capacity_completed_ns)).with_timezone("UTC")) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.capacity_source_row_id.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.terms.capacity_source_identity.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.terms.settlement_currency.as_str()))) as _,
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.terms.currency_source_identity.as_str()))) as _,
+        Arc::new(arrow_array::Int64Array::from_iter_values(rows.iter().map(|row| row.terms.money_scale as i64))) as _,
+        Arc::new(arrow_array::Int64Array::from_iter_values(rows.iter().map(|row| row.terms.money_increment as i64))) as _,
+    ];
+    RecordBatch::try_new(cash_execution_evidence_v2_arrow_schema(), arrays)
+        .map_err(|error| error.to_string())
+}
+
+fn cash_evidence_rows_from_execution_batch(
+    batch: &RecordBatch,
+    terms_by_symbol: &std::collections::HashMap<String, BinanceCashEvidenceTerms>,
+    accepted_session_labels: &std::collections::HashSet<String>,
+    interval_ns: i64,
+    open_offset_ns: i64,
+    previous_by_stream_symbol: &mut std::collections::HashMap<
+        (String, String),
+        (i64, i64, String, String),
+    >,
+) -> Result<Vec<BinanceCashEvidenceRow>, String> {
+    let strings = |name: &str| -> Result<&StringArray, String> {
+        let index = batch.schema().index_of(name).map_err(|error| error.to_string())?;
+        batch
+            .column(index)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or_else(|| format!("execution column {name} is not UTF-8"))
+    };
+    let timestamps = |name: &str| -> Result<&TimestampNanosecondArray, String> {
+        let index = batch.schema().index_of(name).map_err(|error| error.to_string())?;
+        batch
+            .column(index)
+            .as_any()
+            .downcast_ref::<TimestampNanosecondArray>()
+            .ok_or_else(|| format!("execution column {name} is not a nanosecond timestamp"))
+    };
+    let floats = |name: &str| -> Result<&Float64Array, String> {
+        let index = batch.schema().index_of(name).map_err(|error| error.to_string())?;
+        batch
+            .column(index)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .ok_or_else(|| format!("execution column {name} is not float64"))
+    };
+    let source_ids = strings("source_row_id")?;
+    let streams = strings("execution_stream_id")?;
+    let symbols = strings("symbol")?;
+    let session_labels = strings("session_label")?;
+    let events = timestamps("event_timestamp")?;
+    let available = timestamps("available_timestamp")?;
+    let opens = floats("open")?;
+    let closes = floats("close")?;
+    let volumes = floats("volume")?;
+    let mut result = Vec::with_capacity(batch.num_rows());
+    for index in 0..batch.num_rows() {
+        if [source_ids.is_null(index), streams.is_null(index), symbols.is_null(index), session_labels.is_null(index), events.is_null(index), available.is_null(index), opens.is_null(index), closes.is_null(index), volumes.is_null(index)].into_iter().any(|value| value) {
+            return Err("execution artifact contains a null cash evidence source value".into());
+        }
+        let source_row_id = source_ids.value(index).to_string();
+        let stream_id = streams.value(index).to_string();
+        let symbol = symbols.value(index).to_string();
+        let session_label = session_labels.value(index).to_string();
+        if !accepted_session_labels.contains(&session_label) {
+            return Err(format!("cash evidence session label {session_label} is absent from declared session windows"));
+        }
+        let event_ns = events.value(index);
+        let available_ns = available.value(index);
+        let open = opens.value(index);
+        let close = closes.value(index);
+        let volume = volumes.value(index);
+        let key = (stream_id.clone(), symbol.clone());
+        let terms = terms_by_symbol
+            .get(&symbol)
+            .ok_or_else(|| format!("cash evidence instrument terms omit symbol {symbol}"))?
+            .clone();
+        let open_price_atoms = float_to_atoms(open, terms.price_scale, terms.price_increment, true)?;
+        let close_price_atoms = float_to_atoms(close, terms.price_scale, terms.price_increment, true)?;
+        let volume_atoms = derived_cash_capacity_atoms(volume, terms.quantity_scale, terms.quantity_increment)?;
+        let bar_open_ns = event_ns
+            .checked_sub(interval_ns)
+            .and_then(|timestamp| timestamp.checked_add(open_offset_ns))
+            .ok_or_else(|| "cash evidence bar open timestamp overflow".to_string())?;
+        let (capacity_atoms, capacity_completed_ns, capacity_source_row_id) =
+            if let Some((prior_event_ns, prior_available_ns, prior_row_id, prior_volume_atoms)) =
+                previous_by_stream_symbol.get(&key)
+            {
+                if event_ns <= *prior_event_ns || *prior_available_ns > bar_open_ns {
+                    return Err(format!("cash evidence prior capacity is not strictly completed before {source_row_id}"));
+                }
+                (prior_volume_atoms.clone(), *prior_event_ns, prior_row_id.clone())
+            } else {
+                ("0".to_string(), event_ns, source_row_id.clone())
+            };
+        previous_by_stream_symbol.insert(
+            key,
+            (event_ns, available_ns, source_row_id.clone(), volume_atoms),
+        );
+        result.push(BinanceCashEvidenceRow {
+            source_row_id,
+            stream_id,
+            symbol,
+            instrument_id: terms.instrument_id.clone(),
+            event_ns,
+            available_ns,
+            session_label,
+            open_price_atoms,
+            close_price_atoms,
+            terms,
+            capacity_atoms,
+            capacity_completed_ns,
+            capacity_source_row_id,
+        });
+    }
+    Ok(result)
+}
+
+/// Raw volume stays unchanged; only executable capacity is floored to the lot grid.
+pub(crate) fn derived_cash_capacity_atoms(volume: f64, scale: usize, increment: i128) -> Result<String, String> {
+    if increment <= 0 { return Err("cash capacity increment must be positive".into()); }
+    let exact = float_to_atoms(volume, scale, 1, false)?.parse::<i128>()
+        .map_err(|_| "cash capacity atoms are invalid".to_string())?;
+    Ok((exact - exact % increment).to_string())
+}
+
+fn float_to_atoms(value: f64, scale: usize, increment: i128, positive: bool) -> Result<String, String> {
+    if !value.is_finite() || (positive && value <= 0.0) || (!positive && value < 0.0) {
+        return Err("cash evidence float is outside its valid numeric range".into());
+    }
+    let decimal = value.to_string();
+    let atoms = decimal_string_to_scaled_integer(&decimal, scale)?;
+    if atoms < 0 || atoms % increment != 0 {
+        return Err("cash evidence float violates declared precision or increment".into());
+    }
+    let restored = (atoms as f64) / 10_f64.powi(scale as i32);
+    if restored.to_bits() != value.to_bits() {
+        return Err("cash evidence float does not exactly round-trip at declared scale".into());
+    }
+    Ok(atoms.to_string())
+}
+
+fn decimal_string_to_scaled_integer(value: &str, scale: usize) -> Result<i128, String> {
+    let (mantissa, exponent) = match value.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (
+            mantissa,
+            exponent.parse::<i32>().map_err(|_| "cash evidence decimal exponent is invalid")?,
+        ),
+        None => (value, 0),
+    };
+    let negative = mantissa.starts_with('-');
+    let digits = mantissa.trim_start_matches(['-', '+']);
+    let (whole, fractional) = digits.split_once('.').unwrap_or((digits, ""));
+    let mut digits = format!("{whole}{fractional}");
+    let decimal_places = fractional.len() as i32 - exponent;
+    let target_places = scale as i32;
+    if decimal_places > target_places {
+        let discard = (decimal_places - target_places) as usize;
+        if digits.len() < discard || !digits[digits.len() - discard..].bytes().all(|byte| byte == b'0') {
+            return Err("cash evidence float is not representable at declared scale".into());
+        }
+        digits.truncate(digits.len() - discard);
+    } else if decimal_places < target_places {
+        digits.extend(std::iter::repeat_n('0', (target_places - decimal_places) as usize));
+    }
+    let magnitude = digits.parse::<i128>().map_err(|_| "cash evidence atom count exceeds integer range")?;
+    Ok(if negative { -magnitude } else { magnitude })
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|error| format!("cash evidence hash read failed: {error}"))?;
+    let digest = Sha256::digest(bytes);
+    Ok(format!("{digest:x}"))
+}
+
+/// Tee the canonical OHLCV Parquet emitted by Binance ingress into the
+/// allocator-owned v2 per-bar cash evidence artifact. This runs only when the
+/// v3 cash opt-in is present; it reads the already validated execution rows,
+/// so the sidecar row IDs and row count are bound to that exact artifact.
+pub fn tee_binance_cash_execution_evidence_v2(
+    execution_path: impl AsRef<Path>,
+    cash_request: &Value,
+    source_identity: &str,
+    connector_id: &str,
+    session_windows: &Value,
+    calendar_rules_version: &str,
+    interval: &str,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    let execution_path = execution_path.as_ref();
+    let request = validate_binance_cash_evidence_request(
+        cash_request,
+        source_identity,
+        connector_id,
+        session_windows,
+        calendar_rules_version,
+    )?;
+    let interval_ns = interval_seconds(interval)
+        .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+        .ok_or_else(|| "cash evidence interval is unsupported".to_string())?;
+    let output_root = Path::new(&request.output_root);
+    let resolved_root = output_root
+        .canonicalize()
+        .map_err(|error| format!("cash evidence output_root cannot be resolved: {error}"))?;
+    if !resolved_root.is_dir() {
+        return Err("cash evidence output_root must be an existing directory".to_string());
+    }
+    let relative_path = "cash_execution_evidence_v2.parquet";
+    let destination = resolved_root.join(relative_path);
+    if destination.exists() {
+        return Err("cash evidence artifact target already exists".to_string());
+    }
+    let scratch = TempDirBuilder::new()
+        .prefix(".binance-cash-evidence-v2-")
+        .tempdir_in(&resolved_root)
+        .map_err(|error| format!("cash evidence staging directory failed: {error}"))?;
+    let staged = scratch.path().join("cash_execution_evidence_v2.parquet");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|error| format!("cash evidence staging file failed: {error}"))?;
+    let schema = cash_execution_evidence_v2_arrow_schema();
+    let mut writer = ArrowWriter::try_new(file, Arc::clone(&schema), None)
+        .map_err(|error| format!("cash evidence Parquet writer failed: {error}"))?;
+
+    let execution_file = File::open(execution_path)
+        .map_err(|error| format!("execution Parquet open failed for cash tee: {error}"))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(execution_file)
+        .map_err(|error| format!("execution Parquet reader failed for cash tee: {error}"))?;
+    let expected_rows = usize::try_from(builder.metadata().file_metadata().num_rows())
+        .map_err(|_| "execution Parquet row count is invalid".to_string())?;
+    if expected_rows == 0 {
+        return Err("cash evidence cannot tee an empty execution artifact".to_string());
+    }
+    let mut reader = builder
+        .with_batch_size(BINANCE_BATCH_ROWS)
+        .build()
+        .map_err(|error| format!("execution Parquet batch reader failed: {error}"))?;
+    let mut previous_by_stream_symbol = std::collections::HashMap::<
+        (String, String),
+        (i64, i64, String, String),
+    >::new();
+    let mut rows_written = 0usize;
+    let mut sidecar_ledger = FileIngressLiveByteLedger::new(BINANCE_MAX_LIVE_BYTES);
+    while let Some(batch) = reader.next() {
+        if canceled() {
+            return Err("cash evidence tee canceled between batches".into());
+        }
+        let batch = batch.map_err(|error| format!("execution Parquet batch read failed: {error}"))?;
+        let reserved_row_bytes = batch
+            .num_rows()
+            .saturating_mul(size_of::<BinanceCashEvidenceRow>());
+        sidecar_ledger
+            .reserve(FileIngressLiveMemory::PendingCanonicalRows, reserved_row_bytes)
+            .map_err(|attempted| format!("cash evidence row batch exceeds 64MiB: {attempted}"))?;
+        let rows = cash_evidence_rows_from_execution_batch(
+            &batch,
+            &request.terms_by_symbol,
+            &request.session_labels,
+            interval_ns,
+            if connector_id == "coinbase_rust_v1" { 0 } else { 1_000_000 },
+            &mut previous_by_stream_symbol,
+        )?;
+        let record_batch = cash_execution_evidence_v2_record_batch(&rows)?;
+        let arrow_bytes = record_batch.get_array_memory_size();
+        sidecar_ledger
+            .reserve(FileIngressLiveMemory::OutputArrowBatch, arrow_bytes)
+            .map_err(|attempted| format!("cash evidence Arrow batch exceeds 64MiB: {attempted}"))?;
+        writer
+            .write(&record_batch)
+            .map_err(|error| format!("cash evidence Parquet batch write failed: {error}"))?;
+        sidecar_ledger.release(FileIngressLiveMemory::OutputArrowBatch);
+        sidecar_ledger.release(FileIngressLiveMemory::PendingCanonicalRows);
+        rows_written = rows_written
+            .checked_add(rows.len())
+            .ok_or_else(|| "cash evidence row count overflow".to_string())?;
+    }
+    if rows_written != expected_rows {
+        return Err(format!(
+            "cash evidence row count {rows_written} does not match execution row count {expected_rows}"
+        ));
+    }
+    writer
+        .close()
+        .map_err(|error| format!("cash evidence Parquet close failed: {error}"))?;
+    if canceled() {
+        return Err("cash evidence tee canceled before publish".into());
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&staged)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("cash evidence Parquet sync failed: {error}"))?;
+    let content_hash = sha256_file(&staged)?;
+    fs::rename(&staged, &destination)
+        .map_err(|error| format!("cash evidence Parquet publish failed: {error}"))?;
+    Ok(serde_json::json!({
+        "evidence_schema_version": CASH_EXECUTION_EVIDENCE_V2,
+        "artifact_root": resolved_root.to_string_lossy(),
+        "artifact_relative_path": relative_path,
+        "content_hash": content_hash,
+        "capability": request.capability,
+        "connector_id": connector_id,
+        "source_identity": {"kind": CASH_EXECUTION_EVIDENCE_V2_ROLE, "id": source_identity},
+        "session_windows": session_windows,
+        "calendar_rules_version": calendar_rules_version,
+    }))
+}
+
 pub fn run_binance_market_data_ingress<T, O>(
     input: BinanceMarketDataIngressInput,
     transport: &mut T,
@@ -382,7 +1088,7 @@ where
         .tempdir_in(parent)
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
     let staged = scratch.path().join("binance.parquet");
-    let schema = execution_schema();
+    let schema = market_execution_schema(input.market);
     let properties = WriterProperties::builder()
         .set_max_row_group_row_count(Some(BINANCE_BATCH_ROWS))
         .set_max_row_group_bytes(Some(BINANCE_MAX_LIVE_BYTES))
@@ -470,12 +1176,17 @@ where
         .tempdir_in(parent)
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
     let staged = scratch.path().join("binance-reference.parquet");
+    validate_ingress_request(&input)?;
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staged)
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
-    let mut writer = ArrowWriter::try_new(file, reference_schema(), None)
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(input.batch_rows))
+        .set_max_row_group_bytes(Some(BINANCE_MAX_LIVE_BYTES))
+        .build();
+    let mut writer = ArrowWriter::try_new(file, reference_schema(), Some(properties))
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
     let canonical_input = input.clone();
     let mut result =
@@ -561,7 +1272,7 @@ where
         .set_max_row_group_row_count(Some(BINANCE_BATCH_ROWS))
         .set_max_row_group_bytes(Some(BINANCE_MAX_LIVE_BYTES))
         .build();
-    let schema = execution_schema();
+    let schema = market_execution_schema(input.market);
     let mut writer = ArrowWriter::try_new(file, Arc::clone(&schema), Some(properties))
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
     writer.append_key_value_metadata(KeyValue::new(
@@ -592,6 +1303,7 @@ where
     for (index, symbol) in input.symbols.iter().enumerate() {
         let symbol_output = scratch.path().join(format!("symbol-{index}.parquet"));
         let single = BinanceMarketDataIngressInput {
+            market: input.market,
             symbol: symbol.clone(),
             source_identity: input.source_identity.clone(),
             start: input.start,
@@ -697,6 +1409,7 @@ fn validate_multi_ingress_request(
         }
     }
     let single = BinanceMarketDataIngressInput {
+        market: input.market,
         symbol: input.symbols[0].clone(),
         source_identity: input.source_identity.clone(),
         start: input.start,
@@ -766,6 +1479,10 @@ where
     S: FnMut(Vec<BinanceKline>) -> Result<(), String>,
 {
     validate_ingress_request(&input)?;
+    if transport.market() != input.market {
+        return Err(BinanceIngressError::InvalidRequest("market_type does not match transport".into()));
+    }
+    transport.prepare_symbol(&input.symbol)?;
     let interval_seconds = interval_seconds(&input.interval)
         .ok_or_else(|| BinanceIngressError::InvalidRequest("unsupported interval".to_string()))?;
     let windows = plan_binance_kline_windows(input.start, input.end, interval_seconds)?;
@@ -834,6 +1551,9 @@ where
                     return Err(BinanceIngressError::OutOfOrder(kline.open_time));
                 }
                 while expected < kline.open_time {
+                    if input.market == BinanceMarket::UsdtPerpetual {
+                        return Err(BinanceIngressError::MissingKline(expected));
+                    }
                     let close = last_close.ok_or(BinanceIngressError::MissingKline(expected))?;
                     append_binance_kline(
                         BinanceKline {
@@ -880,6 +1600,9 @@ where
                 last_close = Some(kline.close);
             }
             if expected < window.end {
+                if input.market == BinanceMarket::UsdtPerpetual {
+                    return Err(BinanceIngressError::MissingKline(expected));
+                }
                 let close = last_close.ok_or(BinanceIngressError::MissingKline(expected))?;
                 while expected < window.end {
                     append_binance_kline(
@@ -1019,6 +1742,11 @@ fn hash_binance_request_identity(
     );
     hasher.update(interval_seconds.to_be_bytes());
     hasher.update(BINANCE_EMPTY_INTERVAL_POLICY.as_bytes());
+    if input.market != BinanceMarket::Spot {
+        hasher.update(b"\0market_type\0");
+        hasher.update(input.market.as_str().as_bytes());
+        hasher.update(b"\0missing_intervals_fail");
+    }
 }
 
 fn canonical_execution_rows(
@@ -1060,6 +1788,12 @@ fn canonical_execution_rows(
 fn validate_ingress_request(
     input: &BinanceMarketDataIngressInput,
 ) -> Result<(), BinanceIngressError> {
+    if input.market == BinanceMarket::UsdtPerpetual && input.interval == "1s" {
+        return Err(BinanceIngressError::InvalidRequest("USDT perpetual does not support 1s klines".into()));
+    }
+    if input.market == BinanceMarket::UsdtPerpetual && input.end > Utc::now() {
+        return Err(BinanceIngressError::InvalidRequest("perpetual history requires fully closed intervals".into()));
+    }
     let interval_seconds = interval_seconds(&input.interval)
         .ok_or_else(|| BinanceIngressError::InvalidRequest("unsupported interval".to_string()))?;
     if input.symbol.trim().is_empty()
@@ -1335,5 +2069,21 @@ pub fn raise_for_status(status: u16) -> Result<(), BinanceHttpError> {
         _ => Err(BinanceHttpError::Network(format!(
             "unexpected HTTP status {status}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod cash_capacity_grid_tests {
+    use super::*;
+    #[test]
+    fn raw_volume_capacity_preserves_source_and_floors_only_capacity() {
+        let raw = 19980.89160504_f64;
+        let scales = crate::cash_quantity::ScaleSpec { money_scale:8, price_scale:2, quantity_scale:8,
+            money_increment:1, price_increment:1, quantity_increment:100 };
+        assert!(scales.validate().is_ok());
+        assert_eq!(float_to_atoms(raw, 8, 1, false).unwrap(), "1998089160504");
+        assert_eq!(derived_cash_capacity_atoms(raw, 8, 100).unwrap(), "1998089160500");
+        assert_eq!(raw.to_string(), "19980.89160504");
+        assert!(float_to_atoms(4370.011, 2, 1, true).is_err());
     }
 }

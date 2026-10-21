@@ -14,9 +14,18 @@ import json
 import os
 import re
 import secrets
-import threading
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, TextIO
+
+from .artifact_coordination import serialized_package, serialized_package_read
+from runtime_contracts.windows_path_io import (
+    io_path,
+    is_file as io_is_file,
+    is_symlink as io_is_symlink,
+    open_binary,
+    read_bytes as io_read_bytes,
+    read_text as io_read_text,
+)
 
 
 PACKAGE_SCHEMA = "result_package_manifest.v1"
@@ -24,7 +33,10 @@ PACKAGE_CONTRACT = "lo2cin4bt.result_package.v1"
 PACKAGE_STATUS = "committed"
 PACKAGE_ABSENCE_CODES = frozenset({"package_not_committed"})
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
-_MUTATION_LOCK = threading.RLock()
+_JSON_CONTENT_SCHEMA_BY_RECORD_IDENTITY = {
+    ("cash_valuation_series_manifest.v1", "cash_valuation_series_manifest.v1"):
+        "cash_valuation_series.v1",
+}
 
 
 class ResultPackageError(ValueError):
@@ -61,10 +73,18 @@ class ResultPackageStore:
                 text = text[4:]
         return Path(text)
 
+    @classmethod
+    def _resolve_existing_path(cls, value: Path | str) -> Path:
+        """Resolve a validated file through the Windows long-path I/O spelling."""
+
+        resolved = Path(io_path(value)).resolve(strict=True)
+        return cls._filesystem_path(str(resolved))
+
     def commit_path(self, run_id: str) -> Path:
         self._require_id(run_id, "run_identity")
         return self.package_root / f"{run_id}.json"
 
+    @serialized_package
     def publish(
         self,
         *,
@@ -103,16 +123,16 @@ class ResultPackageStore:
             path = self._filesystem_path(str(raw_path))
             if path.is_symlink():
                 raise ResultPackageError("artifact_path_escape", "symlink artifacts are not allowed")
-            if not path.exists():
+            if not io_is_file(path):
                 raise ResultPackageError("artifact_missing", str(path))
             try:
-                resolved = path.resolve(strict=True)
+                resolved = self._resolve_existing_path(path)
                 resolved.relative_to(self.app_root)
             except (OSError, ValueError) as exc:
                 raise ResultPackageError(
                     "artifact_path_escape", "artifact is outside the app output root"
                 ) from exc
-            if not resolved.is_file():
+            if not io_is_file(resolved):
                 raise ResultPackageError("artifact_missing", str(resolved))
             relative = resolved.relative_to(self.app_root).as_posix()
             if relative in seen_paths:
@@ -153,7 +173,7 @@ class ResultPackageStore:
                 and raw["expected_size_bytes"] != size_bytes
             ):
                 raise ResultPackageError("artifact_changed", relative)
-            record = {
+            record: dict[str, Any] = {
                 "relative_path": relative,
                 "artifact_type": artifact_type,
                 "schema_version": schema_version,
@@ -167,9 +187,9 @@ class ResultPackageStore:
 
         by_candidate = {row["candidate_id"]: row for row in candidate_rows}
         for record in artifact_rows:
-            candidate_id = record.get("candidate_id")
-            if candidate_id:
-                by_candidate[candidate_id]["artifact_refs"].append(record["relative_path"])
+            artifact_candidate_id = record.get("candidate_id")
+            if artifact_candidate_id:
+                by_candidate[artifact_candidate_id]["artifact_refs"].append(record["relative_path"])
 
         payload: dict[str, Any] = {
             "schema_version": PACKAGE_SCHEMA,
@@ -183,6 +203,7 @@ class ResultPackageStore:
         self._atomic_commit(run_id, payload)
         return payload
 
+    @serialized_package
     def append_artifacts(
         self,
         *,
@@ -191,12 +212,11 @@ class ResultPackageStore:
         replace_artifact_types: Iterable[str] = (),
         replace_candidate_artifacts: Iterable[tuple[str, str]] = (),
     ) -> dict[str, Any]:
-        with _MUTATION_LOCK:
-            return self._append_artifacts_locked(
-                run_id=run_id, artifacts=artifacts,
-                replace_artifact_types=replace_artifact_types,
-                replace_candidate_artifacts=replace_candidate_artifacts,
-            )
+        return self._append_artifacts_locked(
+            run_id=run_id, artifacts=artifacts,
+            replace_artifact_types=replace_artifact_types,
+            replace_candidate_artifacts=replace_candidate_artifacts,
+        )
 
     def _append_artifacts_locked(
         self, *, run_id: str, artifacts: Iterable[Mapping[str, Any]],
@@ -256,7 +276,7 @@ class ResultPackageStore:
         final_artifacts = [*retained, *new_records]
         self._validate_incremental_artifact_identity(final_artifacts)
 
-        candidate_rows = [
+        candidate_rows: list[dict[str, Any]] = [
             {"candidate_id": str(row["candidate_id"]), "artifact_refs": []}
             for row in current["candidates"]
         ]
@@ -298,16 +318,16 @@ class ResultPackageStore:
             raise ResultPackageError(
                 "artifact_path_escape", "symlink artifacts are not allowed"
             )
-        if not path.exists():
+        if not io_is_file(path):
             raise ResultPackageError("artifact_missing", str(path))
         try:
-            resolved = path.resolve(strict=True)
+            resolved = self._resolve_existing_path(path)
             resolved.relative_to(self.app_root)
         except (OSError, ValueError) as exc:
             raise ResultPackageError(
                 "artifact_path_escape", "artifact is outside the app output root"
             ) from exc
-        if not resolved.is_file():
+        if not io_is_file(resolved):
             raise ResultPackageError("artifact_missing", str(resolved))
 
         relative = resolved.relative_to(self.app_root).as_posix()
@@ -427,15 +447,10 @@ class ResultPackageStore:
             raise ResultPackageError("row_count", record["relative_path"])
         if resolved.suffix.lower() == ".json":
             try:
-                payload = json.loads(resolved.read_text(encoding="utf-8"))
+                payload = json.loads(io_read_text(resolved, encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError) as exc:
                 raise ResultPackageError("artifact_schema", record["relative_path"]) from exc
-            if (
-                isinstance(payload, dict)
-                and payload.get("schema_version") is not None
-                and payload.get("schema_version") != record["schema_version"]
-            ):
-                raise ResultPackageError("artifact_schema", record["relative_path"])
+            self._validate_json_payload_schema(record, payload)
         return record
 
     def require_candidate_artifact(
@@ -463,6 +478,7 @@ class ResultPackageStore:
             )
         return matches[0], self._resolve_record_path(matches[0])
 
+    @serialized_package_read
     def read_artifact(self, run_id: str, candidate_id: str, artifact_type: str) -> Any:
         payload = self._load_committed(run_id)
         self._require_id(candidate_id, "candidate_identity")
@@ -476,7 +492,7 @@ class ResultPackageStore:
             raise ResultPackageError("artifact_locator", "candidate artifact is not unique")
         record = matches[0]
         path = self._resolve_record_path(record)
-        content = path.read_bytes()
+        content = io_read_bytes(path)
         if self._hash_bytes(content) != record["content_hash"]:
             raise ResultPackageError("artifact_hash", record["relative_path"])
         if len(content) != record["size_bytes"]:
@@ -487,12 +503,7 @@ class ResultPackageStore:
                 result = json.loads(content.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ResultPackageError("artifact_schema", record["relative_path"]) from exc
-            if (
-                isinstance(result, dict)
-                and result.get("schema_version") is not None
-                and result.get("schema_version") != record["schema_version"]
-            ):
-                raise ResultPackageError("artifact_schema", record["relative_path"])
+            self._validate_json_payload_schema(record, result)
         actual_rows = self._count_rows(path, content=content)
         if actual_rows is not None and actual_rows != record["row_count"]:
             raise ResultPackageError("row_count", record["relative_path"])
@@ -500,6 +511,7 @@ class ResultPackageStore:
             return result
         return {"path": str(path), "metadata": record}
 
+    @serialized_package
     def _load_committed(self, run_id: str) -> dict[str, Any]:
         self._require_managed_root()
         path = self.commit_path(run_id)
@@ -569,9 +581,9 @@ class ResultPackageStore:
                 raise ResultPackageError("artifact_size", relative)
             if not isinstance(row.get("content_hash"), str) or not row["content_hash"].startswith("sha256:"):
                 raise ResultPackageError("artifact_hash", relative)
-            candidate_id = row.get("candidate_id")
-            if candidate_id is not None and candidate_id not in ids:
-                raise ResultPackageError("candidate_identity", str(candidate_id))
+            artifact_candidate_id = row.get("candidate_id")
+            if artifact_candidate_id is not None and artifact_candidate_id not in ids:
+                raise ResultPackageError("candidate_identity", str(artifact_candidate_id))
         artifact_paths = {row["relative_path"] for row in artifacts}
         for row in candidates:
             for reference in row.get("artifact_refs", []):
@@ -582,11 +594,11 @@ class ResultPackageStore:
         relative = str(record.get("relative_path") or "")
         path = self.app_root / Path(relative)
         try:
-            resolved = path.resolve(strict=True)
+            resolved = path.resolve()
             resolved.relative_to(self.app_root)
         except (OSError, ValueError) as exc:
             raise ResultPackageError("artifact_path", relative) from exc
-        if path.is_symlink() or not resolved.is_file():
+        if io_is_symlink(path) or not io_is_file(resolved):
             raise ResultPackageError("artifact_path", relative)
         return resolved
 
@@ -596,14 +608,14 @@ class ResultPackageStore:
         temporary = destination.with_name(f".{destination.name}.{secrets.token_hex(8)}.tmp")
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         try:
-            with temporary.open("xb") as handle:
+            with Path(io_path(temporary)).open("xb") as handle:
                 handle.write(encoded)
                 handle.flush()
                 os.fsync(handle.fileno())
             self._require_managed_root()
-            os.replace(temporary, destination)
+            os.replace(io_path(temporary), io_path(destination))
             try:
-                directory_fd = os.open(str(self.package_root), os.O_RDONLY)
+                directory_fd = os.open(io_path(self.package_root), os.O_RDONLY)
             except OSError:
                 directory_fd = None
             if directory_fd is not None:
@@ -613,7 +625,7 @@ class ResultPackageStore:
                     os.close(directory_fd)
         except OSError as exc:
             try:
-                temporary.unlink(missing_ok=True)
+                Path(io_path(temporary)).unlink(missing_ok=True)
             except OSError:
                 pass
             raise ResultPackageError("package_commit", str(destination)) from exc
@@ -676,9 +688,6 @@ class ResultPackageStore:
         if not isinstance(value, str) or not _SAFE_ID.fullmatch(value):
             raise ResultPackageError(code, "identity must be a non-empty filename-safe string")
 
-    @staticmethod
-    def _hash(path: Path) -> str:
-        return ResultPackageStore._measure_file(path)[1]
 
     @staticmethod
     def count_rows(path: Path) -> int:
@@ -695,7 +704,7 @@ class ResultPackageStore:
 
         digest = hashlib.sha256()
         try:
-            with Path(path).open("rb") as handle:
+            with open_binary(path) as handle:
                 before = os.fstat(handle.fileno())
                 while chunk := handle.read(1024 * 1024):
                     digest.update(chunk)
@@ -713,10 +722,38 @@ class ResultPackageStore:
         return "sha256:" + hashlib.sha256(content).hexdigest()
 
     @staticmethod
+    def _validate_json_payload_schema(
+        record: Mapping[str, Any], payload: Any
+    ) -> None:
+        record_identity = (
+            record.get("artifact_type"),
+            record.get("schema_version"),
+        )
+        if record_identity[0] == "cash_valuation_series_manifest.v1":
+            expected_schema = _JSON_CONTENT_SCHEMA_BY_RECORD_IDENTITY.get(
+                record_identity
+            )
+            if (
+                expected_schema is None
+                or not isinstance(payload, dict)
+                or payload.get("schema_version") != expected_schema
+            ):
+                raise ResultPackageError("artifact_schema", str(record.get("relative_path") or ""))
+            return
+        if (
+            isinstance(payload, dict)
+            and payload.get("schema_version") is not None
+            and payload.get("schema_version") != record.get("schema_version")
+        ):
+            raise ResultPackageError("artifact_schema", str(record.get("relative_path") or ""))
+
+    @staticmethod
     def _count_rows(path: Path, *, content: bytes | None = None) -> int | None:
         if path.suffix.lower() == ".json":
             try:
-                payload = json.loads((content if content is not None else path.read_bytes()).decode("utf-8"))
+                payload = json.loads(
+                    (content if content is not None else io_read_bytes(path)).decode("utf-8")
+                )
             except (OSError, UnicodeError, json.JSONDecodeError):
                 return None
             if isinstance(payload, list):
@@ -726,15 +763,17 @@ class ResultPackageStore:
             return 1
         if path.suffix.lower() == ".parquet":
             try:
-                import pyarrow.parquet as parquet
+                # Installed pyarrow does not ship stubs or a py.typed marker.
+                import pyarrow.parquet as parquet  # type: ignore[import-untyped]
 
-                return int(parquet.ParquetFile(path).metadata.num_rows)
+                return int(parquet.ParquetFile(io_path(path)).metadata.num_rows)
             except (ImportError, OSError, ValueError):
                 return None
         if path.suffix.lower() == ".csv":
             try:
+                handle: TextIO
                 if content is None:
-                    handle = path.open("r", encoding="utf-8-sig", newline="")
+                    handle = open(io_path(path), "r", encoding="utf-8-sig", newline="")
                 else:
                     handle = io.StringIO(content.decode("utf-8-sig"), newline="")
                 with handle:

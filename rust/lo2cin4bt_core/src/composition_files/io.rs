@@ -104,7 +104,7 @@ fn cell(array: &dyn Array, row: usize) -> Result<Value, String> {
     }
     timestamp!(TimestampNanosecondArray, 1_000_000);
     timestamp!(TimestampMicrosecondArray, 1_000);
-    timestamp!(TimestampMillisecondArray, 1);
+    value!(TimestampMillisecondArray);
     Err(format!(
         "unsupported source Arrow type: {:?}",
         array.data_type()

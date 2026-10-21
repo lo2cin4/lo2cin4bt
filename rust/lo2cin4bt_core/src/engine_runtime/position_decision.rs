@@ -1,12 +1,127 @@
 use super::*;
+use crate::computed_fields::{
+    prepare_computed_fields_backed, DateView, NumericHistory, StoredField,
+};
 use crate::signal_timeline::{
     run_single_asset_next_open_position_decision_batch_with_control,
     run_single_asset_next_open_signal_batch_with_control,
     run_single_asset_next_open_signal_batch_with_control_and_observer_and_audit_sink,
-    trusted_timeline_for_audit, TrustedSignalTimeline,
+    TrustedSignalTimeline,
 };
 
-fn materialize_and_validate_candidate_audit(
+/// Strategy-only preparation for the existing account matcher. These vectors
+/// are not an execution result or a market-data seal; the owning runtime must
+/// bind each decision to its validated source bar, window and next activation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PositionTargetSeries {
+    pub candidate_id: String,
+    pub targets: Vec<Option<crate::cash_execution_matcher::ExactWeight>>,
+    pub hold_until_change: bool,
+    /// First finite original decision value in the scoring window, including no-action zero.
+    pub first_ready_index: Option<usize>,
+}
+
+pub(crate) fn exact_allocation_weight(
+    value: &Value,
+) -> Result<crate::cash_execution_matcher::ExactWeight, EngineRuntimeError> {
+    let fail = || {
+        EngineRuntimeError::InvalidAllocation(
+            "allocation weight cannot be represented as an exact i64 ratio".into(),
+        )
+    };
+    let raw = value.as_number().ok_or_else(fail)?.to_string();
+    let (mantissa, exponent) = match raw.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i32>().map_err(|_| fail())?),
+        None => (raw.as_str(), 0),
+    };
+    let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+    let scale = fraction.checked_sub(exponent).ok_or_else(fail)?;
+    let mut numerator = mantissa
+        .replace('.', "")
+        .parse::<i128>()
+        .map_err(|_| fail())?;
+    let mut denominator = 1_i128;
+    let power = 10_i128.checked_pow(scale.unsigned_abs()).ok_or_else(fail)?;
+    if scale >= 0 {
+        denominator = power;
+    } else {
+        numerator = numerator.checked_mul(power).ok_or_else(fail)?;
+    }
+    let (mut a, mut b) = (numerator.checked_abs().ok_or_else(fail)?, denominator);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    Ok(crate::cash_execution_matcher::ExactWeight {
+        numerator: i64::try_from(numerator / a).map_err(|_| fail())?,
+        denominator: i64::try_from(denominator / a).map_err(|_| fail())?,
+    })
+}
+
+/// Reuse the existing computed-field graph and signed position-decision
+/// evaluator. None means warmup/no-action; Some(0) is an explicit flat target.
+/// Configuration weights are converted from canonical JSON numbers, never
+/// from a newly rounded financial float. No account calculation occurs here.
+pub fn prepare_position_target_series(
+    request: &EngineRequestV2,
+    close: &[f64],
+    market_fields: &BTreeMap<String, Vec<f64>>,
+    first_decision_row: usize,
+) -> Result<PositionTargetSeries, EngineRuntimeError> {
+    request.validate().map_err(runtime_request_error)?;
+    validate_position_decision_next_open_actions(request)?;
+    if request.data_requirements.symbols.len() != 1 || first_decision_row > close.len() {
+        return Err(EngineRuntimeError::InvalidRequest(
+            "position targets require one asset and an in-range decision start".into(),
+        ));
+    }
+    let (candidate, first_ready_index) = position_decision_same_session_candidate_with_readiness(
+        request,
+        close,
+        market_fields,
+        first_decision_row,
+    )?;
+    let allocation = &request.strategy.decision_plan.allocation;
+    let mut configured = Vec::new();
+    for name in ["long_weight", "flat_weight", "short_weight"] {
+        if let Some(value) = allocation.get(name) {
+            let exact = exact_allocation_weight(value)?;
+            configured.push((
+                value.as_f64().ok_or_else(|| {
+                    EngineRuntimeError::InvalidAllocation(
+                        "allocation weight must be numeric".into(),
+                    )
+                })?,
+                exact,
+            ));
+        }
+    }
+    let targets = candidate
+        .position_weight_series
+        .iter()
+        .map(|weight| {
+            if weight.is_nan() {
+                return Ok(None);
+            }
+            configured
+                .iter()
+                .find(|(configured, _)| configured == weight)
+                .map(|(_, exact)| Some(exact.clone()))
+                .ok_or_else(|| {
+                    EngineRuntimeError::InvalidAllocation(
+                        "position target is not a configured allocation weight".into(),
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PositionTargetSeries {
+        candidate_id: candidate.candidate_id,
+        targets,
+        hold_until_change: candidate.hold_same_direction,
+        first_ready_index,
+    })
+}
+
+pub(super) fn materialize_and_validate_candidate_audit(
     request: &EngineRequestV2,
     prepared: &PreparedRuntimeStreams,
     decision_candidate: &SingleAssetSignalCandidateInput,
@@ -15,6 +130,37 @@ fn materialize_and_validate_candidate_audit(
     execution_bars: &[SourceBar],
     asset: &str,
 ) -> Result<(Value, crate::ResultValidationReport), EngineRuntimeError> {
+    timeline.with_sources(|view| {
+        materialize_and_validate_candidate_audit_sources(
+            request,
+            prepared,
+            decision_candidate,
+            view.events,
+            view.rebalance_audit,
+            view.rebalance_trades,
+            existing_validation,
+            execution_bars,
+            asset,
+            &|| false,
+        )
+    })
+}
+
+pub(super) fn materialize_and_validate_candidate_audit_sources(
+    request: &EngineRequestV2,
+    prepared: &PreparedRuntimeStreams,
+    decision_candidate: &SingleAssetSignalCandidateInput,
+    events: &dyn crate::timeline::event_sources::TimelineEventSource,
+    rebalance: &dyn crate::result_validator::ResultRowSource,
+    trades: &dyn crate::result_validator::ResultRowSource,
+    existing_validation: &crate::ResultValidationReport,
+    execution_bars: &[SourceBar],
+    asset: &str,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(Value, crate::ResultValidationReport), EngineRuntimeError> {
+    if canceled() {
+        return Err(EngineRuntimeError::Canceled);
+    }
     if existing_validation.status != "valid" || !existing_validation.errors.is_empty() {
         return Err(EngineRuntimeError::Accounting(
             "cannot attach a passed bar-time check to a failed result validation".to_string(),
@@ -31,8 +177,13 @@ fn materialize_and_validate_candidate_audit(
     }
     let expected_decisions = expected_bar_time_decisions(prepared, decision_candidate)?;
     let mut audit = build_bar_time_audit(request, prepared)?;
-    let trusted_actions =
-        attach_bar_time_action_evidence(&mut audit, decision_candidate, timeline, asset)?;
+    let trusted_actions = attach_bar_time_action_evidence_from_source(
+        &mut audit,
+        decision_candidate,
+        events,
+        asset,
+        canceled,
+    )?;
     let audit_value = serde_json::to_value(&audit)
         .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
     let expected_contract_hash = canonical_json_hash(&request.data_requirements.bar_time)?;
@@ -40,9 +191,9 @@ fn materialize_and_validate_candidate_audit(
         "streams": request.data_requirements.bar_time.streams,
         "binding": request.strategy.stream_binding,
     }))?;
-    let check = validate_bar_time_audit(
+    let check = crate::result_validator::validate_bar_time_audit_sources(
         &audit_value,
-        BarTimeValidationContext {
+        crate::result_validator::BarTimeSourceValidationContext {
             expected_bar_time_contract_id: &audit.bar_time_contract_id,
             expected_bar_time_contract_hash: &expected_contract_hash,
             expected_stream_graph_hash: &expected_graph_hash,
@@ -51,11 +202,18 @@ fn materialize_and_validate_candidate_audit(
             execution_bars,
             expected_decisions: &expected_decisions,
             trusted_actions: &trusted_actions,
-            rebalance_audit: &timeline.rebalance_audit,
-            rebalance_trades: &timeline.rebalance_trades,
+            rebalance_audit: rebalance,
+            rebalance_trades: trades,
         },
+        canceled,
     )
-    .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+    .map_err(|error| {
+        if canceled() {
+            EngineRuntimeError::Canceled
+        } else {
+            EngineRuntimeError::Accounting(error.to_string())
+        }
+    })?;
     let mut canonical_validation = existing_validation.clone();
     canonical_validation.checks.push(check);
     Ok((audit_value, canonical_validation))
@@ -179,6 +337,8 @@ pub(super) fn execute_signal_request_batch_with_control(
             required_market_fields,
         )?);
     }
+    let projection = signal_evaluation_projection(first_request, &prepared, &asset)?;
+    let decision_start = projection.decision_start;
     let mut decision_candidates = Vec::with_capacity(input.engine_requests.len());
     let mut execution_candidates = Vec::with_capacity(input.engine_requests.len());
     let mut computed_field_cache = BTreeMap::new();
@@ -190,6 +350,7 @@ pub(super) fn execute_signal_request_batch_with_control(
             &feature_specs(request)?,
             &mut computed_field_cache,
         )?;
+        super::dependency_readiness::admit_signal(request, &fields, decision_start)?;
         let mut decision_candidate = single_signal_candidate_with_fields(
             request,
             &fields,
@@ -214,7 +375,7 @@ pub(super) fn execute_signal_request_batch_with_control(
         execution_rows,
         decision_start,
         decision_rows,
-    } = signal_evaluation_projection(first_request, &prepared, &asset)?;
+    } = projection;
     let decision_candidates = decision_candidates
         .into_iter()
         .map(|candidate| {
@@ -252,22 +413,24 @@ pub(super) fn execute_signal_request_batch_with_control(
     let mut candidate_observer =
         |index: usize,
          candidate_id: &str,
-         timeline_summary: &mut crate::timeline::TimelineAccountingSummary,
+         timeline: crate::signal_timeline::CandidateAuditView<'_>,
          result: &mut crate::signal_timeline::SingleAssetSignalCompactResult|
          -> Result<Option<Value>, crate::signal_timeline::SignalTimelineError> {
             let request = &requests_for_artifacts[index];
-            let audit_timeline = trusted_timeline_for_audit(timeline_summary);
-            let audit = materialize_and_validate_candidate_audit(
+            let audit = materialize_and_validate_candidate_audit_sources(
                 request,
                 &prepared,
                 &decision_candidates_for_artifacts[index],
-                &audit_timeline,
-                &timeline_summary.result_validation,
+                timeline.events,
+                timeline.rebalance_audit,
+                timeline.rebalance_trades,
+                timeline.validation,
                 execution_bars,
                 &asset,
+                control.canceled,
             )
             .map(|(audit, canonical_validation)| {
-                timeline_summary.result_validation = canonical_validation.clone();
+                *timeline.validation = canonical_validation.clone();
                 result.result_validation = canonical_validation;
                 audit
             })
@@ -330,8 +493,7 @@ pub(super) fn execute_signal_request_batch_with_control(
         ));
     }
     let mut candidate_audits = Vec::with_capacity(input.engine_requests.len());
-    let mut audit_materialization_ms = 0u128;
-    let mut validation_ms = 0u128;
+    let mut audit_and_validation_ms = 0u128;
     let mut result_shaping_ms = 0u128;
     if !summary_only_artifacts {
         for (index, request) in input.engine_requests.iter().enumerate() {
@@ -356,8 +518,7 @@ pub(super) fn execute_signal_request_batch_with_control(
             }
             result.result_validation = canonical_validation;
             let elapsed = phase_started.elapsed().as_millis();
-            audit_materialization_ms = audit_materialization_ms.saturating_add(elapsed / 2);
-            validation_ms = validation_ms.saturating_add(elapsed - elapsed / 2);
+            audit_and_validation_ms = audit_and_validation_ms.saturating_add(elapsed);
             let phase_started = std::time::Instant::now();
             candidate_audits.push(serde_json::json!({
                 "candidate_id": result.candidate_id,
@@ -368,8 +529,10 @@ pub(super) fn execute_signal_request_batch_with_control(
                 result_shaping_ms.saturating_add(phase_started.elapsed().as_millis());
         }
     }
-    control.emit_post_candidate_phase_timing("audit_materialization", audit_materialization_ms);
-    control.emit_post_candidate_phase_timing("validation", validation_ms);
+    control.emit_post_candidate_phase_timing(
+        "audit_materialization_and_validation",
+        audit_and_validation_ms,
+    );
     let request_ids = input
         .engine_requests
         .iter()
@@ -458,11 +621,11 @@ pub(super) fn execute_position_decision_same_session_batch(
     let first_request = input.engine_requests.first().ok_or_else(|| {
         EngineRuntimeError::InvalidRequest("engine_requests must not be empty".to_string())
     })?;
-    let first_bundle = evaluation_bundle(first_request, candidate_bundles[0])?;
-    let close_frame = read_bundle_table(&first_bundle, "close")?;
-    let open_frame = read_bundle_table(&first_bundle, "open")?;
-    let dates = aligned_dates(&first_bundle, &close_frame, &open_frame)?;
-    let asset = first_bundle.symbols[0].clone();
+    let first_evaluation = evaluation_bundle(first_request, candidate_bundles[0])?;
+    let close_frame = read_bundle_table(&first_evaluation, "close")?;
+    let open_frame = read_bundle_table(&first_evaluation, "open")?;
+    let dates = aligned_dates(&first_evaluation, &close_frame, &open_frame)?;
+    let asset = first_evaluation.symbols[0].clone();
     let open = table_price_column(&open_frame, &asset)?;
     let close = table_price_column(&close_frame, &asset)?;
     let mut candidates = Vec::with_capacity(input.engine_requests.len());
@@ -471,29 +634,35 @@ pub(super) fn execute_position_decision_same_session_batch(
         .iter()
         .zip(candidate_bundles.iter().copied())
     {
-        let evaluation = evaluation_bundle(request, candidate_bundle)?;
-        let candidate_close_frame = read_bundle_table(&evaluation, "close")?;
-        if bundle_time_strings(&evaluation, &candidate_close_frame)? != dates {
+        let candidate_close_frame = read_bundle_table(candidate_bundle, "close")?;
+        let candidate_dates = bundle_time_strings(candidate_bundle, &candidate_close_frame)?;
+        let candidate_close = table_price_column(&candidate_close_frame, &asset)?;
+        let required = required_market_field_names(std::iter::once(request));
+        let market_fields =
+            feature_market_fields(candidate_bundle, &candidate_close_frame, required)?;
+        let (evaluation_start, evaluation_rows) =
+            evaluation_row_range(request, candidate_bundle, &candidate_close_frame)?;
+        let mut candidate = position_decision_same_session_candidate(
+            request,
+            &candidate_close,
+            &market_fields,
+            evaluation_start,
+        )?;
+        slice_position_decision_candidate(&mut candidate, evaluation_start, evaluation_rows)?;
+        if candidate_dates[evaluation_start..evaluation_start + evaluation_rows] != dates {
             return Err(EngineRuntimeError::InvalidBundle(
                 "position decision candidate evaluation sessions do not match".to_string(),
             ));
         }
-        let candidate_close = table_price_column(&candidate_close_frame, &asset)?;
-        if candidate_close != close {
+        if candidate_close[evaluation_start..evaluation_start + evaluation_rows] != close {
             return Err(EngineRuntimeError::InvalidBundle(
                 "position decision candidates do not share one execution price stream".to_string(),
             ));
         }
-        let required = required_market_field_names(std::iter::once(request));
-        let market_fields = feature_market_fields(&evaluation, &candidate_close_frame, required)?;
-        candidates.push(position_decision_same_session_candidate(
-            request,
-            &candidate_close,
-            &market_fields,
-        )?);
+        candidates.push(candidate);
     }
     let mut config = identical_timeline_config(&input.engine_requests)?;
-    attach_timeline_session_labels(&mut config, &first_bundle, &close_frame)?;
+    attach_timeline_session_labels(&mut config, &first_evaluation, &close_frame)?;
     let request_ids = input
         .engine_requests
         .iter()
@@ -608,16 +777,31 @@ pub(super) fn execute_position_decision_next_open_batch_with_control(
             required_market_fields,
         )?);
     }
+    let close_frame = read_bundle_table(&input.market_data_bundle, "close")?;
+    let (evaluation_start, evaluation_rows) =
+        evaluation_row_range(first_request, &input.market_data_bundle, &close_frame)?;
+    let evaluation = evaluation_bundle(first_request, &input.market_data_bundle)?;
+    let evaluation_close_frame = read_bundle_table(&evaluation, "close")?;
+    let evaluation_open_frame = read_bundle_table(&evaluation, "open")?;
+    let evaluation_dates =
+        aligned_dates(&evaluation, &evaluation_close_frame, &evaluation_open_frame)?;
+    let evaluation_open = table_price_column(&evaluation_open_frame, &asset)?;
+    let evaluation_close = table_price_column(&evaluation_close_frame, &asset)?;
     let mut candidates = Vec::with_capacity(input.engine_requests.len());
     for request in &input.engine_requests {
-        candidates.push(position_decision_same_session_candidate(
+        let mut candidate = position_decision_same_session_candidate(
             request,
             &decision_close,
             &decision_market_fields,
-        )?);
+            evaluation_start,
+        )?;
+        slice_position_decision_candidate(&mut candidate, evaluation_start, evaluation_rows)?;
+        candidates.push(candidate);
     }
     let mut config = identical_timeline_config(&input.engine_requests)?;
-    config.session_label_by_event_time = execution_bars
+    let evaluation_execution_bars =
+        &execution_bars[evaluation_start..evaluation_start + evaluation_rows];
+    config.session_label_by_event_time = evaluation_execution_bars
         .iter()
         .map(|bar| (bar.event_timestamp.clone(), bar.session_label.clone()))
         .collect();
@@ -633,12 +817,9 @@ pub(super) fn execute_position_decision_next_open_batch_with_control(
         SingleAssetPositionDecisionBatchInput {
             config,
             asset,
-            dates: execution_bars
-                .iter()
-                .map(|bar| bar.event_timestamp.clone())
-                .collect(),
-            open: execution_bars.iter().map(|bar| bar.open).collect(),
-            close: execution_bars.iter().map(|bar| bar.close).collect(),
+            dates: evaluation_dates,
+            open: evaluation_open,
+            close: evaluation_close,
             include_full_results: include_full_batch_results(&input),
             artifact_output_dir: input.artifact_output_dir,
             artifact_run_id: input.artifact_run_id,
@@ -715,19 +896,53 @@ pub(super) fn validate_position_decision_next_open_actions(
     Ok(())
 }
 
+pub(super) fn slice_position_decision_candidate(
+    candidate: &mut SingleAssetPositionDecisionCandidateInput,
+    start: usize,
+    length: usize,
+) -> Result<(), EngineRuntimeError> {
+    let end = start.checked_add(length).ok_or_else(|| {
+        EngineRuntimeError::InvalidRequest(
+            "position decision evaluation range overflows candidate bounds".to_string(),
+        )
+    })?;
+    if end > candidate.entry_signal.len() || end > candidate.position_weight_series.len() {
+        return Err(EngineRuntimeError::InvalidRequest(
+            "position decision candidate does not cover evaluation rows".to_string(),
+        ));
+    }
+    candidate.entry_signal = candidate.entry_signal[start..end].to_vec();
+    candidate.position_weight_series = candidate.position_weight_series[start..end].to_vec();
+    Ok(())
+}
+
 pub(super) fn position_decision_same_session_candidate(
     request: &EngineRequestV2,
     close: &[f64],
     market_fields: &BTreeMap<String, Vec<f64>>,
+    first_decision_row: usize,
 ) -> Result<SingleAssetPositionDecisionCandidateInput, EngineRuntimeError> {
-    let fields = compute_feature_fields_with_market_fields(
+    position_decision_same_session_candidate_with_readiness(request, close, market_fields, first_decision_row)
+        .map(|(candidate, _)| candidate)
+}
+
+fn position_decision_same_session_candidate_with_readiness(
+    request: &EngineRequestV2,
+    close: &[f64],
+    market_fields: &BTreeMap<String, Vec<f64>>,
+    first_decision_row: usize,
+) -> Result<(SingleAssetPositionDecisionCandidateInput, Option<usize>), EngineRuntimeError> {
+    let prepared = prepare_computed_fields(
         close,
         market_fields,
+        &[],
         close.len(),
         1,
         &feature_specs(request)?,
     )
     .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
+    let fields = prepared.fields;
+    super::dependency_readiness::admit_position_decision(request, &fields, first_decision_row)?;
     let decision_plan = &request.strategy.decision_plan;
     let signals = &decision_plan.signals;
     let position_decision = signals.get("position_decision").ok_or_else(|| {
@@ -747,12 +962,22 @@ pub(super) fn position_decision_same_session_candidate(
         ))
     })?;
     let long_weight = allocation_weight(decision_plan, "long_weight")?;
-    let short_weight = allocation_weight(decision_plan, "short_weight")?;
     let flat_weight = allocation_weight(decision_plan, "flat_weight")?;
+    let short_weight = if position_decision.get("kind").and_then(Value::as_str) == Some("long_flat")
+    {
+        flat_weight
+    } else {
+        allocation_weight(decision_plan, "short_weight")?
+    };
     let mut entry_signal = Vec::with_capacity(values.len());
     let mut position_weight_series = Vec::with_capacity(values.len());
-    for value in values {
-        if value.is_nan() {
+    let zero_no_action = position_decision.get("zero").and_then(Value::as_str) == Some("no_action");
+    let mut first_ready_index = None;
+    for (index, value) in values.iter().enumerate() {
+        if index >= first_decision_row && value.is_finite() && first_ready_index.is_none() {
+            first_ready_index = Some(index);
+        }
+        if value.is_nan() || (*value == 0.0 && zero_no_action) {
             entry_signal.push(false);
             position_weight_series.push(f64::NAN);
         } else if !value.is_finite() {
@@ -770,12 +995,17 @@ pub(super) fn position_decision_same_session_candidate(
             });
         }
     }
-    Ok(SingleAssetPositionDecisionCandidateInput {
+    Ok((SingleAssetPositionDecisionCandidateInput {
         candidate_id: request.strategy.strategy_id.clone(),
         resolved_params: resolved_params(request),
         entry_signal,
         position_weight_series,
-    })
+        hold_same_direction: signals
+            .get("position_decision")
+            .and_then(|value| value.get("same_target_policy"))
+            .and_then(Value::as_str)
+            == Some("hold_until_change"),
+    }, first_ready_index))
 }
 
 pub(super) fn allocation_weight(
@@ -853,11 +1083,13 @@ pub(super) fn execute_single_asset_signal(
             required_market_fields,
         )?);
     }
+    let projection = signal_evaluation_projection(request, prepared, &asset)?;
     let mut decision_candidate = single_signal_candidate(
         request,
         &decision_close,
         &decision_market_fields,
         request.strategy.strategy_id.clone(),
+        projection.decision_start,
     )?;
     mask_signal_candidate_to_workflow_window(
         request,
@@ -869,7 +1101,6 @@ pub(super) fn execute_single_asset_signal(
         history_decision_bars,
         history_execution_bars.len(),
     )?;
-    let projection = signal_evaluation_projection(request, prepared, &asset)?;
     let decision_candidate = slice_signal_candidate(
         decision_candidate,
         projection.decision_start,
@@ -933,28 +1164,36 @@ pub(super) fn execute_single_asset_signal(
         )?;
         let audit_value = serde_json::to_value(&bar_time_audit)
             .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
-        let check = validate_bar_time_audit(
-            &audit_value,
-            BarTimeValidationContext {
-                expected_bar_time_contract_id: &bar_time_audit.bar_time_contract_id,
-                expected_bar_time_contract_hash: &canonical_json_hash(
-                    &request.data_requirements.bar_time,
-                )?,
-                expected_stream_graph_hash: &canonical_json_hash(&serde_json::json!({
-                    "streams": request.data_requirements.bar_time.streams,
-                    "binding": request.strategy.stream_binding,
-                }))?,
-                expected_execution_stream_id: &prepared.execution_stream_id,
-                expected_decision_stream_id: &prepared.decision_stream_id,
-                execution_bars,
-                expected_decisions: &expected_decisions,
-                trusted_actions: &trusted_actions,
-                rebalance_audit: &timeline.rebalance_audit,
-                rebalance_trades: &timeline.rebalance_trades,
-            },
-        )
-        .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+        let expected_contract_hash = canonical_json_hash(&request.data_requirements.bar_time)?;
+        let expected_graph_hash = canonical_json_hash(&serde_json::json!({
+            "streams":request.data_requirements.bar_time.streams,"binding":request.strategy.stream_binding,
+        }))?;
+        let check = timeline
+            .with_sources(|view| {
+                crate::result_validator::validate_bar_time_audit_sources(
+                    &audit_value,
+                    crate::result_validator::BarTimeSourceValidationContext {
+                        expected_bar_time_contract_id: &bar_time_audit.bar_time_contract_id,
+                        expected_bar_time_contract_hash: &expected_contract_hash,
+                        expected_stream_graph_hash: &expected_graph_hash,
+                        expected_execution_stream_id: &prepared.execution_stream_id,
+                        expected_decision_stream_id: &prepared.decision_stream_id,
+                        execution_bars,
+                        expected_decisions: &expected_decisions,
+                        trusted_actions: &trusted_actions,
+                        rebalance_audit: view.rebalance_audit,
+                        rebalance_trades: view.rebalance_trades,
+                    },
+                    &|| false,
+                )
+            })
+            .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
         result.result_validation.checks.push(check);
+        // The audit was actually validated above. Both public result views must
+        // expose that same canonical report, as the batch route already does.
+        if let Some(timeline) = result.timeline.as_mut() {
+            timeline.result_validation = result.result_validation.clone();
+        }
     }
     let mut result = serde_json::to_value(summary)
         .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
@@ -1010,12 +1249,14 @@ pub(super) fn single_signal_candidate(
     close: &[f64],
     market_fields: &BTreeMap<String, Vec<f64>>,
     candidate_id: String,
+    first_decision_row: usize,
 ) -> Result<SingleAssetSignalCandidateInput, EngineRuntimeError> {
     validate_next_open_signal_actions(request)?;
     let specs = feature_specs(request)?;
-    let fields =
-        compute_feature_fields_with_market_fields(close, market_fields, close.len(), 1, &specs)
-            .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
+    let prepared = prepare_computed_fields(close, market_fields, &[], close.len(), 1, &specs)
+        .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
+    let fields = prepared.fields;
+    super::dependency_readiness::admit_signal(request, &fields, first_decision_row)?;
     single_signal_candidate_with_fields(request, &fields, candidate_id, close.len())
 }
 
@@ -1023,10 +1264,20 @@ pub(super) fn cached_feature_fields(
     close: &[f64],
     market_fields: &BTreeMap<String, Vec<f64>>,
     specs: &[DailyRankFeatureSpec],
-    cache: &mut BTreeMap<String, Vec<f64>>,
-) -> Result<BTreeMap<String, Vec<f64>>, EngineRuntimeError> {
-    let mut available_fields = market_fields.clone();
-    available_fields.insert("close".to_string(), close.to_vec());
+    cache: &mut BTreeMap<String, StoredField>,
+) -> Result<BTreeMap<String, StoredField>, EngineRuntimeError> {
+    let mut available_fields = market_fields
+        .iter()
+        .map(|(name, values)| {
+            NumericHistory::from_slice(values)
+                .map(|values| (name.clone(), StoredField::new(values)))
+                .map_err(|error| EngineRuntimeError::Resource(error))
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    available_fields.insert(
+        "close".to_string(),
+        StoredField::new(NumericHistory::from_slice(close).map_err(EngineRuntimeError::Resource)?),
+    );
     for spec in specs {
         let field_name = spec.name.trim().to_lowercase();
         let cache_key = serde_json::to_string(spec)
@@ -1034,14 +1285,21 @@ pub(super) fn cached_feature_fields(
         let values = if let Some(values) = cache.get(&cache_key) {
             values.clone()
         } else {
-            let fields = compute_feature_fields_with_market_fields(
-                close,
+            let fields = prepare_computed_fields_backed(
+                available_fields["close"].as_slice(),
                 &available_fields,
+                &DateView::Slice(&[]),
                 close.len(),
                 1,
                 std::slice::from_ref(spec),
             )
-            .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
+            .map_err(|error| match error {
+                crate::computed_fields::ComputedFieldError::Resource(message) => {
+                    EngineRuntimeError::Resource(message)
+                }
+                other => EngineRuntimeError::UnsupportedProfile(other.to_string()),
+            })?
+            .fields;
             let values = fields.get(&field_name).cloned().ok_or_else(|| {
                 EngineRuntimeError::UnsupportedProfile(format!(
                     "computed field output is missing declared field {}",
@@ -1058,7 +1316,7 @@ pub(super) fn cached_feature_fields(
 
 fn single_signal_candidate_with_fields(
     request: &EngineRequestV2,
-    fields: &BTreeMap<String, Vec<f64>>,
+    fields: &BTreeMap<String, StoredField>,
     candidate_id: String,
     row_count: usize,
 ) -> Result<SingleAssetSignalCandidateInput, EngineRuntimeError> {
@@ -1137,39 +1395,82 @@ pub(super) fn attach_bar_time_action_evidence(
     timeline: &TrustedSignalTimeline,
     asset: &str,
 ) -> Result<Vec<BarTimeTrustedActionEvidence>, EngineRuntimeError> {
+    timeline.with_sources(|view| {
+        attach_bar_time_action_evidence_from_source(
+            audit,
+            decision_candidate,
+            view.events,
+            asset,
+            &|| false,
+        )
+    })
+}
+
+pub(super) fn attach_bar_time_action_evidence_from_source(
+    audit: &mut BarTimeAudit,
+    decision_candidate: &SingleAssetSignalCandidateInput,
+    events: &dyn crate::timeline::event_sources::TimelineEventSource,
+    asset: &str,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Vec<BarTimeTrustedActionEvidence>, EngineRuntimeError> {
+    if canceled() {
+        return Err(EngineRuntimeError::Canceled);
+    }
     let mut trusted_actions = Vec::new();
-    for event in &timeline.events {
-        for (action_index, action) in event.actions.iter().enumerate() {
-            let action_id = format!("{}:{}:{action_index}", event.date, event.phase);
-            let fill_ids = action
-                .orders
-                .iter()
-                .filter(|order| order.asset == asset && order.filled_delta.abs() > 1e-12)
-                .map(|order| order.order_id.clone())
-                .collect::<Vec<_>>();
-            trusted_actions.push(BarTimeTrustedActionEvidence {
-                action_id,
-                action: action.action.clone(),
-                status: if fill_ids.is_empty() {
-                    "no_op".to_string()
-                } else {
-                    "filled".to_string()
-                },
-                reason: if fill_ids.is_empty() {
-                    action
-                        .skip_reason
-                        .clone()
-                        .or_else(|| Some("no_fill_generated".to_string()))
-                } else {
-                    None
-                },
-                execution_bar_close_time: event.date.clone(),
-                asset: asset.to_string(),
-                fill_ids,
-            });
-        }
+    events
+        .visit_action_events(canceled, &mut |event| {
+            for (action_index, action) in event.actions.iter().enumerate() {
+                let action_id = format!("{}:{}:{action_index}", event.date, event.phase);
+                let fill_ids = action
+                    .orders
+                    .iter()
+                    .filter(|order| order.asset == asset && order.filled_delta.abs() > 1e-12)
+                    .map(|order| order.order_id.clone())
+                    .collect::<Vec<_>>();
+                trusted_actions.push(BarTimeTrustedActionEvidence {
+                    action_id,
+                    action: action.action.clone(),
+                    status: if fill_ids.is_empty() {
+                        "no_op".to_string()
+                    } else {
+                        "filled".to_string()
+                    },
+                    reason: if fill_ids.is_empty() {
+                        action
+                            .skip_reason
+                            .clone()
+                            .or_else(|| Some("no_fill_generated".to_string()))
+                    } else {
+                        None
+                    },
+                    execution_bar_close_time: event.date.clone(),
+                    asset: asset.to_string(),
+                    fill_ids,
+                });
+            }
+            Ok(())
+        })
+        .map_err(|error| {
+            if matches!(error, crate::timeline::TimelineAccountingError::Canceled) {
+                EngineRuntimeError::Canceled
+            } else {
+                EngineRuntimeError::Accounting(error.to_string())
+            }
+        })?;
+    let mut action_lookup = BTreeMap::new();
+    for (index, action) in trusted_actions.iter().enumerate() {
+        let entry = action_lookup
+            .entry((
+                action.execution_bar_close_time.as_str(),
+                action.action.as_str(),
+            ))
+            .or_insert((index, 0usize));
+        entry.1 += 1;
     }
     for mapping in &mut audit.mappings {
+        if canceled() {
+            return Err(EngineRuntimeError::Canceled);
+        }
         let entry = *decision_candidate
             .entry_signal
             .get(mapping.decision_index)
@@ -1202,21 +1503,17 @@ pub(super) fn attach_bar_time_action_evidence(
         let Some(expected_action) = expected_action else {
             continue;
         };
-        let matches = trusted_actions
-            .iter()
-            .filter(|evidence| {
-                evidence.execution_bar_close_time == mapping.execution_bar_close_time
-                    && evidence.action == expected_action
-            })
-            .collect::<Vec<_>>();
-        if matches.len() != 1 {
+        let (index, count) = action_lookup
+            .get(&(mapping.execution_bar_close_time.as_str(), expected_action))
+            .copied()
+            .unwrap_or((0, 0));
+        if count != 1 {
             return Err(EngineRuntimeError::Accounting(format!(
                 "decision {} signal must reconcile to exactly one filled action, found {}",
-                mapping.decision_id,
-                matches.len()
+                mapping.decision_id, count
             )));
         }
-        let trusted = matches[0];
+        let trusted = &trusted_actions[index];
         if trusted.status == "filled" && trusted.fill_ids.len() != 1 {
             return Err(EngineRuntimeError::Accounting(format!(
                 "decision {} action must reconcile to exactly one fill, found {}",
@@ -1240,6 +1537,9 @@ pub(super) fn attach_bar_time_action_evidence(
         refresh_audit_mapping_lifecycle(mapping);
     }
     for terminal in &mut audit.terminal_decisions {
+        if canceled() {
+            return Err(EngineRuntimeError::Canceled);
+        }
         let entry = *decision_candidate
             .entry_signal
             .get(terminal.decision_index)
@@ -1273,6 +1573,9 @@ pub(super) fn attach_bar_time_action_evidence(
             terminal.status = "no_signal".to_string();
             terminal.reason = None;
         }
+    }
+    if canceled() {
+        return Err(EngineRuntimeError::Canceled);
     }
     Ok(trusted_actions)
 }

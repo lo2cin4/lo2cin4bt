@@ -11,10 +11,15 @@ mod artifact_tables;
 pub mod bar_aggregation;
 pub mod binance_market_data_ingress;
 pub mod candidate_identity;
+pub mod cash_quantity;
+pub mod stock_margin;
+mod stock_margin_source;
+pub use cash_quantity::cash_wallet;
+pub mod cash_quantity_contract;
 pub mod coinbase_market_data_ingress;
-pub mod computed_fields;
 pub mod composition;
 pub mod composition_files;
+pub mod computed_fields;
 pub mod config;
 pub mod csv_market_data_ingress;
 pub mod daily_rank;
@@ -22,26 +27,42 @@ pub mod detail;
 pub mod engine_request;
 pub mod engine_runtime;
 pub mod engine_service;
+pub use cash_quantity::cash_event_sink;
+pub mod cash_execution_matcher;
+pub mod cash_financial_artifact_writer;
+pub mod cash_runtime_audit;
 pub mod file_market_data_ingress;
 pub mod market_data_kernel;
 mod market_data_logical_hash;
 pub mod metrics;
 pub mod metrics_parquet;
 pub mod parquet_market_data_ingress;
+pub mod perpetual_account;
+pub mod perpetual_account_data;
+pub mod perpetual_execution_contract;
+pub mod perpetual_request_contract;
+pub mod perpetual_result_artifacts;
+pub mod perpetual_trade_report;
+pub mod perpetual_equity_report;
+pub mod market_price_reference;
 pub mod plot;
 pub mod provider_authority;
 pub mod python_connector_ingress;
 pub mod result_validator;
 pub mod risk;
+pub(crate) mod runtime_coverage;
+pub(crate) mod runtime_input_roles;
 pub(crate) mod runtime_market_data_view;
+pub(crate) mod runtime_projection_interval;
 mod runtime_route;
 pub mod selection;
+pub mod session_labels;
 mod session_progress;
 pub mod signal_timeline;
 pub mod simulation;
 pub mod statistics;
-pub mod trade_ledger;
 pub mod timeline;
+pub mod trade_ledger;
 
 pub use accounting::{
     run_accounting, AccountingConfig, AccountingEvent, AccountingInput, AccountingRiskGateConfig,
@@ -150,7 +171,7 @@ pub use market_data_kernel::{
     MARKET_DATA_BUNDLE_V3_CONTRACT_ID, MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
 };
 pub use metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsBatchSummary};
-pub use metrics_parquet::{preflight_metrics_parquet, run_metrics_parquet, MetricsParquetInput};
+pub use metrics_parquet::{preflight_metrics_parquet, run_metrics_parquet, run_metrics_parquet_files, MetricsParquetInput, MetricsParquetFilesInput};
 pub use parquet_market_data_ingress::{
     run_parquet_market_data_ingress, run_parquet_market_data_ingress_with_checkpoint,
     run_parquet_market_data_ingress_with_observer, ParquetMarketDataIngressError,
@@ -198,3 +219,8 @@ pub use timeline::{
     TimelineAccountingSummary, TimelineActionEvent, TimelineActionInput, TimelineCheckpointEvent,
     TimelineCheckpointInput, TimelineDailyEvent, TimelinePositionPolicy,
 };
+
+pub mod strategy_blocks;
+
+pub mod perpetual_benchmark_report;
+pub mod cash_analysis;

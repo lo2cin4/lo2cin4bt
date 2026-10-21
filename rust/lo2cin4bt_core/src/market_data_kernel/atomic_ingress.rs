@@ -9,6 +9,7 @@ pub fn validate_market_data_bundle_v3_atomic_ingress_request(
     if input.schema_version != "market_data_loader_v3_atomic_ingress_seal_request.v1" {
         return Err("unsupported atomic ingress request schema".to_string());
     }
+    validate_atomic_request_coverage(input)?;
     if input.reference_artifacts.len() > MAX_REFERENCE_STREAMS {
         return Err("atomic ingress reference artifact count exceeds limit".to_string());
     }
@@ -26,13 +27,47 @@ pub fn validate_market_data_bundle_v3_atomic_ingress_request(
     let mut bytes = 0usize;
     validate_atomic_ingress_descriptor(
         &input.execution_artifact,
-        true,
+        AtomicIngressArtifactRole::Execution,
         &mut tokens,
         &mut rows,
         &mut bytes,
     )?;
     for artifact in &input.reference_artifacts {
-        validate_atomic_ingress_descriptor(artifact, false, &mut tokens, &mut rows, &mut bytes)?;
+        validate_atomic_ingress_descriptor(
+            artifact,
+            AtomicIngressArtifactRole::Reference,
+            &mut tokens,
+            &mut rows,
+            &mut bytes,
+        )?;
+    }
+    if let Some(artifact) = &input.cash_evidence_artifact {
+        if artifact.metadata_accounting.reserved_rows
+            != input.execution_artifact.metadata_accounting.reserved_rows
+        {
+            return Err(
+                "cash evidence row reservation must match execution row reservation".to_string(),
+            );
+        }
+        validate_atomic_ingress_descriptor(
+            artifact,
+            AtomicIngressArtifactRole::CashEvidence,
+            &mut tokens,
+            &mut rows,
+            &mut bytes,
+        )?;
+    }
+    if let Some(artifact) = &input.cash_open_quote_artifact {
+        validate_atomic_ingress_descriptor(
+            artifact,
+            AtomicIngressArtifactRole::CashOpenQuote,
+            &mut tokens,
+            &mut rows,
+            &mut bytes,
+        )?;
+    }
+    if let Some(artifact) = &input.stock_basis_action_evidence_artifact {
+        validate_atomic_ingress_descriptor(artifact, AtomicIngressArtifactRole::StockBasisAction, &mut tokens, &mut rows, &mut bytes)?;
     }
     if rows != input.aggregate_metadata.reserved_rows
         || bytes != input.aggregate_metadata.reserved_encoded_bytes
@@ -44,13 +79,50 @@ pub fn validate_market_data_bundle_v3_atomic_ingress_request(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AtomicIngressArtifactRole {
+    Execution,
+    Reference,
+    CashEvidence,
+    CashOpenQuote,
+    StockBasisAction,
+}
+
+fn validate_atomic_request_coverage(
+    input: &MarketDataBundleV3AtomicIngressSealRequest,
+) -> Result<(), String> {
+    let execution_coverage = input.execution_artifact.request_coverage.as_ref();
+    let reference_coverages: Vec<_> = input
+        .reference_artifacts
+        .iter()
+        .map(|artifact| artifact.request_coverage.as_ref())
+        .collect();
+    let opt_in = execution_coverage.is_some() || reference_coverages.iter().any(Option::is_some);
+    if !opt_in {
+        return Ok(());
+    }
+    if execution_coverage.is_none() {
+        return Err("xm2c-1 atomic request requires execution request_coverage".to_string());
+    }
+    if reference_coverages.iter().any(Option::is_none) {
+        return Err(
+            "xm2c-1 atomic request requires request_coverage on every reference".to_string(),
+        );
+    }
+    validate_stream_request_coverage_value(execution_coverage.expect("checked"))?;
+    for coverage in reference_coverages {
+        validate_stream_request_coverage_value(coverage.expect("checked"))?;
+    }
+    Ok(())
+}
 pub(super) fn validate_atomic_ingress_descriptor(
     artifact: &AtomicIngressArtifactDescriptor,
-    execution: bool,
+    role: AtomicIngressArtifactRole,
     tokens: &mut BTreeSet<String>,
     rows: &mut usize,
     bytes: &mut usize,
 ) -> Result<(), String> {
+    let execution = role == AtomicIngressArtifactRole::Execution;
     let root = Path::new(&artifact.artifact_root);
     let relative = Path::new(&artifact.artifact_relative_path);
     if !root.is_absolute()
@@ -85,7 +157,21 @@ pub(super) fn validate_atomic_ingress_descriptor(
     {
         return Err("execution artifact provider_id is required".to_string());
     }
-    if !execution {
+    match (role, artifact.evidence_schema_version.as_deref()) {
+        (AtomicIngressArtifactRole::CashEvidence, None)
+        | (AtomicIngressArtifactRole::CashEvidence, Some("cash_execution_evidence.v2"))
+        | (AtomicIngressArtifactRole::CashEvidence, Some("cash_execution_evidence.v3")) => {}
+        (AtomicIngressArtifactRole::CashEvidence, Some(_)) => {
+            return Err("cash evidence schema version is unsupported".to_string())
+        }
+        (AtomicIngressArtifactRole::StockBasisAction, Some("stock_basis_action_evidence.v1" | "stock_basis_action_evidence.v2")) => {}
+        (AtomicIngressArtifactRole::StockBasisAction, _) => return Err("stock basis evidence schema version is unsupported".to_string()),
+        (_, Some(_)) => {
+            return Err("evidence_schema_version is only valid for cash evidence".to_string())
+        }
+        _ => {}
+    }
+    if role == AtomicIngressArtifactRole::Reference {
         let feature = artifact
             .feature_spec
             .as_ref()
@@ -119,21 +205,106 @@ pub(super) fn validate_atomic_ingress_descriptor(
     if capability.get("expected_hash").and_then(Value::as_str) != Some(&artifact.content_hash) {
         return Err("atomic ingress capability does not bind artifact hash".to_string());
     }
+    if let Some(coverage) = &artifact.request_coverage {
+        validate_stream_request_coverage_value(coverage)?;
+    }
     if artifact.metadata_accounting.reserved_rows == 0
+        || artifact.metadata_accounting.reserved_rows > 32_768
         || artifact.metadata_accounting.reserved_encoded_bytes == 0
         || artifact.metadata_accounting.reservation_phase != "before_python_materialization"
     {
         return Err("atomic ingress metadata reservation is invalid".to_string());
     }
-    *rows = (*rows)
-        .checked_add(artifact.metadata_accounting.reserved_rows)
-        .ok_or_else(|| "atomic ingress row reservation overflows".to_string())?;
+    if role != AtomicIngressArtifactRole::CashEvidence {
+        *rows = (*rows)
+            .checked_add(artifact.metadata_accounting.reserved_rows)
+            .ok_or_else(|| "atomic ingress row reservation overflows".to_string())?;
+    }
     *bytes = (*bytes)
         .checked_add(artifact.metadata_accounting.reserved_encoded_bytes)
         .ok_or_else(|| "atomic ingress byte reservation overflows".to_string())?;
     Ok(())
 }
 
+fn validate_manifest_request_coverage(
+    manifest: &MarketDataBundleV3,
+    request: &MarketDataBundleV3AtomicIngressSealRequest,
+) -> Result<(), String> {
+    let manifest_execution = manifest.execution_stream.request_coverage.as_ref();
+    use crate::binance_market_data_ingress::BinanceMarket;
+    let declared = manifest.execution_stream.market_type.unwrap_or_default();
+    let supplied_account = request.execution_artifact.source_identity.get("account_inputs")
+        .map(|v| serde_json::from_value::<crate::perpetual_account_data::AccountInputDescriptor>(v.clone()))
+        .transpose().map_err(|e| format!("account_inputs descriptor invalid: {e}"))?;
+    if supplied_account != manifest.execution_stream.account_inputs {
+        return Err("account_inputs identity mismatch between request and manifest".into());
+    }
+    let supplied: BinanceMarket = match request.execution_artifact.source_identity.get("market_type") {
+        None => BinanceMarket::Spot,
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| "invalid execution market_type")?,
+    };
+    if declared != supplied || (manifest.execution_stream.market_type.is_some()
+        && manifest.execution_stream.provider_id != "binance") {
+        return Err("execution market_type identity mismatch".into());
+    }
+    if declared == BinanceMarket::UsdtPerpetual && request.cash_evidence_artifact.is_some() {
+        return Err("perpetual data cannot provide cash evidence".into());
+    }
+    let manifest_references: Vec<_> = manifest
+        .reference_streams
+        .iter()
+        .map(|stream| stream.request_coverage.as_ref())
+        .collect();
+    let request_execution = request.execution_artifact.request_coverage.as_ref();
+    let request_references: Vec<_> = request
+        .reference_artifacts
+        .iter()
+        .map(|artifact| artifact.request_coverage.as_ref())
+        .collect();
+    let opt_in = manifest.request_coverage_contract_version.is_some()
+        || manifest_execution.is_some()
+        || manifest_references.iter().any(Option::is_some)
+        || request_execution.is_some()
+        || request_references.iter().any(Option::is_some);
+    if !opt_in {
+        return Ok(());
+    }
+    if manifest.request_coverage_contract_version.as_deref() != Some("xm2c-1") {
+        return Err("xm2c-1 manifest request_coverage contract version is required".to_string());
+    }
+    if request_execution.is_none() || manifest_execution.is_none() {
+        return Err(
+            "xm2c-1 execution request_coverage is missing from request or manifest".to_string(),
+        );
+    }
+    if manifest_references.len() != request_references.len() {
+        return Err("xm2c-1 reference coverage cardinality mismatch".to_string());
+    }
+    if manifest_references.iter().any(Option::is_none)
+        || request_references.iter().any(Option::is_none)
+    {
+        return Err("xm2c-1 reference request_coverage is missing".to_string());
+    }
+    if manifest_execution != request_execution {
+        return Err(
+            "xm2c-1 execution request_coverage differs between request and manifest".to_string(),
+        );
+    }
+    for (manifest_coverage, request_coverage) in manifest_references.iter().zip(request_references)
+    {
+        if *manifest_coverage != request_coverage {
+            return Err(
+                "xm2c-1 reference request_coverage differs between request and manifest"
+                    .to_string(),
+            );
+        }
+    }
+    validate_stream_request_coverage_value(manifest_execution.expect("checked"))?;
+    for coverage in manifest_references {
+        validate_stream_request_coverage_value(coverage.expect("checked"))?;
+    }
+    Ok(())
+}
 pub(super) fn atomic_ingress_parquet_rows(path: &Path) -> Result<usize, String> {
     let file = File::open(path).map_err(|error| format!("atomic ingress open: {error}"))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
@@ -292,6 +463,27 @@ pub fn seal_market_data_bundle_v3_atomic_ingress(
     seal_market_data_bundle_v3_atomic_ingress_with_cancellation(input, &|| false)
 }
 
+fn prepare_atomic_ingress_destination(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative_path = Path::new(relative);
+    if relative_path.is_absolute()
+        || relative_path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err("atomic ingress table path must be a relative contained path".to_string());
+    }
+    let destination = root.join(relative_path);
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "atomic ingress table path has no parent".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("atomic ingress destination parent: {error}"))?;
+    Ok(destination)
+}
+
 pub(crate) fn seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
     input: MarketDataBundleV3AtomicIngressSealInput,
     canceled: &dyn Fn() -> bool,
@@ -312,10 +504,134 @@ pub(crate) fn seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
         .tempdir_in(&output_root)
         .map_err(|error| format!("atomic ingress staging: {error}"))?;
     let mut manifest = input.draft_manifest;
-    let execution_path = ingress.path().join(&manifest.tables.execution_rows.path);
-    manifest.tables.execution_rows.row_count =
+    validate_manifest_request_coverage(&manifest, &input.request)?;
+    let execution_path =
+        prepare_atomic_ingress_destination(ingress.path(), &manifest.tables.execution_rows.path)?;
+    let execution_row_count =
         copy_atomic_ingress_artifact(&input.request.execution_artifact, &execution_path)?;
+    if manifest.execution_stream.provider_id == "binance" {
+        crate::binance_market_data_ingress::validate_market_artifact(
+            &execution_path, manifest.execution_stream.market_type.unwrap_or_default(),
+        )?;
+    }
+    manifest.tables.execution_rows.row_count = execution_row_count;
+    if let Some(desc) = &manifest.execution_stream.account_inputs {
+        crate::perpetual_account_data::copy_artifact(
+            Path::new(&input.request.execution_artifact.artifact_root), ingress.path(), desc,
+            &manifest.execution_stream.symbols,
+        )?;
+    }
     ensure_seal_not_canceled(canceled)?;
+    if let Some(spec) = manifest.tables.cash_execution_evidence.as_mut() {
+        let artifact = input
+            .request
+            .cash_evidence_artifact
+            .as_ref()
+            .ok_or_else(|| {
+                "cash execution evidence table requires cash_evidence_artifact".to_string()
+            })?;
+        match artifact.evidence_schema_version.as_deref() {
+            None if spec.role == "cash_execution_evidence" => {}
+            Some("cash_execution_evidence.v2")
+                if matches!(
+                    spec.role.as_str(),
+                    "cash_execution_evidence" | "cash_execution_evidence_v2"
+                ) =>
+            {
+                spec.role = "cash_execution_evidence_v2".to_string();
+            }
+            Some("cash_execution_evidence.v3")
+                if matches!(
+                    spec.role.as_str(),
+                    "cash_execution_evidence" | "cash_execution_evidence_v3"
+                ) =>
+            {
+                spec.role = "cash_execution_evidence_v3".to_string();
+            }
+            _ => {
+                return Err(
+                    "cash evidence descriptor version and manifest role are inconsistent"
+                        .to_string(),
+                )
+            }
+        }
+        let target = prepare_atomic_ingress_destination(ingress.path(), &spec.path)?;
+        spec.row_count = copy_atomic_ingress_artifact(artifact, &target)?;
+        if matches!(spec.role.as_str(), "cash_execution_evidence_v2" | "cash_execution_evidence_v3")
+            && (spec.row_count != artifact.metadata_accounting.reserved_rows
+                || spec.row_count != execution_row_count)
+        {
+            return Err(
+                "dual-price cash evidence rows must equal the execution row count and reserved row count"
+                    .to_string(),
+            );
+        }
+        ensure_seal_not_canceled(canceled)?;
+    } else if input.request.cash_evidence_artifact.is_some() {
+        return Err(
+            "cash_evidence_artifact requires cash_execution_evidence table in manifest".to_string(),
+        );
+    }
+    if let Some(spec) = manifest.tables.cash_open_quote_evidence.as_mut() {
+        let artifact = input
+            .request
+            .cash_open_quote_artifact
+            .as_ref()
+            .ok_or_else(|| {
+                "cash open quote evidence table requires cash_open_quote_artifact".to_string()
+            })?;
+        let target = prepare_atomic_ingress_destination(ingress.path(), &spec.path)?;
+        spec.row_count = copy_atomic_ingress_artifact(artifact, &target)?;
+        if spec.row_count != artifact.metadata_accounting.reserved_rows {
+            return Err(
+                "cash open quote artifact rows differ from the reserved row count".to_string(),
+            );
+        }
+        ensure_seal_not_canceled(canceled)?;
+    } else if input.request.cash_open_quote_artifact.is_some() {
+        return Err(
+            "cash_open_quote_artifact requires cash_open_quote_evidence table in manifest"
+                .to_string(),
+        );
+    }
+    if let Some(spec) = manifest.tables.stock_basis_action_evidence.as_mut() {
+        let artifact = input.request.stock_basis_action_evidence_artifact.as_ref()
+            .ok_or_else(|| "stock basis table requires stock evidence artifact".to_string())?;
+        spec.stock_price_basis_policy = artifact.feature_spec.as_ref().and_then(|value|value.get("stock_price_basis_policy")).cloned();
+        let target = prepare_atomic_ingress_destination(ingress.path(), &spec.path)?;
+        spec.row_count = copy_atomic_ingress_artifact(artifact, &target)?;
+        if spec.row_count != artifact.metadata_accounting.reserved_rows || spec.row_count < execution_row_count {
+            return Err("stock basis evidence reservation/parent coverage mismatch".to_string());
+        }
+        ensure_seal_not_canceled(canceled)?;
+    } else if input.request.stock_basis_action_evidence_artifact.is_some() {
+        return Err("stock evidence artifact requires stock basis table".to_string());
+    }
+    if let Some(stock) = &manifest.tables.stock_basis_action_evidence {
+        let policy=stock.stock_price_basis_policy.as_ref();
+        if policy.is_some_and(super::stock_share_units::restores) {
+            let original=super::stock_basis_actions::read_stock_basis_rows(&ingress.path().join(&stock.path))?;
+            let cash=manifest.tables.cash_execution_evidence.as_mut().ok_or("restored stock requires cash evidence")?;
+            if cash.role!="cash_execution_evidence_v3" {return Err("restored stock requires original float-bit evidence v3".into());}
+            cash.stock_price_basis_policy=policy.cloned();
+            let derived_path="execution/restored_cash_execution_evidence.parquet";
+            let derived=prepare_atomic_ingress_destination(ingress.path(),derived_path)?;
+            super::stock_share_units::derive_execution_evidence(&ingress.path().join(&cash.path),&derived,&original,policy.unwrap())?;
+            cash.source_derivation_input=Some(SourceDerivationInput {path:cash.path.clone(),sha256:sha256_file(&ingress.path().join(&cash.path))?});
+            cash.path=derived_path.into();
+        } else {
+            let original=super::stock_basis_actions::read_stock_basis_rows(&ingress.path().join(&stock.path))?;
+            if original.values().any(|row|row.source_basis=="provider_split_adjusted" && row.stock_splits!=Some(0.0)) {
+                return Err("execution_basis_unresolved: zero-only source has nonzero/unknown splits".into());
+            }
+        }
+    }
+    if let Some(stock) = &manifest.tables.stock_basis_action_evidence {
+        let projected_path = "execution/stock_decision_rows.parquet";
+        let projected = prepare_atomic_ingress_destination(ingress.path(), projected_path)?;
+        super::stock_basis_actions::project_decision_rows(&execution_path, &projected, &ingress.path().join(&stock.path), manifest.execution_stream.price_basis != crate::engine_request::BarPriceBasisV1::Raw)?;
+        manifest.tables.execution_rows.path = projected_path.to_string();
+    }
     if manifest.reference_streams.len() != input.request.reference_artifacts.len() {
         return Err("atomic ingress reference cardinality mismatch".to_string());
     }
@@ -339,7 +655,7 @@ pub(crate) fn seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
             .reference_rows
             .get_mut(feature_id)
             .ok_or_else(|| "atomic ingress reference table is missing".to_string())?;
-        let target = ingress.path().join(&spec.path);
+        let target = prepare_atomic_ingress_destination(ingress.path(), &spec.path)?;
         spec.row_count = copy_atomic_ingress_artifact(artifact, &target)?;
         ensure_seal_not_canceled(canceled)?;
         reference_rows = reference_rows
@@ -390,12 +706,8 @@ pub(crate) fn seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
             .get_mut(&calendar_id)
             .ok_or_else(|| "atomic ingress session table is missing".to_string())?;
         spec.row_count = windows.len();
-        write_atomic_session_windows(
-            &ingress.path().join(&spec.path),
-            &calendar_id,
-            &session_kind,
-            &windows,
-        )?;
+        let session_path = prepare_atomic_ingress_destination(ingress.path(), &spec.path)?;
+        write_atomic_session_windows(&session_path, &calendar_id, &session_kind, &windows)?;
         ensure_seal_not_canceled(canceled)?;
     }
     seal_market_data_bundle_v3_with_cancellation(

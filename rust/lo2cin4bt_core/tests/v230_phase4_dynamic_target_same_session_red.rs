@@ -1955,6 +1955,7 @@ fn eligible_infinite_position_weight_fails_instead_of_becoming_no_action() {
             resolved_params: BTreeMap::new(),
             entry_signal: vec![true],
             position_weight_series: vec![f64::INFINITY],
+            hold_same_direction: false,
         }],
     })
     .expect_err("eligible infinite target must fail closed");

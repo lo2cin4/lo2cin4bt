@@ -7,7 +7,6 @@ pub(super) const CONTRACT: &str = "asset_valuation_pnl.v1";
 #[derive(Debug, Default)]
 pub(super) struct Marks {
     pub dirty: BTreeSet<usize>,
-    prior: Vec<[f64; 4]>,
     last_time: Option<String>,
     pub count: usize,
     pub rows: Rows,
@@ -18,6 +17,7 @@ impl AssetTradeLedger {
     /// distinct and are summed before matching the final NAV for that key.
     pub fn checkpoint(&mut self, time: &str, equity: f64) -> Result<(), LedgerError> {
         self.reconcile(equity)?;
+        if time.len()>65536 {self.resource_failed=true;return Err(fail("ledger valuation identity budget exceeded"));}
         if time.is_empty() || self.marks.last_time.as_deref().is_some_and(|t| t > time) {
             return Err(fail("invalid attribution valuation order"));
         }
@@ -25,19 +25,20 @@ impl AssetTradeLedger {
             self.marks.count += 1;
             self.marks.last_time = Some(time.to_owned());
         }
-        self.marks.prior.resize(self.cycles.len(), [0.0; 4]);
         for i in std::mem::take(&mut self.marks.dirty) {
-            let c = &self.cycles[i];
+            let mut c = self.cycles.get(i)?;
             let now = [c.gross_pnl, c.trade_cost, c.borrow_cost, c.entry_notional];
-            let delta: [f64; 4] = std::array::from_fn(|k| now[k] - self.marks.prior[i][k]);
-            self.marks.prior[i] = now;
+            let delta: [f64; 4] = std::array::from_fn(|k| now[k] - c.prior[k]);
+            c.prior = now;
+            self.cycles.put(i,c.clone())?;
             if delta.iter().all(|v| *v == 0.0) {
                 continue;
             }
-            self.marks.rows.push(BTreeMap::from([
+            if self.staged.is_none() && self.marks.rows.len()>=65536 {self.resource_failed=true;return Err(fail("ledger attribution count resource budget exceeded"));}
+            let pnl_row=BTreeMap::from([
                 ("Ledger_contract".into(), json!(super::CONTRACT)),
                 ("Pnl_contract".into(), json!(CONTRACT)),
-                ("Sequence".into(), json!(self.marks.rows.len())),
+                ("Sequence".into(), json!(self.pnl_count())),
                 ("Observation_index".into(), json!(self.marks.count - 1)),
                 ("Time".into(), json!(time)),
                 ("Trade_id".into(), json!(c.id)),
@@ -47,22 +48,24 @@ impl AssetTradeLedger {
                 ("Borrow_cost".into(), json!(delta[2])),
                 ("Entry_notional".into(), json!(delta[3])),
                 ("Net_pnl".into(), json!(delta[0] - delta[1] - delta[2])),
-            ]));
+            ]);
+            self.append_pnl(pnl_row)?;
         }
         Ok(())
     }
 }
 
-pub(super) fn validate(
-    view: LedgerTableView<'_>,
-    rows: &[BTreeMap<String, Value>],
+pub(super) fn validate_sources(
+    view: LedgerSourceView<'_>,
+    rows: &dyn crate::result_validator::ResultRowSource,
+    identities: &crate::result_validator::identity_index::ValidationIdentityIndex,
 ) -> Result<(), LedgerError> {
     use super::validation::{count, number, text};
     let summary = &view.summary[0];
-    if summary.get("Pnl_contract").is_none_or(Value::is_null) && rows.is_empty() {
+    if summary.get("Pnl_contract").is_none_or(Value::is_null) && rows.row_count() == 0 {
         return Ok(());
     }
-    if text(summary, "Pnl_contract")? != CONTRACT || count(summary, "Pnl_row_count")? != rows.len()
+    if text(summary, "Pnl_contract")? != CONTRACT || count(summary, "Pnl_row_count")? != rows.row_count()
     {
         return Err(fail("attribution capability/count mismatch"));
     }
@@ -70,30 +73,23 @@ pub(super) fn validate(
     if valuations == 0 {
         return Err(fail("empty attribution valuation history"));
     }
-    let cycles: BTreeMap<_, _> = view
-        .cycles
-        .iter()
-        .map(|r| (r["Trade_id"].as_str().unwrap(), r))
-        .collect();
-    let mut totals: BTreeMap<&str, [f64; 4]> = BTreeMap::new();
-    let mut prior: Option<(usize, &str)> = None;
-    for (sequence, row) in rows.iter().enumerate() {
+    let mut prior: Option<(usize, String)> = None;
+    super::validation::visit_rows(rows, &mut |row, sequence| {
         let index = count(row, "Observation_index")?;
         let time = text(row, "Time")?;
         if text(row, "Ledger_contract")? != super::CONTRACT
             || text(row, "Pnl_contract")? != CONTRACT
             || count(row, "Sequence")? != sequence
             || index >= valuations
-            || prior.is_some_and(|(i, t)| index < i || time < t || ((index == i) != (time == t)))
+            || prior.as_ref().is_some_and(|(i, t)| index < *i || time < t.as_str() || ((index == *i) != (time == t.as_str())))
         {
             return Err(fail("attribution sequence/time mismatch"));
         }
-        prior = Some((index, time));
+        prior = Some((index, time.to_owned()));
         let id = text(row, "Trade_id")?;
-        let c = cycles
-            .get(id)
-            .ok_or_else(|| fail("unknown attribution owner"))?;
-        if text(row, "Asset")? != text(c, "Asset")? {
+        let c=super::validation::cycle_row(identities,identities.position("cycles",id).map_err(|e|fail(e.0))?
+            .ok_or_else(||fail("unknown attribution owner"))?)?;
+        if text(row, "Asset")? != text(&c, "Asset")? {
             return Err(fail("cross-asset attribution"));
         }
         let amounts = [
@@ -110,14 +106,16 @@ pub(super) fn validate(
             number(row, "Net_pnl")?,
             "attribution net P&L",
         )?;
-        let total = totals.entry(id).or_default();
+        let mut total=identities.f64_totals::<4>("totals",id).map_err(|e|fail(e.0))?.unwrap_or([0.0;4]);
         for k in 0..4 {
             total[k] += amounts[k];
         }
-    }
-    for (id, cycle) in cycles {
-        let total = totals
-            .get(id)
+        identities.set_f64_totals("totals",id,total).map_err(|e|fail(e.0))?;
+        Ok(())
+    })?;
+    super::validation::visit_rows(view.cycles, &mut |cycle, _| {
+        let id=text(cycle,"Trade_id")?;
+        let total=identities.f64_totals::<4>("totals",id).map_err(|e|fail(e.0))?
             .ok_or_else(|| fail("cycle missing attribution evidence"))?;
         for (k, key) in ["Gross_pnl", "Trade_cost", "Borrow_cost", "Entry_notional"]
             .iter()
@@ -125,7 +123,8 @@ pub(super) fn validate(
         {
             equal(total[k], number(cycle, key)?, "per-cycle attribution")?;
         }
-    }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -134,29 +133,62 @@ pub fn validate_valuation_pnl(
     view: LedgerTableView<'_>,
     curve: &[BTreeMap<String, Value>],
 ) -> Result<(), LedgerError> {
+    validate_valuation_pnl_with_visitor(view, curve.len(), |visitor| {
+        curve.iter().try_for_each(visitor)
+    })
+}
+
+pub(crate) fn validate_valuation_pnl_with_visitor(
+    view: LedgerTableView<'_>, curve_count: usize,
+    visit: impl FnOnce(&mut dyn FnMut(&BTreeMap<String, Value>) -> Result<(), LedgerError>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
+    validate_valuation_pnl_sources_with_visitor(view.sources().view(),curve_count,visit)
+}
+
+pub(crate) fn validate_valuation_pnl_sources_with_visitor(
+    view: LedgerSourceView<'_>, curve_count: usize,
+    visit: impl FnOnce(&mut dyn FnMut(&BTreeMap<String, Value>) -> Result<(), LedgerError>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
     use super::validation::{count, number, text};
-    let Some(rows) = view.pnl else {
-        return Err(fail("missing valuation P&L ledger"));
-    };
-    validate_ledger_tables(view)?;
+    let Some(rows) = view.pnl else { return Err(fail("missing valuation P&L ledger")); };
+    validate_ledger_sources(view)?;
     let summary = &view.summary[0];
-    if count(summary, "Valuation_count")? != curve.len() {
+    if count(summary, "Valuation_count")? != curve_count {
         return Err(fail("attribution/NAV valuation count mismatch"));
     }
-    let mut equity = number(summary, "Start_equity")?;
-    let mut cursor = 0;
-    for (i, point) in curve.iter().enumerate() {
-        while cursor < rows.len() && count(&rows[cursor], "Observation_index")? == i {
-            if text(&rows[cursor], "Time")? != text(point, "Time")? {
-                return Err(fail("attribution/NAV time mismatch"));
-            }
-            equity += number(&rows[cursor], "Net_pnl")?;
-            cursor += 1;
+    let points=crate::result_validator::identity_index::ValidationIdentityIndex::new().map_err(|e|fail(e.0))?;
+    let mut seen=0usize;
+    visit(&mut |point| {
+        if seen>=curve_count { return Err(fail("attribution/NAV valuation count mismatch")); }
+        // Only the fields used by the original reconciliation are indexed.
+        let row=BTreeMap::from([("Time".into(),json!(text(point,"Time")?)),
+            ("Equity_value".into(),json!(number(point,"Equity_value")?))]);
+        points.set_row("valuations",&seen.to_string(),&row).map_err(|e|fail(e.0))?;
+        seen+=1;Ok(())
+    })?;
+    if seen!=curve_count { return Err(fail("attribution/NAV valuation count mismatch")); }
+    let point_at=|position:usize| points.row("valuations",&position.to_string()).map_err(|e|fail(e.0))?
+        .ok_or_else(||fail("missing indexed valuation"));
+    let mut equity=number(summary,"Start_equity")?;
+    let mut cursor=0usize;
+    super::validation::visit_rows(rows,&mut |row,_| {
+        let index=count(row,"Observation_index")?;
+        if index>=curve_count || index<cursor { return Err(fail("attribution beyond NAV history")); }
+        while cursor<index {
+            equal(equity,number(&point_at(cursor)?,"Equity_value")?,"valuation P&L/NAV")?;
+            cursor+=1;
         }
-        equal(equity, number(point, "Equity_value")?, "valuation P&L/NAV")?;
-    }
-    if cursor != rows.len() {
-        return Err(fail("attribution beyond NAV history"));
+        if text(row,"Time")?!=text(&point_at(cursor)?,"Time")? {
+            return Err(fail("attribution/NAV time mismatch"));
+        }
+        // Preserve the original addition order, including all deltas at the
+        // same observation before checking that observation's final NAV.
+        equity+=number(row,"Net_pnl")?;
+        Ok(())
+    })?;
+    while cursor<curve_count {
+        equal(equity,number(&point_at(cursor)?,"Equity_value")?,"valuation P&L/NAV")?;
+        cursor+=1;
     }
     Ok(())
 }

@@ -7,16 +7,14 @@ market frames instead of calling provider APIs directly.
 
 from __future__ import annotations
 
-import hashlib
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional
 
 import pandas as pd
-import exchange_calendars as xcals  # type: ignore[import-untyped]
-
 from dataloader import atomic_ingress_handoff as _atomic_handoff
+from runtime_contracts.calendar_windows import CalendarWindowError, resolve_calendar_window
 
 from runtime_contracts.provider_authority import (
     MarketDataContractError,
@@ -54,7 +52,8 @@ _CSV_MAX_DECODED_BATCH_BYTES = 64 * 1024 * 1024
 # batch limit: a long execution stream plus one or more reference streams may
 # legitimately contain more metadata rows while each connector batch remains
 # bounded.
-_V3_HANDOFF_METADATA_MAX_ROWS = 32_768
+# Aggregate raw/cash parent + stock parent metadata; each parent retains its 32768 bound.
+_V3_HANDOFF_METADATA_MAX_ROWS = 65_536
 _V3_HANDOFF_METADATA_MAX_BYTES = 64 * 1024 * 1024
 _CSV_OHLCV_FIELDS = ("open", "high", "low", "close", "volume")
 _CSV_INGRESS_COLUMNS = (
@@ -82,44 +81,6 @@ _TARGET_ARROW_CONNECTOR_ROUTES = {
 }
 
 
-def _validate_external_feature_contracts(spec: Dict[str, Any]) -> None:
-    """Reject legacy reference mappings before any provider I/O occurs."""
-
-    features = spec.get("external_features")
-    if features is None:
-        return
-    if not isinstance(features, list):
-        raise MarketDataContractError(
-            "external_feature_time_contract_required",
-            "external_features must be a list of versioned time contracts",
-            provider="external_feature",
-        )
-    for index, feature in enumerate(features):
-        if (
-            not isinstance(feature, dict)
-            or feature.get("schema_version") != "external_feature_time.v1"
-        ):
-            raise MarketDataContractError(
-                "external_feature_time_contract_required",
-                "external features require the versioned event-time and available-time contract",
-                provider="external_feature",
-                details={
-                    "feature_index": index,
-                    "required_schema_version": "external_feature_time.v1",
-                },
-            )
-        availability = feature.get("availability")
-        if (
-            not isinstance(availability, dict)
-            or availability.get("event_time_field") != "event_timestamp"
-            or availability.get("available_time_field") != "available_timestamp"
-        ):
-            raise MarketDataContractError(
-                "external_feature_time_contract_invalid",
-                "external feature availability evidence is incomplete",
-                provider="external_feature",
-                details={"feature_index": index},
-            )
 
 
 @dataclass(frozen=True)
@@ -415,13 +376,24 @@ def _request_preflight(
         estimate_kind = "exact"
         estimate_basis = "crypto_24_7_duration"
     else:
-        calendar = xcals.get_calendar("XNYS")
-        last_inclusive = (end - pd.Timedelta(1, unit="ns")).date()
-        sessions = calendar.sessions_in_range(start.date(), last_inclusive)
+        calendar_id = "XNYS"
+        try:
+            resolution = resolve_calendar_window(
+                calendar_id,
+                str(start_raw),
+                str(end_raw),
+            )
+        except CalendarWindowError as exc:
+            raise MarketDataContractError(
+                f"calendar_window_{exc.code}",
+                str(exc),
+                provider=provider,
+                details={"calendar_id": calendar_id},
+            ) from exc
         rows_per_symbol = 0
-        for session in sessions:
-            session_open = calendar.session_open(session)
-            session_close = calendar.session_close(session)
+        for session in resolution.sessions:
+            session_open = session.open_timestamp
+            session_close = session.close_timestamp
             clipped_start = max(start, session_open)
             clipped_end = min(end, session_close)
             if clipped_end <= clipped_start:
@@ -725,29 +697,6 @@ def market_data_spec_from_requirements(
     if not spec.get("symbols"):
         raise ValueError("EngineRequest data_requirements.symbols must not be empty")
     return spec
-
-
-def _normalize_time_index(values: Any, *, index_kind: str) -> pd.DatetimeIndex:
-    index = pd.DatetimeIndex(pd.to_datetime(values, errors="coerce"))
-    if index.isna().any():
-        raise ValueError("market data contains invalid timestamps")
-    if index_kind == "session_label":
-        return index.tz_localize(None).normalize()
-    if index_kind != "event_timestamp":
-        raise ValueError(f"Unknown market data index_kind: {index_kind}")
-    if index.tz is None:
-        raise ValueError(
-            "event_timestamp market data requires timezone-aware timestamps"
-        )
-    return index.tz_convert("UTC")
-
-
-def _sha256_path(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]

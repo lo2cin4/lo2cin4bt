@@ -75,21 +75,21 @@ pub(super) fn execute_runtime_engine_request_batch_with_control(
             .iter()
             .all(|route| *route == RuntimeRoute::ResetTimer)
     {
-        return execute_reset_timer_request_batch(input);
+        return execute_reset_timer_request_batch(input, control);
     }
     if can_share_materialized_bundle
         && routes
             .iter()
             .all(|route| *route == RuntimeRoute::CalendarSameSession)
     {
-        return execute_calendar_same_session_request_batch(input);
+        return execute_calendar_same_session_request_batch(input, control);
     }
     if can_share_materialized_bundle
         && routes
             .iter()
             .all(|route| *route == RuntimeRoute::CalendarOverlay)
     {
-        return execute_calendar_overlay_request_batch(input);
+        return execute_calendar_overlay_request_batch(input, control);
     }
     if can_share_materialized_bundle
         && routes
@@ -239,15 +239,56 @@ pub(super) fn signal_requests_share_prepared_stream_contract(
 pub(super) fn validate_batch_bundle_and_requests(
     input: &RuntimeEngineRequestBatchExecutionInput,
 ) -> Result<(), EngineRuntimeError> {
-    for request in &input.engine_requests {
-        request.validate().map_err(runtime_request_error)?;
+    let control = BatchExecutionControl::disabled(input.engine_requests.len(), input.market_data_bundle.row_count);
+    validate_batch_bundle_and_requests_with_control(input, &control)
+}
+
+pub(super) fn validate_batch_bundle_and_requests_with_control(
+    input: &RuntimeEngineRequestBatchExecutionInput,
+    control: &BatchExecutionControl<'_>,
+) -> Result<(), EngineRuntimeError> {
+    // Preparation below always uses this invocation's same immutable bundle.
+    // Data requirements and stream binding contain the complete stream graph.
+    // Request-specific validity and sealed identity checks still run on every hit.
+    let mut prepared_contracts = BTreeSet::new();
+    for (index, request) in input.engine_requests.iter().enumerate() {
+        control.check_canceled()?;
+        let candidate_bundle = input
+            .source_domain
+            .as_ref()
+            .and_then(|context| {
+                context
+                    .plan_keys
+                    .get(index)
+                    .and_then(|key| context.bundles.get(key))
+            })
+            .unwrap_or(&input.market_data_bundle);
+        validate_runtime_request_for_bundle(request, candidate_bundle)?;
         if request.data_requirements.symbols != input.market_data_bundle.symbols {
             return Err(EngineRuntimeError::InvalidBundle(
                 "bundle symbols do not match EngineRequest batch".to_string(),
             ));
         }
-        let _prepared_runtime_streams =
-            prepare_runtime_streams(request, &input.market_data_bundle)?;
+        validate_bundle_request_binding(request, &input.market_data_bundle)?;
+        let key = serde_json::to_string(&(
+            &request.data_requirements,
+            &request.strategy.stream_binding,
+        )).map_err(|error| EngineRuntimeError::InvalidRequest(error.to_string()))?;
+        if prepared_contracts.insert(key) {
+            validate_runtime_streams(request, &input.market_data_bundle)?;
+        }
+        (control.progress)(serde_json::json!({
+            "request_id": control.request_id,
+            "stage": "backtester",
+            "phase": "stream_contract_validation",
+            "candidate_validated": index + 1,
+            "candidate_total": control.candidate_total,
+            "prepared_contract_count": prepared_contracts.len(),
+            "candidate_completed": 0,
+            "rows_processed": 0,
+            "elapsed_ms": control.started.elapsed().as_millis() as u64,
+        }));
+        control.check_canceled()?;
     }
     Ok(())
 }
@@ -272,6 +313,22 @@ pub(super) fn identical_timeline_config(
         }
     }
     Ok(config)
+}
+
+pub(super) fn validate_runtime_request_for_bundle(
+    request: &EngineRequestV2,
+    bundle: &RuntimeMarketDataBundle,
+) -> Result<(), EngineRuntimeError> {
+    if crate::engine_request::v3_deferred_reference_dependency_fields(request).is_empty() {
+        request.validate().map_err(runtime_request_error)
+    } else {
+        request
+            .validate_v3_preparation()
+            .map_err(runtime_request_error)?;
+        bundle
+            .verify_sealed_pre_session_proof(request)
+            .map_err(EngineRuntimeError::SealedExecutionIdentityMismatch)
+    }
 }
 
 #[cfg(test)]
@@ -304,4 +361,74 @@ mod capability_tests {
         )
         .is_err());
     }
+}
+
+/// Batch coordination only. Each account is executed by the existing single-request route.
+pub(super) fn execute_cash_quantity_batch(
+    input: EngineRequestBatchExecutionV3Input,
+    request_id: &str,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
+    let storage = input.candidate_artifact_run_ids.as_ref().ok_or_else(|| {
+        EngineRuntimeError::InvalidRequest("cash_batch_storage_ids_required".into())
+    })?;
+    let mut candidates = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    for request in &input.engine_requests {
+        request.validate().map_err(runtime_request_error)?;
+        if request.workflow.run_scope != crate::engine_request::RunScopeId::Single
+            || !candidates.insert(request.strategy.strategy_id.clone())
+        {
+            return Err(EngineRuntimeError::InvalidRequest(
+                "cash batch requires unique resolved single finance requests".into(),
+            ));
+        }
+        let path = storage.get(&request.strategy.strategy_id).ok_or_else(|| {
+            EngineRuntimeError::InvalidRequest("cash batch storage identity missing".into())
+        })?;
+        if path.is_empty()
+            || path.len() > 96
+            || !path.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || !paths.insert(path.clone())
+        {
+            return Err(EngineRuntimeError::InvalidRequest(
+                "cash batch storage identity invalid or duplicate".into(),
+            ));
+        }
+    }
+    if storage.len() != candidates.len() {
+        return Err(EngineRuntimeError::InvalidRequest(
+            "cash batch storage identity exact-set differs".into(),
+        ));
+    }
+    let total = input.engine_requests.len();
+    let mut results = Vec::with_capacity(total);
+    for (index, request) in input.engine_requests.iter().enumerate() {
+        if canceled() {
+            return Err(EngineRuntimeError::Canceled);
+        }
+        progress(
+            serde_json::json!({"request_id":request_id,"stage":"backtester","phase":"cash_candidate_started","candidate_completed":index,"candidate_total":total,"candidate_id":request.strategy.strategy_id,"last_heartbeat_at":chrono::Utc::now().to_rfc3339()}),
+        );
+        let result = execute_engine_request_v3_retained_with_callbacks(
+            EngineRequestExecutionV3Input {
+                engine_request: request.clone(),
+                market_data_bundle: input.market_data_bundle.clone(),
+                market_data_bundle_root: input.market_data_bundle_root.clone(),
+                artifact_output_dir: input.artifact_output_dir.clone(),
+                artifact_run_id: storage.get(&request.strategy.strategy_id).cloned(),
+            },
+            input.result_materialization,
+            canceled,
+            progress,
+        )?;
+        results.push(result);
+        progress(
+            serde_json::json!({"request_id":request_id,"stage":"backtester","phase":"cash_candidate_completed","candidate_completed":index+1,"candidate_total":total,"candidate_id":request.strategy.strategy_id,"last_heartbeat_at":chrono::Utc::now().to_rfc3339()}),
+        );
+    }
+    Ok(
+        serde_json::json!({"schema_version":"cash_engine_batch.v1","cash_results":results,"executed_count":total,"source_content_hash":input.market_data_bundle.seal.content_hash}),
+    )
 }

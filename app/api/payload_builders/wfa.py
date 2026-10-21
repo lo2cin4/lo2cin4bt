@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional, cast
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
+from runtime_contracts.windows_path_io import io_path
 
 from .payload_support import (
     WFA_DASHBOARD_SCHEMA_VERSION,
@@ -31,6 +33,8 @@ class _WfaPayloadMixin:
                 isinstance(cached_payload, dict)
                 and cached_payload.get("schema_version") == WFA_DASHBOARD_SCHEMA_VERSION
                 and self._payload_source_refs_exist(cached_payload)
+                and all(str(source) in cached_payload.get('artifact_source_refs', [])
+                    for source in self._artifact_paths(run_id, 'wfa_candidate_diagnostics_parquet'))
             ):
                 return path
         wfa_path = self._wfa_dashboard_artifact_path(run_id)
@@ -39,7 +43,7 @@ class _WfaPayloadMixin:
                 "wfa dashboard requires selected-optimum WFA parquet"
             )
         wfa_metadata = self._wfa_sidecar_metadata(run_id, wfa_path)
-        df = pd.read_parquet(wfa_path)
+        df = pd.read_parquet(io_path(wfa_path))
         if df.empty:
             raise FileNotFoundError("wfa parquet is empty")
         source_row_count = int(len(df))
@@ -59,6 +63,19 @@ class _WfaPayloadMixin:
                 run_id, "wfa_candidate_diagnostics_parquet"
             )
         ]
+        if diagnostic_artifacts:
+            diagnostic_rows = []
+            for source in diagnostic_artifacts:
+                if len(diagnostic_rows) >= 500:
+                    break
+                parquet = pq.ParquetFile(io_path(source))
+                for batch in parquet.iter_batches(batch_size=500):
+                    remaining = 500 - len(diagnostic_rows)
+                    diagnostic_rows.extend(self._records_from_frame(batch.slice(0, remaining).to_pandas()))
+                    if len(diagnostic_rows) >= 500:
+                        break
+        for diagnostic in diagnostic_rows:
+            diagnostic['semantic_combo'] = self._parse_semantic_combo(diagnostic.get('semantic_combo'))
         metric_priority = [
             "oos_sharpe",
             "oos_calmar",
@@ -410,7 +427,19 @@ class _WfaPayloadMixin:
         strategy_summary = self._strategy_summary(run_id)
         annualization = wfa_metadata.get("annualization")
         if isinstance(annualization, dict):
-            if (
+            if annualization.get("account_model") == "usdt_perpetual":
+                periods = annualization.get("periods_per_year")
+                rate = annualization.get("risk_free_rate_annual")
+                if (
+                    isinstance(periods, bool) or not isinstance(periods, (int, float))
+                    or not math.isfinite(periods) or periods <= 0
+                    or isinstance(rate, bool) or not isinstance(rate, (int, float))
+                    or not math.isfinite(rate)
+                    or annualization.get("valuation_projection")
+                    != "last_account_equity_per_source_session_with_opening_cash_anchor.v1"
+                ):
+                    raise ValueError("WFA native annualization metadata is invalid")
+            elif (
                 annualization.get("schema_version") != "metrics_annualization.v1"
                 or annualization.get("basis") != "session_close_projection"
                 or annualization.get("projection_policy")
@@ -448,7 +477,7 @@ class _WfaPayloadMixin:
                 }
             ),
             "generated_at": self._now_iso(),
-            "artifact_source_refs": [str(wfa_path)],
+            "artifact_source_refs": [str(wfa_path), *diagnostic_artifacts],
         }
         self._write_json(path, payload)
         return path
@@ -827,7 +856,7 @@ class _WfaPayloadMixin:
             )
         for path in candidates:
             try:
-                df = pd.read_parquet(path)
+                df = pd.read_parquet(io_path(path))
             except Exception as exc:
                 raise ValueError(f"WFA artifact cannot be read: {path}") from exc
             if df.empty:

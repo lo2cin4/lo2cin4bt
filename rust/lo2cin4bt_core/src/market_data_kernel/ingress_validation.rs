@@ -542,6 +542,8 @@ pub(super) fn read_verified_session_window_authority(
         },
     ];
     let spec = TableSpec {
+        source_derivation_input: None,
+        stock_price_basis_policy: None,
         table_id: format!("session_windows.{}", authority.calendar_id),
         role: "session_windows".to_string(),
         transport: "parquet".to_string(),

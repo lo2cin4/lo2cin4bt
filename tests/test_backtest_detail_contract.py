@@ -18,6 +18,31 @@ def _write(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+def test_detail_index_reader_supports_windows_long_paths(tmp_path: Path) -> None:
+    from runtime_contracts.windows_path_io import io_path
+
+    directory = tmp_path / ("nested-" * 12) / ("detail-" * 12)
+    directory_io = Path(io_path(directory))
+    directory_io.mkdir(parents=True)
+    path = directory / ("candidate-" * 10 + ".json")
+    assert len(str(path)) > 260
+    Path(io_path(path)).write_text('{"schema_version": "backtest_detail_index.v2"}', encoding="utf-8")
+    assert BacktestDetailContractService._read_json(path) == {
+        "schema_version": "backtest_detail_index.v2"
+    }
+    source = {
+        "schema_version": "canonical_result_bundle.v1",
+        "validation": {"status": "valid"},
+        "result_hashes": ["a" * 64],
+    }
+    Path(io_path(path)).write_text(json.dumps(source), encoding="utf-8")
+    payload = {"artifact_source_refs": [str(path)], "source_hashes": ["a" * 64]}
+    BacktestDetailContractService._validate_canonical_source(payload)
+    payload["source_hashes"] = ["b" * 64]
+    with pytest.raises(ValueError, match="matching validated canonical result"):
+        BacktestDetailContractService._validate_canonical_source(payload)
+
+
 def _publish_detail(registry: AppRegistry, run_id: str, candidate_id: str, path: Path, schema: str) -> None:
     stored = json.loads(path.read_text(encoding="utf-8"))
     shared = []
@@ -149,6 +174,8 @@ def test_backtest_detail_api_projects_canonical_time_and_annualization() -> None
             "backtest_id": backtest_id,
         }
     )
+    service._perpetual_detail_projection = lambda *_: None
+    service._cash_ledger_projection = lambda *_: None
     service.metrics_contract_payload = SimpleNamespace(
         load=lambda run_id: {
             "strategy_summary": {

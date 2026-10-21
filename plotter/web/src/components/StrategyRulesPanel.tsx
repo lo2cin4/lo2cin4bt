@@ -1,5 +1,6 @@
 import type { Language } from '../i18n'
 import { useAppStore } from '../store'
+import { configuredCostSummary, localizeExecutionSummary, savedStrategySummaryValue } from '../strategyPresentation'
 
 type StrategyRulesPanelProps = {
   summary?: Record<string, any>
@@ -14,7 +15,7 @@ const strategyRulesCopy = {
     mode: 'Mode',
     workflow: 'Workflow',
     execution: 'Execution',
-    costs: 'Costs',
+    costs: 'Configured Costs',
     entry: 'Entry',
     exit: 'Exit',
     domain: 'Parameter Range',
@@ -28,7 +29,7 @@ const strategyRulesCopy = {
     mode: '模式',
     workflow: '流程',
     execution: '執行',
-    costs: '成本',
+    costs: '設定成本',
     entry: '入場',
     exit: '出場',
     domain: '參數範圍',
@@ -64,13 +65,35 @@ function visibleValues(values: string[], unavailable: string, loadingText: strin
 }
 
 export function localizeStrategyRuleValue(key: string, rawValue: string, language: Language) {
-  if (language !== 'zh-Hant') return rawValue
-  let value = rawValue
-  const normalized = value.trim().toLowerCase()
+  const formatted=key==='cost_label'?configuredCostSummary(rawValue,language):rawValue
+  if (language !== 'zh-Hant') return formatted
+  if (key === 'execution_label' && rawValue.trim() === 'exact_next_bar') return '下一根 K 線執行'
+  if (key === 'calendar_label' && rawValue.trim() === 'CRYPTO_24_7') return '全天候交易（每週 7 天，UTC）'
+  if (key === 'frequency_label') {
+    const interval = /^(\d+)\s+(second|minute|hour|day|week)s?$/i.exec(rawValue.trim())
+    if (interval) return `${interval[1]} ${{second:'秒',minute:'分鐘',hour:'小時',day:'日',week:'週'}[interval[2].toLowerCase() as 'second'|'minute'|'hour'|'day'|'week']}`
+    return '此頻率格式的含義未確定'
+  }
+  if (key === 'period_label') {
+    const iso = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g
+    const matches = rawValue.match(iso)
+    if (matches) {
+      const valid = matches.every(value => {
+        const calendar = new Date(value.slice(0,10)+'T00:00:00Z')
+        return Number.isFinite(new Date(value).getTime()) && Number.isFinite(calendar.getTime()) && calendar.toISOString().slice(0,10) === value.slice(0,10)
+      })
+      return valid ? rawValue.replace(iso, value => new Date(value).toISOString().slice(0,16).replace('T',' ')+' UTC').replace(/\s*(?:->|→)\s*/g,' 至 ').replace(/\blatest available\b/gi,'最新可用') : '期間未提供有效日期'
+    }
+  }
+  if (['execution_label','calendar_label'].includes(key) && /^[A-Z0-9]+(?:_[A-Z0-9]+)+$/i.test(rawValue.trim())) return key === 'execution_label' ? '此執行代碼的含義未確定' : '此日曆代碼的含義未確定'
+  let value = localizeExecutionSummary(key, formatted, language)
+  const normalized = value.trim().toLowerCase().replace(/_/g,' ')
   const exactZh: Record<string, string> = {
     'single-asset signal strategy': '單資產訊號策略',
     'multi-asset portfolio': '多資產投資組合',
     'multi-asset signal portfolio': '多資產訊號投資組合',
+    'selection timing portfolio': '標的選擇與擇時組合',
+    'allocation portfolio': '資產配置組合',
     'calendar/session event trading': '日曆 / 交易時段事件策略',
     'parameter matrix': '參數矩陣',
     'single backtest': '單次回測',
@@ -89,7 +112,7 @@ export function localizeStrategyRuleValue(key: string, rawValue: string, languag
   }
   if (exactZh[normalized]) return exactZh[normalized]
 
-  if (key === 'asset_label') {
+  if (key === 'asset_label' || key === 'period_label') {
     return value
       .replace(/\blatest available\b/gi, '最新可用')
       .replace(/\bassets\b/gi, '個標的')
@@ -97,12 +120,15 @@ export function localizeStrategyRuleValue(key: string, rawValue: string, languag
 
   if (key === 'cost_label') {
     return value
-      .replace(/\btransaction cost\b/gi, '交易成本')
+      .replace(/\btransaction[_ ]cost\b/gi, '交易成本')
       .replace(/\bslippage\b/gi, '滑價')
+      .replace(/\bshort_borrow_rate_annual\b/gi, '年化融券費率')
+      .replace(/\bborrow_day_count\s*[:=]\s*(\d+)\b/gi, '借券計息日數基準：$1')
       .replace(/;/g, '；')
   }
 
   if (key === 'parameter_domain_label') {
+    if (value === 'No tunable parameter domain recorded.') return '未記錄可調整的參數範圍。'
     return value
       .replace(/:\s*/g, '：')
       .replace(/\bto\b/gi, '至')
@@ -140,14 +166,38 @@ export function localizeStrategyRuleValue(key: string, rawValue: string, languag
   return value
 }
 
+export function allocationRuleValue(summary: Record<string, any>, kind: 'Allocation'|'Rebalance', language: Language): string {
+  const steps=Array.isArray(summary.logic_steps)?summary.logic_steps:[]
+  const step=steps.find(item=>String(item?.kind||'').toLowerCase()===kind.toLowerCase())
+  const value=typeof step?.detail==='string'?step.detail.trim():''
+  if(language!=='zh-Hant')return value
+  if(kind==='Rebalance' && /^(?:trigger:\s*)?(?:op:\s*)?calendar\.year[_ ]start$/i.test(value))return '每年第一個交易日再平衡'
+  return kind==='Allocation'?value.replace(/\bmethod:\s*fixed[_ ]weights\b/gi,'固定權重').replace(/\bweights:\s*/gi,'目標權重：').replace(/\bcash policy:\s*keep unallocated cash\b/gi,'未配置資金保留現金'):value
+}
+
+export function headerSummaryValue(summary: Record<string, any>, key: string, language: Language) {
+  const value = savedStrategySummaryValue(summary, key, language)
+  if ((key === 'entry_rule' || key === 'exit_rule') && value === (language === 'zh-Hant' ? '保存的訊號資料不足，無法提供完整規則' : 'Saved signal evidence is insufficient for a complete rule')) {
+    return language === 'zh-Hant' ? '此摘要未提供完整訊號步驟；請查看候選詳情' : 'This summary lacks complete signal steps; see candidate details'
+  }
+  return value
+}
+
+export function hasOpenEndedSourcePeriod(value: unknown) {
+  return typeof value === 'string' && /(?:\blatest available\b|最新可用)/i.test(value)
+}
+
 export function StrategyRulesPanel({ summary = {}, loading = false, className = '' }: StrategyRulesPanelProps) {
   const language = useAppStore((state) => state.language)
   const copy = strategyRulesCopy[language]
+  const allocation=summary.strategy_profile_id==='allocation_portfolio'
   const valueFor = (key: string, useLoading = loading) =>
-    localizeStrategyRuleValue(key, strategyRuleValue(summary, key, useLoading, copy.unavailable, copy.loading), language)
+    localizeStrategyRuleValue(key, (!useLoading?headerSummaryValue(summary,key,language):undefined)
+      ?? strategyRuleValue(summary, key, useLoading, copy.unavailable, copy.loading), language)
+  const periodVisible = !hasOpenEndedSourcePeriod(summary.period_label)
   const context = visibleValues([
     valueFor('asset_label'),
-    valueFor('period_label'),
+    periodVisible ? valueFor('period_label') : '',
     valueFor('frequency_label'),
   ], copy.unavailable, copy.loading)
   const calendar = visibleValues([
@@ -160,11 +210,11 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
       <div className="metrics-header-label">{copy.title}</div>
       <div className="metrics-strategy-line">
         <span>{copy.asset}</span>
-        <strong>{context.length ? context.join(' | ') : valueFor('asset_label')}</strong>
+        <strong title={[summary.asset_label,periodVisible ? summary.period_label : null,summary.frequency_label].filter(Boolean).join(' | ')}>{context.length ? context.join(' | ') : valueFor('asset_label')}</strong>
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.mode}</span>
-        <strong>{valueFor('mode_label')}</strong>
+        <strong title={String(summary.mode_label||'')}>{valueFor('mode_label')}</strong>
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.workflow}</span>
@@ -172,30 +222,35 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.execution}</span>
-        <strong>{valueFor('execution_label')}</strong>
+        <strong title={String(summary.execution_label||'')}>{valueFor('execution_label')}</strong>
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.costs}</span>
-        <strong>{valueFor('cost_label')}</strong>
+        <strong title={String(summary.cost_label||'')}>{valueFor('cost_label')}</strong>
       </div>
       <div className="metrics-strategy-line">
-        <span>{copy.entry}</span>
-        <strong>{valueFor('entry_rule')}</strong>
+        <span>{allocation?(language==='zh-Hant'?'目標配置':'Target allocation'):copy.entry}</span>
+        <strong title={String(summary.entry_rule||'')}>{allocation?allocationRuleValue(summary,'Allocation',language)||copy.unavailable:valueFor('entry_rule')}</strong>
       </div>
       <div className="metrics-strategy-line">
-        <span>{copy.exit}</span>
-        <strong>{valueFor('exit_rule')}</strong>
+        <span>{allocation?(language==='zh-Hant'?'再平衡':'Rebalance'):copy.exit}</span>
+        <strong title={String(summary.exit_rule||'')}>{allocation?allocationRuleValue(summary,'Rebalance',language)||copy.unavailable:valueFor('exit_rule')}</strong>
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.domain}</span>
-        <strong>{valueFor('parameter_domain_label')}</strong>
+        <strong title={String(summary.parameter_domain_label||'')}>{valueFor('parameter_domain_label')}</strong>
       </div>
       {calendar.length ? (
         <div className="metrics-strategy-line">
           <span>{copy.calendar}</span>
-          <strong>{calendar.join(' | ')}</strong>
+          <strong title={[summary.calendar_label,summary.calendar_id,summary.timezone_label,summary.timezone].filter(Boolean).join(' | ')}>{calendar.join(' | ')}</strong>
         </div>
       ) : null}
+      {!loading && hasRenderableStrategySummary(summary) ? <details data-testid="strategy-rules-source">
+        <summary>{language==='zh-Hant'?'保存的策略來源與原始數值':'Saved strategy source and exact values'}</summary>
+        <pre>{JSON.stringify({strategy_profile_id:summary.strategy_profile_id,period_label:summary.period_label,parameter_domain_label:summary.parameter_domain_label,mode_label:summary.mode_label,execution_label:summary.execution_label,
+          calendar_id:summary.calendar_id,calendar_label:summary.calendar_label,timezone:summary.timezone,timezone_label:summary.timezone_label,frequency_label:summary.frequency_label,cost_label:summary.cost_label,entry_rule:summary.entry_rule,exit_rule:summary.exit_rule,logic_steps:summary.logic_steps},null,2)}</pre>
+      </details> : null}
     </div>
   )
 }

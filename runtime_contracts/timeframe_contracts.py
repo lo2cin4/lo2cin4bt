@@ -10,6 +10,11 @@ from typing import Any
 
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
+from .calendar_windows import (
+    CalendarWindowError,
+    validate_calendar_window_start as validate_explicit_calendar_window_start,
+)
+
 
 _CONTRACT_ROOT = (
     Path(__file__).resolve().parents[1] / "backtester" / "contracts" / "runtime"
@@ -29,6 +34,42 @@ _MAX_I64_NANOSECONDS = (1 << 63) - 1
 REFERENCE_MAX_AGE_DURATION_MALFORMED = "reference_max_age_duration_malformed"
 REFERENCE_MAX_AGE_DURATION_ZERO = "reference_max_age_duration_zero"
 REFERENCE_MAX_AGE_DURATION_OVERFLOW = "reference_max_age_duration_overflow"
+CALENDAR_WINDOW_START_BEFORE_FIRST_SESSION = (
+    "calendar_window_start_before_first_session"
+)
+CALENDAR_WINDOW_START_INVALID = "calendar_window_start_invalid"
+
+
+def validate_calendar_window_start(
+    value: Any,
+    calendar_id: Any,
+    *,
+    field: str,
+) -> None:
+    """Validate a requested start through an explicit calendar window.
+
+    The default calendar object's loaded first session is not a historical
+    lower bound.  The isolated explicit resolver owns supported calendar
+    bounds and schedule construction; this wrapper preserves the existing
+    ValueError surface used by config normalization.
+    """
+
+    raw_value = str(value or "").strip()
+    raw_calendar = str(calendar_id or "").strip()
+    if not raw_value:
+        return
+    if raw_calendar not in {"XNYS", "XKRX", "CRYPTO_24_7"}:
+        # Unknown-calendar handling remains owned by the existing provider and
+        # schema contracts; this helper must not invent a calendar boundary.
+        return
+    try:
+        validate_explicit_calendar_window_start(
+            raw_calendar,
+            raw_value,
+            field=field,
+        )
+    except CalendarWindowError as exc:
+        raise ValueError(f"{exc.code}: {field}={raw_value!r}: {exc}") from exc
 
 
 def parse_external_feature_max_age_ns(value: Any) -> int:

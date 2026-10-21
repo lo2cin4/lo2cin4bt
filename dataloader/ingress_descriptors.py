@@ -7,10 +7,14 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence
 
-import exchange_calendars as xcals  # type: ignore[import-untyped]
-import pandas as pd
-
 from runtime_contracts.provider_authority import MarketDataContractError
+from runtime_contracts.request_coverage import validate_request_coverage_contract
+from runtime_contracts.calendar_windows import (
+    CalendarWindowError,
+    resolve_calendar_window,
+    session_window_records,
+    validate_session_window_records,
+)
 
 from .atomic_ingress_handoff import IngressHandoffMetadataBudget
 from .market_data_loader_support import *  # noqa: F403
@@ -22,6 +26,34 @@ from .market_data_loader_support import _atomic_json_bytes, _atomic_thaw
 
 
 class _IngressDescriptorMixin:
+    @staticmethod
+    def _validated_xm2c_stream_coverage(value: Any) -> Dict[str, Any] | None:
+        """Validate and preserve one stream's B1 request/coverage object."""
+        if value is None:
+            return None
+        if not isinstance(value, Mapping):
+            raise MarketDataContractError(
+                "xm2c_request_coverage_invalid",
+                "xm2c-1 request_coverage stream must be an object",
+                provider="market_data",
+            )
+        stream = dict(value)
+        try:
+            validate_request_coverage_contract(
+                {
+                    "contract_version": "xm2c-1",
+                    "execution": stream,
+                    "references": {},
+                }
+            )
+        except ValueError as exc:
+            raise MarketDataContractError(
+                "xm2c_request_coverage_invalid",
+                str(exc),
+                provider="market_data",
+            ) from exc
+        return stream
+
     def _issue_v3_ingress_capability(
         self,
         *,
@@ -52,6 +84,25 @@ class _IngressDescriptorMixin:
     def _cleanup_v3_ingress_roots(owned_roots: Sequence[Path]) -> None:
         for root in reversed(tuple(owned_roots)):
             try:
+                company = Path("C:/Company").resolve()
+                resolved = root.resolve()
+                if resolved.is_relative_to(company):
+                    from datetime import datetime
+                    import json
+                    import warnings
+                    relative = resolved.relative_to(company)
+                    if not relative.parts or relative.parts[0] == ".trash":
+                        raise ValueError("invalid Company cleanup target")
+                    recovery_root = company / ".trash" / (datetime.now().strftime("%Y%m%d-%H%M%S%f") + "-" + uuid.uuid4().hex)
+                    recovery = recovery_root / relative
+                    recovery.parent.mkdir(parents=True, exist_ok=False)
+                    try:
+                        root.rename(recovery)
+                    except PermissionError:
+                        warnings.warn("Owned ingress remains locked; preserved at " + str(root))
+                        continue
+                    (recovery_root / "recovery.json").write_text(json.dumps({"original": str(root), "recovery": str(recovery)}, indent=2), encoding="utf-8")
+                    continue
                 if root.is_symlink():
                     root.unlink(missing_ok=True)
                 elif root.is_dir():
@@ -109,6 +160,7 @@ class _IngressDescriptorMixin:
         issued: Mapping[str, Any],
         issued_root: Path,
         feature_spec: Mapping[str, Any] | None = None,
+        request_coverage: Mapping[str, Any] | None = None,
     ) -> Dict[str, Any]:
         artifact = result.get("artifact")
         if not isinstance(artifact, Mapping):
@@ -165,6 +217,18 @@ class _IngressDescriptorMixin:
                 result.get("calendar_rules_version") or "runtime-v1"
             ),
         }
+        if result.get("provider_id") == "binance" and "market_type" in result:
+            source_identity["market_type"] = result["market_type"]
+        if "account_inputs" in result:
+            source_identity["account_inputs"] = dict(result["account_inputs"])
+        stream_coverage = result.get("request_coverage")
+        if stream_coverage is None:
+            stream_coverage = request_coverage
+        validated_coverage = _IngressDescriptorMixin._validated_xm2c_stream_coverage(
+            stream_coverage
+        )
+        if validated_coverage is not None:
+            descriptor["request_coverage"] = validated_coverage
         if feature_spec is None:
             descriptor["provider_id"] = str(result.get("provider_id") or "")
         else:
@@ -197,62 +261,16 @@ class _IngressDescriptorMixin:
         observer: IngressHandoffMetadataBudget,
         canonical_source_id: str,
     ) -> list[Dict[str, str]]:
-        start_time = pd.Timestamp(start)
-        end_time = pd.Timestamp(end_exclusive)
-        start_time = (
-            start_time.tz_localize("UTC")
-            if start_time.tzinfo is None
-            else start_time.tz_convert("UTC")
-        )
-        end_time = (
-            end_time.tz_localize("UTC")
-            if end_time.tzinfo is None
-            else end_time.tz_convert("UTC")
-        )
-        if not start_time < end_time:
+        try:
+            resolution = resolve_calendar_window(calendar_id, start, end_exclusive)
+        except CalendarWindowError as exc:
             raise MarketDataContractError(
-                "ingress_session_window_invalid",
-                "raw ingress session metadata requires an ordered time window",
+                f"ingress_{exc.code}",
+                str(exc),
                 provider="market_data",
-            )
+            ) from exc
+        candidates = session_window_records(resolution)
         values: list[Dict[str, str]] = []
-        if calendar_id == "CRYPTO_24_7":
-            labels = pd.date_range(
-                start_time.normalize(),
-                (end_time - pd.Timedelta(1, unit="ns")).normalize(),
-                freq="D",
-                tz="UTC",
-            )
-            candidates = [
-                {
-                    "session_label": label.strftime("%Y-%m-%d"),
-                    "open_timestamp": label.isoformat().replace("+00:00", "Z"),
-                    "close_timestamp": (label + pd.Timedelta(days=1))
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                }
-                for label in labels
-            ]
-        else:
-            calendar = xcals.get_calendar(calendar_id)
-            sessions = calendar.sessions_in_range(
-                start_time.tz_convert(None).normalize(),
-                (end_time - pd.Timedelta(1, unit="ns")).tz_convert(None).normalize(),
-            )
-            candidates = [
-                {
-                    "session_label": str(session.date()),
-                    "open_timestamp": calendar.session_open(session)
-                    .tz_convert("UTC")
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                    "close_timestamp": calendar.session_close(session)
-                    .tz_convert("UTC")
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                }
-                for session in sessions
-            ]
         for candidate in candidates:
             observer.reserve_before_materialize(
                 rows=1,
@@ -262,6 +280,30 @@ class _IngressDescriptorMixin:
             )
             values.append(candidate)
         return values
+
+    @staticmethod
+    def _validate_v3_session_metadata(
+        descriptor: Dict[str, Any],
+        *,
+        calendar_id: str,
+        start: str,
+        end_exclusive: str,
+        row_labels: set[str] | None = None,
+    ) -> None:
+        try:
+            validate_session_window_records(
+                calendar_id,
+                start,
+                end_exclusive,
+                descriptor.get("session_windows"),
+                row_labels=row_labels,
+            )
+        except CalendarWindowError as exc:
+            raise MarketDataContractError(
+                f"ingress_{exc.code}",
+                str(exc),
+                provider="market_data",
+            ) from exc
 
     @staticmethod
     def _result_time_window(result: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -286,11 +328,19 @@ class _IngressDescriptorMixin:
         observer: IngressHandoffMetadataBudget,
         item_kind: str,
         canonical_source_id: str,
+        reserved_rows: int | None = None,
     ) -> None:
         accounting = descriptor.get("metadata_accounting")
-        if isinstance(accounting, Mapping) and accounting:
+        if (
+            isinstance(accounting, Mapping)
+            and accounting
+            and (
+                reserved_rows is None
+                or accounting.get("reserved_rows") == reserved_rows
+            )
+        ):
             return
-        reserved_rows = 0
+        session_rows = 0
         reserved_bytes = 0
         for window in descriptor["session_windows"]:
             encoded = _atomic_json_bytes(window)
@@ -300,19 +350,22 @@ class _IngressDescriptorMixin:
                 item_kind="session_window",
                 canonical_source_id=canonical_source_id,
             )
-            reserved_rows += 1
+            session_rows += 1
             reserved_bytes += encoded
         without_accounting = dict(descriptor)
         without_accounting.pop("metadata_accounting", None)
         encoded = _atomic_json_bytes(without_accounting)
+        row_reservation = (
+            reserved_rows if reserved_rows is not None else session_rows + 1
+        )
         observer.reserve_before_materialize(
-            rows=1,
+            rows=row_reservation,
             encoded_bytes=encoded,
             item_kind=item_kind,
             canonical_source_id=canonical_source_id,
         )
         descriptor["metadata_accounting"] = {
-            "reserved_rows": reserved_rows + 1,
+            "reserved_rows": row_reservation,
             "reserved_encoded_bytes": reserved_bytes + encoded,
             "reservation_phase": "before_python_materialization",
         }

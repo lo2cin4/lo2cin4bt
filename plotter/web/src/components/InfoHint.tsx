@@ -53,7 +53,7 @@ export function InfoHint({ label, body, side = 'right' }: InfoHintProps) {
       <span
         ref={triggerRef}
         className="info-hint-trigger"
-        aria-label={`About ${label}`}
+        aria-label={/[\u3400-\u9fff]/.test(label) ? `關於${label}` : `About ${label}`}
         role="img"
         tabIndex={0}
       >

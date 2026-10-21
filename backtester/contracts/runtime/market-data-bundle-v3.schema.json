@@ -5,384 +5,2964 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema_version", "contract_id", "bundle_id", "seal", "ingress_contract",
-    "aggregation_policy", "execution_stream", "reference_streams", "calendars",
-    "tables", "quality", "lineage", "mapping_derivation_policy",
+    "schema_version",
+    "contract_id",
+    "bundle_id",
+    "seal",
+    "ingress_contract",
+    "aggregation_policy",
+    "execution_stream",
+    "reference_streams",
+    "calendars",
+    "tables",
+    "quality",
+    "lineage",
+    "mapping_derivation_policy",
     "compatibility_policy"
   ],
   "properties": {
-    "schema_version": {"const": "market_data_bundle.v3"},
-    "contract_id": {"const": "lo2cin4bt.market_data_bundle.v3"},
-    "bundle_id": {"type": "string", "pattern": "^mdbv3-sha256-[0-9a-f]{64}$"},
-    "seal": {"$ref": "#/$defs/seal"},
-    "ingress_contract": {"const": "market_data_ingress_batch.v1"},
-    "aggregation_policy": {"$ref": "#/$defs/aggregationPolicy"},
-    "execution_stream": {"$ref": "#/$defs/executionStream"},
-    "reference_streams": {"type": "array", "items": {"$ref": "#/$defs/referenceStream"}},
-    "calendars": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/calendar"}},
-    "tables": {"$ref": "#/$defs/tables"},
-    "quality": {"$ref": "#/$defs/quality"},
-    "lineage": {"$ref": "#/$defs/lineage"},
-    "mapping_derivation_policy": {"$ref": "#/$defs/mappingPolicy"},
-    "compatibility_policy": {"const": "reject_v2_without_fallback"}
-  },
-  "$defs": {
-    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "schema_version": {
+      "const": "market_data_bundle.v3"
+    },
+    "contract_id": {
+      "const": "lo2cin4bt.market_data_bundle.v3"
+    },
+    "bundle_id": {
+      "type": "string",
+      "pattern": "^mdbv3-sha256-[0-9a-f]{64}$"
+    },
     "seal": {
-      "type": "object", "additionalProperties": false,
-      "required": ["state", "descriptor_version", "canonicalization", "unicode_policy", "hash_algorithm", "content_hash"],
+      "$ref": "#/$defs/seal"
+    },
+    "ingress_contract": {
+      "const": "market_data_ingress_batch.v1"
+    },
+    "aggregation_policy": {
+      "$ref": "#/$defs/aggregationPolicy"
+    },
+    "execution_stream": {
+      "$ref": "#/$defs/executionStream"
+    },
+    "reference_streams": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/referenceStream"
+      }
+    },
+    "calendars": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/calendar"
+      }
+    },
+    "tables": {
+      "$ref": "#/$defs/tables"
+    },
+    "quality": {
+      "$ref": "#/$defs/quality"
+    },
+    "lineage": {
+      "$ref": "#/$defs/lineage"
+    },
+    "mapping_derivation_policy": {
+      "$ref": "#/$defs/mappingPolicy"
+    },
+    "compatibility_policy": {
+      "const": "reject_v2_without_fallback"
+    },
+    "request_coverage_contract_version": {
+      "const": "xm2c-1"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "request_coverage_contract_version"
+        ]
+      },
+      "then": {
+        "properties": {
+          "execution_stream": {
+            "required": [
+              "request_coverage"
+            ]
+          },
+          "reference_streams": {
+            "items": {
+              "required": [
+                "request_coverage"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tables": {
+            "required": [
+              "cash_open_quote_evidence"
+            ]
+          }
+        },
+        "required": [
+          "tables"
+        ]
+      },
+      "then": {
+        "properties": {
+          "tables": {
+            "required": [
+              "cash_execution_evidence"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "accountInputDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "path",
+        "content_hash",
+        "byte_count",
+        "event_count",
+        "start_ms",
+        "end_exclusive_ms",
+        "mark_interval"
+      ],
       "properties": {
-        "state": {"const": "sealed"},
-        "descriptor_version": {"const": "market_data_bundle_seal_descriptor.v1"},
-        "canonicalization": {"const": "rfc8785-jcs"},
-        "unicode_policy": {"const": "reject_non_nfc"},
-        "hash_algorithm": {"const": "sha256"},
-        "content_hash": {"$ref": "#/$defs/hash"}
+        "schema_version": {
+          "const": "perpetual_account_inputs.v1"
+        },
+        "path": {
+          "const": "perpetual_account_inputs.json"
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "byte_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "event_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_exclusive_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mark_interval": {
+          "enum": [
+            "1m",
+            "3m",
+            "5m",
+            "15m",
+            "30m",
+            "1h"
+          ]
+        }
+      }
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "seal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "descriptor_version",
+        "canonicalization",
+        "unicode_policy",
+        "hash_algorithm",
+        "content_hash"
+      ],
+      "properties": {
+        "state": {
+          "const": "sealed"
+        },
+        "descriptor_version": {
+          "const": "market_data_bundle_seal_descriptor.v1"
+        },
+        "canonicalization": {
+          "const": "rfc8785-jcs"
+        },
+        "unicode_policy": {
+          "const": "reject_non_nfc"
+        },
+        "hash_algorithm": {
+          "const": "sha256"
+        },
+        "content_hash": {
+          "$ref": "#/$defs/hash"
+        }
       }
     },
     "aggregationPolicy": {
-      "type": "object", "additionalProperties": false,
-      "required": ["engine", "direct_source", "derived_source"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "direct_source",
+        "derived_source"
+      ],
       "properties": {
-        "engine": {"const": "shared_rust_bar_aggregation"},
-        "direct_source": {"const": "preserve_declared_bar"},
-        "derived_source": {"const": "aggregate_only_when_declared"}
+        "engine": {
+          "const": "shared_rust_bar_aggregation"
+        },
+        "direct_source": {
+          "const": "preserve_declared_bar"
+        },
+        "derived_source": {
+          "const": "aggregate_only_when_declared"
+        }
       }
     },
     "barSpec": {
-      "type": "object", "additionalProperties": false,
-      "required": ["aggregation", "step", "unit", "price_type", "partial_final_bar_policy"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "aggregation",
+        "step",
+        "unit",
+        "price_type",
+        "partial_final_bar_policy"
+      ],
       "properties": {
-        "aggregation": {"const": "time"},
-        "step": {"type": "integer", "minimum": 1},
-        "unit": {"enum": ["minute", "hour", "session", "day", "week", "month"]},
-        "price_type": {"const": "last"},
-        "partial_final_bar_policy": {"enum": ["emit", "omit"]}
+        "aggregation": {
+          "const": "time"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit": {
+          "enum": [
+            "minute",
+            "hour",
+            "session",
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "price_type": {
+          "const": "last"
+        },
+        "partial_final_bar_policy": {
+          "enum": [
+            "emit",
+            "omit"
+          ]
+        }
       }
     },
     "executionTimestampSemantics": {
-      "type": "object", "additionalProperties": false,
-      "required": ["timestamp_convention", "interval_boundary", "availability_policy"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "timestamp_convention",
+        "interval_boundary",
+        "availability_policy"
+      ],
       "properties": {
-        "timestamp_convention": {"enum": ["bar_open", "bar_close"]},
-        "interval_boundary": {"enum": ["left_open_right_closed", "left_closed_right_open"]},
-        "availability_policy": {"enum": ["bar_close", "explicit_timestamp"]}
+        "timestamp_convention": {
+          "enum": [
+            "bar_open",
+            "bar_close"
+          ]
+        },
+        "interval_boundary": {
+          "enum": [
+            "left_open_right_closed",
+            "left_closed_right_open"
+          ]
+        },
+        "availability_policy": {
+          "enum": [
+            "bar_close",
+            "explicit_timestamp"
+          ]
+        }
       }
     },
     "executionStream": {
-      "type": "object", "additionalProperties": false,
-      "required": ["stream_id", "role", "symbols", "provider_id", "connector_id", "calendar_id", "timezone", "session_scope", "price_basis", "bar_spec", "timestamp_semantics", "table", "session_window_table"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream_id",
+        "role",
+        "symbols",
+        "provider_id",
+        "connector_id",
+        "calendar_id",
+        "timezone",
+        "session_scope",
+        "price_basis",
+        "bar_spec",
+        "timestamp_semantics",
+        "table",
+        "session_window_table"
+      ],
       "properties": {
-        "stream_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
-        "role": {"const": "execution"},
-        "symbols": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
-        "provider_id": {"type": "string", "minLength": 1},
-        "connector_id": {"type": "string", "minLength": 1},
-        "calendar_id": {"type": "string", "minLength": 1},
-        "timezone": {"type": "string", "minLength": 1},
-        "session_scope": {"enum": ["regular", "24x7"]},
-        "price_basis": {"enum": ["raw", "split_adjusted", "split_dividend_adjusted"]},
-        "bar_spec": {"$ref": "#/$defs/barSpec"},
-        "timestamp_semantics": {"$ref": "#/$defs/executionTimestampSemantics"},
-        "table": {"const": "execution_rows"},
-        "session_window_table": {"type": "string", "minLength": 1}
+        "stream_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "role": {
+          "const": "execution"
+        },
+        "symbols": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "market_type": {
+          "enum": [
+            "spot",
+            "usdt_perpetual"
+          ]
+        },
+        "account_inputs": {
+          "$ref": "#/$defs/accountInputDescriptor"
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_scope": {
+          "enum": [
+            "regular",
+            "24x7"
+          ]
+        },
+        "price_basis": {
+          "enum": [
+            "raw",
+            "split_adjusted",
+            "split_dividend_adjusted"
+          ]
+        },
+        "bar_spec": {
+          "$ref": "#/$defs/barSpec"
+        },
+        "timestamp_semantics": {
+          "$ref": "#/$defs/executionTimestampSemantics"
+        },
+        "table": {
+          "const": "execution_rows"
+        },
+        "session_window_table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_coverage": {
+          "$ref": "#/$defs/streamRequestCoverage"
+        }
+      }
+    },
+    "windowIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "start",
+        "end_exclusive",
+        "boundary",
+        "calendar_id",
+        "timezone",
+        "calendar_rules_version",
+        "calendar_logical_rows_hash",
+        "identity_hash"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "instant",
+            "session_date"
+          ]
+        },
+        "start": {
+          "type": "string",
+          "minLength": 1
+        },
+        "end_exclusive": {
+          "type": "string",
+          "minLength": 1
+        },
+        "boundary": {
+          "const": "left_closed_right_open"
+        },
+        "calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "calendar_rules_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "calendar_logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "identity_hash": {
+          "$ref": "#/$defs/hash"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "session_date"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "start": {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              },
+              "end_exclusive": {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "instant"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "start": {
+                "pattern": "T"
+              },
+              "end_exclusive": {
+                "pattern": "T"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "calendarIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calendar_id",
+        "timezone",
+        "calendar_rules_version",
+        "logical_rows_hash"
+      ],
+      "properties": {
+        "calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "calendar_rules_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "materializedCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coverage_kind",
+        "calendar_identity",
+        "requested_window_identity_hash",
+        "session_window_table",
+        "session_window_table_logical_hash",
+        "first_session_label",
+        "last_session_label",
+        "session_count",
+        "row_count",
+        "coverage_identity_hash"
+      ],
+      "properties": {
+        "coverage_kind": {
+          "const": "session_windows"
+        },
+        "calendar_identity": {
+          "$ref": "#/$defs/calendarIdentity"
+        },
+        "requested_window_identity_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "session_window_table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_window_table_logical_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "first_session_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "last_session_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "session_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coverage_identity_hash": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "streamRequestCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "declared_request_window"
+      ],
+      "properties": {
+        "declared_request_window": {
+          "$ref": "#/$defs/windowIdentity"
+        },
+        "materialized_coverage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/materializedCoverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
       }
     },
     "availabilityIdentity": {
       "oneOf": [
-        {"$ref": "#/$defs/providerAvailabilityIdentity"},
-        {"$ref": "#/$defs/localAvailabilityIdentity"}
+        {
+          "$ref": "#/$defs/providerAvailabilityIdentity"
+        },
+        {
+          "$ref": "#/$defs/localAvailabilityIdentity"
+        }
       ]
     },
     "providerAvailabilityIdentity": {
-      "type": "object", "additionalProperties": false,
-      "required": ["model", "lag", "lag_semantics", "identity_component", "event_time_field", "available_time_field", "max_age"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "lag",
+        "lag_semantics",
+        "identity_component",
+        "event_time_field",
+        "available_time_field",
+        "max_age"
+      ],
       "properties": {
-        "model": {"enum": [
-          "provider_session_close_plus_assumed_lag",
-          "provider_bar_close_plus_assumed_lag"
-        ]},
-        "lag": {"type": "string", "pattern": "^PT[0-9]+S$"},
-        "lag_semantics": {"const": "fixture_assumption_not_historical_provider_fact"},
-        "identity_component": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
-        "event_time_field": {"const": "event_timestamp"},
-        "available_time_field": {"const": "available_timestamp"},
-        "max_age": {"type": "string", "pattern": "^P(?:T[1-9][0-9]*[SMH]|[1-9][0-9]*D)$"}
+        "model": {
+          "enum": [
+            "provider_session_close_plus_assumed_lag",
+            "provider_bar_close_plus_assumed_lag"
+          ]
+        },
+        "lag": {
+          "type": "string",
+          "pattern": "^PT[0-9]+S$"
+        },
+        "lag_semantics": {
+          "const": "fixture_assumption_not_historical_provider_fact"
+        },
+        "identity_component": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "event_time_field": {
+          "const": "event_timestamp"
+        },
+        "available_time_field": {
+          "const": "available_timestamp"
+        },
+        "max_age": {
+          "type": "string",
+          "pattern": "^P(?:T[1-9][0-9]*[SMH]|[1-9][0-9]*D)$"
+        }
       }
     },
     "localAvailabilityIdentity": {
-      "type": "object", "additionalProperties": false,
-      "required": ["model", "lag", "lag_semantics", "identity_component", "event_time_field", "available_time_field", "max_age"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "lag",
+        "lag_semantics",
+        "identity_component",
+        "event_time_field",
+        "available_time_field",
+        "max_age"
+      ],
       "properties": {
-        "model": {"const": "explicit_column"},
-        "lag": {"const": "PT0S"},
-        "lag_semantics": {"const": "not_applicable_explicit_column"},
-        "identity_component": {"const": "explicit_available_time"},
-        "event_time_field": {"const": "event_timestamp"},
-        "available_time_field": {"const": "available_timestamp"},
-        "max_age": {"type": "string", "pattern": "^P(?:T[1-9][0-9]*[SMH]|[1-9][0-9]*D)$"}
+        "model": {
+          "const": "explicit_column"
+        },
+        "lag": {
+          "const": "PT0S"
+        },
+        "lag_semantics": {
+          "const": "not_applicable_explicit_column"
+        },
+        "identity_component": {
+          "const": "explicit_available_time"
+        },
+        "event_time_field": {
+          "const": "event_timestamp"
+        },
+        "available_time_field": {
+          "const": "available_timestamp"
+        },
+        "max_age": {
+          "type": "string",
+          "pattern": "^P(?:T[1-9][0-9]*[SMH]|[1-9][0-9]*D)$"
+        }
       }
     },
     "referenceProviderSource": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "provider_id", "symbol"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "provider_id",
+        "symbol"
+      ],
       "properties": {
-        "kind": {"const": "provider_bars"},
-        "provider_id": {"type": "string", "minLength": 1},
-        "symbol": {"type": "string", "minLength": 1}
+        "kind": {
+          "const": "provider_bars"
+        },
+        "provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "referenceLocalFileSource": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "path", "event_time_column", "available_time_column"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "path",
+        "event_time_column",
+        "available_time_column"
+      ],
       "properties": {
-        "kind": {"const": "local_file"},
-        "path": {"type": "string", "minLength": 1},
-        "event_time_column": {"type": "string", "minLength": 1},
-        "available_time_column": {"type": "string", "minLength": 1}
+        "kind": {
+          "const": "local_file"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event_time_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "available_time_column": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "referenceSource": {
       "oneOf": [
-        {"$ref": "#/$defs/referenceProviderSource"},
-        {"$ref": "#/$defs/referenceLocalFileSource"}
+        {
+          "$ref": "#/$defs/referenceProviderSource"
+        },
+        {
+          "$ref": "#/$defs/referenceLocalFileSource"
+        }
       ]
     },
     "referenceProviderWindow": {
-      "type": "object", "additionalProperties": false,
-      "required": ["start", "end_exclusive"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end_exclusive"
+      ],
       "properties": {
-        "start": {"type": "string", "minLength": 1},
-        "end_exclusive": {"type": "string", "minLength": 1}
+        "start": {
+          "type": "string",
+          "minLength": 1
+        },
+        "end_exclusive": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "externalProviderSourceIdentity": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "provider_id", "symbol", "window"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "provider_id",
+        "symbol",
+        "window"
+      ],
       "properties": {
-        "kind": {"const": "provider_bars"},
-        "provider_id": {"type": "string", "minLength": 1},
-        "symbol": {"type": "string", "minLength": 1},
-        "window": {"$ref": "#/$defs/referenceProviderWindow"}
+        "kind": {
+          "const": "provider_bars"
+        },
+        "provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "window": {
+          "$ref": "#/$defs/referenceProviderWindow"
+        }
       }
     },
     "externalSourceIdentity": {
       "oneOf": [
-        {"$ref": "#/$defs/externalProviderSourceIdentity"},
-        {"$ref": "#/$defs/referenceLocalFileSource"}
+        {
+          "$ref": "#/$defs/externalProviderSourceIdentity"
+        },
+        {
+          "$ref": "#/$defs/referenceLocalFileSource"
+        }
       ]
     },
     "externalAlignmentIdentity": {
-      "type": "object", "additionalProperties": false,
-      "required": ["destination_execution_stream_id", "destination_calendar_id", "destination_timezone", "session_relation", "carry_policy", "order_cutoff", "close_action", "missing_destination_close"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "destination_execution_stream_id",
+        "destination_calendar_id",
+        "destination_timezone",
+        "session_relation",
+        "carry_policy",
+        "order_cutoff",
+        "close_action",
+        "missing_destination_close"
+      ],
       "properties": {
-        "destination_execution_stream_id": {"type": "string", "minLength": 1},
-        "destination_calendar_id": {"type": "string", "minLength": 1},
-        "destination_timezone": {"type": "string", "minLength": 1},
-        "session_relation": {"const": "same_official_session_label"},
-        "carry_policy": {"const": "forbidden"},
+        "destination_execution_stream_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "destination_calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "destination_timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policy_version": {
+          "const": "asof_available.v1"
+        },
+        "session_relation": {
+          "enum": [
+            "same_official_session_label",
+            "latest_available_at_destination_cutoff"
+          ]
+        },
+        "carry_policy": {
+          "enum": [
+            "forbidden",
+            "bounded_by_max_age"
+          ]
+        },
         "order_cutoff": {
-          "type": "object", "additionalProperties": false,
-          "required": ["model", "timestamp_field", "destination_open_field", "comparison"],
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "model",
+            "timestamp_field",
+            "destination_open_field",
+            "comparison"
+          ],
           "properties": {
-            "model": {"const": "explicit_utc_timestamp_evidence"},
-            "timestamp_field": {"const": "order_cutoff_timestamp"},
-            "destination_open_field": {"const": "destination_open_timestamp"},
-            "comparison": {"const": "available_time <= order_cutoff < destination_session_open"}
+            "model": {
+              "const": "explicit_utc_timestamp_evidence"
+            },
+            "timestamp_field": {
+              "const": "order_cutoff_timestamp"
+            },
+            "destination_open_field": {
+              "const": "destination_open_timestamp"
+            },
+            "comparison": {
+              "const": "available_time <= order_cutoff < destination_session_open"
+            }
           }
         },
-        "close_action": {"const": "pre_scheduled_destination_session_close"},
-        "missing_destination_close": {"const": "fail_run"}
+        "close_action": {
+          "const": "pre_scheduled_destination_session_close"
+        },
+        "missing_destination_close": {
+          "const": "fail_run"
+        }
       }
     },
     "externalValidatorReplayIdentity": {
-      "type": "object", "additionalProperties": false,
-      "required": ["source", "policy", "evidence_fields"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "policy",
+        "evidence_fields"
+      ],
       "properties": {
-        "source": {"const": "raw_market_data_bundle_v3_tables"},
-        "policy": {"const": "non_circular_recompute"},
+        "source": {
+          "const": "raw_market_data_bundle_v3_tables"
+        },
+        "policy": {
+          "const": "non_circular_recompute"
+        },
         "evidence_fields": {
-          "const": ["source_row_id", "value", "event_timestamp", "available_timestamp", "source_session_label", "destination_session_label", "order_cutoff_timestamp", "destination_open_timestamp", "scheduled_close_timestamp"]
+          "const": [
+            "source_row_id",
+            "value",
+            "event_timestamp",
+            "available_timestamp",
+            "source_session_label",
+            "destination_session_label",
+            "order_cutoff_timestamp",
+            "destination_open_timestamp",
+            "scheduled_close_timestamp"
+          ]
         }
       }
     },
     "externalFeatureIdentity": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schema_version", "contract_id", "feature_id", "source", "field", "bar_spec", "calendar_id", "timezone", "availability", "alignment", "validator_replay"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "contract_id",
+        "feature_id",
+        "source",
+        "field",
+        "bar_spec",
+        "calendar_id",
+        "timezone",
+        "availability",
+        "alignment",
+        "validator_replay"
+      ],
       "properties": {
-        "schema_version": {"const": "external_feature_time.v1"},
-        "contract_id": {"const": "lo2cin4bt.external_feature_time.v1"},
-        "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
-        "source": {"$ref": "#/$defs/externalSourceIdentity"},
-        "field": {"type": "string", "minLength": 1},
-        "bar_spec": {"$ref": "#/$defs/barSpec"},
-        "calendar_id": {"type": "string", "minLength": 1},
-        "timezone": {"type": "string", "minLength": 1},
-        "availability": {"$ref": "#/$defs/availabilityIdentity"},
-        "alignment": {"$ref": "#/$defs/externalAlignmentIdentity"},
-        "validator_replay": {"$ref": "#/$defs/externalValidatorReplayIdentity"}
+        "schema_version": {
+          "const": "external_feature_time.v1"
+        },
+        "contract_id": {
+          "const": "lo2cin4bt.external_feature_time.v1"
+        },
+        "feature_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "source": {
+          "$ref": "#/$defs/externalSourceIdentity"
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bar_spec": {
+          "$ref": "#/$defs/barSpec"
+        },
+        "calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "availability": {
+          "$ref": "#/$defs/availabilityIdentity"
+        },
+        "alignment": {
+          "$ref": "#/$defs/externalAlignmentIdentity"
+        },
+        "validator_replay": {
+          "$ref": "#/$defs/externalValidatorReplayIdentity"
+        }
       },
       "allOf": [
         {
-          "if": {"properties": {"source": {"properties": {"kind": {"const": "provider_bars"}}}}, "required": ["source"]},
-          "then": {"properties": {"availability": {"$ref": "#/$defs/providerAvailabilityIdentity"}}}
+          "if": {
+            "properties": {
+              "source": {
+                "properties": {
+                  "kind": {
+                    "const": "provider_bars"
+                  }
+                }
+              }
+            },
+            "required": [
+              "source"
+            ]
+          },
+          "then": {
+            "properties": {
+              "availability": {
+                "$ref": "#/$defs/providerAvailabilityIdentity"
+              }
+            }
+          }
         },
         {
-          "if": {"properties": {"source": {"properties": {"kind": {"const": "local_file"}}}}, "required": ["source"]},
-          "then": {"properties": {"availability": {"$ref": "#/$defs/localAvailabilityIdentity"}}}
+          "if": {
+            "properties": {
+              "source": {
+                "properties": {
+                  "kind": {
+                    "const": "local_file"
+                  }
+                }
+              }
+            },
+            "required": [
+              "source"
+            ]
+          },
+          "then": {
+            "properties": {
+              "availability": {
+                "$ref": "#/$defs/localAvailabilityIdentity"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "alignment": {
+                "required": [
+                  "policy_version"
+                ]
+              }
+            },
+            "required": [
+              "alignment"
+            ]
+          },
+          "then": {
+            "properties": {
+              "alignment": {
+                "required": [
+                  "policy_version",
+                  "session_relation",
+                  "carry_policy"
+                ],
+                "properties": {
+                  "policy_version": {
+                    "const": "asof_available.v1"
+                  },
+                  "session_relation": {
+                    "const": "latest_available_at_destination_cutoff"
+                  },
+                  "carry_policy": {
+                    "const": "bounded_by_max_age"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "alignment": {
+                "properties": {
+                  "session_relation": {
+                    "const": "latest_available_at_destination_cutoff"
+                  }
+                }
+              }
+            },
+            "required": [
+              "alignment"
+            ]
+          },
+          "then": {
+            "properties": {
+              "alignment": {
+                "required": [
+                  "policy_version"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "alignment": {
+                "not": {
+                  "required": [
+                    "policy_version"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "alignment"
+            ]
+          },
+          "then": {
+            "properties": {
+              "alignment": {
+                "properties": {
+                  "session_relation": {
+                    "const": "same_official_session_label"
+                  },
+                  "carry_policy": {
+                    "const": "forbidden"
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },
     "referenceStream": {
-      "type": "object", "additionalProperties": false,
-      "required": ["feature_id", "feature_identity", "source", "connector_id", "availability_identity", "calendar_id", "timezone", "bar_spec", "event_time_field", "available_time_field", "source_row_id_field", "table", "session_window_table"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "feature_identity",
+        "source",
+        "connector_id",
+        "availability_identity",
+        "calendar_id",
+        "timezone",
+        "bar_spec",
+        "event_time_field",
+        "available_time_field",
+        "source_row_id_field",
+        "table",
+        "session_window_table"
+      ],
       "properties": {
-        "feature_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
-        "feature_identity": {"$ref": "#/$defs/externalFeatureIdentity"},
-        "source": {"$ref": "#/$defs/referenceSource"},
-        "connector_id": {"type": "string", "minLength": 1},
-        "availability_identity": {"$ref": "#/$defs/availabilityIdentity"},
-        "calendar_id": {"type": "string", "minLength": 1},
-        "timezone": {"type": "string", "minLength": 1},
-        "bar_spec": {"$ref": "#/$defs/barSpec"},
-        "event_time_field": {"const": "event_timestamp"},
-        "available_time_field": {"const": "available_timestamp"},
-        "source_row_id_field": {"const": "source_row_id"},
-        "table": {"type": "string", "minLength": 1},
-        "session_window_table": {"type": "string", "minLength": 1}
+        "feature_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "feature_identity": {
+          "$ref": "#/$defs/externalFeatureIdentity"
+        },
+        "source": {
+          "$ref": "#/$defs/referenceSource"
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "availability_identity": {
+          "$ref": "#/$defs/availabilityIdentity"
+        },
+        "calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bar_spec": {
+          "$ref": "#/$defs/barSpec"
+        },
+        "event_time_field": {
+          "const": "event_timestamp"
+        },
+        "available_time_field": {
+          "const": "available_timestamp"
+        },
+        "source_row_id_field": {
+          "const": "source_row_id"
+        },
+        "table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_window_table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_coverage": {
+          "$ref": "#/$defs/streamRequestCoverage"
+        }
       },
       "allOf": [
         {
-          "if": {"properties": {"availability_identity": {"properties": {"model": {"const": "provider_bar_close_plus_assumed_lag"}}}}, "required": ["availability_identity"]},
-          "then": {"properties": {"bar_spec": {"properties": {"unit": {"enum": ["minute", "hour"]}}}}}
+          "if": {
+            "properties": {
+              "availability_identity": {
+                "properties": {
+                  "model": {
+                    "const": "provider_bar_close_plus_assumed_lag"
+                  }
+                }
+              }
+            },
+            "required": [
+              "availability_identity"
+            ]
+          },
+          "then": {
+            "properties": {
+              "bar_spec": {
+                "properties": {
+                  "unit": {
+                    "enum": [
+                      "minute",
+                      "hour"
+                    ]
+                  }
+                }
+              }
+            }
+          }
         },
         {
-          "if": {"properties": {"availability_identity": {"properties": {"model": {"const": "provider_session_close_plus_assumed_lag"}}}}, "required": ["availability_identity"]},
-          "then": {"properties": {"bar_spec": {"properties": {"unit": {"not": {"enum": ["minute", "hour"]}}}}}}
+          "if": {
+            "properties": {
+              "availability_identity": {
+                "properties": {
+                  "model": {
+                    "const": "provider_session_close_plus_assumed_lag"
+                  }
+                }
+              }
+            },
+            "required": [
+              "availability_identity"
+            ]
+          },
+          "then": {
+            "properties": {
+              "bar_spec": {
+                "properties": {
+                  "unit": {
+                    "not": {
+                      "enum": [
+                        "minute",
+                        "hour"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },
     "calendar": {
-      "type": "object", "additionalProperties": false,
-      "required": ["calendar_id", "timezone", "rules_version", "logical_rows_hash", "session_window_table"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calendar_id",
+        "timezone",
+        "rules_version",
+        "logical_rows_hash",
+        "session_window_table"
+      ],
       "properties": {
-        "calendar_id": {"type": "string", "minLength": 1},
-        "timezone": {"type": "string", "minLength": 1},
-        "rules_version": {"type": "string", "minLength": 1},
-        "logical_rows_hash": {"$ref": "#/$defs/hash"},
-        "session_window_table": {"type": "string", "minLength": 1}
+        "calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rules_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "session_window_table": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "field": {
-      "type": "object", "additionalProperties": false,
-      "required": ["name", "arrow_type", "nullable", "semantic_role"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "arrow_type",
+        "nullable",
+        "semantic_role"
+      ],
       "properties": {
-        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
-        "arrow_type": {"enum": ["utf8", "timestamp_ns_utc", "float64", "int64", "bool"]},
-        "nullable": {"type": "boolean"},
-        "semantic_role": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "arrow_type": {
+          "enum": [
+            "utf8",
+            "timestamp_ns_utc",
+            "float64",
+            "int64",
+            "bool"
+          ]
+        },
+        "nullable": {
+          "type": "boolean"
+        },
+        "semantic_role": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        }
       }
     },
     "table": {
-      "type": "object", "additionalProperties": false,
-      "required": ["table_id", "role", "transport", "path", "row_count", "ordered_fields", "logical_rows_hash_algorithm", "logical_rows_hash"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table_id",
+        "role",
+        "transport",
+        "path",
+        "row_count",
+        "ordered_fields",
+        "logical_rows_hash_algorithm",
+        "logical_rows_hash"
+      ],
       "properties": {
-        "table_id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"},
-        "role": {"enum": ["execution_rows", "reference_rows", "session_windows", "eligibility_mapping"]},
-        "transport": {"const": "parquet"},
-        "path": {"type": "string", "minLength": 1},
-        "row_count": {"type": "integer", "minimum": 0},
-        "ordered_fields": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/field"}},
-        "logical_rows_hash_algorithm": {"const": "arrow-logical-row-sha256.v1"},
-        "logical_rows_hash": {"$ref": "#/$defs/hash"}
+        "table_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"
+        },
+        "role": {
+          "enum": [
+            "execution_rows",
+            "reference_rows",
+            "session_windows",
+            "eligibility_mapping",
+            "cash_execution_evidence",
+            "cash_open_quote_evidence_v1"
+          ]
+        },
+        "transport": {
+          "const": "parquet"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ordered_fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "logical_rows_hash_algorithm": {
+          "const": "arrow-logical-row-sha256.v1"
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "stock_price_basis_policy": {
+          "type": "object"
+        },
+        "source_derivation_input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
+      }
+    },
+    "cashExecutionEvidenceV2Table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table_id",
+        "role",
+        "transport",
+        "path",
+        "row_count",
+        "ordered_fields",
+        "logical_rows_hash_algorithm",
+        "logical_rows_hash"
+      ],
+      "properties": {
+        "table_id": {
+          "const": "cash_execution_evidence"
+        },
+        "role": {
+          "const": "cash_execution_evidence_v2"
+        },
+        "transport": {
+          "const": "parquet"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ordered_fields": {
+          "type": "array",
+          "minItems": 24,
+          "maxItems": 24,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "source_row_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "execution_row_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "stream_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "execution_stream_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "symbol"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "instrument_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "instrument_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "instrument_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "event_timestamp"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "event_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "available_timestamp"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "available_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "session_label"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "session_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "open_price_atoms"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_tradable_open_price_atoms"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "close_price_atoms"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_tradable_close_price_atoms"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_scale"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "price_scale"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_increment"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "price_increment"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "raw_price_source_identity"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_price_source"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_basis"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "price_basis"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "corporate_action_status"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "corporate_action_status"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_atoms"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "prior_completed_capacity_atoms"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "quantity_scale"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "quantity_scale"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "quantity_increment"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "quantity_increment"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_completed_at"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "capacity_completed_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_source_row_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "capacity_source_row"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_source_identity"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "capacity_source"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "settlement_currency"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "settlement_currency"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "currency_source_identity"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "currency_source"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "money_scale"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "money_scale"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "money_increment"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "money_increment"
+                }
+              }
+            }
+          ],
+          "items": false
+        },
+        "logical_rows_hash_algorithm": {
+          "const": "arrow-logical-row-sha256.v1"
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "stock_price_basis_policy": {
+          "type": "object"
+        },
+        "source_derivation_input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
+      }
+    },
+    "cashOpenQuoteField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "arrow_type",
+        "nullable",
+        "semantic_role"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "arrow_type": {
+          "type": "string"
+        },
+        "nullable": {
+          "const": false
+        },
+        "semantic_role": {
+          "type": "string"
+        }
+      }
+    },
+    "cashExecutionEvidenceV3Table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table_id",
+        "role",
+        "transport",
+        "path",
+        "row_count",
+        "ordered_fields",
+        "logical_rows_hash_algorithm",
+        "logical_rows_hash"
+      ],
+      "properties": {
+        "table_id": {
+          "const": "cash_execution_evidence"
+        },
+        "role": {
+          "const": "cash_execution_evidence_v3"
+        },
+        "transport": {
+          "const": "parquet"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ordered_fields": {
+          "type": "array",
+          "minItems": 30,
+          "maxItems": 30,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "source_row_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "execution_row_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "stream_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "execution_stream_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "symbol"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "instrument_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "instrument_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "instrument_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "event_timestamp"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "event_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "available_timestamp"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "available_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "session_label"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "session_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "open_price_atoms"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_tradable_open_price_atoms"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "close_price_atoms"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_tradable_close_price_atoms"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "open_source_f64_bits"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "source_open_float64_bits"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "close_source_f64_bits"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "source_close_float64_bits"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "open_source_precision"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "source_open_precision"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "close_source_precision"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "source_close_precision"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "open_normalization_method"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "open_tick_normalization"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "close_normalization_method"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "close_tick_normalization"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_scale"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "price_scale"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_increment"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "price_increment"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "raw_price_source_identity"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_price_source"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_basis"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "price_basis"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "corporate_action_status"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "corporate_action_status"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_atoms"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "prior_completed_capacity_atoms"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "quantity_scale"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "quantity_scale"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "quantity_increment"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "quantity_increment"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_completed_at"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "capacity_completed_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_source_row_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "capacity_source_row"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "capacity_source_identity"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "capacity_source"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "settlement_currency"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "settlement_currency"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "currency_source_identity"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "currency_source"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "money_scale"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "money_scale"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "money_increment"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "money_increment"
+                }
+              }
+            }
+          ],
+          "items": false
+        },
+        "logical_rows_hash_algorithm": {
+          "const": "arrow-logical-row-sha256.v1"
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "stock_price_basis_policy": {
+          "type": "object"
+        },
+        "source_derivation_input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
+      }
+    },
+    "cashOpenQuoteTable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table_id",
+        "role",
+        "transport",
+        "path",
+        "row_count",
+        "ordered_fields",
+        "logical_rows_hash_algorithm",
+        "logical_rows_hash"
+      ],
+      "properties": {
+        "table_id": {
+          "const": "cash_open_quote_evidence"
+        },
+        "role": {
+          "const": "cash_open_quote_evidence_v1"
+        },
+        "transport": {
+          "const": "parquet"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ordered_fields": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "quote_row_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "quote_row_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "execution_source_row_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "execution_row_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "stream_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "execution_stream_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "symbol"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "instrument_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "instrument_id"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "instrument_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "session_label"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "session_identity"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "quote_event_timestamp"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "quote_event_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "quote_available_timestamp"
+                },
+                "arrow_type": {
+                  "const": "timestamp_ns_utc"
+                },
+                "semantic_role": {
+                  "const": "quote_available_time"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "external_execution_sequence"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "execution_event_sequence"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "raw_price_atoms"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_tradable_price_atoms"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_scale"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "price_scale"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_increment"
+                },
+                "arrow_type": {
+                  "const": "int64"
+                },
+                "semantic_role": {
+                  "const": "price_increment"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_field"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_price_field"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "raw_price_source_identity"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "raw_price_source"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "price_basis"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "price_basis"
+                }
+              }
+            },
+            {
+              "$ref": "#/$defs/cashOpenQuoteField",
+              "properties": {
+                "name": {
+                  "const": "corporate_action_status"
+                },
+                "arrow_type": {
+                  "const": "utf8"
+                },
+                "semantic_role": {
+                  "const": "corporate_action_status"
+                }
+              }
+            }
+          ],
+          "items": false
+        },
+        "logical_rows_hash_algorithm": {
+          "const": "arrow-logical-row-sha256.v1"
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "stock_price_basis_policy": {
+          "type": "object"
+        },
+        "source_derivation_input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
       }
     },
     "tables": {
-      "type": "object", "additionalProperties": false,
-      "required": ["execution_rows", "reference_rows", "session_windows", "eligibility_mapping"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_rows",
+        "reference_rows",
+        "session_windows",
+        "eligibility_mapping"
+      ],
       "properties": {
-        "execution_rows": {"$ref": "#/$defs/table"},
-        "reference_rows": {"type": "object", "additionalProperties": {"$ref": "#/$defs/table"}},
-        "session_windows": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/table"}},
-        "eligibility_mapping": {"oneOf": [{"$ref": "#/$defs/table"}, {"type": "null"}]}
+        "execution_rows": {
+          "$ref": "#/$defs/table"
+        },
+        "reference_rows": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/table"
+          }
+        },
+        "session_windows": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/table"
+          }
+        },
+        "eligibility_mapping": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/table"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cash_execution_evidence": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/table"
+            },
+            {
+              "$ref": "#/$defs/cashExecutionEvidenceV2Table"
+            },
+            {
+              "$ref": "#/$defs/cashExecutionEvidenceV3Table"
+            }
+          ]
+        },
+        "cash_open_quote_evidence": {
+          "$ref": "#/$defs/cashOpenQuoteTable"
+        },
+        "stock_basis_action_evidence": {
+          "$ref": "#/$defs/stockBasisActionEvidenceTable"
+        }
       }
     },
     "quality": {
-      "type": "object", "additionalProperties": false,
-      "required": ["missing", "duplicate", "out_of_order", "non_finite", "ohlcv", "carry"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "missing",
+        "duplicate",
+        "out_of_order",
+        "non_finite",
+        "ohlcv",
+        "carry"
+      ],
       "properties": {
-        "missing": {"const": "fail"}, "duplicate": {"const": "fail"},
-        "out_of_order": {"const": "fail"}, "non_finite": {"const": "fail"},
-        "ohlcv": {"const": "fail_outside_tolerance"},
-        "carry": {"const": "forbidden_unless_explicitly_declared"}
+        "missing": {
+          "const": "fail"
+        },
+        "duplicate": {
+          "const": "fail"
+        },
+        "out_of_order": {
+          "const": "fail"
+        },
+        "non_finite": {
+          "const": "fail"
+        },
+        "ohlcv": {
+          "const": "fail_outside_tolerance"
+        },
+        "carry": {
+          "const": "forbidden_unless_explicitly_declared"
+        }
       }
     },
     "lineageItem": {
-      "type": "object", "additionalProperties": false,
-      "required": ["source_hash", "connector_id", "availability_model"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_hash",
+        "connector_id",
+        "availability_model"
+      ],
       "properties": {
-        "source_hash": {"$ref": "#/$defs/hash"},
-        "connector_id": {"type": "string", "minLength": 1},
-        "availability_model": {"type": "string", "minLength": 1}
+        "source_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "connector_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "availability_model": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "sourceUnit": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "unit_id", "ordinal", "logical_rows_hash"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "unit_id",
+        "ordinal",
+        "logical_rows_hash"
+      ],
       "properties": {
-        "kind": {"enum": ["source_page", "file_chunk", "derived_table"]},
-        "unit_id": {"type": "string", "minLength": 1},
-        "ordinal": {"type": "integer", "minimum": 1},
-        "logical_rows_hash": {"$ref": "#/$defs/hash"}
+        "kind": {
+          "enum": [
+            "source_page",
+            "file_chunk",
+            "derived_table"
+          ]
+        },
+        "unit_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        }
       }
     },
     "lineage": {
-      "type": "object", "additionalProperties": false,
-      "required": ["finalized", "execution", "references", "source_units"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finalized",
+        "execution",
+        "references",
+        "source_units"
+      ],
       "properties": {
-        "finalized": {"const": true},
-        "execution": {"$ref": "#/$defs/lineageItem"},
-        "references": {"type": "object", "additionalProperties": {"$ref": "#/$defs/lineageItem"}},
+        "finalized": {
+          "const": true
+        },
+        "execution": {
+          "$ref": "#/$defs/lineageItem"
+        },
+        "references": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/lineageItem"
+          }
+        },
         "source_units": {
-          "type": "object", "minProperties": 1,
-          "additionalProperties": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sourceUnit"}}
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/sourceUnit"
+            }
+          }
         }
       }
     },
     "mappingPolicy": {
-      "type": "object", "additionalProperties": false,
-      "required": ["policy_id", "source_calendar_field", "destination_calendar_id", "session_relation", "order_cutoff", "missing_destination_session", "selection_tie_break", "reference_fields", "session_fields", "freshness", "reason_enum"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "source_calendar_field",
+        "destination_calendar_id",
+        "session_relation",
+        "order_cutoff",
+        "missing_destination_session",
+        "selection_tie_break",
+        "reference_fields",
+        "session_fields",
+        "freshness",
+        "reason_enum"
+      ],
       "properties": {
-        "policy_id": {"const": "cross_market_session_eligibility.v1"},
-        "source_calendar_field": {"const": "reference_stream.calendar_id"},
-        "destination_calendar_id": {"type": "string", "minLength": 1},
-        "session_relation": {"const": "same_official_session_label"},
+        "policy_id": {
+          "enum": [
+            "cross_market_session_eligibility.v1",
+            "cross_market_session_eligibility.v2"
+          ]
+        },
+        "source_calendar_field": {
+          "const": "reference_stream.calendar_id"
+        },
+        "destination_calendar_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_relation": {
+          "enum": [
+            "same_official_session_label",
+            "latest_available_at_destination_cutoff"
+          ]
+        },
         "order_cutoff": {
-          "type": "object", "additionalProperties": false,
-          "required": ["basis", "offset", "available_time_comparison"],
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "offset",
+            "available_time_comparison"
+          ],
           "properties": {
-            "basis": {"const": "destination_open_minus"},
-            "offset": {"const": "PT1S"},
-            "available_time_comparison": {"const": "less_than_or_equal"}
+            "basis": {
+              "const": "destination_open_minus"
+            },
+            "offset": {
+              "const": "PT1S"
+            },
+            "available_time_comparison": {
+              "const": "less_than_or_equal"
+            }
           }
         },
-        "missing_destination_session": {"const": "skip_no_carry"},
-        "selection_tie_break": {"const": ["available_timestamp_desc", "event_timestamp_desc", "source_row_id_asc"]},
-        "reference_fields": {"type": "object", "minProperties": 5},
-        "session_fields": {"type": "object", "minProperties": 3},
+        "missing_destination_session": {
+          "const": "skip_no_carry"
+        },
+        "selection_tie_break": {
+          "const": [
+            "available_timestamp_desc",
+            "event_timestamp_desc",
+            "source_row_id_asc"
+          ]
+        },
+        "reference_fields": {
+          "type": "object",
+          "minProperties": 5
+        },
+        "session_fields": {
+          "type": "object",
+          "minProperties": 3
+        },
         "freshness": {
-          "type": "object", "additionalProperties": false,
-          "required": ["basis", "max_age_field", "comparison", "applies_after", "stale_reason", "stale_value_policy"],
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "max_age_field",
+            "comparison",
+            "applies_after",
+            "stale_reason",
+            "stale_value_policy"
+          ],
           "properties": {
-            "basis": {"const": "destination_session_open_minus_selected_available_time"},
-            "max_age_field": {"const": "reference_stream.availability_identity.max_age"},
-            "comparison": {"const": "less_than_or_equal"},
-            "applies_after": {"const": "order_cutoff_selection"},
-            "stale_reason": {"const": "stale_by_max_age"},
-            "stale_value_policy": {"const": "null_no_carry"}
+            "basis": {
+              "const": "destination_session_open_minus_selected_available_time"
+            },
+            "max_age_field": {
+              "const": "reference_stream.availability_identity.max_age"
+            },
+            "comparison": {
+              "const": "less_than_or_equal"
+            },
+            "applies_after": {
+              "const": "order_cutoff_selection"
+            },
+            "stale_reason": {
+              "const": "stale_by_max_age"
+            },
+            "stale_value_policy": {
+              "const": "null_no_carry"
+            }
           }
         },
-        "reason_enum": {"const": ["eligible_available_by_cutoff", "destination_session_missing", "available_after_cutoff", "stale_by_max_age"]}
+        "reason_enum": {
+          "const": [
+            "eligible_available_by_cutoff",
+            "destination_session_missing",
+            "available_after_cutoff",
+            "stale_by_max_age"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "policy_id": {
+                "const": "cross_market_session_eligibility.v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "session_relation": {
+                "const": "same_official_session_label"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "policy_id": {
+                "const": "cross_market_session_eligibility.v2"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "session_relation": {
+                "const": "latest_available_at_destination_cutoff"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "stockBasisActionEvidenceTable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table_id",
+        "role",
+        "transport",
+        "path",
+        "row_count",
+        "ordered_fields",
+        "logical_rows_hash_algorithm",
+        "logical_rows_hash"
+      ],
+      "properties": {
+        "table_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"
+        },
+        "role": {
+          "enum": [
+            "stock_basis_action_evidence_v1",
+            "stock_basis_action_evidence_v2"
+          ]
+        },
+        "transport": {
+          "const": "parquet"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ordered_fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "logical_rows_hash_algorithm": {
+          "const": "arrow-logical-row-sha256.v1"
+        },
+        "logical_rows_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "stock_price_basis_policy": {
+          "type": "object"
+        },
+        "source_derivation_input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
       }
     }
   }

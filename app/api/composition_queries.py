@@ -15,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from app.runtime.composition_service import OUTPUT_ROLES
+from app.runtime.composition_saved_results import SavedCompositionResults, ANALYSIS_OUTPUT_ROLES
 from app.runtime.composition_sources import (
     CompositionSources,
     validate_composition_run_id,
@@ -110,7 +111,7 @@ class CompositionQueries:
         allowed = (
             {"single_backtest", "parameter_matrix"}
             if kind == "sources"
-            else {"strategy_composition"}
+            else {"strategy_composition", "strategy_composition_analysis"}
         )
         rows = []
         # The ordinary registry's recent-100 cache must not restrict this catalog.
@@ -142,6 +143,7 @@ class CompositionQueries:
                     "label": label,
                     "created_at": entry.get("created_at", ""),
                     "candidate_count": len(package["candidates"]),
+                    "workflow": package["workflow"],
                     "series_id": series_id,
                     "series_status": series_status,
                 }
@@ -194,22 +196,36 @@ class CompositionQueries:
             )
         }
 
+    def analysis_selection(self, run_id: str):
+        return SavedCompositionResults(self.registry).selection(run_id)
+
     def manifest(self, run_id: str):
         validate_composition_run_id(run_id)
         package = self.packages.load_committed(run_id)
-        if package["workflow"] != "strategy_composition":
+        analysis = package["workflow"] == "strategy_composition_analysis"
+        if package["workflow"] not in {"strategy_composition", "strategy_composition_analysis"}:
             raise ValueError("Not a committed composition")
         record, _ = self.packages.require_candidate_artifact(
-            run_id, "composition", {"composition_manifest"}
+            run_id, "composition", {"composition_analysis_manifest" if analysis else "composition_manifest"}
         )
-        if record["size_bytes"] > 128 * 1024:
+        if record["size_bytes"] > (256 if analysis else 128) * 1024:
             raise ValueError("Composition metadata exceeds budget")
         manifest = self.sources._json(run_id, record)
+        schema = manifest.get("schema_version")
+        expected_roles = ANALYSIS_OUTPUT_ROLES if analysis else (
+            OUTPUT_ROLES | {"composition_period_cash_attribution"}
+            if schema == "strategy_composition_bundle.v2" else OUTPUT_ROLES
+        )
+        allowed_schemas = {"strategy_composition_analysis_bundle.v2"} if analysis else {
+            "strategy_composition_bundle.v1", "strategy_composition_bundle.v2"
+        }
         if (
-            manifest.get("schema_version") != "strategy_composition_bundle.v1"
+            schema not in allowed_schemas
             or manifest.get("run_id") != run_id
             or manifest.get("validation", {}).get("status") != "valid"
-            or set(manifest.get("artifacts", {})) != OUTPUT_ROLES
+            or set(manifest.get("artifacts", {})) != expected_roles
+            or (analysis and manifest.get("execution_mode") != "analyze_saved")
+            or (schema == "strategy_composition_bundle.v2" and manifest.get("execution_mode") != "reconfigure_new")
         ):
             raise ValueError("Invalid composition result manifest")
         return manifest
@@ -220,8 +236,10 @@ class CompositionQueries:
         output = {
             key: value
             for key, value in manifest.items()
-            if key not in {"artifacts", "source_file_hashes", "status"}
+            if key not in {"artifacts", "source_file_hashes", "status", "parent_package", "parent_manifest", "consumed_parent_roles"}
         }
+        if isinstance(output.get("benchmark"), dict):
+            output["benchmark"] = {k: v for k, v in output["benchmark"].items() if k != "consumed_hashes"}
         output["status"] = "completed"
         output["tables"] = {
             role: {"row_count": record["row_count"]}
@@ -237,7 +255,7 @@ class CompositionQueries:
                     or identity["candidate_id"]
                 ),
             )
-            for identity in manifest["identities"]
+            for identity in manifest.get("identities", [])
         ]
         output["name"] = self.registry.load_registry_entry(run_id).get(
             "semantic_label", run_id
@@ -245,9 +263,9 @@ class CompositionQueries:
         return output
 
     def _record(self, run_id: str, role: str):
-        if role not in OUTPUT_ROLES:
-            raise ValueError("Unknown composition table")
         manifest = self.manifest(run_id)
+        if role not in manifest["artifacts"]:
+            raise ValueError("Unknown composition table")
         record, path = self.packages.require_candidate_artifact(
             run_id, "composition", {role}
         )
@@ -329,14 +347,41 @@ class CompositionQueries:
             raise ValueError("Composition page exceeds response budget")
         return result
 
+    def _benchmark_chart(self, run_id, times, manifest):
+        if "composition_benchmark_alignment" not in manifest["artifacts"]:
+            return []
+        rows = []
+        with self._table(run_id, "composition_benchmark_alignment") as (table, _):
+            for batch in table.iter_batches(batch_size=512):
+                rows.extend(row for row in batch.to_pylist() if row["time_ms"] in times)
+                if len(rows) > 1500:
+                    raise ValueError("Benchmark chart exceeds display budget")
+        return rows
+
     def charts(self, run_id: str):
         manifest = self.manifest(run_id)
+        if manifest["schema_version"] == "strategy_composition_analysis_bundle.v2":
+            count = manifest["artifacts"]["composition_analysis_equity"]["row_count"]
+            if type(count) is not int or not 1 <= count <= 250000:
+                raise ValueError("Invalid analysis observation count")
+            display_count = min(count, 1500)
+            indices = {0} if count == 1 else {i * (count - 1) // (display_count - 1) for i in range(display_count)}
+            equity, offset = [], 0
+            with self._table(run_id, "composition_analysis_equity") as (table, _):
+                for batch in table.iter_batches(batch_size=512):
+                    equity.extend(row for i, row in enumerate(batch.to_pylist(), offset) if i in indices)
+                    offset += batch.num_rows
+            return {"equity": equity, "sleeves": [],
+                    **({"benchmark": self._benchmark_chart(run_id, {r["time_ms"] for r in equity}, manifest)} if "benchmark" in manifest else {}),
+                    "correlations": manifest.get("correlations", []),
+                    "rolling": manifest.get("rolling_correlations", []),
+                    "source_observations": count, "display_observations": len(equity), "sampled": len(equity) < count}
         # Complete timestamp groups, bounded across all selected strategies.
         limit = min(1500, 6000 // (len(manifest["identities"]) + 1))
         count = manifest["observation_count"]
-        if type(count) is not int or not 2 <= count <= 250000:
+        if type(count) is not int or not 1 <= count <= 250000:
             raise ValueError("Invalid composition observation count")
-        indices = {
+        indices = {0} if count == 1 else {
             i * (count - 1) // (min(count, limit) - 1) for i in range(min(count, limit))
         }
         equity, offset = [], 0
@@ -372,6 +417,7 @@ class CompositionQueries:
                     raise ValueError("Rolling chart exceeds point budget")
         return {
             "equity": equity,
+            **({"benchmark": self._benchmark_chart(run_id, times, manifest)} if "benchmark" in manifest else {}),
             "sleeves": sleeves,
             "correlations": correlations,
             "rolling": rolling,

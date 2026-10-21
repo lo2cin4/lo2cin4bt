@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
+
+from runtime_contracts.windows_path_io import (
+    io_path,
+    read_text as io_read_text,
+)
 
 
 def position_side(position_size: Any) -> str:
@@ -41,10 +47,10 @@ def as_float(value: Any) -> float:
 
 
 def load_json(path: Path, default: Any) -> Any:
-    if not path.exists():
+    if not os.path.exists(io_path(path)):
         return default
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
+        return json.loads(io_read_text(path, encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"Unable to read JSON artifact {path}: {exc}") from exc
 

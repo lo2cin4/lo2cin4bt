@@ -28,6 +28,8 @@ class WalkForwardEngine:
         *,
         market_data_bundle_root: Optional[Path] = None,
         artifact_output_dir: Optional[Path] = None,
+        oos_artifact_owner_resolver=None,
+        sealed_bundle_loader=None,
     ):
         self.config_data = config_data
         self.logger = logger or logging.getLogger(
@@ -35,6 +37,8 @@ class WalkForwardEngine:
         )
         self.market_data_bundle_root = market_data_bundle_root
         self.artifact_output_dir = artifact_output_dir
+        self.oos_artifact_owner_resolver = oos_artifact_owner_resolver
+        self.sealed_bundle_loader = sealed_bundle_loader
         self.wfa_config = deepcopy(getattr(config_data, "wfa_config", {}) or {})
         self.results: List[Dict[str, Any]] = []
         self.failure_message: Optional[str] = None
@@ -71,21 +75,35 @@ class WalkForwardEngine:
             backtester_config.get("strategy_config_file_path")
             or workflow_config_file_path
         )
-        data_request = build_engine_request(
-            strategy_run_config,
-            request_id="validation_workflow:market_data",
-            run_scope="single",
-        )
+        data_request = self.admission_request(strategy_run_config, self.wfa_config)
         bundle_root = self.market_data_bundle_root or (
             self._output_dir(workflow_config_file_path) / "market_data_bundle"
         )
-        market_data_bundle = DataLoaderAutorunner(
+        request_simulation = self._dict(data_request.get("simulation"))
+        cash_quantity_capability = request_simulation.get(
+            "cash_quantity_capability"
+        )
+        is_cash_v3 = (
+            isinstance(cash_quantity_capability, dict)
+            and cash_quantity_capability.get("schema_version")
+            == "cash_quantity_execution.v3"
+        )
+        if "sealed_bundle_reuse" in strategy_run_config.get("data", {}):
+            if self.sealed_bundle_loader is None:
+                raise ValueError("validation sealed_bundle_reuse requires the existing App source owner")
+            market_data_bundle = self.sealed_bundle_loader(data_request, bundle_root)
+        else:
+            market_data_bundle = DataLoaderAutorunner(
             logger=self.logger
-        ).load_market_data_bundle(
+            ).load_market_data_bundle(
             data_request,
             output_root=bundle_root,
             config_file_path=strategy_config_file_path or None,
-        )
+            cash_quantity_capability=cash_quantity_capability if is_cash_v3 else None,
+            instrument_terms=request_simulation.get("instrument_terms")
+            if is_cash_v3
+            else None,
+            )
         workflow_config = self._canonical_workflow_config()
         output_dir = self._output_dir(workflow_config_file_path)
         candidate_artifact_dir = (
@@ -98,6 +116,7 @@ class WalkForwardEngine:
             strategy_config=strategy_run_config,
             wfa_config=workflow_config,
             artifact_output_dir=candidate_artifact_dir,
+            oos_artifact_owner_resolver=self.oos_artifact_owner_resolver,
         ).run()
 
         metadata = (
@@ -140,6 +159,19 @@ class WalkForwardEngine:
                 "workflow_id": workflow_config["workflow_id"],
             },
         }
+
+    @staticmethod
+    def admission_request(strategy_config, workflow_config, *, request_id="validation_workflow:market_data"):
+        from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
+        perpetual = "perpetual_execution_config" in strategy_config.get("simulation", {})
+        data = strategy_config.get("data", {})
+        window = ({"history_start": data.get("start_date"), "start": data.get("start_date"), "end": data.get("end_date")}
+                  if perpetual else None)
+        request = build_engine_request(strategy_config, request_id=request_id,
+            run_scope="validation_train_window" if perpetual else "single", window=window)
+        UnifiedPortfolioWFARunner.validate_input_admission(request, workflow_config)
+        preflight_execution_capability(request)
+        return request
 
     def _canonical_workflow_config(self) -> Dict[str, Any]:
         workflow_id = str(self.wfa_config.get("workflow_id") or "").strip()

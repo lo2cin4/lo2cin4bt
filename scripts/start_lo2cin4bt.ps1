@@ -1,12 +1,23 @@
 param(
     [int]$Port = 2424,
     [switch]$NoBrowser,
-    [int]$WaitSeconds = 90,
+    [int]$WaitSeconds = 0,
     [int]$RetryCount = 3
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$ProjectDataRoot = Split-Path -Parent $RepoRoot
+. (Join-Path $PSScriptRoot "lo2cin4bt_launcher_contract.ps1")
+$launcherSettings = Resolve-Lo2cin4btLauncherSettings `
+    -ProjectDataRoot $ProjectDataRoot `
+    -ExistingCargoTargetDir $env:CARGO_TARGET_DIR `
+    -StartupTimeoutRaw $env:LO2CIN4BT_RUST_STARTUP_TIMEOUT_SECONDS `
+    -RequestedWaitSeconds $WaitSeconds
+$RustTargetDir = $launcherSettings.RustTargetDir
+if ($WaitSeconds -le 0) {
+    $WaitSeconds = $launcherSettings.WaitSeconds
+}
 $RequiredUvVersion = "0.11.32"
 $UvRunContract = "uv run --locked --exact"
 $LogDir = Join-Path $RepoRoot "logs"
@@ -18,6 +29,7 @@ $Url = "http://127.0.0.1:$Port/"
 $HealthUrl = "http://127.0.0.1:$Port/api/app/health"
 
 Set-Location $RepoRoot
+$env:CARGO_TARGET_DIR = $RustTargetDir
 $Host.UI.RawUI.WindowTitle = "lo2cin4bt"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 

@@ -1,24 +1,27 @@
 use super::returns::simple_return;
-use super::{field, quantile, ComputedFieldError, ComputedFieldSpec};
+use super::{
+    collect_history, collect_history_result, field, nan_history, quantile, ComputedFieldError,
+    ComputedFieldSpec, DateView, NumericHistory, StoredField,
+};
 use std::collections::BTreeMap;
 
 pub(crate) fn compute(
     op: &str,
     spec: &ComputedFieldSpec,
-    fields: &BTreeMap<String, Vec<f64>>,
-    dates: &[String],
+    fields: &BTreeMap<String, StoredField>,
+    dates: &DateView<'_>,
     rows: usize,
     cols: usize,
-) -> Result<Vec<f64>, ComputedFieldError> {
+) -> Result<NumericHistory, ComputedFieldError> {
     let source_name = spec
         .source
         .as_deref()
         .ok_or_else(|| ComputedFieldError::InvalidParameter(format!("{op} requires source")))?;
     let source = field(fields, source_name)?;
     match op {
-        "indicator.sma" => Ok(rolling_sma(source, rows, cols, spec.required_period()?)),
-        "indicator.ema" => Ok(ema(source, rows, cols, spec.required_period()?)),
-        "indicator.momentum" => Ok(momentum(source, rows, cols, spec.required_period()?)),
+        "indicator.sma" => rolling_sma(source, rows, cols, spec.required_period()?),
+        "indicator.ema" => ema(source, rows, cols, spec.required_period()?),
+        "indicator.momentum" => momentum(source, rows, cols, spec.required_period()?),
         "indicator.calendar_return" => calendar_return(
             source,
             dates,
@@ -40,7 +43,7 @@ pub(crate) fn compute(
                 )
             })?,
         ),
-        "indicator.volatility" => Ok(rolling_volatility(
+        "indicator.volatility" => rolling_volatility(
             source,
             rows,
             cols,
@@ -50,9 +53,9 @@ pub(crate) fn compute(
                     "indicator.volatility requires annualize".to_string(),
                 )
             })?,
-        )),
-        "indicator.zscore" => Ok(rolling_zscore(source, rows, cols, spec.required_period()?)),
-        "indicator.percentile" => Ok(rolling_percentile(
+        ),
+        "indicator.zscore" => rolling_zscore(source, rows, cols, spec.required_period()?),
+        "indicator.percentile" => rolling_percentile(
             source,
             rows,
             cols,
@@ -62,7 +65,7 @@ pub(crate) fn compute(
                     "indicator.percentile requires percentile".to_string(),
                 )
             })?,
-        )),
+        ),
         "indicator.bollinger" => rolling_bollinger(
             source,
             rows,
@@ -79,7 +82,7 @@ pub(crate) fn compute(
                 )
             })?,
         ),
-        "indicator.rsi" => Ok(rolling_rsi(source, rows, cols, spec.required_period()?)),
+        "indicator.rsi" => rolling_rsi(source, rows, cols, spec.required_period()?),
         "indicator.macd" => macd(
             source,
             rows,
@@ -135,14 +138,10 @@ pub(crate) fn compute(
                 ComputedFieldError::InvalidParameter("indicator.atr requires method".to_string())
             })?,
         ),
-        "rolling.min" | "rolling.max" | "rolling.sum" | "rolling.median" => Ok(rolling_aggregate(
-            source,
-            rows,
-            cols,
-            spec.required_period()?,
-            op,
-        )),
-        "rolling.correlation" => Ok(rolling_correlation(
+        "rolling.min" | "rolling.max" | "rolling.sum" | "rolling.median" => {
+            rolling_aggregate(source, rows, cols, spec.required_period()?, op)
+        }
+        "rolling.correlation" => rolling_correlation(
             source,
             field(
                 fields,
@@ -155,12 +154,17 @@ pub(crate) fn compute(
             rows,
             cols,
             spec.required_period()?,
-        )),
+        ),
         _ => Err(ComputedFieldError::UnsupportedOperation(op.to_string())),
     }
 }
 
-fn rolling_sma(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64> {
+fn rolling_sma(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
     rolling_aggregate(source, rows, cols, period, "rolling.mean")
 }
 
@@ -170,33 +174,39 @@ fn rolling_aggregate(
     cols: usize,
     period: usize,
     op: &str,
-) -> Vec<f64> {
-    let mut output = vec![f64::NAN; rows * cols];
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
+    let mut values = nan_history(period.min(rows), 1)?;
     for row in period.saturating_sub(1)..rows {
         for col in 0..cols {
-            let mut values = (row + 1 - period..=row)
-                .map(|idx| source[idx * cols + col])
-                .collect::<Vec<_>>();
+            for (offset, idx) in (row + 1 - period..=row).enumerate() {
+                values[offset] = source[idx * cols + col];
+            }
             if values.iter().any(|value| !value.is_finite()) {
                 continue;
             }
             output[row * cols + col] = match op {
-                "rolling.min" => values.into_iter().fold(f64::INFINITY, f64::min),
-                "rolling.max" => values.into_iter().fold(f64::NEG_INFINITY, f64::max),
-                "rolling.sum" => values.into_iter().sum(),
+                "rolling.min" => values.iter().copied().fold(f64::INFINITY, f64::min),
+                "rolling.max" => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                "rolling.sum" => values.iter().copied().sum(),
                 "rolling.median" => {
-                    values.sort_by(f64::total_cmp);
+                    values.sort_unstable_by(f64::total_cmp);
                     quantile(&values, 0.5)
                 }
-                _ => values.into_iter().sum::<f64>() / period as f64,
+                _ => values.iter().copied().sum::<f64>() / period as f64,
             };
         }
     }
-    output
+    Ok(output)
 }
 
-fn momentum(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64> {
-    let mut output = vec![f64::NAN; rows * cols];
+fn momentum(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
     for row in period..rows {
         for col in 0..cols {
             let previous = source[(row - period) * cols + col];
@@ -206,39 +216,43 @@ fn momentum(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64>
             }
         }
     }
-    output
+    Ok(output)
 }
 
 fn calendar_return(
     source: &[f64],
-    dates: &[String],
+    dates: &DateView<'_>,
     rows: usize,
     cols: usize,
     sampling: &str,
     start_lag: usize,
     end_lag: usize,
-) -> Result<Vec<f64>, ComputedFieldError> {
+) -> Result<NumericHistory, ComputedFieldError> {
     if sampling.trim().to_lowercase() != "month_end" || dates.len() != rows || start_lag <= end_lag
     {
         return Err(ComputedFieldError::InvalidParameter(
             "indicator.calendar_return requires month_end and start_lag > end_lag >= 0".to_string(),
         ));
     }
-    let mut output = vec![f64::NAN; rows * cols];
-    let mut completed_month_ends = Vec::new();
+    let mut output = nan_history(rows, cols)?;
+    let capacity = rows.min(start_lag.saturating_add(1));
+    let mut completed_month_ends =
+        super::RowHistory::filled(capacity, 0).map_err(ComputedFieldError::Resource)?;
+    let mut completed_count = 0usize;
     for row in 0..rows {
-        let current_month = dates[row].get(..7).unwrap_or(dates[row].as_str());
+        let current_month = dates.at(row).get(..7).unwrap_or(dates.at(row));
         let is_month_end = row + 1 == rows
-            || current_month != dates[row + 1].get(..7).unwrap_or(dates[row + 1].as_str());
+            || current_month != dates.at(row + 1).get(..7).unwrap_or(dates.at(row + 1));
         if is_month_end {
-            completed_month_ends.push(row);
+            completed_month_ends[completed_count % capacity] = row;
+            completed_count += 1;
         }
-        if completed_month_ends.len() <= start_lag {
+        if completed_count <= start_lag {
             continue;
         }
-        let anchor = completed_month_ends.len() - 1;
-        let denominator_row = completed_month_ends[anchor - start_lag];
-        let numerator_row = completed_month_ends[anchor - end_lag];
+        let anchor = completed_count - 1;
+        let denominator_row = completed_month_ends[(anchor - start_lag) % capacity];
+        let numerator_row = completed_month_ends[(anchor - end_lag) % capacity];
         for col in 0..cols {
             let denominator = source[denominator_row * cols + col];
             let numerator = source[numerator_row * cols + col];
@@ -250,8 +264,13 @@ fn calendar_return(
     Ok(output)
 }
 
-fn ema(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64> {
-    let mut output = vec![f64::NAN; rows * cols];
+fn ema(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
     let alpha = 2.0 / (period as f64 + 1.0);
     for col in 0..cols {
         let mut previous = f64::NAN;
@@ -272,14 +291,19 @@ fn ema(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64> {
             }
         }
     }
-    output
+    Ok(output)
 }
 
-fn rolling_stats(source: &[f64], rows: usize, cols: usize, period: usize) -> (Vec<f64>, Vec<f64>) {
-    let means = rolling_sma(source, rows, cols, period);
-    let mut stds = vec![f64::NAN; rows * cols];
+fn rolling_stats(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<(NumericHistory, NumericHistory), ComputedFieldError> {
+    let means = rolling_sma(source, rows, cols, period)?;
+    let mut stds = nan_history(rows, cols)?;
     if period <= 1 {
-        return (means, stds);
+        return Ok((means, stds));
     }
     for row in period - 1..rows {
         for col in 0..cols {
@@ -293,22 +317,26 @@ fn rolling_stats(source: &[f64], rows: usize, cols: usize, period: usize) -> (Ve
                 .sqrt();
         }
     }
-    (means, stds)
+    Ok((means, stds))
 }
 
-fn rolling_zscore(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64> {
-    let (means, stds) = rolling_stats(source, rows, cols, period);
-    source
-        .iter()
-        .enumerate()
-        .map(|(idx, value)| {
+fn rolling_zscore(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let (means, stds) = rolling_stats(source, rows, cols, period)?;
+    collect_history(
+        source.iter().enumerate().map(|(idx, value)| {
             if stds[idx].is_finite() && stds[idx] != 0.0 {
                 (value - means[idx]) / stds[idx]
             } else {
                 f64::NAN
             }
-        })
-        .collect()
+        }),
+        rows * cols,
+    )
 }
 
 fn rolling_percentile(
@@ -317,22 +345,23 @@ fn rolling_percentile(
     cols: usize,
     period: usize,
     percentile: f64,
-) -> Vec<f64> {
-    let mut output = vec![f64::NAN; rows * cols];
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
     let q = percentile.clamp(0.0, 100.0) / 100.0;
+    let mut values = nan_history(period.min(rows), 1)?;
     for row in period.saturating_sub(1)..rows {
         for col in 0..cols {
-            let mut values = (row + 1 - period..=row)
-                .map(|idx| source[idx * cols + col])
-                .collect::<Vec<_>>();
+            for (offset, idx) in (row + 1 - period..=row).enumerate() {
+                values[offset] = source[idx * cols + col];
+            }
             if values.iter().any(|value| !value.is_finite()) {
                 continue;
             }
-            values.sort_by(f64::total_cmp);
+            values.sort_unstable_by(f64::total_cmp);
             output[row * cols + col] = quantile(&values, q);
         }
     }
-    output
+    Ok(output)
 }
 
 fn rolling_bollinger(
@@ -342,34 +371,36 @@ fn rolling_bollinger(
     period: usize,
     width: f64,
     band: &str,
-) -> Result<Vec<f64>, ComputedFieldError> {
-    let (means, stds) = rolling_stats(source, rows, cols, period);
-    means
-        .iter()
-        .zip(stds.iter())
-        .enumerate()
-        .map(|(idx, (mean, stddev))| {
-            let deviation = stddev * width;
-            match band.trim().to_lowercase().as_str() {
-                "middle" => Ok(*mean),
-                "upper" | "high" => Ok(mean + deviation),
-                "lower" | "low" => Ok(mean - deviation),
-                "width" | "bandwidth" => Ok(if *mean != 0.0 {
-                    2.0 * deviation / mean
-                } else {
-                    f64::NAN
-                }),
-                "percent_b" | "pct_b" => Ok(if deviation != 0.0 {
-                    (source[idx] - (mean - deviation)) / (2.0 * deviation)
-                } else {
-                    f64::NAN
-                }),
-                value => Err(ComputedFieldError::InvalidParameter(format!(
-                    "indicator.bollinger unsupported band={value}"
-                ))),
-            }
-        })
-        .collect()
+) -> Result<NumericHistory, ComputedFieldError> {
+    let (means, stds) = rolling_stats(source, rows, cols, period)?;
+    collect_history_result(
+        means
+            .iter()
+            .zip(stds.iter())
+            .enumerate()
+            .map(|(idx, (mean, stddev))| {
+                let deviation = stddev * width;
+                match band.trim().to_lowercase().as_str() {
+                    "middle" => Ok(*mean),
+                    "upper" | "high" => Ok(mean + deviation),
+                    "lower" | "low" => Ok(mean - deviation),
+                    "width" | "bandwidth" => Ok(if *mean != 0.0 {
+                        2.0 * deviation / mean
+                    } else {
+                        f64::NAN
+                    }),
+                    "percent_b" | "pct_b" => Ok(if deviation != 0.0 {
+                        (source[idx] - (mean - deviation)) / (2.0 * deviation)
+                    } else {
+                        f64::NAN
+                    }),
+                    value => Err(ComputedFieldError::InvalidParameter(format!(
+                        "indicator.bollinger unsupported band={value}"
+                    ))),
+                }
+            }),
+        rows * cols,
+    )
 }
 
 fn rolling_volatility(
@@ -378,8 +409,8 @@ fn rolling_volatility(
     cols: usize,
     period: usize,
     annualize: bool,
-) -> Vec<f64> {
-    let mut returns = vec![f64::NAN; rows * cols];
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut returns = nan_history(rows, cols)?;
     for row in 1..rows {
         for col in 0..cols {
             let previous = source[(row - 1) * cols + col];
@@ -389,17 +420,22 @@ fn rolling_volatility(
             }
         }
     }
-    let (_, mut stds) = rolling_stats(&returns, rows, cols, period);
+    let (_, mut stds) = rolling_stats(&returns, rows, cols, period)?;
     if annualize {
-        for value in &mut stds {
+        for value in stds.iter_mut() {
             *value *= 252.0_f64.sqrt();
         }
     }
-    stds
+    Ok(stds)
 }
 
-fn rolling_rsi(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64> {
-    let mut output = vec![f64::NAN; rows * cols];
+fn rolling_rsi(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
     for row in period..rows {
         for col in 0..cols {
             let mut gain = 0.0;
@@ -427,7 +463,7 @@ fn rolling_rsi(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f
             }
         }
     }
-    output
+    Ok(output)
 }
 
 fn macd(
@@ -438,41 +474,44 @@ fn macd(
     slow: usize,
     signal_period: usize,
     output: &str,
-) -> Result<Vec<f64>, ComputedFieldError> {
+) -> Result<NumericHistory, ComputedFieldError> {
     if fast == 0 || slow == 0 || signal_period == 0 {
         return Err(ComputedFieldError::InvalidParameter(
             "indicator.macd periods must be positive".to_string(),
         ));
     }
-    let fast_values = ema(source, rows, cols, fast);
-    let slow_values = ema(source, rows, cols, slow);
-    let line = fast_values
-        .iter()
-        .zip(slow_values)
-        .map(|(left, right)| {
-            if left.is_finite() && right.is_finite() {
-                left - right
-            } else {
-                f64::NAN
-            }
-        })
-        .collect::<Vec<_>>();
+    let fast_values = ema(source, rows, cols, fast)?;
+    let slow_values = ema(source, rows, cols, slow)?;
+    let line = collect_history(
+        fast_values
+            .iter()
+            .zip(slow_values.iter().copied())
+            .map(|(left, right)| {
+                if left.is_finite() && right.is_finite() {
+                    left - right
+                } else {
+                    f64::NAN
+                }
+            }),
+        rows * cols,
+    )?;
     match output.trim().to_lowercase().as_str() {
         "line" => Ok(line),
-        "signal" => Ok(ema(&line, rows, cols, signal_period)),
+        "signal" => ema(&line, rows, cols, signal_period),
         "histogram" => {
-            let signal = ema(&line, rows, cols, signal_period);
-            Ok(line
-                .iter()
-                .zip(signal)
-                .map(|(value, signal)| {
-                    if value.is_finite() && signal.is_finite() {
-                        value - signal
-                    } else {
-                        f64::NAN
-                    }
-                })
-                .collect())
+            let signal = ema(&line, rows, cols, signal_period)?;
+            collect_history(
+                line.iter()
+                    .zip(signal.iter().copied())
+                    .map(|(value, signal)| {
+                        if value.is_finite() && signal.is_finite() {
+                            value - signal
+                        } else {
+                            f64::NAN
+                        }
+                    }),
+                rows * cols,
+            )
         }
         value => Err(ComputedFieldError::InvalidParameter(format!(
             "indicator.macd unsupported output={value}"
@@ -488,8 +527,8 @@ fn average_true_range(
     cols: usize,
     period: usize,
     method: &str,
-) -> Result<Vec<f64>, ComputedFieldError> {
-    let mut true_range = vec![f64::NAN; rows * cols];
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut true_range = nan_history(rows, cols)?;
     for row in 0..rows {
         for col in 0..cols {
             let idx = row * cols + col;
@@ -509,17 +548,22 @@ fn average_true_range(
         }
     }
     match method.trim().to_lowercase().as_str() {
-        "simple" | "sma" | "rolling" => Ok(rolling_sma(&true_range, rows, cols, period)),
-        "ema" => Ok(ema(&true_range, rows, cols, period)),
-        "wilder" | "rma" => Ok(wilder_average(&true_range, rows, cols, period)),
+        "simple" | "sma" | "rolling" => rolling_sma(&true_range, rows, cols, period),
+        "ema" => ema(&true_range, rows, cols, period),
+        "wilder" | "rma" => wilder_average(&true_range, rows, cols, period),
         value => Err(ComputedFieldError::InvalidParameter(format!(
             "indicator.atr unsupported method={value}"
         ))),
     }
 }
 
-fn wilder_average(source: &[f64], rows: usize, cols: usize, period: usize) -> Vec<f64> {
-    let mut output = vec![f64::NAN; rows * cols];
+fn wilder_average(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
     for col in 0..cols {
         let (mut sum, mut count, mut previous) = (0.0, 0usize, f64::NAN);
         for row in 0..rows {
@@ -541,7 +585,7 @@ fn wilder_average(source: &[f64], rows: usize, cols: usize, period: usize) -> Ve
             }
         }
     }
-    output
+    Ok(output)
 }
 
 fn rolling_correlation(
@@ -550,29 +594,106 @@ fn rolling_correlation(
     rows: usize,
     cols: usize,
     period: usize,
-) -> Vec<f64> {
-    let mut output = vec![f64::NAN; rows * cols];
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
+    let mut left_window = nan_history(period.min(rows), 1)?;
+    let mut right_window = nan_history(period.min(rows), 1)?;
     for row in period.saturating_sub(1)..rows {
         for col in 0..cols {
-            let pairs = (row + 1 - period..=row)
-                .map(|idx| (left[idx * cols + col], right[idx * cols + col]))
-                .collect::<Vec<_>>();
-            if pairs.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+            for (offset, idx) in (row + 1 - period..=row).enumerate() {
+                left_window[offset] = left[idx * cols + col];
+                right_window[offset] = right[idx * cols + col];
+            }
+            if left_window
+                .iter()
+                .zip(right_window.iter())
+                .any(|(x, y)| !x.is_finite() || !y.is_finite())
+            {
                 continue;
             }
-            let mean_x = pairs.iter().map(|(x, _)| x).sum::<f64>() / period as f64;
-            let mean_y = pairs.iter().map(|(_, y)| y).sum::<f64>() / period as f64;
-            let covariance = pairs
+            let mean_x = left_window.iter().sum::<f64>() / period as f64;
+            let mean_y = right_window.iter().sum::<f64>() / period as f64;
+            let covariance = left_window
                 .iter()
+                .zip(right_window.iter())
                 .map(|(x, y)| (x - mean_x) * (y - mean_y))
                 .sum::<f64>();
-            let variance_x = pairs.iter().map(|(x, _)| (x - mean_x).powi(2)).sum::<f64>();
-            let variance_y = pairs.iter().map(|(_, y)| (y - mean_y).powi(2)).sum::<f64>();
+            let variance_x = left_window
+                .iter()
+                .map(|x| (x - mean_x).powi(2))
+                .sum::<f64>();
+            let variance_y = right_window
+                .iter()
+                .map(|y| (y - mean_y).powi(2))
+                .sum::<f64>();
             let denominator = (variance_x * variance_y).sqrt();
             if denominator > 0.0 {
                 output[row * cols + col] = covariance / denominator;
             }
         }
     }
-    output
+    Ok(output)
+}
+
+#[cfg(test)]
+mod xm0c_tests {
+    use super::{rolling_stats, rolling_zscore};
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "actual={actual} expected={expected}"
+        );
+    }
+
+    #[test]
+    fn rolling_zscore_uses_inclusive_current_row_and_sample_ddof1() {
+        let source: Vec<f64> = (1..=250).map(|value| value as f64).collect();
+        let (means, stds) = rolling_stats(&source, 250, 1, 250).unwrap();
+        let zscores = rolling_zscore(&source, 250, 1, 250).unwrap();
+
+        assert!(means[..249].iter().all(|value| value.is_nan()));
+        assert!(stds[..249].iter().all(|value| value.is_nan()));
+        assert_close(means[249], 125.5);
+        assert_close(stds[249], 72.31297716638879);
+        assert_close(zscores[249], 1.721682675483424);
+    }
+
+    #[test]
+    fn rolling_zscore_251st_window_and_future_mutation_are_prefix_stable() {
+        let mut source: Vec<f64> = (1..=252).map(|value| value as f64).collect();
+        source[250] = 1000.0;
+        let before = rolling_zscore(&source, 252, 1, 250).unwrap();
+        assert_close(before[249], 1.721682675483424);
+        assert_close(before[250], 9.600139138647917);
+
+        let truncated = rolling_zscore(&source[..251], 251, 1, 250).unwrap();
+        for (full, prefix) in before[..251].iter().zip(truncated.iter()) {
+            if full.is_nan() && prefix.is_nan() {
+                continue;
+            }
+            assert_eq!(full, prefix);
+        }
+
+        source[251] = -1000.0;
+        let after = rolling_zscore(&source, 252, 1, 250).unwrap();
+        for (full, mutated) in before[..251].iter().zip(after[..251].iter()) {
+            if full.is_nan() && mutated.is_nan() {
+                continue;
+            }
+            assert_eq!(full, mutated);
+        }
+    }
+
+    #[test]
+    fn rolling_zscore_keeps_warmup_and_invalid_windows_unavailable() {
+        let constant = vec![7.0; 250];
+        let constant_zscores = rolling_zscore(&constant, 250, 1, 250).unwrap();
+        assert!(constant_zscores.iter().all(|value| value.is_nan()));
+
+        let mut with_nan: Vec<f64> = (1..=250).map(|value| value as f64).collect();
+        with_nan[100] = f64::NAN;
+        let invalid = rolling_zscore(&with_nan, 250, 1, 250).unwrap();
+        assert!(invalid.iter().all(|value| value.is_nan()));
+    }
 }

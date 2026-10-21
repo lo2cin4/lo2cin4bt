@@ -126,6 +126,10 @@ fn windowed_v3_fixed_allocation_request() -> Value {
     request["data_requirements"]["bar_time"]["streams"][0]["stream_id"] = json!("execution_1d");
     request["strategy"]["stream_binding"]["execution_stream_id"] = json!("execution_1d");
     request["strategy"]["stream_binding"]["decision_stream_id"] = json!("execution_1d");
+    // This helper uses execution_only_v3_manifest(), so the production
+    // benchmark feature from the profile fixture must not remain bound to
+    // execution_daily after the request is retargeted to execution_1d.
+    request["data_requirements"]["external_features"] = json!([]);
     request["strategy"]["profile_contract"]["symbol_count"] = json!(1);
     request["strategy"]["profile_contract"]["weight_keys"] = json!(["SNDK"]);
     request["strategy"]["decision_plan"]["allocation"]["weights"] = json!({"SNDK": 1.0});

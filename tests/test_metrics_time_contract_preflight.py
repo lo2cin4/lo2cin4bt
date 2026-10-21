@@ -114,7 +114,7 @@ def test_preflight_runs_before_heavy_rust_metrics_and_preserves_cause(
         fake_preflight,
     )
     monkeypatch.setattr(
-        "metricstracker.MetricsArtifactWriter_metricstracker.run_metrics_parquet_via_cli",
+        "metricstracker.MetricsArtifactWriter_metricstracker.run_metrics_parquet_files_via_cli",
         fake_metrics,
     )
 
@@ -165,7 +165,7 @@ def test_invalid_contract_is_rejected_before_metrics(
         fake_preflight,
     )
     monkeypatch.setattr(
-        "metricstracker.MetricsArtifactWriter_metricstracker.run_metrics_parquet_via_cli",
+        "metricstracker.MetricsArtifactWriter_metricstracker.run_metrics_parquet_files_via_cli",
         lambda *args, **kwargs: calls.append("metrics"),
     )
 

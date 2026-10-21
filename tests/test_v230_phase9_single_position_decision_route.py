@@ -28,6 +28,10 @@ def test_public_and_rust_execution_surfaces_have_one_position_decision_route() -
     ]
     for relative_path in active_surfaces:
         source = _read(relative_path)
+        if relative_path.endswith(".rs"):
+            # Rejection fixtures may name retired fields; inspect the runtime,
+            # not the test module that proves those fields are refused.
+            source = source.split("#[cfg(test)]\nmod tests {", 1)[0]
         assert RETIRED_ACTION not in source, relative_path
         assert RETIRED_FIELD not in source, relative_path
 

@@ -57,6 +57,25 @@ fn input(
 }
 
 #[test]
+fn coinbase_reference_artifact_bounds_row_groups_without_dropping_rows() {
+    use lo2cin4bt_core::coinbase_market_data_ingress::run_coinbase_market_data_reference_ingress;
+    let start = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+    let temp = tempdir().unwrap();
+    let output = temp.path().join("bounded-reference.parquet");
+    let body = format!("[{}]", (0..5).map(|i| format!("[{},1,3,2,2.5,1]", (start + Duration::minutes(i)).timestamp())).collect::<Vec<_>>().join(","));
+    let mut transport = FakeTransport { responses: VecDeque::from([Ok(CoinbaseHttpResponse { status: 200, body, retry_after_seconds: None })]) };
+    let result = run_coinbase_market_data_reference_ingress(
+        input(start, start + Duration::minutes(5)), "benchmark".into(),
+        &mut transport, |_| false, &output,
+    ).unwrap();
+    assert!(result.atomic_publish);
+    let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(output).unwrap()).unwrap();
+    assert_eq!(builder.metadata().file_metadata().num_rows(), 5);
+    assert!(builder.metadata().row_groups().iter().all(|group| group.num_rows() <= 2));
+    assert_eq!(builder.build().unwrap().map(|batch| batch.unwrap().num_rows()).sum::<usize>(), 5);
+}
+
+#[test]
 fn coinbase_output_uses_shared_execution_schema_and_preserves_fractional_volume() {
     let start = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
     let temp = tempdir().unwrap();

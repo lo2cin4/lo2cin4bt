@@ -237,6 +237,11 @@ def test_v3_atomic_handoff_collects_file_execution_as_raw_descriptor(
             },
             "session_windows": [
                 {
+                    "session_label": "2024-03-08",
+                    "open_timestamp": "2024-03-08T14:30:00Z",
+                    "close_timestamp": "2024-03-08T21:00:00Z",
+                },
+                {
                     "session_label": "2024-03-11",
                     "open_timestamp": "2024-03-11T13:30:00Z",
                     "close_timestamp": "2024-03-11T20:00:00Z",

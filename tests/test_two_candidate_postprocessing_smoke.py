@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 
 from app.api.candidate_detail_contract import CandidateDetailContractService
 from app.api.service import AppAPIService
@@ -128,8 +129,9 @@ def _write_two_candidate_shared_tables(
     return source_path, locator_path, candidate_tables
 
 
+@pytest.mark.parametrize('long_name', [False, True])
 def test_canonical_metrics_materialization_deduplicates_shared_table_paths(
-    tmp_path: Path,
+    tmp_path: Path, long_name: bool,
 ) -> None:
     runtime = AppRuntimeService(tmp_path)
     run_id = "shared-table-metrics-dedup"
@@ -140,7 +142,10 @@ def test_canonical_metrics_materialization_deduplicates_shared_table_paths(
     paths = runtime.registry.build_run_paths(run_id)
     portfolio = paths["snapshot_dir"] / "managed_artifacts" / "portfolio"
     portfolio.mkdir(parents=True, exist_ok=True)
-    shared_path = portfolio / "execution_equity_curve.parquet"
+    from runtime_contracts.windows_path_io import io_path, read_text
+    shared_path = portfolio / (('x' * 170 if long_name else '') + 'execution_equity_curve.parquet')
+    if long_name:
+        assert len(str(shared_path)) > 260
     rows = []
     for candidate_id in candidate_ids:
         for day, equity in (("2024-01-01", 100.0), ("2024-01-02", 101.0)):
@@ -152,7 +157,7 @@ def test_canonical_metrics_materialization_deduplicates_shared_table_paths(
                     "Equity_value": equity,
                 }
             )
-    pd.DataFrame(rows).to_parquet(shared_path, index=False)
+    pd.DataFrame(rows).to_parquet(io_path(shared_path), index=False)
     reports = [
         {
             "schema_version": "result_validation_report.v1",
@@ -188,8 +193,8 @@ def test_canonical_metrics_materialization_deduplicates_shared_table_paths(
     )
 
     assert bundle_path is not None
-    bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
-    canonical = pd.read_parquet(bundle["bundle_paths"]["execution_equity_curve"])
+    bundle = json.loads(read_text(bundle_path, encoding="utf-8"))
+    canonical = pd.read_parquet(io_path(bundle["bundle_paths"]["execution_equity_curve"]))
     assert canonical["Backtest_id"].tolist() == [
         candidate_ids[0],
         candidate_ids[0],
@@ -546,8 +551,23 @@ def test_two_candidate_postprocessing_chain_uses_canonical_session_labels(
         "candidate_count": len(candidate_ids),
         "canonical_metrics_path": str(source_path),
     }
+    # The public detail API admits the current one-index contract. Preserve
+    # the original table rows while publishing that exact fixture contract.
+    for reference in shared_artifact_metadata['candidate_refs'].values():
+        for table in reference['tables'].values():
+            table['row_count'] = len(pd.read_parquet(table['path']))
+    shared_artifact_metadata = write_candidate_detail_index(
+        shared_artifact_metadata, managed_root=paths['snapshot_dir'] / 'managed_artifacts')
+    shared_artifact_metadata['canonical_metrics_path'] = str(source_path)
+    for index, row in enumerate(rows):
+        descriptor = row['candidate_detail_artifact']
+        descriptor.pop('locator_schema')
+        descriptor.pop('locator_path')
+        descriptor['index_schema'] = 'candidate_detail_index.v1'
+        descriptor['candidate_index'] = index
+        descriptor['index_ref'] = {'candidate_id': row['backtest_id'], 'candidate_index': index}
     backtest_results = {
-        "exported_files": [str(source_path), str(locator_path)],
+        "exported_files": [str(source_path), shared_artifact_metadata['index_path']],
         "portfolio_matrix_summary": {
             "schema_version": "portfolio_matrix_summary.v1", "variant_count": 2,
             "row_count": 2, "coverage": "all_candidates", "rows": rows,

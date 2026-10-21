@@ -16,14 +16,14 @@ fn ohlcv_less_than(actual: f64, minimum: f64) -> bool {
 pub(super) fn validate_timeline_row_keys(
     row_key_kind: MarketDataIndexKind,
     timestamp_convention: BarTimestampConventionV1,
-    row_keys: &[String],
-    open_timestamps: &[String],
-    close_timestamps: &[String],
-    session_labels: &[String],
+    row_keys: &StringChunked,
+    open_timestamps: &StringChunked,
+    close_timestamps: &StringChunked,
+    session_labels: &StringChunked,
 ) -> Result<(), EngineRuntimeError> {
     match row_key_kind {
         MarketDataIndexKind::SessionLabel => {
-            if row_keys != session_labels {
+            if !row_keys.iter().eq(session_labels.iter()) {
                 return Err(EngineRuntimeError::MarketData(
                     "session_label row keys do not match execution_timeline labels".to_string(),
                 ));
@@ -34,7 +34,7 @@ pub(super) fn validate_timeline_row_keys(
                 BarTimestampConventionV1::BarOpen => open_timestamps,
                 BarTimestampConventionV1::BarClose => close_timestamps,
             };
-            for (row_key, timestamp) in row_keys.iter().zip(authoritative) {
+            for (row_key, timestamp) in row_keys.iter().flatten().zip(authoritative.iter().flatten()) {
                 let row_key_nanos = parse_utc_nanos(row_key)
                     .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
                 let timestamp_nanos = parse_utc_nanos(timestamp)
@@ -50,9 +50,9 @@ pub(super) fn validate_timeline_row_keys(
     Ok(())
 }
 
-pub(super) fn validate_decoded_source_bars(
+pub(super) fn validate_decoded_source_bars<'a>(
     bundle: &RuntimeMarketDataBundle,
-    bars: &[SourceBar],
+    bars: impl Iterator<Item = SourceBarView<'a>>,
 ) -> Result<(), EngineRuntimeError> {
     let windows = bundle
         .session_windows
@@ -70,7 +70,7 @@ pub(super) fn validate_decoded_source_bars(
     let mut previous_close = None;
     for bar in bars {
         let (session_open, session_close) =
-            windows.get(bar.session_label.as_str()).ok_or_else(|| {
+            windows.get(bar.session_label).ok_or_else(|| {
                 EngineRuntimeError::MarketData(format!(
                     "execution bar references unknown session {}",
                     bar.session_label
@@ -111,8 +111,8 @@ pub(super) fn validate_decoded_source_bars(
                 bar.event_timestamp
             )));
         }
-        if seen_sessions.last().copied() != Some(bar.session_label.as_str()) {
-            seen_sessions.push(bar.session_label.as_str());
+        if seen_sessions.last().copied() != Some(bar.session_label) {
+            seen_sessions.push(bar.session_label);
         }
         previous_sequence = Some(bar.external_execution_sequence);
         previous_close = Some(close);
@@ -430,17 +430,29 @@ pub(super) fn graph_last_execution_sequence(bar: &PreparedGraphBar) -> u64 {
         .unwrap_or(bar.bar.external_execution_sequence)
 }
 
-pub(super) fn aligned_dates(
+pub(super) fn aligned_time_values<'frame>(
     bundle: &RuntimeMarketDataBundle,
-    close: &DataFrame,
+    close: &'frame DataFrame,
     open: &DataFrame,
-) -> Result<Vec<String>, EngineRuntimeError> {
-    let close_dates = bundle_time_strings(bundle, close)?;
-    let open_dates = bundle_time_strings(bundle, open)?;
-    if close_dates != open_dates {
+) -> Result<&'frame StringChunked, EngineRuntimeError> {
+    let close_dates = validated_time_values(close, &bundle.time_column,
+        bundle.execution_stream.row_key_kind)?;
+    let open_dates = validated_time_values(open, &bundle.time_column,
+        bundle.execution_stream.row_key_kind)?;
+    if !close_dates.iter().eq(open_dates.iter()) {
         return Err(EngineRuntimeError::MarketData(
             "open and close table timestamps are not aligned".to_string(),
         ));
     }
     Ok(close_dates)
+}
+
+pub(super) fn aligned_dates(
+    bundle: &RuntimeMarketDataBundle,
+    close: &DataFrame,
+    open: &DataFrame,
+) -> Result<Vec<String>, EngineRuntimeError> {
+    aligned_time_values(bundle, close, open)?;
+    // Legacy owned input consumers still receive their exact date Vec, once.
+    bundle_time_strings(bundle, close)
 }

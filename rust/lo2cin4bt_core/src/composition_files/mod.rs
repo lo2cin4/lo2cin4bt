@@ -1,7 +1,9 @@
 //! Descriptor-only service boundary for saved strategy composition.
 //! No browser arrays, market downloads, or strategy execution enter here.
+mod benchmark;
 mod io;
 mod publish;
+mod saved;
 mod source;
 
 use crate::composition::{CompositionConfig, SourceIdentity};
@@ -10,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const CONTRACT: &str = "strategy_composition_files.v1";
+pub const ANALYSIS_CONTRACT: &str = "strategy_composition_analysis_files.v2";
 type Row = BTreeMap<String, serde_json::Value>;
 type Rows = Vec<Row>;
 
@@ -129,5 +132,149 @@ pub fn run_composition_files(
     publish::save(&root, &request, &output, proofs, cancelled)
 }
 
+pub use saved::AnalysisFileRequest;
+
+fn run_saved_analysis_files(
+    request: AnalysisFileRequest,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(serde_json::Value),
+) -> Result<serde_json::Value, String> {
+    if serde_json::to_vec(&request)
+        .map_err(|e| e.to_string())?
+        .len()
+        > 128 * 1024
+        || request.schema_version != ANALYSIS_CONTRACT
+    {
+        return Err("invalid or oversized composition analysis request".into());
+    }
+    let root = request.app_root.canonicalize().map_err(|e| e.to_string())?;
+    if root.parent().is_none() {
+        return Err("app root is too broad".into());
+    }
+    progress(
+        serde_json::json!({"step":"composition_analysis_read","message":"Verifying saved composition evidence"}),
+    );
+    let loaded = saved::load(&root, &request, cancelled)?;
+    progress(
+        serde_json::json!({"step":"composition_analysis_compute","message":"Computing saved composition window"}),
+    );
+    let output = crate::composition::analyze_saved(
+        loaded.input,
+        loaded.period,
+        loaded.times,
+        loaded.indices,
+        loaded.rows,
+        request.requested_window,
+        request.calculation.clone(),
+        loaded.initial_saved_equity,
+        loaded.monetary_scale,
+        loaded.excluded_first_row_rebalance_fee,
+        cancelled,
+    )
+    .map_err(|e| e.to_string())?;
+    if cancelled() {
+        return Err("composition cancelled".into());
+    }
+    progress(
+        serde_json::json!({"step":"composition_analysis_save","message":"Saving immutable composition analysis"}),
+    );
+    publish::save_analysis(&root, &request, &output, cancelled)
+}
+
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconfigureFileRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark: Option<benchmark::BenchmarkDescriptor>,
+    pub schema_version: String,
+    pub execution_mode: String,
+    pub app_root: PathBuf,
+    pub run_id: String,
+    pub requested_window: crate::composition::AnalysisWindow,
+    pub calculation: crate::composition::AnalysisCalculation,
+    pub config: CompositionConfig,
+    pub sources: Vec<SavedSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CompositionAnalysisRequest {
+    Analyze(AnalysisFileRequest),
+    Reconfigure(ReconfigureFileRequest),
+}
+
+pub fn run_composition_analysis_files(
+    request: CompositionAnalysisRequest,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(serde_json::Value),
+) -> Result<serde_json::Value, String> {
+    match request {
+        CompositionAnalysisRequest::Analyze(request) => {
+            run_saved_analysis_files(request, cancelled, progress)
+        }
+        CompositionAnalysisRequest::Reconfigure(request) => {
+            if request.schema_version != ANALYSIS_CONTRACT
+                || request.execution_mode != "reconfigure_new"
+                || !io::safe_id(&request.run_id)
+                || serde_json::to_vec(&request)
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    > 128 * 1024
+            {
+                return Err("invalid reconfiguration request".into());
+            }
+            request.calculation.validate().map_err(|e| e.to_string())?;
+            crate::composition::validate_controls(
+                &request.config,
+                &request
+                    .sources
+                    .iter()
+                    .map(|s| s.weight_bps)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| e.to_string())?;
+            let root = request.app_root.canonicalize().map_err(|e| e.to_string())?;
+            if root.parent().is_none() {
+                return Err("app root is too broad".into());
+            }
+            let mut budget = io::ReadBudget::default();
+            let mut sources = Vec::new();
+            let mut proofs = BTreeMap::new();
+            for descriptor in &request.sources {
+                if descriptor.identity.run_id == request.run_id
+                    || !io::safe_id(&descriptor.identity.run_id)
+                {
+                    return Err("invalid reconfiguration source identity".into());
+                }
+                sources.push(source::load(&root, descriptor, &mut budget, cancelled)?);
+                for reference in descriptor.tables.values() {
+                    if let Some(previous) = proofs.insert(
+                        reference.relative_path.clone(),
+                        reference.content_hash.clone(),
+                    ) {
+                        if previous != reference.content_hash {
+                            return Err("conflicting source hashes".into());
+                        }
+                    }
+                }
+            }
+            let output = crate::composition::reconfigure(
+                crate::composition::CompositionInput {
+                    config: request.config.clone(),
+                    sources,
+                },
+                request.requested_window,
+                request.calculation.clone(),
+                cancelled,
+                &|step, completed, total| {
+                    progress(serde_json::json!({"step":step,"completed":completed,"total":total}))
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            publish::save_reconfigured(&root, &request, &output, proofs, cancelled)
+        }
+    }
+}

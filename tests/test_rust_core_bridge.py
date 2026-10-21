@@ -3,6 +3,8 @@ import os
 import subprocess
 import sys
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -12,6 +14,83 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+
+
+def test_mdb_replay_three_concurrent_readers_keep_two_slots(monkeypatch):
+    bridge=importlib.import_module('runtime_transport.rust_core_bridge')
+    lock=threading.Lock(); start=threading.Barrier(3); state={'active':0,'peak':0,'calls':0}
+    def operation(op,payload,**kwargs):
+        assert op=='market_data_bundle_v3_replay' and kwargs['max_payload_bytes']==8*1024*1024
+        with lock:
+            state['active']+=1;state['peak']=max(state['peak'],state['active']);state['calls']+=1
+        try:time.sleep(.04);return payload
+        finally:
+            with lock:state['active']-=1
+    monkeypatch.setattr(bridge,'_run_engine_service_operation',operation)
+    def read(i):start.wait();return bridge.run_market_data_bundle_v3_replay_via_cli({'i':i},timeout=2)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert [f.result(timeout=3) for f in [pool.submit(read,i) for i in range(3)]]==[{'i':i} for i in range(3)]
+    assert state['peak']<=2 and state['calls']==3
+
+
+def test_mdb_replay_exact_busy_retries_with_one_budget(monkeypatch):
+    bridge=importlib.import_module('runtime_transport.rust_core_bridge'); clock=[0.]; calls=[]
+    monkeypatch.setattr(bridge.time,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(bridge.time,'sleep',lambda delay:clock.__setitem__(0,clock[0]+delay))
+    def operation(op,payload,**kwargs):
+        calls.append(kwargs['timeout']);clock[0]+=.02
+        if len(calls)<3:raise bridge.EngineServiceError('resource_budget_exceeded','MarketDataBundle v3 concurrency/scratch ceiling reached')
+        return {'verified':True}
+    monkeypatch.setattr(bridge,'_run_engine_service_operation',operation)
+    assert bridge.run_market_data_bundle_v3_replay_via_cli({},timeout=1)=={'verified':True}
+    assert len(calls)==3 and calls[0]>calls[1]>calls[2]>0
+    calls.clear();clock[0]=0
+    with pytest.raises(subprocess.TimeoutExpired):bridge.run_market_data_bundle_v3_replay_via_cli({},timeout=.15)
+    assert clock[0]<=.15 and len(calls)<3
+
+
+@pytest.mark.parametrize('code,message',[('resource_budget_exceeded','Rust server aggregate in-flight payload ceiling reached'),('resource_budget_exceeded','MarketDataBundle v3 concurrency/scratch ceiling reached extra'),('source_mismatch','sealed hash differs'),('cancelled','request cancelled'),('transport_error','pipe closed')])
+def test_mdb_replay_other_errors_are_not_retried(monkeypatch,code,message):
+    bridge=importlib.import_module('runtime_transport.rust_core_bridge');error=bridge.EngineServiceError(code,message);calls=[]
+    def operation(*args,**kwargs):calls.append(1);raise error
+    monkeypatch.setattr(bridge,'_run_engine_service_operation',operation)
+    with pytest.raises(bridge.EngineServiceError) as caught:bridge.run_market_data_bundle_v3_replay_via_cli({},timeout=1)
+    assert caught.value is error and calls==[1]
+
+
+def test_mdb_replay_gate_wait_is_bounded(monkeypatch):
+    bridge=importlib.import_module('runtime_transport.rust_core_bridge');calls=[]
+    monkeypatch.setattr(bridge,'_run_engine_service_operation',lambda *a,**k:calls.append(1))
+    gate=bridge._MDB_V3_REPLAY_GATE
+    gate.acquire();gate.acquire()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):bridge.run_market_data_bundle_v3_replay_via_cli({},timeout=.02)
+    finally:gate.release();gate.release()
+    assert not calls
+
+
+def test_mdb_replay_admitted_reader_keeps_full_native_budget(monkeypatch):
+    bridge=importlib.import_module('runtime_transport.rust_core_bridge');clock=[0.];calls=[];released=[]
+    class WaitingGate:
+        def acquire(self,timeout):
+            assert timeout==30
+            clock[0]+=18
+            return True
+        def release(self):released.append(True)
+    monkeypatch.setattr(bridge,'_MDB_V3_REPLAY_GATE',WaitingGate())
+    monkeypatch.setattr(bridge.time,'monotonic',lambda:clock[0])
+    def operation(op,payload,**kwargs):calls.append(kwargs['timeout']);return {'verified':True}
+    monkeypatch.setattr(bridge,'_run_engine_service_operation',operation)
+    assert bridge.run_market_data_bundle_v3_replay_via_cli({},timeout=30)=={'verified':True}
+    assert calls==[pytest.approx(30)] and released==[True]
+
+
+def test_mdb_replay_native_timeout_is_not_retried(monkeypatch):
+    bridge=importlib.import_module('runtime_transport.rust_core_bridge');error=subprocess.TimeoutExpired('native',1);calls=[]
+    def operation(*args,**kwargs):calls.append(1);raise error
+    monkeypatch.setattr(bridge,'_run_engine_service_operation',operation)
+    with pytest.raises(subprocess.TimeoutExpired) as caught:bridge.run_market_data_bundle_v3_replay_via_cli({},timeout=1)
+    assert caught.value is error and calls==[1]
 
 
 def test_rust_accounting_bridge_computes_rotation_turnover():
@@ -77,6 +156,32 @@ def test_rust_bridge_startup_timeout_env_is_fail_safe(monkeypatch):
     assert bridge._positive_int_env("LO2CIN4BT_INVALID_TIMEOUT", 600) == 600
     monkeypatch.setenv("LO2CIN4BT_INVALID_TIMEOUT", "17")
     assert bridge._positive_int_env("LO2CIN4BT_INVALID_TIMEOUT", 600) == 17
+
+
+def test_rust_coverage_probe_bridge_uses_existing_engine_service(monkeypatch):
+    bridge = importlib.import_module("runtime_transport.rust_core_bridge")
+    calls = []
+
+    def fake_run(operation, payload, *, timeout, max_payload_bytes=None, progress_callback=None):
+        calls.append(
+            (operation, payload, timeout, max_payload_bytes, progress_callback)
+        )
+        return {"schema_version": "runtime_coverage_facts.v1"}
+
+    monkeypatch.setattr(bridge, "_run_engine_service_operation", fake_run)
+    payload = {"engine_request": {}, "market_data_bundle": {}, "market_data_bundle_root": "sealed"}
+    assert bridge.run_market_data_bundle_v3_coverage_probe_via_cli(
+        payload, timeout=41
+    ) == {"schema_version": "runtime_coverage_facts.v1"}
+    assert calls == [
+        (
+            "market_data_bundle_v3_coverage_probe",
+            payload,
+            41,
+            8 * 1024 * 1024,
+            None,
+        )
+    ]
 
 
 def test_rust_timeline_bridge_reuses_server_for_multiple_requests():
@@ -800,24 +905,27 @@ def test_engine_service_accepts_cancel_while_request_is_running():
         "position_limit": 0.1,
     }
     request_id = "cancel-running-rank-selection"
+    request_timeout = 30
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(
             client.execute,
             "rank_selection",
             payload,
-            timeout=30,
+            timeout=request_timeout,
             request_id=request_id,
             progress_callback=lambda row: accepted.set(),
         )
-        assert accepted.wait(timeout=10)
+        # Admission includes sending and parsing two million input cells. This
+        # tests cancellation after acceptance, not a 10-second admission SLA.
+        assert accepted.wait(timeout=request_timeout)
         cancel_result = client.request(
             "cancel",
             {"target_request_id": request_id},
             timeout=5,
         )
         with pytest.raises(EngineServiceError) as exc_info:
-            future.result(timeout=30)
+            future.result(timeout=request_timeout)
 
     assert cancel_result["accepted"] is True
     assert cancel_result["target_request_id"] == request_id
@@ -1201,3 +1309,50 @@ def test_rust_backtest_detail_bridge_pairs_trade_and_preserves_equity():
     assert result["schema_version"] == "backtest_detail_bundle.v3"
     assert result["equity_series"][1]["value"] == 111.0
     assert result["trade_rows"][0]["trade_return"] == pytest.approx(0.11)
+
+
+@pytest.mark.parametrize("row_count", [2_000, 180_000])
+def test_engine_service_client_batches_small_json_tokens_without_changing_wire(monkeypatch, row_count):
+    import json
+    import io
+    import tempfile
+    from runtime_transport import EngineServiceClient
+
+    original_spool = tempfile.SpooledTemporaryFile
+    spool_writes = []
+    rolled = []
+
+    class RecordingSpool:
+        def __init__(self, *args, **kwargs):
+            self.file = original_spool(*args, **kwargs)
+
+        def write(self, value):
+            spool_writes.append(len(value))
+            return self.file.write(value)
+
+        def close(self):
+            rolled.append(self.file._rolled)
+            self.file.close()
+
+        def __getattr__(self, name):
+            return getattr(self.file, name)
+
+    monkeypatch.setattr(tempfile, "SpooledTemporaryFile", RecordingSpool)
+    pipe = io.StringIO()
+
+    class Process:
+        stdin = pipe
+
+        @staticmethod
+        def poll():
+            return None
+
+    envelope = {"operation": "market_price_reference", "rows": ["\u6e2c\u8a66\U0001f642abc" * 4] * row_count}
+    client = EngineServiceClient(lambda: None, availability_check=lambda: True)
+    client._write(Process(), envelope)
+    expected = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n"
+    assert pipe.getvalue() == expected
+    assert json.loads(pipe.getvalue()) == envelope
+    assert rolled == [len(expected.encode("utf-8")) - 1 > 8 * 1024 * 1024]
+    # A bounded number of spool writes must replace one write per JSON token.
+    assert len(spool_writes) < row_count // 10

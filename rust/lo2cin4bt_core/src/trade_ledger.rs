@@ -15,9 +15,13 @@ type Weights = BTreeMap<String, f64>;
 pub type Owners = BTreeMap<String, usize>;
 
 mod attribution;
+mod storage;
+pub(crate) use storage::LedgerOutput;
+use storage::{CycleStore,StagedOutputs};
 mod validation;
 pub use attribution::validate_valuation_pnl;
-pub use validation::{validate_ledger_tables, LedgerTableView};
+pub(crate) use attribution::validate_valuation_pnl_sources_with_visitor;
+pub use validation::{validate_ledger_tables, validate_ledger_sources, LedgerTableView, LedgerSourceView};
 
 #[derive(Debug, Error, PartialEq)]
 #[error("asset trade ledger: {0}")]
@@ -31,7 +35,7 @@ pub struct LedgerTables {
     pub pnl: Rows,
 }
 
-#[derive(Debug)]
+#[derive(Debug,Clone,serde::Serialize,serde::Deserialize)]
 struct Cycle {
     id: String,
     asset: String,
@@ -45,6 +49,7 @@ struct Cycle {
     trade_cost: f64,
     borrow_cost: f64,
     fill_count: usize,
+    prior: [f64;4],
 }
 
 impl Cycle {
@@ -59,11 +64,15 @@ pub struct AssetTradeLedger {
     pnl: f64,
     fees: f64,
     borrow: f64,
-    cycles: Vec<Cycle>,
+    cycles: CycleStore,
     active: Owners,
     fills: Rows,
     fill_ids: BTreeSet<String>,
     marks: attribution::Marks,
+    retained_bytes: usize,
+    retained_limit: usize,
+    resource_failed: bool,
+    staged: Option<StagedOutputs>,
 }
 
 fn fail(message: impl Into<String>) -> LedgerError {
@@ -136,12 +145,35 @@ impl AssetTradeLedger {
             pnl: 0.0,
             fees: 0.0,
             borrow: 0.0,
-            cycles: Vec::new(),
+            cycles: CycleStore::inline(),
             active: Owners::new(),
             fills: Vec::new(),
             fill_ids: BTreeSet::new(),
             marks: attribution::Marks::default(),
+            retained_bytes: 0,
+            retained_limit: 64*1024*1024,
+            resource_failed: false,
+            staged: None,
         })
+    }
+
+    fn reserve_history(&mut self,bytes:usize)->Result<(),LedgerError> {
+        if self.staged.is_some() {return Ok(());}
+        let next=self.retained_bytes.checked_add(bytes).ok_or_else(||fail("ledger resource budget overflow"))?;
+        if next>self.retained_limit {self.resource_failed=true;return Err(fail("retained ledger resource budget exceeded; full history was not published"));}
+        self.retained_bytes=next;Ok(())
+    }
+    fn reserve_row(&mut self,row:&BTreeMap<String,Value>)->Result<(),LedgerError> {
+        struct Counter(usize);
+        impl std::io::Write for Counter {
+            fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
+                self.0=self.0.checked_add(bytes.len()).ok_or_else(||std::io::Error::other("row size overflow"))?;
+                if self.0>16*1024*1024 {return Err(std::io::Error::other("ledger row resource budget exceeded"));}Ok(bytes.len())
+            }
+            fn flush(&mut self)->std::io::Result<()> {Ok(())}
+        }
+        let mut count=Counter(0);serde_json::to_writer(&mut count,row).map_err(|e|fail(e.to_string()))?;
+        self.reserve_history(count.0.checked_mul(4).and_then(|n|n.checked_add(row.len()*384)).ok_or_else(||fail("row resource budget overflow"))?)
     }
 
     pub fn owners(&self) -> Owners {
@@ -166,7 +198,9 @@ impl AssetTradeLedger {
                 .active
                 .get(asset)
                 .ok_or_else(|| fail(format!("P&L without position: {asset}")))?;
-            self.cycles[owner].gross_pnl += value;
+            let mut cycle=self.cycles.get(owner)?;
+            cycle.gross_pnl += value;
+            self.cycles.put(owner,cycle)?;
             self.marks.dirty.insert(owner);
             self.pnl += value;
         }
@@ -179,14 +213,12 @@ impl AssetTradeLedger {
                 .unwrap_or(&self.active)
                 .get(asset)
                 .ok_or_else(|| fail(format!("borrow cost without owner: {asset}")))?;
-            let cycle = self
-                .cycles
-                .get_mut(owner)
-                .ok_or_else(|| fail("invalid borrow owner"))?;
+            let mut cycle = self.cycles.get(owner).map_err(|_|fail("invalid borrow owner"))?;
             if cycle.asset != *asset || cycle.side >= 0.0 {
                 return Err(fail("invalid short borrow owner"));
             }
             cycle.borrow_cost += cost;
+            self.cycles.put(owner,cycle)?;
             self.marks.dirty.insert(owner);
             self.borrow += cost;
         }
@@ -212,6 +244,16 @@ impl AssetTradeLedger {
         after: &Weights,
         orders: &[SimulatedOrderEvent],
     ) -> Result<(), LedgerError> {
+        if time.len()>65536 || phase.len()>65536 || before.keys().chain(after.keys()).any(|key|key.len()>65536)
+            || orders.iter().any(|order|order.asset.len()>65536 || order.order_id.len()>65536)
+            || (self.staged.is_none() && (self.cycles.len()>=65536 || self.fills.len().saturating_add(orders.len())>65536)) {
+            self.resource_failed=true;return Err(fail("ledger identity/count resource budget exceeded"));
+        }
+        let identity_bytes=before.keys().chain(after.keys()).map(String::len)
+            .chain(orders.iter().map(|order|order.asset.len()+order.order_id.len())).try_fold(0usize,usize::checked_add);
+        if identity_bytes.is_none_or(|n|n>16*1024*1024) || before.len()>65536 || after.len()>65536 || self.resource_failed {
+            self.resource_failed=true;return Err(fail("ledger identity resource budget exceeded"));
+        }
         self.reconcile(before_equity)?;
         if time.is_empty() || phase.is_empty() {
             return Err(fail("missing execution time/phase"));
@@ -230,7 +272,7 @@ impl AssetTradeLedger {
             }
             if order.asset.is_empty()
                 || order.order_id.is_empty()
-                || !self.fill_ids.insert(order.order_id.clone())
+                || !self.register_fill(&order.order_id)?
                 || filled.insert(order.asset.clone(), order).is_some()
             {
                 return Err(fail("duplicate/invalid filled order"));
@@ -253,8 +295,9 @@ impl AssetTradeLedger {
             finite(b)?;
             finite(a)?;
             let owner = self.active.get(&asset).copied();
+            let owner_side=owner.map(|i|self.cycles.get(i).map(|cycle|cycle.side)).transpose()?;
             if (b.abs() > EPS) != owner.is_some()
-                || owner.is_some_and(|i| self.cycles[i].side != b.signum())
+                || owner_side.is_some_and(|side| side != b.signum())
             {
                 return Err(fail(format!("position continuity mismatch: {asset}")));
             }
@@ -277,14 +320,17 @@ impl AssetTradeLedger {
             };
             let closed_id = if closes {
                 let i = owner.expect("continuity validated");
+                self.reserve_history(1024+time.len()*4+phase.len()*4)?;
                 self.marks.dirty.insert(i);
-                let cycle = &mut self.cycles[i];
+                let mut cycle = self.cycles.get(i)?;
                 cycle.trade_cost += fee * close_fraction;
                 cycle.fill_count += 1;
                 cycle.exit_time = Some(time.to_owned());
                 cycle.exit_phase = Some(phase.to_owned());
+                let id=cycle.id.clone();
+                self.cycles.put(i,cycle)?;
                 self.active.remove(&asset);
-                Some(cycle.id.clone())
+                Some(id)
             } else {
                 None
             };
@@ -303,6 +349,7 @@ impl AssetTradeLedger {
                 };
                 self.active.insert(asset.clone(), self.cycles.len());
                 self.marks.dirty.insert(self.cycles.len());
+                self.reserve_history(4096+4*(asset.len()+time.len()+phase.len()))?;
                 self.cycles.push(Cycle {
                     id: id.clone(),
                     asset: asset.clone(),
@@ -316,19 +363,22 @@ impl AssetTradeLedger {
                     trade_cost: entry_fee,
                     borrow_cost: 0.0,
                     fill_count: 1,
-                });
+                    prior: [0.0;4],
+                })?;
                 opened_id = Some(id);
             } else if !closes {
                 let i = owner.ok_or_else(|| fail("fill does not own a position"))?;
                 self.marks.dirty.insert(i);
-                let cycle = &mut self.cycles[i];
+                let mut cycle = self.cycles.get(i)?;
                 cycle.fill_count += 1;
                 cycle.trade_cost += fee;
                 if a.abs() > b.abs() {
                     cycle.entry_notional += before_equity * order.filled_delta.abs();
                 }
+                self.cycles.put(i,cycle)?;
             }
-            self.fills.push(BTreeMap::from([
+            let prior_id=owner.map(|i|self.cycles.get(i).map(|cycle|cycle.id)).transpose()?;
+            let fill_row=BTreeMap::from([
                 ("Ledger_contract".into(), json!(CONTRACT)),
                 ("Time".into(), json!(time)),
                 ("Phase".into(), json!(phase)),
@@ -346,39 +396,42 @@ impl AssetTradeLedger {
                 ("Opened_trade_id".into(), json!(opened_id)),
                 (
                     "Position_trade_id".into(),
-                    json!(owner.map(|i| self.cycles[i].id.clone())),
+                    json!(prior_id),
                 ),
-            ]));
+            ]);
+            self.append_fill(fill_row)?;
         }
         self.fees += cost;
         self.reconcile(after_equity)
     }
 
-    pub fn finish(self, equity: f64) -> Result<LedgerTables, LedgerError> {
+    fn finish_summary(&self,equity:f64)->Result<BTreeMap<String,Value>,LedgerError> {
+        self.finish_summary_with_control(equity,&||false)
+    }
+    fn finish_summary_with_control(&self, equity: f64,canceled:&dyn Fn()->bool) -> Result<BTreeMap<String,Value>, LedgerError> {
+        let cycles=||self.cycles.iter().map(|cycle|if canceled() {Err(fail("canceled"))} else {cycle});
+        if self.resource_failed {return Err(fail("ledger resource budget failure prevents publication"));}
         self.reconcile(equity)?;
         equal(
-            self.cycles.iter().map(Cycle::net_pnl).sum(),
+            cycles().map(|c|c.map(|c|c.net_pnl())).sum::<Result<f64,LedgerError>>()?,
             equity - self.start,
             "position P&L",
         )?;
         equal(
-            self.cycles.iter().map(|c| c.trade_cost).sum(),
+            cycles().map(|c|c.map(|c|c.trade_cost)).sum::<Result<f64,LedgerError>>()?,
             self.fees,
             "allocated transaction costs",
         )?;
         equal(
-            self.cycles.iter().map(|c| c.borrow_cost).sum(),
+            cycles().map(|c|c.map(|c|c.borrow_cost)).sum::<Result<f64,LedgerError>>()?,
             self.borrow,
             "allocated borrow costs",
         )?;
-        let closed: Vec<_> = self
-            .cycles
-            .iter()
-            .filter(|c| c.exit_time.is_some())
-            .collect();
-        let closed_count = closed.len();
-        let wins = closed.iter().filter(|c| c.net_pnl() > 0.0).count();
-        let closed_pnl: f64 = closed.iter().map(|c| c.net_pnl()).sum();
+        let closed_count=cycles().try_fold(0usize,|n,c|Ok::<_,LedgerError>(n+usize::from(c?.exit_time.is_some())))?;
+        let wins=cycles().try_fold(0usize,|n,c|{let c=c?;Ok::<_,LedgerError>(n+usize::from(c.exit_time.is_some()&&c.net_pnl()>0.0))})?;
+        let closed_pnl=cycles().filter_map(|c|match c {
+            Ok(c) if c.exit_time.is_some()=>Some(Ok(c.net_pnl())),Ok(_)=>None,Err(e)=>Some(Err(e)),
+        }).sum::<Result<f64,LedgerError>>()?;
         let mut summary = BTreeMap::from([
             ("Ledger_contract".into(), json!(CONTRACT)),
             ("Status".into(), json!("validated")),
@@ -391,7 +444,7 @@ impl AssetTradeLedger {
             ("End_equity".into(), json!(equity)),
             ("Closed_count".into(), json!(closed_count)),
             ("Open_count".into(), json!(self.active.len())),
-            ("Fill_count".into(), json!(self.fills.len())),
+            ("Fill_count".into(), json!(self.fill_count())),
             ("Win_count".into(), json!(wins)),
             ("Gross_pnl".into(), json!(self.pnl)),
             ("Trade_cost".into(), json!(self.fees)),
@@ -407,17 +460,24 @@ impl AssetTradeLedger {
                 return Err(fail("uncheckpointed attribution changes"));
             }
             summary.insert("Pnl_contract".into(), json!(attribution::CONTRACT));
-            summary.insert("Pnl_row_count".into(), json!(self.marks.rows.len()));
+            summary.insert("Pnl_row_count".into(), json!(self.pnl_count()));
             summary.insert("Valuation_count".into(), json!(self.marks.count));
         }
-        let mut cycles = Vec::with_capacity(self.cycles.len());
-        for c in self.cycles {
-            if c.entry_notional <= 0.0 {
-                return Err(fail("non-positive position entry notional"));
-            }
-            let net = c.net_pnl();
-            finite(net / c.entry_notional)?;
-            cycles.push(BTreeMap::from([
+        Ok(summary)
+    }
+    pub fn finish(self,equity:f64)->Result<LedgerTables,LedgerError> {
+        if self.staged.is_some() {return Err(fail("staged ledger requires bounded result sources"));}
+        let summary=self.finish_summary(equity)?;
+        let cycles=self.cycles.iter().map(|c|cycle_row(c?)).collect::<Result<Rows,LedgerError>>()?;
+        Ok(LedgerTables {cycles,fills:self.fills,summary:vec![summary],pnl:self.marks.rows})
+    }
+
+}
+
+fn cycle_row(c:Cycle)->Result<BTreeMap<String,Value>,LedgerError> {
+    if c.entry_notional<=0.0 {return Err(fail("non-positive position entry notional"));}
+    let net=c.net_pnl();finite(net/c.entry_notional)?;
+    Ok(BTreeMap::from([
                 ("Ledger_contract".into(), json!(CONTRACT)),
                 ("Trade_id".into(), json!(c.id)),
                 ("Asset".into(), json!(c.asset)),
@@ -444,16 +504,7 @@ impl AssetTradeLedger {
                 ("Net_pnl".into(), json!(net)),
                 ("Net_return".into(), json!(net / c.entry_notional)),
                 ("Fill_count".into(), json!(c.fill_count)),
-            ]));
-        }
-        Ok(LedgerTables {
-            cycles,
-            fills: self.fills,
-            summary: vec![summary],
-            pnl: self.marks.rows,
-        })
-    }
+    ]))
 }
-
 #[cfg(test)]
 mod tests;

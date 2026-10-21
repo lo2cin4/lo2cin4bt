@@ -35,6 +35,7 @@ fn input(candidate_count: usize, row_count: usize) -> SingleAssetPositionDecisio
             resolved_params: BTreeMap::from([("n".to_string(), (index + 10).to_string())]),
             entry_signal: (0..row_count).map(|row| row % (index + 2) == 0).collect(),
             position_weight_series: vec![1.0; row_count],
+            hold_same_direction: false,
         })
         .collect();
     SingleAssetPositionDecisionBatchInput {

@@ -42,6 +42,11 @@ class MultiAssetPortfolioExporterBacktester:
         strategy_slug = self._slugify(self.result.strategy_id, max_length=48)
         run_slug = self._slugify(self.run_id, max_length=12)
         base = f"{date_prefix}_portfolio_{strategy_slug}_{run_slug}"
+        # WFA window artifacts add several parent directories. Bound the whole
+        # stem, not just its components, while preserving identity in metadata.
+        if len(base) > 64:
+            digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
+            base = f"{base[:47].rstrip('_')}_{digest}"
 
         artifacts = {
             **self.result.asset_ledger,

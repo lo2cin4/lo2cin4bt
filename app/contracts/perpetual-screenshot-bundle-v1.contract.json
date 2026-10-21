@@ -1,0 +1,19 @@
+{
+  "schema_version": "perpetual_screenshot_bundle.v1",
+  "plan_schema_version": "screenshot_capture_plan.v1",
+  "runner_result_schema_version": "screenshot_capture_result.v1",
+  "identity_attributes": {"run_id": "data-capture-run-id", "backtest_id": "data-capture-candidate-id"},
+  "state_attribute": "data-capture-state",
+  "reason_attribute": "data-capture-reason",
+  "states": ["loading", "ready", "unavailable", "error"],
+  "captures": [
+    {"filename": "perpetual_summary.png", "route": "backtest", "sections": ["perpetual_summary"], "materializations": ["full"], "required": true},
+    {"filename": "perpetual_equity_curve.png", "route": "backtest", "sections": ["perpetual_equity_curve"], "materializations": ["full"], "required": false},
+    {"filename": "perpetual_price.png", "route": "backtest", "sections": ["perpetual_price"], "materializations": ["full"], "required": false},
+    {"filename": "perpetual_trade_quality.png", "route": "backtest", "sections": ["perpetual_trade_quality"], "materializations": ["full"], "required": false},
+    {"filename": "perpetual_equity_report.png", "route": "backtest", "sections": ["perpetual_equity_report"], "materializations": ["full"], "required": false},
+    {"filename": "perpetual_source_cost.png", "route": "backtest", "sections": ["perpetual_source_cost"], "materializations": ["full"], "required": false},
+    {"filename": "perpetual_event_detail.png", "route": "backtest", "sections": ["perpetual_event_detail"], "materializations": ["full"], "required": false},
+    {"filename": "perpetual_summary_replay.png", "route": "backtest", "sections": ["perpetual_summary_replay"], "materializations": ["summary_only"], "required": true}
+  ]
+}

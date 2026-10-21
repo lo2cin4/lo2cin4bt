@@ -24,13 +24,15 @@ def _load(name: str) -> dict:
     )
 
 
-def test_btcusd_1m_matrix_example_freezes_requested_domains() -> None:
-    config = _load("strategy-run-btcusd-binance-1m-sma-matrix-example.json")
+def test_btcusdt_1m_matrix_example_freezes_requested_domains() -> None:
+    config = _load("strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
     Draft202012Validator(STRATEGY_SCHEMA).validate(config)
     assert config["platform"]["workflow_id"] == "parameter_matrix"
     assert config["platform"]["is_default"] is False
     assert config["data"]["provider"] == "binance"
-    assert config["universe"]["symbols"] == ["BTCUSD"]
+    assert config["data"]["market_type"] == "usdt_perpetual"
+    assert config["simulation"]["account"]["base_currency"] == "USDT"
+    assert config["universe"]["symbols"] == ["BTCUSDT"]
     assert config["data"]["bar_time"]["streams"][0]["bar_spec"] == {
         "aggregation": "time",
         "step": 1,
@@ -54,24 +56,24 @@ def test_btcusd_1m_matrix_example_freezes_requested_domains() -> None:
             "inclusive_end": True,
         },
     }
-    assert config["metadata"]["strategy_id"] == "btcusd_binance_1m_sma_matrix_example"
+    assert config["metadata"]["strategy_id"] == "btcusdt_binance_1m_sma_wide_matrix_example"
 
 
-def test_btcusd_1m_wfa_example_reuses_same_strategy_and_is_not_default() -> None:
-    workflow = _load("wfa-run-btcusd-binance-1m-sma-matrix-example.json")
+def test_btcusdt_1m_wfa_example_reuses_same_strategy_and_is_not_default() -> None:
+    workflow = _load("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
     assert workflow["platform"]["workflow_id"] == "walk_forward_analysis"
     assert workflow["platform"]["is_default"] is False
     assert workflow["strategy_run_path"].endswith(
-        "strategy-run-btcusd-binance-1m-sma-matrix-example.json"
+        "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json"
     )
     assert workflow["optimizer"]["candidate_limit"] == 110
     assert workflow["metadata"]["strategy_id"] == (
-        "btcusd_binance_1m_sma_matrix_wfa_example"
+        "btcusdt_binance_1m_sma_wide_matrix_wfa_example"
     )
 
 
-def test_btcusd_matrix_and_wfa_share_exactly_110_candidates() -> None:
-    strategy = _load("strategy-run-btcusd-binance-1m-sma-matrix-example.json")
+def test_btcusdt_matrix_and_wfa_share_exactly_110_candidates() -> None:
+    strategy = _load("strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
     domains = strategy["parameter_domains"]
 
     def _inclusive_range_count(domain: dict) -> int:
@@ -85,5 +87,5 @@ def test_btcusd_matrix_and_wfa_share_exactly_110_candidates() -> None:
         domains["short_ma"]
     ) * _inclusive_range_count(domains["long_ma"])
     assert candidate_count == 110
-    workflow = _load("wfa-run-btcusd-binance-1m-sma-matrix-example.json")
+    workflow = _load("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
     assert workflow["optimizer"]["candidate_limit"] == candidate_count

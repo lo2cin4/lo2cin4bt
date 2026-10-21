@@ -618,3 +618,6 @@ fn shared_metrics_refactor_preserves_existing_batch_calculation() {
     assert_eq!(nav.annualized_return, batch.metrics[0].annualized_return);
     assert_eq!(nav.max_drawdown, batch.metrics[0].max_drawdown);
 }
+
+#[path = "tests_metrics_v2.rs"]
+mod metrics_v2;

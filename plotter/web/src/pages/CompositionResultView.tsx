@@ -6,26 +6,54 @@ import { Plot } from '../components/LazyPlot'
 import { SectionCard } from '../components/SectionCard'
 import { Link } from '../routing'
 import { CompositionPagination, useCompositionCopy } from './CompositionControls'
+import { CompositionMetricExportControls } from './CompositionMetricExportControls'
 import { metricText, sourceSearch } from './compositionModel'
-import type { Metric, Cell, CompositionCharts, CompositionResult } from './compositionModel'
+import type { Metric, Cell, CompositionBenchmarkSummary, CompositionCharts, CompositionResult, CompositionAnalysisResult, CompositionPublicResult, MetricDefinition, CompositionWindow } from './compositionModel'
 
 const errorText = (error: unknown) => error instanceof AppApiError ? error.detail : String(error)
 const utc = (time: number) => new Date(time).toISOString().replace('T', ' ').replace('.000Z', ' UTC')
 const metricLabels: Record<string, [string, string]> = {
-  total_return: ['總報酬', 'Total return'], cagr: ['年化報酬', 'CAGR'], sharpe: ['夏普比率', 'Sharpe'],
-  sortino: ['索提諾比率', 'Sortino'], calmar: ['卡瑪比率', 'Calmar'], max_drawdown: ['最大回撤', 'Maximum drawdown'],
-  average_drawdown: ['平均回撤', 'Average drawdown'], annualized_std: ['年化波動率', 'Annualized volatility'],
-  annualized_downside_risk: ['年化下行風險', 'Annualized downside risk'], recovery_factor: ['恢復因子', 'Recovery factor'],
+  downside_risk_mar_configured: ['下行風險（設定 MAR）', 'Downside risk (configured MAR)'],
+  annualized_downside_risk_mar_configured: ['年化下行風險（設定 MAR）', 'Annualized downside (configured MAR)'],
+  sortino_mar_configured: ['Sortino（設定 MAR）', 'Sortino (configured MAR)'],
+  sharpe_effective_rf: ['夏普（有效年利率）', 'Sharpe (effective annual rate)'],
+  sortino_mar_zero: ['Sortino（目標 0%、全部樣本）', 'Sortino (0% target, full sample)'],
+  downside_risk_mar_zero: ['每期下行風險（全部樣本）', 'Period downside (full sample)'],
+  annualized_downside_risk_mar_zero: ['年化下行風險（全部樣本）', 'Annualized downside (full sample)'],
+  average_underwater_drawdown: ['水下觀測平均回撤', 'Mean underwater drawdown'],
+  average_episode_drawdown: ['每次回撤谷底平均', 'Mean drawdown episode trough'],
+  return_sample_count: ['有效報酬樣本數', 'Return sample count'],
+  profitable_period_ratio: ['盈利期間比例', 'Profitable period ratio'],
+  scheduled_rebalances: ['再平衡檢查點數', 'Scheduled rebalance checkpoints'],
+  total_turnover: ['累計雙邊換手率', 'Total two-sided turnover'],
+  avg_scheduled_turnover: ['全部檢查點平均雙邊換手率', 'Mean scheduled two-sided turnover'],
+  time_weighted_long_exposure: ['時間加權多頭曝險', 'Time-weighted long exposure'],
+  time_weighted_short_exposure: ['時間加權空頭曝險', 'Time-weighted short exposure'],
+  time_weighted_cash_weight: ['時間加權現金權重', 'Time-weighted cash weight'],
+  time_weighted_gross_exposure: ['時間加權總曝險', 'Time-weighted gross exposure'],
+  time_weighted_net_exposure: ['時間加權淨曝險', 'Time-weighted net exposure'],
+  time_weighted_gross_holdings: ['時間加權實際持倉資產數', 'Time-weighted gross-held asset count'],
+  winning_closed_count: ['配置後盈利交易數', 'Funded winning cycles'],
+  losing_closed_count: ['配置後虧損交易數', 'Funded losing cycles'],
+  flat_closed_count: ['配置後平手交易數', 'Funded flat cycles'],
+  average_net_pnl: ['配置後每筆平均淨盈虧', 'Mean funded net P&L per cycle'],
+  payoff_ratio: ['平均獲利／平均虧損比', 'Payoff ratio'],
+  source_trade_cost_total: ['已歸屬來源交易費', 'Attributed source trade costs'],
+  source_borrow_cost_total: ['已歸屬來源借貸費', 'Attributed source borrow costs'],
+  total_return: ['總報酬', 'Total return'], cagr: ['年化報酬', 'CAGR'], sharpe: ['夏普（線性無風險利率）', 'Sharpe (linear risk-free rate)'],
+  sortino: ['Sortino（舊下行口徑）', 'Sortino (legacy downside basis)'], calmar: ['卡瑪比率', 'Calmar'], max_drawdown: ['最大回撤', 'Maximum drawdown'],
+  average_drawdown: ['每次回撤谷底平均（舊欄位）', 'Mean episode trough (legacy field)'], annualized_std: ['年化波動率', 'Annualized volatility'],
+  annualized_downside_risk: ['年化下行風險（僅負收益樣本）', 'Annualized downside (negative-only sample)'], recovery_factor: ['恢復因子', 'Recovery factor'],
   periods_per_year: ['年化期數', 'Periods per year'], elapsed_years: ['經過年數', 'Elapsed years'],
-  var_95: ['VaR 95%', 'VaR 95%'], var_99: ['VaR 99%', 'VaR 99%'], cvar_95: ['CVaR 95%', 'CVaR 95%'], cvar_99: ['CVaR 99%', 'CVaR 99%'],
-  skewness: ['偏度', 'Skewness'], kurtosis: ['峰度', 'Kurtosis'],
+  var_95: ['5% 回報分位', '5% return quantile'], var_99: ['1% 回報分位', '1% return quantile'], cvar_95: ['最差 5% 平均回報', 'Worst 5% mean return'], cvar_99: ['最差 1% 平均回報', 'Worst 1% mean return'],
+  skewness: ['偏度', 'Skewness'], kurtosis: ['超額峰度', 'Excess kurtosis'],
   max_drawdown_duration_days: ['最大回撤日數', 'Drawdown days'], max_drawdown_duration_periods: ['最大回撤期數', 'Drawdown periods'],
   best_month: ['最佳月份', 'Best month'], worst_month: ['最差月份', 'Worst month'], positive_month_ratio: ['正報酬月份比例', 'Positive months'],
   average_long_exposure: ['平均多頭曝險', 'Average long exposure'], average_short_exposure: ['平均空頭曝險', 'Average short exposure'],
-  average_cash_weight: ['平均現金權重', 'Average cash weight'], avg_holdings: ['平均持有資產數', 'Average holdings'],
+  average_cash_weight: ['平均現金權重', 'Average cash weight'], avg_holdings: ['平均淨曝險資產數', 'Mean net-exposed asset count'],
   bah_total_return: ['基準總回報', 'Benchmark return'], bah_cagr: ['基準年化回報', 'Benchmark CAGR'], bah_sharpe: ['基準夏普比率', 'Benchmark Sharpe'],
   benchmark_correlation: ['與基準相關性', 'Benchmark correlation'], excess_return: ['超額回報', 'Excess return'], alpha: ['Alpha', 'Alpha'], beta: ['Beta', 'Beta'],
-  avg_turnover: ['平均換手率', 'Average turnover'], rebalance_count: ['再平衡次數', 'Rebalance count'],
+  avg_turnover: ['有調倉事件平均雙邊換手率', 'Mean active two-sided turnover'], rebalance_count: ['實際調倉事件數', 'Active rebalance events'],
   win_rate: ['勝率', 'Win rate'], average_trade_return: ['平均原交易回報', 'Mean source trade return'],
   average_winning_trade_return: ['原交易平均獲利', 'Mean winning source return'], average_losing_trade_return: ['原交易平均虧損', 'Mean losing source return'],
   capital_weighted_profit_factor: ['資金加權獲利因子', 'Capital-weighted profit factor'],
@@ -34,8 +62,15 @@ const metricLabels: Record<string, [string, string]> = {
   gross_loss: ['虧損交易合計', 'Losing trade P&L'], average_profit: ['平均獲利金額', 'Mean cash profit'],
   average_loss: ['平均虧損金額', 'Mean cash loss'], profit_factor: ['獲利因子', 'Profit factor'], reconciled_net_pnl: ['核對後淨盈虧', 'Reconciled net P&L'],
 }
-const percentages = new Set(['total_return', 'cagr', 'max_drawdown', 'average_drawdown', 'annualized_std', 'annualized_downside_risk', 'var_95', 'var_99', 'cvar_95', 'cvar_99', 'best_month', 'worst_month', 'positive_month_ratio', 'average_long_exposure', 'average_short_exposure', 'average_cash_weight', 'bah_total_return', 'bah_cagr', 'excess_return', 'alpha', 'avg_turnover', 'win_rate', 'average_trade_return', 'average_winning_trade_return', 'average_losing_trade_return'])
+const percentages = new Set(['downside_risk_mar_zero', 'annualized_downside_risk_mar_zero', 'average_underwater_drawdown', 'average_episode_drawdown', 'profitable_period_ratio', 'total_turnover', 'avg_scheduled_turnover', 'time_weighted_long_exposure', 'time_weighted_short_exposure', 'time_weighted_cash_weight', 'time_weighted_gross_exposure', 'time_weighted_net_exposure', 'total_return', 'cagr', 'max_drawdown', 'average_drawdown', 'annualized_std', 'annualized_downside_risk', 'var_95', 'var_99', 'cvar_95', 'cvar_99', 'best_month', 'worst_month', 'positive_month_ratio', 'average_long_exposure', 'average_short_exposure', 'average_cash_weight', 'bah_total_return', 'bah_cagr', 'excess_return', 'alpha', 'avg_turnover', 'win_rate', 'average_trade_return', 'average_winning_trade_return', 'average_losing_trade_return'])
 const reasons: Record<string, [string, string]> = {
+  no_active_rebalances: ['沒有實際調倉事件，平均值無定義', 'No active rebalance events'],
+  no_scheduled_rebalances: ['期間內沒有再平衡檢查點', 'No scheduled checkpoints'],
+  no_underwater_observations: ['沒有水下觀測，平均值無定義', 'No underwater observations'],
+  zero_variance_or_nonfinite_excess_returns: ['超額報酬零變異、非有限值或樣本不足', 'Zero variance, nonfinite excess returns or insufficient samples'],
+  no_winning_or_losing_trades: ['須同時有盈利與虧損完整交易', 'Both winning and losing closed cycles are required'],
+  source_valuation_pnl_ledger_missing: ['缺少來源逐期盈虧帳本，不能視為零交易', 'Missing source valuation P&L ledger; not zero trades'],
+  source_actual_holdings_or_exposure_missing: ['缺少實際持倉或曝險證據', 'Actual holdings or exposure evidence is missing'],
   benchmark_not_selected: ['尚未指定組合基準；不假設任何來源是基準', 'No composition benchmark selected; no source is assumed to be the benchmark'],
   no_drawdown: ['沒有回撤，分母為零', 'No drawdown; zero denominator'],
   no_losing_trades: ['沒有虧損交易', 'No losing trades'], no_winning_trades: ['沒有獲利交易', 'No winning trades'],
@@ -49,14 +84,19 @@ const reasons: Record<string, [string, string]> = {
   source_look_through_evidence_missing: ['缺少來源穿透曝險證據', 'Source exposure evidence is missing'],
   source_actual_holdings_evidence_missing: ['缺少來源實際持倉證據', 'Actual source holdings evidence is missing'],
 }
+const unitLabels: Record<string, [string, string]> = {
+  ratio: ['比值', 'ratio'], count: ['數量', 'count'], index_units: ['研究指數單位', 'research-index units'],
+  days: ['日', 'days'], years: ['年', 'years'], count_per_year: ['每年期數', 'periods / year'],
+}
 const tableLabels: Record<string, [string, string]> = {
   composition_equity: ['組合資金及曝險', 'Equity and exposure'], composition_sleeves: ['各策略資金及權重', 'Strategy sleeves'],
   composition_assets: ['底層資產權重', 'Underlying asset weights'], composition_transfers: ['策略間再平衡', 'Sleeve transfers'],
   composition_calendar: ['月度及年度回報', 'Monthly and annual returns'], composition_correlations: ['全期策略相關性', 'Full-period correlations'],
   composition_rolling: ['滾動相關性', 'Rolling correlations'], composition_trades: ['來源已平倉交易', 'Source closed trades'],
-  composition_trade_attribution: ['逐筆資金盈虧歸屬', 'Trade cash attribution'],
+  composition_trade_attribution: ['逐筆資金盈虧歸屬', 'Trade cash attribution'], composition_benchmark_alignment: ['基準對齊', 'Benchmark alignment'],
 }
 const columns: Record<string, [string, string]> = {
+  rebalance_scheduled: ['排程檢查點', 'Scheduled checkpoint'], gross_weight: ['總曝險權重', 'Gross exposure weight'],
   time_ms: ['時間', 'Time'], equity: ['資金指數', 'Equity index'], period_return: ['期間報酬', 'Period return'], rebalance_fee: ['外層費用', 'Outer fee'],
   gross_transfer_notional: ['轉移總額', 'Gross transfer'], long_exposure: ['多頭曝險', 'Long exposure'], short_exposure: ['空頭曝險', 'Short exposure'], cash_weight: ['現金權重', 'Cash weight'],
   source_index: ['來源策略', 'Source'], sleeve_value: ['策略資金', 'Sleeve value'], weight: ['權重', 'Weight'], normalized_source_nav: ['來源資金指數', 'Source NAV index'], sleeve_pnl: ['策略盈虧', 'Sleeve P&L'],
@@ -64,21 +104,52 @@ const columns: Record<string, [string, string]> = {
   kind: ['週期', 'Period type'], period: ['期間', 'Period'], net_return: ['淨回報', 'Net return'], interval_count: ['區間數', 'Intervals'],
   left: ['策略 A', 'Strategy A'], right: ['策略 B', 'Strategy B'], sample_count: ['樣本數', 'Samples'], pearson: ['Pearson 相關', 'Pearson'], spearman: ['Spearman 相關', 'Spearman'],
   joint_loss_frequency: ['同時虧損比例', 'Joint loss frequency'], joint_drawdown_frequency: ['同時回撤比例', 'Joint drawdown frequency'],
+  portfolio_nav: ['組合 NAV', 'Portfolio NAV'], benchmark_value: ['基準值', 'Benchmark value'], benchmark_normalized_nav: ['基準 NAV 指數', 'Benchmark NAV index'], benchmark_available_time_ms: ['基準可用時間', 'Benchmark available time'], benchmark_valid_until_ms: ['基準有效至', 'Benchmark valid until'], paired_interval: ['已配對區間', 'Paired interval'], unavailable_reason: ['未可用原因', 'Unavailable reason'],
   pearson_reason: ['Pearson 缺值原因', 'Pearson availability'], spearman_reason: ['Spearman 缺值原因', 'Spearman availability'], joint_loss_reason: ['同虧缺值原因', 'Joint loss availability'], joint_drawdown_reason: ['同回撤缺值原因', 'Joint drawdown availability'],
   trade_id: ['交易編號', 'Trade ID'], entry_time_ms: ['開倉時間', 'Entry'], exit_time_ms: ['平倉時間', 'Exit'], side: ['方向', 'Side'], scope: ['統計範圍', 'Scope'],
   gross_pnl: ['扣費前盈虧', 'Gross P&L'], source_trade_cost: ['來源交易費', 'Source trade cost'], source_borrow_cost: ['來源借貸費', 'Source borrow cost'], net_pnl: ['淨盈虧', 'Net P&L'], scaled_new_entry_notional: ['期間新增倉位名義額', 'Scaled new-entry notional'],
 }
 
-function Metrics({ values }: { values: Record<string, unknown> }) {
+function Metrics({ values, namespace = 'metrics', definitions = {} }: { values: Record<string, unknown>; namespace?: string; definitions?: Record<string, MetricDefinition> }) {
   const text = useCompositionCopy()
-  const priority = ['total_return', 'cagr', 'sharpe', 'max_drawdown', 'annualized_std']
+  const priority = ['total_return', 'cagr', 'sharpe_effective_rf', 'sortino_mar_zero', 'max_drawdown', 'annualized_std', 'win_rate', 'profit_factor']
   const rank = (key: string) => priority.includes(key) ? priority.indexOf(key) : priority.length
   return <div className="composition-metrics">{Object.entries(values).filter(([, v]) => v && typeof v === 'object' && 'value' in v).sort(([a], [b]) => rank(a) - rank(b)).map(([key, v]) => {
     const metric = v as Metric
     const reason = metric.unavailable_reason || ''
-    return <div key={key} data-metric={key}><span>{metricLabels[key] ? text(...metricLabels[key]) : key}</span><strong>{metricText(metric, percentages.has(key))}</strong>
+    const definition = definitions[`${namespace}.${key}`]
+    return <div key={key} data-metric={key} data-metric-id={`${namespace}.${key}`} title={definition ? `${definition.definition}\n${definition.formula_id}\n${definition.cost_scope}` : undefined}><span>{metricLabels[key] ? text(...metricLabels[key]) : key}</span><strong>{metricText(metric, percentages.has(key))}</strong>
+      {definition && <small>{text('樣本', 'Samples')} {definition.sample_count} · {definition.sample_basis} · {percentages.has(key) ? '%' : unitLabels[definition.unit] ? text(...unitLabels[definition.unit]) : definition.unit}</small>}
       {metric.value === null && <small title={reason}>{reasons[reason] ? text(...reasons[reason]) : `${text('未定義', 'Unavailable')} · ${reason}`}</small>}</div>
   })}</div>
+}
+
+function BenchmarkMetadata({ benchmark, window }: { benchmark?: CompositionBenchmarkSummary; window?: CompositionWindow }) {
+  const text = useCompositionCopy()
+  if (!benchmark) return null
+  const coverage = Number.isSafeInteger(benchmark.coverage_start_ms) && Number.isSafeInteger(benchmark.coverage_end_ms)
+  const selection = benchmark.selection
+  const identity = selection.kind === 'saved_strategy_nav' ? selection.identity : selection.benchmark_id
+  const comparisonReason = benchmark.comparison?.unavailable_reason
+  return <SectionCard title={`${text('比較基準', 'Comparison benchmark')} · ${benchmark.label}`}>
+    <p>{text('類型', 'Kind')}：{selection.kind}</p>
+    <p>{text('計價幣別', 'Valuation currency')}：{benchmark.valuation_currency}</p>
+    <p>{text('來源 provenance', 'Provenance')}：{benchmark.provenance_kind || text('伺服器未提供', 'Not provided by server')}</p>
+    {coverage && <p>{text('基準覆蓋 UTC', 'Benchmark coverage UTC')}：{utc(benchmark.coverage_start_ms!)} → {utc(benchmark.coverage_end_ms!)}</p>}
+    {window && <p>{text('組合有效 UTC', 'Composition effective UTC')}：{utc(window.start_time_ms)} → {utc(window.end_time_ms)}</p>}
+    {benchmark.availability_policy && <p>{text('可用性政策', 'Availability policy')}：{benchmark.availability_policy}</p>}
+    {typeof comparisonReason === 'string' && <p role="alert">{comparisonReason}</p>}
+    <details><summary>{text('來源身份', 'Source identity')}</summary><pre>{JSON.stringify(identity, null, 2)}</pre></details>
+  </SectionCard>
+}
+
+function benchmarkTrace(charts: CompositionCharts, label: string) {
+  const rows = (charts.benchmark || []).filter(row => typeof row.benchmark_normalized_nav === 'number' && Number.isFinite(Number(row.time_ms)))
+  if (!rows.length) return []
+  return [{
+    x: rows.map(row => new Date(Number(row.time_ms)).toISOString()), y: rows.map(row => row.benchmark_normalized_nav as number),
+    name: label, type: 'scatter', mode: 'lines', line: { color: '#7db7e8', width: 2, dash: 'dot' },
+  }]
 }
 
 function ResultCharts({ charts, result }: { charts: CompositionCharts; result: CompositionResult }) {
@@ -86,6 +157,7 @@ function ResultCharts({ charts, result }: { charts: CompositionCharts; result: C
   const [correlationKind, setCorrelationKind] = useState('pearson')
   const series = useMemo(() => [
     { x: charts.equity.map(row => new Date(row.time_ms!).toISOString()), y: charts.equity.map(row => row.equity), name: text('組合', 'Composition'), type: 'scatter', mode: 'lines', line: { color: '#e8b97d', width: 3 } },
+    ...(result.benchmark ? benchmarkTrace(charts, result.benchmark.label) : []),
     ...result.sources.map((source, i) => { const rows = charts.sleeves.filter(row => row.source_index === i); return {
       x: rows.map(row => new Date(row.time_ms).toISOString()), y: rows.map(row => row.normalized_source_nav),
       name: `${i + 1}. ${source.label}`, type: 'scatter', mode: 'lines', visible: 'legendonly',
@@ -128,9 +200,9 @@ function ResultCharts({ charts, result }: { charts: CompositionCharts; result: C
   </>
 }
 
-function ResultTable({ result }: { result: CompositionResult }) {
+function ResultTable({ result }: { result: Pick<CompositionPublicResult, 'run_id' | 'tables' | 'sources'> }) {
   const text = useCompositionCopy()
-  const [role, setRole] = useState('composition_trade_attribution')
+  const [role, setRole] = useState(() => 'composition_trade_attribution' in result.tables ? 'composition_trade_attribution' : Object.keys(result.tables)[0])
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(10)
   const query = useQuery({ queryKey: ['composition-table', result.run_id, role, page, size],
@@ -144,8 +216,9 @@ function ResultTable({ result }: { result: CompositionResult }) {
     if (key.endsWith('_ms')) return utc(Number(value))
     if (key === 'scope') return value === 'closed' ? text('期間內已平倉', 'Closed in period') : value === 'boundary_closed' ? text('跨起點後平倉', 'Boundary closed') : text('終點未平倉', 'Open at end')
     if (key === 'side') return value === 'long' ? text('多頭', 'Long') : value === 'short' ? text('空頭', 'Short') : String(value)
+    if (typeof value === 'boolean') return value ? text('是', 'Yes') : text('否', 'No')
     if (typeof value === 'number') {
-      const percent = ['period_return', 'weight', 'long_exposure', 'short_exposure', 'cash_weight', 'net_return', 'joint_loss_frequency', 'joint_drawdown_frequency'].includes(key)
+      const percent = ['period_return', 'weight', 'gross_weight', 'long_exposure', 'short_exposure', 'cash_weight', 'net_return', 'joint_loss_frequency', 'joint_drawdown_frequency'].includes(key)
       return `${(value * (percent ? 100 : 1)).toLocaleString(undefined, { maximumFractionDigits: 6 })}${percent ? '%' : ''}`
     }
     return String(value)
@@ -168,19 +241,39 @@ function ResultTable({ result }: { result: CompositionResult }) {
   </SectionCard>
 }
 
-export function CompositionResultView({ runId }: { runId: string }) {
+export function CompositionResultView({ runId, onAnalyze }: { runId: string; onAnalyze?: () => void }) {
   const text = useCompositionCopy()
   const query = useQuery({ queryKey: ['composition-result', runId], queryFn: ({ signal }) => api.compositionResult(runId, signal), gcTime: 0 })
   const charts = useQuery({ queryKey: ['composition-charts', runId], queryFn: ({ signal }) => api.compositionCharts(runId, signal), enabled: Boolean(query.data), gcTime: 0 })
   if (query.error) return <SectionCard><p role="alert">{errorText(query.error)}</p></SectionCard>
   if (!query.data) return <p role="status">{text('載入組合結果…', 'Loading composition…')}</p>
   const result = query.data
+  if (result.schema_version === 'strategy_composition_analysis_bundle.v2') return <SavedAnalysisResult result={result} charts={charts.data} chartError={charts.error} />
+  const v2 = result.schema_version === 'strategy_composition_bundle.v2'
+  const cash = v2 ? result.analysis_cash_attribution! : result.cash_attribution!
+  const trades = v2 ? result.analysis_trade_statistics! : result.trade_statistics!
+  const explicitMetrics = result.metric_contract_version ?.startsWith('composition_metrics.v2')
+  const legacyKeys = new Set(['sharpe', 'sortino', 'annualized_downside_risk', 'average_drawdown'])
+  const mainMetrics = explicitMetrics ? Object.fromEntries(Object.entries(result.metrics).filter(([key]) => !legacyKeys.has(key))) : result.metrics
+  const legacyMetrics = Object.fromEntries(Object.entries(result.metrics).filter(([key]) => legacyKeys.has(key)))
   return <div className="page-stack" data-testid="composition-result">
+    {onAnalyze && <button type="button" onClick={onAnalyze}>{text('分析此保存曲線的時間範圍', 'Analyze a window of this saved curve')}</button>}
+    <CompositionMetricExportControls key={result.run_id} runId={result.run_id} />
     <SectionCard title={result.name} subtitle={`${utc(result.start_time_ms)} → ${utc(result.end_time_ms)}`}>
       <p>{text('共同頻率', 'Aligned period')}：{result.aligned_period.kind === 'fixed' ? `${result.aligned_period.seconds} ${text('秒', 'seconds')}` : `${result.aligned_period.months} ${text('個月', 'months')}`} · {text('完整觀測數', 'Complete observations')}：{result.observation_count}</p>
       <p>{text('未換匯收益指數 · 年化使用完整 UTC 格點（365 日），不是假設 252 個股票交易日。', 'Unconverted return index · Annualization uses the complete UTC grid (365 days), not an assumed 252 equity sessions.')}</p>
-      <Metrics values={result.metrics} />
+      {v2 && <p>{text('重新配置結果・申請 UTC', 'Reconfigured result · Requested UTC')} {utc(result.requested_window!.start_time_ms)} → {utc(result.requested_window!.end_time_ms)}<br />
+        {text('有效 UTC', 'Effective UTC')} {utc(result.effective_window!.start_time_ms)} → {utc(result.effective_window!.end_time_ms)}<br />
+        {result.boundary_trade_policy} · rf {result.calculation!.risk_free_rate_annual} · MAR {result.calculation!.minimum_acceptable_return_annual}</p>}
+      <Metrics values={mainMetrics} definitions={result.metric_definitions} />
+      {explicitMetrics && <details className="composition-advanced"><summary>{text('比較舊計算口徑', 'Compare legacy calculation bases')}</summary>
+        <Metrics values={legacyMetrics} definitions={result.metric_definitions} />
+      </details>}
+      <p className="section-subtitle">{explicitMetrics
+        ? text('新下行風險使用全部報酬樣本、目標為 0%。時間加權曝險以估值格點估算；可將游標放在指標上查看公式與成本範圍。', 'New downside metrics use all return samples and a 0% target. Time-weighted exposure is a valuation-grid estimate; hover a metric for its formula and cost scope.')
+        : text('此為舊版已保存結果；新增口徑需重新建立組合，畫面不會自行重算舊數值。', 'This saved result uses legacy metrics. Create a new composition for the additional definitions; the browser does not recalculate saved values.')}</p>
     </SectionCard>
+    <BenchmarkMetadata benchmark={result.benchmark} window={v2 ? result.effective_window : undefined} />
     <SectionCard title={text('來源策略與資金貢獻', 'Sources and cash contribution')}>
       <div className="composition-table-scroll"><table><thead><tr>{[text('策略／參數', 'Source / parameters'), text('初始配置', 'Initial weight'), text('淨盈虧貢獻', 'Net P&L contribution'), text('變異數貢獻', 'Variance contribution')].map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{result.sources.map((source, i) => <tr key={i}><td><Link to="/metrics/backtests" search={sourceSearch(source.identity)}>{i + 1}. {source.label}</Link>
@@ -189,13 +282,57 @@ export function CompositionResultView({ runId }: { runId: string }) {
     </SectionCard>
     {charts.error && <SectionCard><p role="alert">{errorText(charts.error)}</p></SectionCard>}
     {charts.data && <ResultCharts charts={charts.data} result={result} />}
-    <SectionCard title={text('交易品質：來源交易統計', 'Trade quality: source trades')} subtitle={text('合併共同區間內的完整已平倉交易，不平均各策略勝率。點來源策略可回到原回測。', 'Pools complete closed source trades in the common window, not an average of win rates. Source links return to original backtests.')}>
-      <p>{text('已納入交易', 'Included trades')}：{String(result.trade_statistics.included_count)} · {text('跨邊界排除交易', 'Boundary exclusions')}：{String(result.trade_statistics.excluded_boundary_count)}</p>
-      <Metrics values={result.trade_statistics} />
+    <SectionCard title={text('交易品質：組合資金盈虧', 'Trade quality: funded cash P&L')} subtitle={text('按各期實際配置資金歸屬，包含來源費用；外層再平衡費另列，不攤成假交易。未平倉及跨期盈虧分開核對。', 'Uses actual sleeve funding and source costs. Outer fees remain separate; open and boundary cycles reconcile separately.')}>
+      <Metrics values={cash} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={result.metric_definitions} />
     </SectionCard>
-    <SectionCard title={text('交易品質：組合資金盈虧', 'Trade quality: funded cash P&L')} subtitle={text('按各期實際配置資金歸屬，與原策略百分比交易勝率不同；未平倉及跨期盈虧分開核對。', 'Attributed using actual sleeve funding, distinct from original source percentage outcomes; open and boundary cycles reconcile separately.')}>
-      <Metrics values={result.cash_attribution} />
+    <SectionCard title={text('交易品質：來源交易統計', 'Trade quality: source trades')} subtitle={text('合併共同區間內的完整已平倉交易，不平均各策略勝率。點來源策略可回到原回測。', 'Pools complete closed source trades in the common window, not an average of win rates. Source links return to original backtests.')}>
+      <p>{text('已納入交易', 'Included trades')}：{String(trades.included_count)} · {text('跨邊界排除交易', 'Boundary exclusions')}：{String(trades.excluded_boundary_count)}</p>
+      <Metrics values={trades} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={result.metric_definitions} />
     </SectionCard>
     <ResultTable result={result} />
+  </div>
+}
+
+
+function SavedAnalysisResult({ result, charts, chartError }: {
+  result: CompositionAnalysisResult; charts?: CompositionCharts; chartError: unknown
+}) {
+  const text = useCompositionCopy()
+  return <div className="page-stack" data-testid="composition-result">
+    <CompositionMetricExportControls key={result.run_id} runId={result.run_id} />
+    <SectionCard title={result.name} subtitle={text('已保存曲線分析・研究指數單位', 'Saved curve analysis · research-index units')}>
+      <p>{text('申請 UTC', 'Requested UTC')}：{utc(result.requested_window.start_time_ms)} → {utc(result.requested_window.end_time_ms)}</p>
+      <p>{text('有效 UTC', 'Effective UTC')}：{utc(result.effective_window.start_time_ms)} → {utc(result.effective_window.end_time_ms)}</p>
+      <p>{text('報酬區間數', 'Return intervals')}：{result.return_interval_count} · rf {result.calculation.risk_free_rate_annual} · MAR {result.calculation.minimum_acceptable_return_annual}</p>
+      <p>{result.interval_boundary} · {result.initial_allocation_fee_policy} · {result.boundary_trade_policy}</p>
+      <p>{text('首列排除再平衡費', 'Excluded first-row rebalance fee')}：{result.excluded_first_row_rebalance_fee}</p>
+      <details><summary>{text('父結果身份與正規化', 'Parent identity and normalization')}</summary>
+        <pre>{JSON.stringify({ parent: result.parent, normalization: result.normalization }, null, 2)}</pre>
+      </details>
+      <Metrics values={result.metrics} definitions={result.metric_definitions} />
+    </SectionCard>
+    <BenchmarkMetadata benchmark={result.benchmark} window={result.effective_window} />
+    {Boolean(chartError) && <SectionCard><p role="alert">{errorText(chartError)}</p></SectionCard>}
+    {charts && <SectionCard title={text('保存分析資金曲線', 'Saved analysis equity')}>
+      <Plot data={[{ x: charts.equity.map(row => new Date(row.time_ms!).toISOString()),
+        y: charts.equity.map(row => row.equity), type: 'scatter', mode: 'lines+markers', name: text('研究指數', 'Research index') },
+        ...(result.benchmark ? benchmarkTrace(charts, result.benchmark.label) : [])]}
+        layout={makeChartLayout({ height: 360 })} config={plotConfig} useResizeHandler style={{ width: '100%' }} />
+      <p>{text('完整觀測', 'Full observations')} {charts.source_observations} · {text('圖上觀測', 'Display observations')} {charts.display_observations}</p>
+    </SectionCard>}
+    <SectionCard title={text('分析窗口資金盈虧', 'Window cash attribution')}>
+      <Metrics values={result.analysis_cash_attribution} namespace="analysis_cash_attribution" definitions={result.metric_definitions} />
+    </SectionCard>
+    <SectionCard title={text('分析窗口交易統計', 'Window trade statistics')}>
+      <Metrics values={result.analysis_trade_statistics} namespace="analysis_trade_statistics" definitions={result.metric_definitions} />
+    </SectionCard>
+    <SectionCard title={text('已保存期間與相關性診斷', 'Saved period and correlation diagnostics')}>
+      <details><summary>{text('查看 producer 原始資料', 'View saved producer data')}</summary><pre>{JSON.stringify({
+        monthly_returns: result.monthly_returns, yearly_returns: result.yearly_returns,
+        correlations: result.correlations, rolling_correlations: result.rolling_correlations,
+        variance_contributions: result.variance_contributions,
+      }, null, 2)}</pre></details>
+    </SectionCard>
+    <ResultTable key={result.run_id} result={result} />
   </div>
 }

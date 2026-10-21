@@ -38,7 +38,12 @@ Teach only the current config expression and current compute model.
 - Module 03: current configs are `strategy_run` and `wfa_run`. New timing uses
   `fill_model.timing = "timeline"` and explicit `actions[]`. Teach typed
   `data.bar_time`, execution versus decision streams, direct daily input, and
-  shared-Rust higher-timeframe derivation without look-ahead.
+  shared-Rust higher-timeframe derivation without look-ahead. Keep requested,
+  effective, and history/history_start windows distinct. Cold start keeps NAV
+  waiting rows without trading until causal readiness; prehistory does not
+  create score-before-start finance. Required raw coverage is not
+  indicator-ready, comparison-only references do not shrink the window, and
+  bounded-as-of carry is not an execution price or publication proof.
 - Module 04: Run Center creates app-managed results. Result pages do not show
   configs until a run has completed. Intraday charts retain intraday equity and
   trade timestamps; headline annualized metrics use validated session closes,
@@ -51,7 +56,9 @@ Teach only the current config expression and current compute model.
   by schema/op support and `param_ref`; arbitrary config fields are not
   automatically sweepable. Large jobs use bounded batches. Every candidate
   keeps summary/ranking evidence, while only retained top candidates require
-  full equity/trade/plot artifacts.
+  full equity/trade/plot artifacts. Matrix candidates retain candidate-local
+  Rust effective context; Python matrix/WFA consumer binding is still
+  incomplete, so do not teach an end-to-end ledger/UI operation.
 - Module 07: metricstracker uses Rust/Polars parquet reads plus Rust metric
   math. Explain `metricstracker.time_unit` and `metricstracker.risk_free_rate`.
 - Module 08: WFA runs selected strategy routes per window; it is not investment

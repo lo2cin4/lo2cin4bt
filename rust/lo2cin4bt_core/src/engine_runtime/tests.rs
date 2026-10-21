@@ -131,6 +131,15 @@ fn calendar_session_offset_signal_marks_t_minus_eight_sessions() {
     ];
 
     let signal = calendar_session_offset_signal(&entry, &request, &dates).unwrap();
+    let mut column = Series::new("Time".into(), &dates[..5]);
+    column.append(&Series::new("Time".into(), &dates[5..])).unwrap();
+    assert_eq!(calendar_session_offset_signal(&entry, &request, column.str().unwrap()).unwrap(), signal,
+        "chunked borrowed calendar dates must preserve the owned date semantics");
+    for offset in [-99, 0, 1] {
+        let entry = serde_json::json!({"op":"calendar.session_offset_from_month_end", "offset_sessions":offset});
+        assert_eq!(calendar_session_offset_signal(&entry, &request, &dates).map_err(|error| error.to_string()),
+            calendar_session_offset_signal(&entry, &request, column.str().unwrap()).map_err(|error| error.to_string()));
+    }
 
     assert_eq!(
         signal,
@@ -552,6 +561,1111 @@ fn three_session_daily_frames() -> BTreeMap<String, DataFrame> {
     ])
 }
 
+fn jan_seed_daily_frames() -> BTreeMap<String, DataFrame> {
+    let dates = [
+        "2010-01-01",
+        "2010-01-02",
+        "2010-01-03",
+        "2010-01-04",
+        "2010-01-05",
+        "2010-01-06",
+        "2010-01-07",
+        "2010-01-08",
+    ];
+    let opens = [
+        "2010-01-01T14:30:00Z",
+        "2010-01-02T14:30:00Z",
+        "2010-01-03T14:30:00Z",
+        "2010-01-04T14:30:00Z",
+        "2010-01-05T14:30:00Z",
+        "2010-01-06T14:30:00Z",
+        "2010-01-07T14:30:00Z",
+        "2010-01-08T14:30:00Z",
+    ];
+    let closes = [
+        "2010-01-01T21:00:00Z",
+        "2010-01-02T21:00:00Z",
+        "2010-01-03T21:00:00Z",
+        "2010-01-04T21:00:00Z",
+        "2010-01-05T21:00:00Z",
+        "2010-01-06T21:00:00Z",
+        "2010-01-07T21:00:00Z",
+        "2010-01-08T21:00:00Z",
+    ];
+    let close = [8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0];
+    let open = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0];
+    BTreeMap::from([
+        ("open".to_string(), df!("Time" => &dates, "QQQ" => &open).unwrap()),
+        (
+            "high".to_string(),
+            df!("Time" => &dates, "QQQ" => &[11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0]).unwrap(),
+        ),
+        (
+            "low".to_string(),
+            df!("Time" => &dates, "QQQ" => &[7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0]).unwrap(),
+        ),
+        ("close".to_string(), df!("Time" => &dates, "QQQ" => &close).unwrap()),
+        (
+            "volume".to_string(),
+            df!("Time" => &dates, "QQQ" => &[1_000.0, 1_001.0, 1_002.0, 1_003.0, 1_004.0, 1_005.0, 1_006.0, 1_007.0]).unwrap(),
+        ),
+        (
+            "execution_timeline".to_string(),
+            df!(
+                "Time" => &dates,
+                "external_execution_sequence" => &[1_u64, 2, 3, 4, 5, 6, 7, 8],
+                "bar_open_timestamp" => &opens,
+                "bar_close_timestamp" => &closes,
+                "available_timestamp" => &closes,
+                "session_label" => &dates,
+            )
+            .unwrap(),
+        ),
+    ])
+}
+
+fn jan_seed_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(next_open_signal_request(direct_daily_request())).unwrap();
+    value["workflow"]["window"] = serde_json::json!({
+        "history_start": "2010-01-01",
+        "start": "2010-01-04",
+        "end": "2010-01-08"
+    });
+    value["data_requirements"]["evaluation_policy"] = serde_json::json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": mode
+    });
+    value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([{
+        "name": "sma_3",
+        "op": "indicator.sma",
+        "source": "close",
+        "period": 3
+    }]);
+    value["strategy"]["decision_plan"]["signals"]["entry"] =
+        serde_json::json!({"field": "sma_3", "op": "gt", "right": 0.0});
+    value["strategy"]["decision_plan"]["required_operations"] =
+        serde_json::json!(["calendar.every_session", "gt", "lt", "indicator.sma"]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_position_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(jan_seed_request(mode)).unwrap();
+    value["strategy"]["decision_plan"] = serde_json::json!({
+        "factor_pipeline": {},
+        "computed_fields": [{
+            "name": "sma_3",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": 3
+        }],
+        "signals": {
+            "position_decision": {
+                "kind": "long_short_flat",
+                "field": "sma_3",
+                "positive": "long",
+                "negative": "short",
+                "zero": "flat",
+                "missing": "no_action"
+            }
+        },
+        "selection": {},
+        "allocation": {
+            "method": "position_state",
+            "long_weight": 1.0,
+            "short_weight": -1.0,
+            "flat_weight": 0.0,
+            "target_weight": 1.0,
+            "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {},
+        "required_operations": ["indicator.sma"],
+        "required_actions": ["apply_position_decision"]
+    });
+    value["strategy"]["profile_contract"]["allow_short"] = serde_json::json!(true);
+    value["simulation"]["account"]["account_type"] = serde_json::json!("margin");
+    value["simulation"]["risk"]["allow_short"] = serde_json::json!(true);
+    value["simulation"]["fill_model"]["timing"] = serde_json::json!("timeline");
+    value["simulation"]["fill_model"]["actions"] = serde_json::json!([{
+        "signal": "position_decision",
+        "offset_bars": 1,
+        "price": "open",
+        "action": "apply_position_decision"
+    }]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_rank_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(direct_daily_request()).unwrap();
+    value["workflow"]["window"] = serde_json::json!({
+        "history_start": "2010-01-01",
+        "start": "2010-01-04",
+        "end": "2010-01-08"
+    });
+    value["data_requirements"]["evaluation_policy"] = serde_json::json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": mode
+    });
+    value["strategy"]["profile_contract"]["symbol_count"] = serde_json::json!(1);
+    value["strategy"]["profile_contract"]["ranking_key"] = serde_json::json!("momentum_3");
+    value["strategy"]["profile_contract"]["holdings_cap"] = serde_json::json!(1);
+    value["strategy"]["decision_plan"] = serde_json::json!({
+        "factor_pipeline": {},
+        "computed_fields": [{
+            "name": "momentum_3",
+            "op": "indicator.momentum",
+            "source": "close",
+            "period": 3
+        }],
+        "signals": {},
+        "selection": {
+            "eligible": {"field": "close", "op": "gt", "right": 0.0},
+            "rank_by": "momentum_3",
+            "top_n": 1,
+            "rank_order": "desc"
+        },
+        "allocation": {
+            "method": "equal_weight",
+            "position_limit": 1.0,
+            "cash_policy": "keep_unallocated_cash",
+            "long_gross_exposure": 1.0,
+            "short_gross_exposure": 0.0
+        },
+        "rebalance": {"trigger": {"op": "calendar.every_session"}},
+        "required_operations": ["calendar.every_session", "gt", "indicator.momentum"],
+        "required_actions": []
+    });
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_insufficient_prehistory_request(mut request: EngineRequestV2) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(&request).unwrap();
+    value["workflow"]["window"] = serde_json::json!({
+        "history_start": "2010-01-04",
+        "start": "2010-01-04",
+        "end": "2010-01-08"
+    });
+    request = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_ready_but_false_signal_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(jan_seed_request(mode)).unwrap();
+    value["strategy"]["decision_plan"]["signals"]["entry"] = serde_json::json!({
+        "field": "sma_3",
+        "op": "gt",
+        "right": 200.0
+    });
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_unused_nan_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(jan_seed_request(mode)).unwrap();
+    value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([
+        {
+            "name": "sma_3",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": 3
+        },
+        {
+            "name": "unused_sma",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": 99
+        }
+    ]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_lag_crossover_request(mode: &str, start: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(jan_seed_request(mode)).unwrap();
+    value["workflow"]["window"]["start"] = serde_json::json!(start);
+    value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([
+        {
+            "name": "sma_3",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": 3
+        },
+        {
+            "name": "lag1",
+            "op": "transform.lag",
+            "source": "sma_3",
+            "period": 1
+        }
+    ]);
+    value["strategy"]["decision_plan"]["signals"]["entry"] = serde_json::json!({
+        "field": "lag1",
+        "op": "crosses_above",
+        "right": 0.0
+    });
+    value["strategy"]["decision_plan"]["required_operations"] = serde_json::json!([
+        "calendar.every_session",
+        "cross_up",
+        "indicator.sma",
+        "transform.lag"
+    ]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_fallback_short_circuit_request() -> EngineRequestV2 {
+    let mut value = serde_json::to_value(jan_seed_request("prehistory")).unwrap();
+    value["workflow"]["window"] = serde_json::json!({
+        "history_start": "2010-01-04",
+        "start": "2010-01-04",
+        "end": "2010-01-08"
+    });
+    value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([
+        {
+            "name": "sma_3",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": 3
+        },
+        {
+            "name": "filled_sma",
+            "op": "transform.fill_missing",
+            "source": "sma_3",
+            "value": 0.0
+        },
+        {
+            "name": "where_root",
+            "op": "transform.where",
+            "source": "close",
+            "condition": "gt",
+            "value": 0.0,
+            "true_value": 5.0,
+            "false_source": "sma_3"
+        }
+    ]);
+    value["strategy"]["decision_plan"]["signals"]["entry"] = serde_json::json!({
+        "all": [
+            {"field": "filled_sma", "op": "gt", "right": -1.0},
+            {"field": "where_root", "op": "gt", "right": 0.0},
+            {"field": "close", "op": "lt", "right": 0.0},
+            {"field": "sma_3", "op": "gt", "right": 0.0}
+        ]
+    });
+    value["strategy"]["decision_plan"]["signals"]["exit"] = serde_json::json!({
+        "any": [
+            {"field": "filled_sma", "op": "gt", "right": -1.0},
+            {"field": "where_root", "op": "gt", "right": 0.0},
+            {"field": "close", "op": "gt", "right": 0.0},
+            {"field": "sma_3", "op": "gt", "right": 0.0}
+        ]
+    });
+    value["strategy"]["decision_plan"]["required_operations"] = serde_json::json!([
+        "calendar.every_session",
+        "gt",
+        "lt",
+        "indicator.sma",
+        "transform.fill_missing",
+        "transform.where"
+    ]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_fixed_calendar_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(next_open_signal_request(direct_daily_request())).unwrap();
+    value["workflow"]["window"] = serde_json::json!({
+        "history_start": "2010-01-01",
+        "start": "2010-01-04",
+        "end": "2010-01-08"
+    });
+    value["data_requirements"]["evaluation_policy"] = serde_json::json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": mode
+    });
+    value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([]);
+    value["strategy"]["decision_plan"]["signals"]["entry"] =
+        serde_json::json!({"field": "close", "op": "lt", "right": 105.0});
+    value["strategy"]["decision_plan"]["required_operations"] =
+        serde_json::json!(["calendar.every_session", "lt"]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_unavailable_signal_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(jan_seed_request(mode)).unwrap();
+    value["strategy"]["decision_plan"]["signals"]["entry"] = serde_json::json!({
+        "not": {
+            "field": "sma_3",
+            "op": "gt",
+            "right": 200.0
+        }
+    });
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_unavailable_rank_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(jan_seed_rank_request(mode)).unwrap();
+    value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([{
+        "name": "sma_3",
+        "op": "indicator.sma",
+        "source": "close",
+        "period": 3
+    }]);
+    value["strategy"]["decision_plan"]["selection"]["eligible"] = serde_json::json!({
+        "not": {
+            "field": "sma_3",
+            "op": "gt",
+            "right": 200.0
+        }
+    });
+    value["strategy"]["decision_plan"]["selection"]["rank_by"] = serde_json::json!("close");
+    value["strategy"]["decision_plan"]["required_operations"] =
+        serde_json::json!(["calendar.every_session", "gt", "indicator.sma"]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_unavailable_reset_timer_request(mode: &str) -> EngineRequestV2 {
+    let mut value = serde_json::to_value(next_open_signal_request(direct_daily_request())).unwrap();
+    value["workflow"]["window"] = serde_json::json!({
+        "history_start": "2010-01-01",
+        "start": "2010-01-04",
+        "end": "2010-01-08"
+    });
+    value["data_requirements"]["evaluation_policy"] = serde_json::json!({
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": mode
+    });
+    value["strategy"]["strategy_profile_id"] = serde_json::json!("calendar_event_portfolio");
+    value["strategy"]["profile_contract"] = serde_json::json!({
+        "profile_id": "calendar_event_portfolio",
+        "preset_id": "",
+        "contract_kind": "calendar_event",
+        "symbol_count": 1,
+        "timeline_actions_defined": true,
+        "timeline_actions_count": 3,
+        "allocation_method": "fixed_weights"
+    });
+    value["strategy"]["decision_plan"] = serde_json::json!({
+        "factor_pipeline": {},
+        "computed_fields": [{
+            "name": "sma_3",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": 3
+        }],
+        "signals": {
+            "entry": {
+                "field": "sma_3",
+                "op": "gt",
+                "right": 200.0,
+                "not": {
+                    "field": "sma_3",
+                    "op": "gt",
+                    "right": 200.0
+                },
+                "conflict_policy": "reset_timer_on_reentry_signal"
+            }
+        },
+        "selection": {},
+        "allocation": {
+            "method": "fixed_weights",
+            "weights": {"QQQ": 0.0},
+            "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {"trigger": {"op": "calendar.first_session"}},
+        "required_operations": ["calendar.first_session", "gt", "indicator.sma"],
+        "required_actions": ["set_target_weights"]
+    });
+    value["simulation"]["fill_model"]["position_policy"] =
+        serde_json::json!({"on_entry_signal_while_holding": "reset_timer"});
+    value["simulation"]["fill_model"]["baseline_weights"] = serde_json::json!({"QQQ": 0.0});
+    value["simulation"]["fill_model"]["actions"] = serde_json::json!([
+        {
+            "signal": "rebalance",
+            "offset_bars": 0,
+            "price": "open",
+            "action": "set_target_weights",
+            "weights": {"QQQ": 0.0}
+        },
+        {
+            "signal": "entry",
+            "offset_bars": 0,
+            "price": "open",
+            "action": "set_target_weights",
+            "weights": {"QQQ": 1.0}
+        },
+        {
+            "signal": "entry",
+            "offset_bars": 1,
+            "price": "close",
+            "action": "set_target_weights",
+            "weights": {"QQQ": 0.0}
+        }
+    ]);
+    let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+fn jan_seed_bundle() -> (MarketDataBundleV2, std::path::PathBuf) {
+    let mut bundle = direct_daily_bundle();
+    let dates = [
+        "2010-01-01",
+        "2010-01-02",
+        "2010-01-03",
+        "2010-01-04",
+        "2010-01-05",
+        "2010-01-06",
+        "2010-01-07",
+        "2010-01-08",
+    ];
+    bundle.row_count = dates.len();
+    bundle.time_range.start = dates[0].to_string();
+    bundle.time_range.end = dates[dates.len() - 1].to_string();
+    let template = bundle.session_windows[0].clone();
+    bundle.session_windows = dates
+        .iter()
+        .map(|date| {
+            let mut session = template.clone();
+            session.session_label = (*date).to_string();
+            session.open_timestamp = format!("{date}T14:30:00Z");
+            session.close_timestamp = format!("{date}T21:00:00Z");
+            session
+        })
+        .collect();
+    for table in bundle.tables.values_mut() {
+        table.row_count = dates.len();
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().join(format!(
+        "lo2cin4bt-f2a-jan-seed-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&temp).unwrap();
+    for (name, mut frame) in jan_seed_daily_frames() {
+        let path = temp.join(format!("{name}.parquet"));
+        ParquetWriter::new(File::create(&path).unwrap())
+            .finish(&mut frame)
+            .unwrap();
+        bundle.tables.get_mut(&name).unwrap().path = Some(path.to_string_lossy().to_string());
+    }
+    bundle.content_hash = bundle.computed_content_hash().unwrap();
+    bundle.bundle_id = format!("mdb-{}", &bundle.content_hash[..16]);
+    (bundle, temp)
+}
+
+#[test]
+fn f2a_a02_cold_start_sma3_next_open_keeps_all_five_scored_nav_rows() {
+    let request = jan_seed_request("cold_start");
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: request,
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("cold-start Jan 2010 next-open fixture should execute");
+
+    let candidate = &result["results"][0];
+    let timeline = &candidate["timeline"];
+    let dates = [
+        "2010-01-04",
+        "2010-01-05",
+        "2010-01-06",
+        "2010-01-07",
+        "2010-01-08",
+    ];
+    let daily = timeline["daily_events"].as_array().unwrap();
+    let events = timeline["events"].as_array().unwrap();
+    assert_eq!(daily.len(), dates.len());
+    assert_eq!(events.len(), dates.len() * 2);
+    for (row, date) in daily.iter().zip(dates) {
+        assert_eq!(row["date"], date);
+    }
+    assert!(daily[..3].iter().all(|row| row["cash_weight"] == 1.0));
+    assert!(events[..6]
+        .iter()
+        .all(|row| row["actions"].as_array().unwrap().is_empty()));
+    assert_eq!(events[6]["date"], "2010-01-07T21:00:00Z");
+    assert_eq!(events[6]["phase"], "open");
+    assert_eq!(events[6]["actions"][0]["action"], "enter");
+    assert_eq!(candidate["days"], 5);
+    assert_eq!(candidate["active_rebalances"], 1);
+    assert_eq!(
+        timeline["result_tables"]["equity_curve"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn f2a_a03_prehistory_seeds_readiness_without_pre_score_financial_output() {
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_request("prehistory"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("prehistory Jan 2010 next-open fixture should execute");
+
+    let candidate = &result["results"][0];
+    let timeline = &candidate["timeline"];
+    let daily = timeline["daily_events"].as_array().unwrap();
+    let events = timeline["events"].as_array().unwrap();
+    assert_eq!(daily.len(), 5);
+    assert_eq!(events.len(), 10);
+    assert!(daily
+        .iter()
+        .all(|row| row["date"].as_str().unwrap() >= "2010-01-04"));
+    assert!(events
+        .iter()
+        .all(|row| row["date"].as_str().unwrap() >= "2010-01-04"));
+    assert!(events[0]["actions"].as_array().unwrap().is_empty());
+    assert_eq!(events[2]["date"], "2010-01-05T21:00:00Z");
+    assert_eq!(events[2]["actions"][0]["action"], "enter");
+    assert_eq!(daily[0]["cash_weight"], 1.0);
+    assert_eq!(
+        timeline["result_tables"]["equity_curve"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn f2a_a05_cold_seed_isolated_from_prehistory_order_and_future_mutation() {
+    let (prehistory_bundle, prehistory_temp) = jan_seed_bundle();
+    let _prehistory = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_request("prehistory"),
+        market_data_bundle: prehistory_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("prehistory run should not warm a later cold run");
+    let _ = std::fs::remove_dir_all(prehistory_temp);
+
+    let (cold_bundle, cold_temp) = jan_seed_bundle();
+    let cold = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_request("cold_start"),
+        market_data_bundle: cold_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("fresh cold run should execute");
+    let _ = std::fs::remove_dir_all(cold_temp);
+
+    let (cold_first_bundle, cold_first_temp) = jan_seed_bundle();
+    let cold_first = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_request("cold_start"),
+        market_data_bundle: cold_first_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("reverse-order cold run should execute");
+    let _ = std::fs::remove_dir_all(cold_first_temp);
+    let (prehistory_after_bundle, prehistory_after_temp) = jan_seed_bundle();
+    let _prehistory_after = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_request("prehistory"),
+        market_data_bundle: prehistory_after_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("prehistory after cold run should execute");
+    let _ = std::fs::remove_dir_all(prehistory_after_temp);
+    assert_eq!(
+        cold["results"][0]["timeline"], cold_first["results"][0]["timeline"],
+        "prehistory/cold execution order changed the fresh cold result"
+    );
+
+    let (mutated_bundle, mutated_temp) = jan_seed_bundle();
+    let mut mutated_close = jan_seed_daily_frames().remove("close").unwrap();
+    mutated_close
+        .replace(
+            "QQQ",
+            Series::new(
+                "QQQ".into(),
+                &[8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 16.0, 17.0],
+            )
+            .into(),
+        )
+        .unwrap();
+    let mutated_path = mutated_temp.join("close_future_mutated.parquet");
+    ParquetWriter::new(File::create(&mutated_path).unwrap())
+        .finish(&mut mutated_close)
+        .unwrap();
+    let mut mutated_bundle = mutated_bundle;
+    mutated_bundle.tables.get_mut("close").unwrap().path =
+        Some(mutated_path.to_string_lossy().to_string());
+    mutated_bundle.content_hash = mutated_bundle.computed_content_hash().unwrap();
+    mutated_bundle.bundle_id = format!("mdb-{}", &mutated_bundle.content_hash[..16]);
+    let mutated = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_request("cold_start"),
+        market_data_bundle: mutated_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("future-mutated cold run should execute");
+
+    let cold_timeline = &cold["results"][0]["timeline"];
+    let mutated_timeline = &mutated["results"][0]["timeline"];
+    for index in 0..3 {
+        assert_eq!(
+            cold_timeline["daily_events"][index], mutated_timeline["daily_events"][index],
+            "future observation changed earlier NAV at row {index}"
+        );
+        assert_eq!(
+            cold_timeline["events"][index], mutated_timeline["events"][index],
+            "future observation changed earlier decision at row {index}"
+        );
+    }
+    assert_eq!(
+        cold_timeline["events"][6]["actions"],
+        mutated_timeline["events"][6]["actions"]
+    );
+    let _ = std::fs::remove_dir_all(mutated_temp);
+}
+
+#[test]
+fn f2a_a06_cold_start_daily_rank_keeps_scored_grid() {
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_rank_request("cold_start"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("cold-start daily-rank fixture should execute");
+    let candidate = &result["results"][0];
+    assert_eq!(candidate["days"], 5);
+    assert_eq!(candidate["summary"]["events"].as_array().unwrap().len(), 5);
+    assert_eq!(candidate["active_rebalances"], 1);
+    assert_eq!(
+        candidate["summary"]["events"][3]["selected_indices"],
+        serde_json::json!([0])
+    );
+    assert_eq!(
+        candidate["summary"]["events"][0]["selected_indices"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        candidate["summary"]["result_tables"]["equity_curve"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        candidate["summary"]["result_tables"]["holdings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn f2a_a06_cold_start_position_decision_uses_next_open() {
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_position_request("cold_start"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("cold-start position-decision fixture should execute");
+    let events = result["results"][0]["timeline"]["events"]
+        .as_array()
+        .unwrap();
+    assert!(events[..6]
+        .iter()
+        .all(|event| event["actions"].as_array().unwrap().is_empty()));
+    assert_eq!(events[6]["date"], "2010-01-07");
+    assert_eq!(events[6]["phase"], "open");
+    assert_eq!(events[6]["actions"][0]["action"], "apply_position_decision");
+    assert_eq!(events[6]["actions"][0]["target_weights"]["QQQ"], 1.0);
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn f2a_a06_cold_start_fixed_calendar_remains_actionable() {
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_fixed_calendar_request("cold_start"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("cold-start fixed/calendar fixture should execute");
+    let candidate = &result["results"][0];
+    assert_eq!(candidate["days"], 5);
+    assert_eq!(candidate["active_rebalances"], 1);
+    assert_eq!(
+        candidate["timeline"]["daily_events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        candidate["timeline"]["events"][2]["date"],
+        "2010-01-05T21:00:00Z"
+    );
+    assert_eq!(
+        candidate["timeline"]["events"][2]["actions"][0]["action"],
+        "enter"
+    );
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn f2b1_b2_single_asset_signal_not_unavailable_sma_is_non_actionable() {
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_unavailable_signal_request("cold_start"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("unavailable signal fixture should execute");
+    let candidate = &result["results"][0];
+    let events = candidate["timeline"]["events"].as_array().unwrap();
+    assert!(events[..6]
+        .iter()
+        .all(|event| event["actions"].as_array().unwrap().is_empty()));
+    assert_eq!(events[6]["date"], "2010-01-07T21:00:00Z");
+    assert_eq!(events[6]["actions"][0]["action"], "enter");
+    assert_eq!(
+        candidate["timeline"]["result_tables"]["equity_curve"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn f2b2b_r1_prehistory_rejects_insufficient_signal_causal_readiness() {
+    let (bundle, _temp) = jan_seed_bundle();
+    let request = jan_seed_insufficient_prehistory_request(jan_seed_request("prehistory"));
+    let error = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: request,
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect_err("prehistory must reject an SMA-3 root at the first scored decision");
+    assert!(error
+        .to_string()
+        .contains("prehistory_dependency_not_ready"));
+    assert!(error.to_string().contains("sma_3"));
+    assert!(error.to_string().contains("decision_row=0"));
+}
+
+#[test]
+fn f2b2b_r4_prehistory_rejects_insufficient_rank_root() {
+    let (bundle, _temp) = jan_seed_bundle();
+    let request = jan_seed_insufficient_prehistory_request(jan_seed_rank_request("prehistory"));
+    let error = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: request,
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect_err("prehistory must reject an unavailable rank root at the first decision");
+    assert!(error
+        .to_string()
+        .contains("prehistory_dependency_not_ready"));
+    assert!(error.to_string().contains("momentum_3"));
+}
+
+#[test]
+fn f2b2b_r4_prehistory_batch_rejects_insufficient_position_root() {
+    let (bundle, _temp) = jan_seed_bundle();
+    let request = jan_seed_insufficient_prehistory_request(jan_seed_position_request("prehistory"));
+    let error = execute_engine_request_batch(EngineRequestBatchExecutionInput {
+        engine_requests: vec![request.clone(), request],
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect_err("prehistory batch must reject an unavailable position root");
+    assert!(error
+        .to_string()
+        .contains("prehistory_dependency_not_ready"));
+    assert!(error.to_string().contains("sma_3"));
+}
+
+#[test]
+fn f2b2b_r4_prehistory_batch_rejects_insufficient_signal_root() {
+    let (bundle, _temp) = jan_seed_bundle();
+    let request = jan_seed_insufficient_prehistory_request(jan_seed_request("prehistory"));
+    let error = execute_engine_request_batch(EngineRequestBatchExecutionInput {
+        engine_requests: vec![request.clone(), request],
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect_err("prehistory signal batch must reject an unavailable signal root");
+    assert!(error
+        .to_string()
+        .contains("prehistory_dependency_not_ready"));
+    assert!(error.to_string().contains("sma_3"));
+}
+
+#[test]
+fn f2b2b_r2_prehistory_sufficient_roots_keep_next_open_timing() {
+    let (position_bundle, _position_temp) = jan_seed_bundle();
+    let position = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_position_request("prehistory"),
+        market_data_bundle: position_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("sufficient prehistory position root should execute");
+    let position_events = position["results"][0]["timeline"]["events"]
+        .as_array()
+        .unwrap();
+    assert_eq!(position_events[6]["date"], "2010-01-07");
+    assert_eq!(position_events[6]["phase"], "open");
+    assert_eq!(
+        position_events[6]["actions"][0]["action"],
+        "apply_position_decision"
+    );
+
+    let (rank_bundle, _rank_temp) = jan_seed_bundle();
+    let rank = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_rank_request("prehistory"),
+        market_data_bundle: rank_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("sufficient prehistory rank root should execute");
+    assert_eq!(rank["results"][0]["days"], 5);
+    assert_eq!(
+        rank["results"][0]["summary"]["events"][3]["decision_row"],
+        3
+    );
+}
+
+#[test]
+fn f2b2b_r2_prehistory_ready_but_false_signal_succeeds() {
+    let (bundle, _temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_ready_but_false_signal_request("prehistory"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("finite but false prehistory signal must remain admissible");
+    assert_eq!(result["results"][0]["days"], 5);
+}
+
+#[test]
+fn f2b2b_r3_prehistory_unused_nan_does_not_reject_ready_root() {
+    let (bundle, _temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_unused_nan_request("prehistory"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("a valid unused NaN computed field must not block a ready root");
+    assert_eq!(result["results"][0]["days"], 5);
+}
+
+#[test]
+fn f2b2b_r5_prehistory_lag_crossover_uses_previous_decision_operand() {
+    let (insufficient_bundle, _insufficient_temp) = jan_seed_bundle();
+    let insufficient = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_lag_crossover_request("prehistory", "2010-01-04"),
+        market_data_bundle: insufficient_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect_err("first Jan-04 crossover row lacks the lag1 previous operand");
+    assert!(insufficient
+        .to_string()
+        .contains("prehistory_dependency_not_ready"));
+    assert!(insufficient.to_string().contains("lag1"));
+    assert!(insufficient.to_string().contains("decision_row=3"));
+
+    let (sufficient_bundle, _sufficient_temp) = jan_seed_bundle();
+    let sufficient = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_lag_crossover_request("prehistory", "2010-01-06"),
+        market_data_bundle: sufficient_bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("Jan-06 crossover has a finite current and previous lag1 operand");
+    assert_eq!(sufficient["results"][0]["days"], 3);
+    assert_eq!(
+        sufficient["results"][0]["timeline"]["daily_events"][0]["date"],
+        "2010-01-06"
+    );
+}
+
+#[test]
+fn f2b2b_r5_prehistory_fallback_and_short_circuit_remain_admissible() {
+    let (bundle, _temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_fallback_short_circuit_request(),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("finite fill_missing/where and tri-state short-circuit roots must execute");
+    assert_eq!(result["results"][0]["days"], 5);
+}
+
+#[test]
+fn f2b1_b3_rank_unknown_eligibility_does_not_block_later_known_true_selection() {
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_unavailable_rank_request("cold_start"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("unavailable rank fixture should execute");
+    let candidate = &result["results"][0];
+    let events = candidate["summary"]["events"].as_array().unwrap();
+    assert!(events[..2]
+        .iter()
+        .all(|event| event["selected_indices"] == serde_json::json!([])));
+    assert!(events[2..]
+        .iter()
+        .all(|event| event["selected_indices"] == serde_json::json!([0])));
+    let holdings = candidate["summary"]["result_tables"]["holdings"]
+        .as_array()
+        .unwrap();
+    assert!(holdings
+        .iter()
+        .all(|row| row["Time"].as_str().unwrap() >= "2010-01-06"));
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn f2b1_b4_calendar_reset_timer_unknown_entry_stays_idle_until_known() {
+    let (_bundle, temp) = jan_seed_bundle();
+    let request = jan_seed_unavailable_reset_timer_request("cold_start");
+    let dates = [
+        "2010-01-01",
+        "2010-01-02",
+        "2010-01-03",
+        "2010-01-04",
+        "2010-01-05",
+        "2010-01-06",
+        "2010-01-07",
+        "2010-01-08",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    let entry_signal = super::calendar_execution::reset_timer_candidate(
+        &request,
+        Some(&[
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+            12.0,
+            13.0,
+            14.0,
+        ]),
+        &dates,
+        request.strategy.strategy_id.clone(),
+        1,
+    )
+    .expect("calendar evaluator should produce entry signal");
+    assert_eq!(
+        entry_signal.entry_signal,
+        vec![false, false, false, false, false, true, true, true]
+    );
+    let config = timeline_accounting_config(&request).expect("calendar accounting config");
+    let output = crate::run_reset_timer_batch(ResetTimerBatchInput {
+        config,
+        assets: vec!["QQQ".to_string()],
+        dates: dates[3..].to_vec(),
+        open: BTreeMap::from([("QQQ".to_string(), vec![13.0, 14.0, 15.0, 16.0, 17.0])]),
+        close: BTreeMap::from([("QQQ".to_string(), vec![11.0, 12.0, 13.0, 14.0, 15.0])]),
+        baseline_weights: BTreeMap::from([("QQQ".to_string(), 0.0)]),
+        event_weights: BTreeMap::from([("QQQ".to_string(), 1.0)]),
+        restore_weights: BTreeMap::from([("QQQ".to_string(), 0.0)]),
+        entry_offset_bars: 0,
+        entry_phase: "open".to_string(),
+        restore_phase: "close".to_string(),
+        include_full_results: true,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+        candidates: vec![ResetTimerCandidateInput {
+            entry_signal: entry_signal.entry_signal[3..].to_vec(),
+            ..entry_signal
+        }],
+    })
+    .expect("calendar reset-timer consumer should execute");
+    let output = serde_json::to_value(output).unwrap();
+    let candidate = &output["results"][0];
+    let events = candidate["timeline"]["events"].as_array().unwrap();
+    assert_eq!(events[0]["actions"][0]["action"], "set_target_weights");
+    assert!(events[..3].iter().all(|event| {
+        event["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|action| action["reason"] != "reset timer entry")
+    }));
+    assert!(events[3..].iter().any(|event| event["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|action| action["reason"] == "reset timer entry")));
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn f2b1_b4_calendar_fixed_action_remains_independent() {
+    let (bundle, temp) = jan_seed_bundle();
+    let result = execute_engine_request(EngineRequestExecutionInput {
+        engine_request: jan_seed_fixed_calendar_request("cold_start"),
+        market_data_bundle: bundle,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .expect("known calendar fixture should execute");
+    let candidate = &result["results"][0];
+    assert_eq!(
+        candidate["timeline"]["events"][2]["actions"][0]["action"],
+        "enter"
+    );
+    let _ = std::fs::remove_dir_all(temp);
+}
+
 fn xnys_calendar_week_daily_frames() -> BTreeMap<String, DataFrame> {
     let dates = [
         "2024-03-08",
@@ -671,6 +1785,116 @@ fn xnys_calendar_month_daily_frames() -> BTreeMap<String, DataFrame> {
 }
 
 #[test]
+fn source_numeric_preflight_shares_chunks_and_rejects_late_invalid_values() {
+    let mut prices = Series::new("QQQ".into(), [100.0, 101.0]);
+    prices.append(&Series::new("QQQ".into(), [102.0, 103.0])).unwrap();
+    let frame = DataFrame::new(4, vec![prices.into()]).unwrap();
+    let original = frame.column("QQQ").unwrap().f64().unwrap();
+    assert!(original.chunks().len() > 1);
+    for validated in [validated_price_column(&frame, "QQQ").unwrap(),
+                      table_numeric_values(&frame, "QQQ").unwrap()] {
+        let values = validated.f64().unwrap();
+        assert_eq!(values.chunks().len(), original.chunks().len());
+        for (source, borrowed) in original.downcast_iter().zip(values.downcast_iter()) {
+            assert_eq!(source.values().as_ptr(), borrowed.values().as_ptr());
+        }
+        assert_eq!(values.iter().flatten().collect::<Vec<_>>(), vec![100.0, 101.0, 102.0, 103.0]);
+    }
+    for bad in [None, Some(f64::NAN), Some(f64::INFINITY), Some(0.0), Some(-1.0)] {
+        let mut prices = Series::new("QQQ".into(), [Some(100.0), Some(101.0)]);
+        prices.append(&Series::new("QQQ".into(), [Some(102.0), bad])).unwrap();
+        let frame = DataFrame::new(4, vec![prices.into()]).unwrap();
+        let error = validated_price_column(&frame, "QQQ").unwrap_err().to_string();
+        assert!(error.contains("close table contains invalid price for QQQ"));
+        assert_eq!(close_prices(&frame, &["QQQ".into()]).unwrap_err().to_string(), error);
+        if bad.is_none() || bad.is_some_and(|value| !value.is_finite()) {
+            assert!(table_numeric_values(&frame, "QQQ").unwrap_err().to_string()
+                .contains("feature table contains invalid value for QQQ"));
+        } else {
+            assert_eq!(table_numeric_column(&frame, "QQQ").unwrap(), vec![100.0, 101.0, 102.0, bad.unwrap()]);
+        }
+    }
+}
+
+#[test]
+fn source_preparation_borrows_time_columns_without_materializing_bars() {
+    let opens = Series::new("open".into(), ["2024-07-05T13:30:00Z", "2024-07-05T13:31:00Z"]);
+    let closes = Series::new("close".into(), ["2024-07-05T13:31:00Z", "2024-07-05T13:32:00Z"]);
+    let sessions = Series::new("session".into(), ["2024-07-05"; 2]);
+    let sequence = vec![3, 7];
+    let columns = ColumnarSourceBars { stream_id: "execution_minute", sequence: &sequence,
+        open_timestamps: opens.str().unwrap(), close_timestamps: closes.str().unwrap(),
+        available_timestamps: closes.str().unwrap(), session_labels: sessions.str().unwrap(),
+        open: Series::new("open".into(), [100.0, 101.0]).into(),
+        high: Series::new("high".into(), [102.0, 103.0]).into(),
+        low: Series::new("low".into(), [99.0, 100.0]).into(),
+        close: Series::new("close".into(), [101.0, 102.0]).into(),
+        volume: Series::new("volume".into(), [10.0, 20.0]).into() };
+    for (i, bar) in columns.rows().enumerate() {
+        assert_eq!(bar.bar_open_timestamp.as_ptr(), opens.str().unwrap().get(i).unwrap().as_ptr(), "open time cloned");
+        assert_eq!(bar.event_timestamp.as_ptr(), closes.str().unwrap().get(i).unwrap().as_ptr(), "close time cloned");
+        assert_eq!(bar.available_timestamp.as_ptr(), closes.str().unwrap().get(i).unwrap().as_ptr(), "available time cloned");
+        assert_eq!(bar.session_label.as_ptr(), sessions.str().unwrap().get(i).unwrap().as_ptr(), "session label cloned");
+    }
+    let second = columns.rows().nth(1).unwrap();
+    assert_eq!(second.external_execution_sequence, 7);
+    assert_eq!((second.open, second.high, second.low, second.close, second.volume),
+               (101.0, 103.0, 100.0, 102.0, 20.0));
+    let index = ExecutionBarIndex::from_rows(sequence.len(), columns.rows()).unwrap();
+    assert_eq!(index.next_eligible(closes.str().unwrap().get(0).unwrap(), 3).unwrap(), 1);
+    assert!(index.next_eligible(closes.str().unwrap().get(1).unwrap(), 7).is_err());
+    let owned = columns.rows().map(SourceBarView::to_owned).collect::<Vec<_>>();
+    assert_eq!(ExecutionBarIndex::new(&owned).unwrap().next_eligible(&owned[0].available_timestamp, 3).unwrap(), 1);
+}
+
+#[test]
+fn source_preparation_preserves_multiple_symbols_and_decision_metadata() {
+    let mut request = direct_daily_request();
+    let mut bundle = direct_daily_bundle();
+    request.data_requirements.symbols = vec!["AAA".into(), "QQQ".into()];
+    bundle.symbols = request.data_requirements.symbols.clone();
+    let mut frames = daily_frames();
+    for name in ["open", "high", "low", "close", "volume"] {
+        let frame = frames.get_mut(name).unwrap();
+        let column = frame.column("QQQ").unwrap().clone().with_name("AAA".into());
+        frame.with_column(column).unwrap();
+    }
+    let prepared = prepare_runtime_streams_from_frames(
+        &request, &RuntimeMarketDataBundle::from_v2(&bundle), &frames).unwrap();
+    assert_eq!(prepared.execution_bars_by_symbol["AAA"], prepared.execution_bars_by_symbol["QQQ"]);
+    for symbol in ["AAA", "QQQ"] {
+        let bar = &prepared.execution_bars_by_symbol[symbol][0];
+        let decision = &prepared.decision_bars_by_symbol[symbol][0];
+        assert_eq!(decision.bar_open_timestamp, bar.bar_open_timestamp);
+        assert_eq!(decision.event_timestamp, bar.event_timestamp);
+        assert_eq!(decision.available_timestamp, bar.available_timestamp);
+        assert_eq!(decision.source_execution_sequence, bar.external_execution_sequence);
+        assert_eq!(decision.next_execution_index, None);
+    }
+}
+
+#[test]
+fn r3_direct_validation_preserves_clock_and_sequence_rejection() {
+    let request=direct_daily_request();
+    let bundle=RuntimeMarketDataBundle::from_v2(&direct_daily_bundle());
+    let frames=daily_frames();
+    assert!(prepare_runtime_streams_with_retention(&request,&bundle,&frames,true).is_ok());
+    let (prepared,retained,owned)=prepare_runtime_streams_with_retention(&request,&bundle,&frames,false).unwrap();
+    assert!(prepared.is_none());assert_eq!((retained,owned),(0,0));
+    for (column,values) in [
+        (bundle.execution_stream.timestamp_semantics.available_time_column.clone(),vec!["invalid";frames[&bundle.execution_stream.timeline_table].height()]),
+    ] {
+        let mut bad=frames.clone();bad.get_mut(&bundle.execution_stream.timeline_table).unwrap().with_column(Series::new(column.into(),values).into()).unwrap();
+        assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,true).is_err());
+        assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,false).is_err());
+    }
+    let mut bad=frames.clone();let height=bad[&bundle.execution_stream.timeline_table].height();
+    bad.get_mut(&bundle.execution_stream.timeline_table).unwrap().with_column(Series::new(bundle.execution_stream.timestamp_semantics.external_execution_sequence_column.clone().into(),vec![None::<u64>;height]).into()).unwrap();
+    assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,true).is_err());
+    assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,false).is_err());
+}
+
+#[test]
 fn direct_daily_preparation_binds_decision_to_execution_without_aggregation() {
     let request = direct_daily_request();
     let bundle = direct_daily_bundle();
@@ -690,6 +1914,71 @@ fn direct_daily_preparation_binds_decision_to_execution_without_aggregation() {
         prepared.decision_bars_by_symbol["QQQ"][0].next_execution_index,
         None
     );
+}
+
+#[test]
+fn trusted_event_file_source_preserves_action_audit_and_duplicate_rejection() {
+    use crate::timeline::event_sources::TimelineEventSource;
+    use crate::result_validator::{JsonLinesResultRows,JsonLinesResultWriter};
+    let request=next_open_signal_request(direct_daily_request());
+    let mut bundle=direct_daily_bundle();bundle.row_count=2;
+    for table in bundle.tables.values_mut() {table.row_count=2;}
+    let mut second=bundle.session_windows[0].clone();
+    second.session_label="2024-07-05".into();second.open_timestamp="2024-07-05T13:30:00Z".into();second.close_timestamp="2024-07-05T20:00:00Z".into();
+    bundle.session_windows.push(second);
+    let prepared=prepare_runtime_streams_from_frames(&request,&RuntimeMarketDataBundle::from_v2(&bundle),&two_session_daily_frames()).unwrap();
+    let candidate=SingleAssetSignalCandidateInput {candidate_id:"source:single_backtest:fixed".into(),resolved_params:BTreeMap::new(),
+        entry_signal:vec![true,true],exit_signal:vec![false,false],target_weight:1.0};
+    let bars=&prepared.execution_bars_by_symbol["QQQ"];
+    let summary=crate::signal_timeline::run_single_asset_next_open_signal_timeline(crate::signal_timeline::SingleAssetNextOpenSignalInput {
+        config:crate::timeline::TimelineAccountingConfig {
+            session_label_by_event_time:bars.iter().map(|bar|(bar.event_timestamp.clone(),bar.session_label.clone())).collect(),
+            ..Default::default()
+        },asset:"QQQ".into(),
+        dates:bars.iter().map(|bar|bar.event_timestamp.clone()).collect(),
+        open:bars.iter().map(|bar|bar.open).collect(),close:bars.iter().map(|bar|bar.close).collect(),
+        entry_signal:candidate.entry_signal.clone(),exit_signal:candidate.exit_signal.clone(),target_weight:1.0,
+    }).unwrap();
+    let directory=tempfile::tempdir().unwrap();
+    for duplicate in [false,true] {
+        let mut events=summary.events.clone();
+        if duplicate {events.push(events.iter().find(|event|!event.actions.is_empty()).unwrap().clone());}
+        let timeline=crate::signal_timeline::TrustedSignalTimeline::Inline {events:events.clone(),rebalance_audit:summary.result_tables.rebalance_audit.clone(),rebalance_trades:summary.result_tables.rebalance_trades.clone()};
+        let mut writer=JsonLinesResultWriter::create(directory.path().join(format!("events-{duplicate}.jsonl")),65536).unwrap();
+        for event in &events {writer.append_serializable(event).unwrap();}
+        let source=writer.finish().unwrap();
+        let mut old_audit=build_bar_time_audit(&request,&prepared).unwrap();let mut audit=old_audit.clone();
+        let old=attach_bar_time_action_evidence(&mut old_audit,&candidate,&timeline,"QQQ");
+        let actual=position_decision::attach_bar_time_action_evidence_from_source(&mut audit,&candidate,&source,"QQQ",&||false);
+        match (actual,old) {
+            (Ok(actual),Ok(old))=>{assert_eq!(format!("{actual:?}"),format!("{old:?}"));
+                assert_eq!(serde_json::to_value(audit).unwrap(),serde_json::to_value(old_audit).unwrap());},
+            (Err(actual),Err(old))=>assert_eq!(actual.to_string(),old.to_string()),
+            _=>panic!("event source and slice disagree"),
+        }
+        if !duplicate {
+            let mut rebalance_writer=JsonLinesResultWriter::create(directory.path().join("rebalance.jsonl"),65536).unwrap();
+            for row in &summary.result_tables.rebalance_audit {rebalance_writer.append(row).unwrap();}
+            let rebalance=rebalance_writer.finish().unwrap();
+            let mut trade_writer=JsonLinesResultWriter::create(directory.path().join("trades.jsonl"),65536).unwrap();
+            for row in &summary.result_tables.rebalance_trades {trade_writer.append(row).unwrap();}
+            let trades=trade_writer.finish().unwrap();
+            let expected=position_decision::materialize_and_validate_candidate_audit(&request,&prepared,&candidate,&timeline,&summary.result_validation,bars,"QQQ").unwrap();
+            let actual=position_decision::materialize_and_validate_candidate_audit_sources(&request,&prepared,&candidate,&source,&rebalance,&trades,&summary.result_validation,bars,"QQQ",&||false).unwrap();
+            assert_eq!(actual.0,expected.0);
+            assert_eq!(serde_json::to_value(actual.1).unwrap(),serde_json::to_value(expected.1).unwrap());
+        }
+        let canceled=std::cell::Cell::new(false);let mut seen=0;
+        assert!(matches!(source.visit_events(&||canceled.get(),&mut |_| {seen+=1;canceled.set(true);Ok(())}),
+            Err(crate::timeline::TimelineAccountingError::Canceled)));
+        assert_eq!(seen,1);
+        seen=0;
+        assert!(source.visit_events(&||false,&mut |_| {seen+=1;Err(crate::timeline::TimelineAccountingError::InvalidAction("sink failure".into()))}).is_err());
+        assert_eq!(seen,1);
+    }
+    let missing=JsonLinesResultRows::new(directory.path().join("missing.jsonl"),1,1024);
+    let mut audit=build_bar_time_audit(&request,&prepared).unwrap();
+    assert!(matches!(position_decision::attach_bar_time_action_evidence_from_source(&mut audit,&candidate,&missing,"QQQ",&||true),Err(EngineRuntimeError::Canceled)));
 }
 
 #[test]
@@ -907,6 +2196,37 @@ fn signed_position_decision_executes_at_next_open_and_holds_direction() {
     assert_eq!(events[2]["active_positions"], 1);
     assert_eq!(events[4]["actions"][0]["target_weights"]["QQQ"], 1.0);
     std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn signed_position_zero_no_action_keeps_the_existing_target() {
+    let mut request = next_open_position_decision_request(direct_daily_request());
+    request.strategy.decision_plan.signals["position_decision"]["zero"] =
+        serde_json::json!("no_action");
+    request.request_hash = request.computed_hash().unwrap();
+    request.validate().unwrap();
+    let closes = [110.0, 110.0, 105.0, 100.0, 100.0, 105.0, 110.0];
+    let candidate =
+        position_decision_same_session_candidate(&request, &closes, &BTreeMap::new(), 0).unwrap();
+    assert_eq!(
+        candidate.entry_signal,
+        [true, true, false, true, true, false, true]
+    );
+    for (actual, expected) in
+        candidate
+            .position_weight_series
+            .iter()
+            .zip([1.0, 1.0, f64::NAN, -1.0, -1.0, f64::NAN, 1.0])
+    {
+        assert!(actual == &expected || (actual.is_nan() && expected.is_nan()));
+    }
+
+    request.strategy.decision_plan.signals["position_decision"]["zero"] = serde_json::json!("flat");
+    request.request_hash = request.computed_hash().unwrap();
+    let flat =
+        position_decision_same_session_candidate(&request, &closes, &BTreeMap::new(), 0).unwrap();
+    assert!(flat.entry_signal[2]);
+    assert_eq!(flat.position_weight_series[2], 0.0);
 }
 
 #[test]
@@ -1196,7 +2516,6 @@ fn summary_only_signal_batch_artifact_hashes_are_order_independent() {
                     .collect::<BTreeMap<_, _>>();
                 serde_json::json!({
                     "candidate_id": candidate["candidate_id"],
-                    "candidate_index": candidate["candidate_index"],
                     "tables": tables,
                 })
             })
@@ -1212,6 +2531,11 @@ fn summary_only_signal_batch_artifact_hashes_are_order_independent() {
         normalized_candidates(&forward_manifest),
         normalized_candidates(&reverse_manifest)
     );
+    for candidate in forward_manifest["candidates"].as_array().unwrap() {
+        let reversed=reverse_manifest["candidates"].as_array().unwrap().iter()
+            .find(|row|row["candidate_id"]==candidate["candidate_id"]).unwrap();
+        assert_eq!(candidate["candidate_index"].as_u64().unwrap()+reversed["candidate_index"].as_u64().unwrap(),1);
+    }
     assert_eq!(
         forward_manifest["result_table_kernel"],
         reverse_manifest["result_table_kernel"]
@@ -1408,6 +2732,14 @@ fn one_minute_to_five_minute_to_hour_to_session_executes_at_next_external_open()
         table.row_count = 600;
     }
     let frames = xnys_normal_and_half_day_minute_frames();
+    let runtime_bundle = RuntimeMarketDataBundle::from_v2(&bundle);
+    let validation_peak = validate_runtime_streams_from_frames(&request, &runtime_bundle, &frames).unwrap();
+    assert_eq!(validation_peak, 2, "derived graph must still be prepared and checked");
+    let mut invalid_graph = request.clone();
+    invalid_graph.strategy.stream_binding.decision_stream_id = "missing_decision_parent".into();
+    let retained_error = prepare_runtime_streams_from_frames(&invalid_graph, &runtime_bundle, &frames).unwrap_err();
+    let streamed_error = validate_runtime_streams_from_frames(&invalid_graph, &runtime_bundle, &frames).unwrap_err();
+    assert_eq!(retained_error.to_string(), streamed_error.to_string());
     let prepared = prepare_runtime_streams_from_frames(
         &request,
         &RuntimeMarketDataBundle::from_v2(&bundle),
@@ -1998,6 +3330,77 @@ fn event_availability_must_be_utc_ordered_and_not_precede_the_event() {
 }
 
 #[test]
+fn time_column_validation_preserves_full_column_error_precedence() {
+    let invalid = "invalid-late-timestamp";
+    let valid = "2024-07-03T13:31:00Z";
+    let frame = df!("Available" => &[valid, invalid]).unwrap();
+    let expected = normalize_utc_timestamp(invalid).unwrap_err().to_string();
+    // The late raw error precedes both an early relational error and length mismatch.
+    assert_eq!(validate_available_timeline(&frame,
+        &["2024-07-03T13:32:00Z".into(), valid.into()], "Available")
+        .unwrap_err().to_string(), expected);
+    assert_eq!(validate_available_timeline(&frame, &[], "Available")
+        .unwrap_err().to_string(), expected);
+    let frame = df!("Time" => &[Some(invalid), None]).unwrap();
+    assert!(table_timestamp_column(&frame, "Time").unwrap_err().to_string()
+        .contains("Time contains a null value"));
+    // Row-key validation has a different, row-ordered precedence.
+    assert_eq!(time_strings(&frame, "Time", MarketDataIndexKind::EventTimestamp)
+        .unwrap_err().to_string(), expected);
+    let frame = df!("Time" => &[Some(valid), None]).unwrap();
+    assert!(time_strings(&frame, "Time", MarketDataIndexKind::EventTimestamp)
+        .unwrap_err().to_string().contains("invalid Time value"));
+}
+
+#[test]
+fn validated_time_columns_borrow_original_buffers_and_keep_key_identity() {
+    let frame = df!("Time" => &["2024-07-03T13:31:00Z",
+        "2024-07-03T13:31:00.000Z"]).unwrap();
+    let original = frame.column("Time").unwrap().str().unwrap();
+    let values = validated_time_values(&frame, "Time", MarketDataIndexKind::EventTimestamp)
+        .unwrap();
+    assert!(std::ptr::eq(original, values));
+    for (original, borrowed) in original.iter().zip(values.iter()) {
+        assert!(std::ptr::eq(original.unwrap().as_ptr(), borrowed.unwrap().as_ptr()));
+    }
+    assert!(values.iter().flatten().eq([
+        "2024-07-03T13:31:00Z", "2024-07-03T13:31:00.000Z"]));
+    // Equivalent clock instants are still different transport row keys.
+    assert!(!values.iter().flatten().eq([
+        "2024-07-03T13:31:00Z", "2024-07-03T13:31:00Z"]));
+    let typed = table_string_values(&frame, "Time").unwrap();
+    assert!(std::ptr::eq(original, typed));
+    let empty = df!("Time" => Vec::<String>::new()).unwrap();
+    assert_eq!(validated_time_values(&empty, "Time", MarketDataIndexKind::EventTimestamp)
+        .unwrap().len(), 0);
+    let invalid = df!("Time" => &["2024-07-03T13:31:00Z", "bad"]).unwrap();
+    assert!(validated_time_values(&invalid, "Time", MarketDataIndexKind::EventTimestamp).is_err());
+}
+
+#[test]
+fn time_column_validation_preserves_lexical_values_and_clock_guards() {
+    let valid = ["2024-07-03T13:31:00Z", "2024-07-03T13:31:00.000Z"];
+    let frame = df!("Time" => &valid).unwrap();
+    assert_eq!(table_timestamp_column(&frame, "Time").unwrap(), valid);
+    assert_eq!(time_strings(&frame, "Time", MarketDataIndexKind::EventTimestamp)
+        .unwrap(), valid);
+    // Canonical transport validation does not add new calendar rules.
+    let frame = df!("Time" => &["2024-99-99"]).unwrap();
+    assert_eq!(time_strings(&frame, "Time", MarketDataIndexKind::SessionLabel)
+        .unwrap(), ["2024-99-99"]);
+    let events = vec!["2024-07-03T13:30:00Z".into(); 2];
+    let frame = df!("Available" => &["2024-07-03T13:32:00Z", valid[0]]).unwrap();
+    assert!(validate_available_timeline(&frame, &events, "Available")
+        .unwrap_err().to_string().contains("move backwards"));
+    let frame = df!("Available" => &[valid[0]]).unwrap();
+    assert!(validate_available_timeline(&frame, &events, "Available")
+        .unwrap_err().to_string().contains("different lengths"));
+    assert!(validate_available_timeline(&frame,
+        &["2024-07-03T13:32:00Z".into()], "Available")
+        .unwrap_err().to_string().contains("precedes event timestamp"));
+}
+
+#[test]
 fn phase2b_workload_plan_enforces_recommended_chunk_size_and_typed_progress() {
     let plan = serde_json::json!({"recommended_chunk_size": 2});
     assert_eq!(recommended_chunk_size(Some(&plan), 5).unwrap(), 2);
@@ -2137,4 +3540,313 @@ fn phase2b_cancel_control_is_checked_before_batch_work() {
         control.check_canceled(),
         Err(EngineRuntimeError::Canceled)
     ));
+}
+
+#[test]
+fn grouped_validation_obeys_cancel_before_touching_requests() {
+    let bundle = RuntimeMarketDataBundle::from_v2(&direct_daily_bundle());
+    let input = RuntimeEngineRequestBatchExecutionInput {
+        engine_requests: vec![direct_daily_request()],
+        market_data_bundle: bundle,
+        source_domain: None,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+        result_materialization: ResultMaterializationV1::Full,
+    };
+    let control = BatchExecutionControl {
+        canceled: &|| true,
+        ..BatchExecutionControl::disabled(1, input.market_data_bundle.row_count)
+    };
+    assert!(matches!(
+        validate_batch_bundle_and_requests_with_control(&input, &control),
+        Err(EngineRuntimeError::Canceled)
+    ));
+}
+
+#[test]
+fn preparation_phase_timing_never_claims_financial_completion() {
+    let events = RefCell::new(Vec::new());
+    let control = BatchExecutionControl {
+        progress: &|value| events.borrow_mut().push(value),
+        phase_timing_enabled: true,
+        ..BatchExecutionControl::disabled(620, 3_461_760)
+    };
+    control.emit_phase_timing("source_domain", Instant::now());
+    let event = &events.borrow()[0];
+    assert_eq!(event["candidate_completed"], 0);
+    assert_eq!(event["rows_processed"], 0);
+}
+
+#[test]
+fn grouped_validation_reuses_streams_but_checks_each_request_and_cancels() {
+    let mut first = direct_daily_request();
+    first.request_hash = first.computed_hash().unwrap();
+    let mut second = first.clone();
+    second.request_id = "stream-cache-second".into();
+    second.request_hash = second.computed_hash().unwrap();
+    let mut bundle = RuntimeMarketDataBundle::from_v2(&direct_daily_bundle());
+    for (name, frame) in daily_frames() {
+        bundle.tables.get_mut(&name).unwrap().frame = Some(frame);
+    }
+    let mut input = RuntimeEngineRequestBatchExecutionInput {
+        engine_requests: vec![first, second],
+        market_data_bundle: bundle,
+        source_domain: None,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+        result_materialization: ResultMaterializationV1::Full,
+    };
+    let events = RefCell::new(Vec::new());
+    let control = BatchExecutionControl {
+        progress: &|value| events.borrow_mut().push(value),
+        ..BatchExecutionControl::disabled(2, 1)
+    };
+    validate_batch_bundle_and_requests_with_control(&input, &control).unwrap();
+    assert_eq!(events.borrow().len(), 2);
+    assert_eq!(events.borrow()[1]["prepared_contract_count"], 1);
+    assert_eq!(events.borrow()[1]["candidate_validated"], 2);
+    assert_eq!(events.borrow()[1]["candidate_completed"], 0);
+
+    input.engine_requests[1].request_hash = "forged".into();
+    assert!(validate_batch_bundle_and_requests_with_control(&input, &control).is_err());
+    input.engine_requests[1].request_hash = input.engine_requests[1].computed_hash().unwrap();
+    let cancel = std::cell::Cell::new(false);
+    let canceled_control = BatchExecutionControl {
+        canceled: &|| cancel.get(),
+        progress: &|_| cancel.set(true),
+        ..BatchExecutionControl::disabled(2, 1)
+    };
+    assert!(matches!(validate_batch_bundle_and_requests_with_control(&input, &canceled_control), Err(EngineRuntimeError::Canceled)));
+}
+
+
+#[test]
+fn reset_timer_prepares_only_current_candidate_before_financial_completion() {
+    let (bundle, _retained_temp) = jan_seed_bundle();
+    let first = jan_seed_unavailable_reset_timer_request("cold_start");
+    let requests = (0..4).map(|index| {
+        let mut request = first.clone();
+        request.request_id = format!("lazy-reset-request-{index}");
+        request.strategy.base_strategy_id = format!("lazy_reset_{index}");
+        request.strategy.strategy_id = format!("lazy_reset_{index}:single_backtest:fixed");
+        for action in request.simulation.fill_model["actions"].as_array_mut().unwrap() {
+            if action["signal"] == "entry" && action["offset_bars"] == 0 {
+                action["offset_bars"] = serde_json::json!(1);
+            }
+        }
+        request.request_hash = request.computed_hash().unwrap();
+        request
+    }).collect::<Vec<_>>();
+    let mut runtime = RuntimeMarketDataBundle::from_v2(&bundle);
+    apply_workflow_history_window(&requests[0], &mut runtime).unwrap();
+    accounting_inputs::OWNED_TIME_ROWS.with(|rows| rows.set(0));
+    let events = RefCell::new(Vec::new());
+    let control = BatchExecutionControl {
+        request_id: "lazy-reset-regression",
+        progress: &|value| {
+            if value["phase"] == "financial_dates" {
+                accounting_inputs::OWNED_TIME_ROWS.with(|rows| assert_eq!(rows.get(), 0,
+                    "history alignment must borrow time columns rather than clone complete date histories"));
+            }
+            events.borrow_mut().push(value)
+        },
+        phase_timing_enabled: true,
+        ..BatchExecutionControl::disabled(4, runtime.row_count)
+    };
+    let result = execute_reset_timer_request_batch(RuntimeEngineRequestBatchExecutionInput {
+        engine_requests: requests,
+        market_data_bundle: runtime,
+        source_domain: None,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+        result_materialization: ResultMaterializationV1::Full,
+    }, &control).unwrap();
+    if let Some(path) = std::env::var_os("LO2CIN4BT_LAZY_RESET_BASELINE") {
+        let path = std::path::PathBuf::from(path);
+        if path.exists() {
+            let expected: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(result, expected, "financial tables, metrics and validation changed");
+        } else {
+            std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+        }
+    }
+    let events = events.borrow();
+    let preparation = events.iter()
+        .filter(|event| event["phase"].as_str().is_some_and(|phase| phase.starts_with("financial_")))
+        .collect::<Vec<_>>();
+    assert_eq!(preparation.iter().map(|event| event["phase"].as_str().unwrap()).collect::<Vec<_>>(),
+        vec!["financial_dates", "financial_features", "financial_readiness",
+             "financial_evaluation_dates", "financial_prices", "financial_session_labels"]);
+    for event in preparation {
+        assert_eq!(event["candidate_completed"], 0);
+        assert_eq!(event["rows_processed"], 0);
+    }
+    let first_completed = events.iter().position(|event| event["candidate_completed"] == 1)
+        .expect("first genuine financial completion");
+    let prepared_before_first = events[..first_completed].iter()
+        .filter(|event| event["phase"] == "computed_signals")
+        .filter_map(|event| event["candidate_evaluated"].as_u64())
+        .max().unwrap_or(0);
+    assert_eq!(prepared_before_first, 1, "later candidates were materialized eagerly");
+    assert_eq!(result["result"]["candidate_count"], 4);
+}
+
+#[test]
+fn stream_contract_validation_does_not_retain_direct_decisions() {
+    let mut request = direct_daily_request();
+    let mut bundle = direct_daily_bundle();
+    request.data_requirements.symbols = vec!["AAA".into(), "QQQ".into()];
+    bundle.symbols = request.data_requirements.symbols.clone();
+    let mut frames = daily_frames();
+    for name in ["open", "high", "low", "close", "volume"] {
+        let frame = frames.get_mut(name).unwrap();
+        let column = frame.column("QQQ").unwrap().clone().with_name("AAA".into());
+        frame.with_column(column).unwrap();
+    }
+    let bundle = RuntimeMarketDataBundle::from_v2(&bundle);
+    let peak = validate_runtime_streams_from_frames(&request, &bundle, &frames).unwrap();
+    assert_eq!(peak, 0, "validation retains a full direct decision history");
+    let (_, _, source_rows) = prepare_runtime_streams_with_retention(&request, &bundle, &frames, false).unwrap();
+    assert_eq!(source_rows, 0, "validation still materializes full root SourceBar histories");
+    let retained = prepare_runtime_streams_from_frames(&request, &bundle, &frames).unwrap();
+    assert_eq!(retained.decision_bars_by_symbol.len(), 2);
+    assert_eq!(retained.decision_bars_by_symbol["AAA"].len(), 1);
+    let mut invalid = frames.clone();
+    invalid.get_mut("high").unwrap().with_column(Series::new("AAA".into(), &[0.0_f64]).into()).unwrap();
+    let old = prepare_runtime_streams_from_frames(&request, &bundle, &invalid).unwrap_err();
+    let new = validate_runtime_streams_from_frames(&request, &bundle, &invalid).unwrap_err();
+    assert_eq!(old.to_string(), new.to_string());
+}
+
+#[test]
+fn stream_contract_validation_preserves_timeline_rejections() {
+    let request = direct_daily_request();
+    let bundle = RuntimeMarketDataBundle::from_v2(&direct_daily_bundle());
+    for (column, invalid_value) in [
+        ("bar_open_timestamp", "2024-07-03T18:00:00Z"),
+        ("available_timestamp", "2024-07-03T12:00:00Z"),
+        ("bar_close_timestamp", "not-a-time"),
+        ("session_label", "unknown-session"),
+        ("Time", "wrong-row-key"),
+    ] {
+        let mut frames = daily_frames();
+        frames.get_mut("execution_timeline").unwrap()
+            .with_column(Series::new(column.into(), &[invalid_value]).into()).unwrap();
+        let retained = prepare_runtime_streams_from_frames(&request, &bundle, &frames).unwrap_err();
+        let streamed = validate_runtime_streams_from_frames(&request, &bundle, &frames).unwrap_err();
+        assert_eq!(retained.to_string(), streamed.to_string(), "{column}");
+    }
+    let mut empty = bundle.clone();
+    empty.symbols.clear();
+    assert!(validate_runtime_streams_from_frames(&request, &empty, &daily_frames()).is_err());
+}
+
+
+fn borrowed_window_test_bundle() -> RuntimeMarketDataBundle {
+    let mut bundle = RuntimeMarketDataBundle::from_v2(&direct_daily_bundle());
+    bundle.row_count = 2;
+    for table in bundle.tables.values_mut() {
+        table.row_count = 2;
+    }
+    for (name, frame) in two_session_daily_frames() {
+        bundle.tables.get_mut(&name).unwrap().frame = Some(frame);
+    }
+    bundle
+}
+
+#[test]
+fn borrowed_window_slice_preserves_range_and_owns_no_time_rows() {
+    let mut bundle = borrowed_window_test_bundle();
+    let expected = bundle.tables["close"].frame.as_ref().unwrap().slice(1, 1);
+    accounting_inputs::OWNED_TIME_ROWS.with(|rows| rows.set(0));
+    slice_runtime_bundle_to_session_range(&mut bundle, "2024-07-05", "2024-07-05").unwrap();
+    assert_eq!(bundle.row_count, 1);
+    assert_eq!(bundle.tables["close"].frame.as_ref().unwrap(), &expected);
+    for table in bundle.tables.values() {
+        assert_eq!(table.row_count, 1);
+    }
+    accounting_inputs::OWNED_TIME_ROWS.with(|rows| assert_eq!(rows.get(), 0));
+}
+
+#[test]
+fn borrowed_window_slice_rejects_empty_and_noncontiguous_ranges() {
+    let mut bundle = borrowed_window_test_bundle();
+    let error = slice_runtime_bundle_to_session_range(&mut bundle, "2025-01-01", "2025-01-02").unwrap_err();
+    assert!(error.to_string().contains("does not intersect"));
+    bundle.row_count = 3;
+    for (name, table) in &mut bundle.tables {
+        table.row_count = 3;
+        if name != "execution_timeline" {
+            table.frame = Some(df!("Time" => &["2024-07-03", "2024-07-04", "2024-07-05"],
+                "QQQ" => &[100.0, 105.0, 110.0]).unwrap());
+        }
+    }
+    let timeline = bundle.tables.get_mut("execution_timeline").unwrap();
+    timeline.row_count = 3;
+    timeline.frame = Some(df!("Time" => &["2024-07-03", "2024-07-04", "2024-07-05"],
+        "session_label" => &["2024-07-03", "2025-01-01", "2024-07-05"]).unwrap());
+    let error = slice_runtime_bundle_to_session_range(&mut bundle, "2024-07-03", "2024-07-05").unwrap_err();
+    assert!(error.to_string().contains("not one contiguous"));
+}
+
+#[test]
+fn borrowed_window_slice_preserves_null_type_and_time_rejections() {
+    for (column, series, cause) in [
+        ("session_label", Series::new("session_label".into(), &[Some("2024-07-03"), None]), "contains a null value"),
+        ("session_label", Series::new("session_label".into(), &[1_i64, 2]), "String transport"),
+        ("Time", Series::new("Time".into(), &[Some("2024-07-03"), None]), "invalid Time value"),
+        ("Time", Series::new("Time".into(), &[1_i64, 2]), "String transport"),
+        ("Time", Series::new("Time".into(), &["2024-07-03", "not-a-session"]), "canonical YYYY-MM-DD"),
+    ] {
+        let mut bundle = borrowed_window_test_bundle();
+        bundle.tables.get_mut("execution_timeline").unwrap().frame.as_mut().unwrap()
+            .replace(column, series.into()).unwrap();
+        let error = slice_runtime_bundle_to_session_range(&mut bundle, "2024-07-03", "2024-07-05").unwrap_err();
+        assert!(error.to_string().contains(cause), "{error}");
+    }
+}
+
+#[test]
+fn borrowed_window_slice_rejects_misaligned_keys_and_lengths() {
+    for keys in [vec!["2024-07-05", "2024-07-03"], vec!["2024-07-03"]] {
+        let mut bundle = borrowed_window_test_bundle();
+        let expected_error = if keys.len() == 2 { "execution-aligned table close" } else { "row_count does not match bundle manifest" };
+        let values = vec![100.0; keys.len()];
+        bundle.tables.get_mut("close").unwrap().frame = Some(df!("Time" => keys, "QQQ" => values).unwrap());
+        let error = slice_runtime_bundle_to_session_range(&mut bundle, "2024-07-03", "2024-07-05").unwrap_err();
+        assert!(error.to_string().contains(expected_error), "{error}");
+    }
+}
+
+
+#[test]
+fn borrowed_window_evaluation_range_preserves_session_event_and_effective_windows() {
+    for event_axis in [false, true] {
+        let mut bundle = borrowed_window_test_bundle();
+        if event_axis {
+            bundle.execution_stream.row_key_kind = MarketDataIndexKind::EventTimestamp;
+            for table in bundle.tables.values_mut() {
+                table.frame.as_mut().unwrap().replace("Time", Series::new("Time".into(),
+                    &["2024-07-03T13:30:00Z", "2024-07-05T13:30:00Z"]).into()).unwrap();
+            }
+        }
+        let frame = bundle.tables["close"].frame.as_ref().unwrap();
+        let mut request = direct_daily_request();
+        request.workflow.window = Some(serde_json::from_value(serde_json::json!({
+            "history_start":"2024-07-03", "start":"2024-07-05", "end":"2024-07-05"
+        })).unwrap());
+        accounting_inputs::OWNED_TIME_ROWS.with(|rows| rows.set(0));
+        assert_eq!(evaluation_row_range(&request, &bundle, frame).unwrap(), (1, 1));
+        bundle.effective_scoring_context = Some(serde_json::from_value(serde_json::json!({
+            "schema_version":"effective_scoring_context.v1", "request_hash":"h", "bundle_id":"b",
+            "bundle_content_hash":"h", "coverage_facts_hash":"h", "roles_identity_hash":"h",
+            "planner_identity_hash":"h", "requested_start":"2024-07-03", "requested_end":"2024-07-05",
+            "effective_score_start":"2024-07-03", "effective_score_end":"2024-07-05",
+            "history_start":"2024-07-03", "mode":"cold_start", "computation_start":"2024-07-03",
+            "removed_leading":[], "removed_trailing":[]
+        })).unwrap());
+        let frame = bundle.tables["close"].frame.as_ref().unwrap();
+        assert_eq!(evaluation_row_range(&request, &bundle, frame).unwrap(), (0, 2));
+        accounting_inputs::OWNED_TIME_ROWS.with(|rows| assert_eq!(rows.get(), 0));
+    }
 }

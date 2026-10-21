@@ -205,10 +205,15 @@ pub fn nav_performance(
     if !periods_per_year.is_finite() || periods_per_year <= 0.0 {
         return Err(MetricsError::InvalidTimeUnit);
     }
-    if !risk_free_rate.is_finite() { return Err(MetricsError::InvalidRiskFreeRate); }
+    if !risk_free_rate.is_finite() {
+        return Err(MetricsError::InvalidRiskFreeRate);
+    }
     let returns = period_return_series(equity)
         .map_err(|error| MetricsError::ReturnSeries(error.to_string()))?
-        .simple.into_iter().skip(1).collect::<Vec<_>>();
+        .simple
+        .into_iter()
+        .skip(1)
+        .collect::<Vec<_>>();
     let drawdown = build_drawdown(equity);
     let total_return = calc_total_return(equity);
     let annualized_return = centralized_annualized_return(total_return, years);
@@ -218,7 +223,9 @@ pub fn nav_performance(
     let downside_risk = calc_downside_risk(&returns, 0.0);
     let max_drawdown = nan_min(&drawdown);
     Ok(NavPerformance {
-        total_return, annualized_return, std,
+        total_return,
+        annualized_return,
+        std,
         annualized_std: calc_annualized_std(std, sqrt_time_unit),
         downside_risk,
         annualized_downside_risk: calc_annualized_std(downside_risk, sqrt_time_unit),
@@ -228,7 +235,8 @@ pub fn nav_performance(
         sharpe: calc_sharpe(&returns, rf_per_period, sqrt_time_unit),
         sortino: calc_sortino(&returns, rf_per_period, sqrt_time_unit),
         calmar: safe_div(annualized_return, max_drawdown.abs(), f64::NAN),
-        returns, drawdown,
+        returns,
+        drawdown,
     })
 }
 
@@ -253,19 +261,42 @@ pub fn run_metrics_batch(input: MetricsBatchInput) -> Result<MetricsBatchSummary
         let projected_return_interval_count = equity.len().saturating_sub(1);
         let years = projected_return_interval_count as f64 / input.time_unit as f64;
         let NavPerformance {
-            returns, drawdown: _, total_return, annualized_return, std, annualized_std,
-            downside_risk, annualized_downside_risk, max_drawdown, average_drawdown,
-            recovery_factor, sharpe, sortino, calmar,
+            returns,
+            drawdown: _,
+            total_return,
+            annualized_return,
+            std,
+            annualized_std,
+            downside_risk,
+            annualized_downside_risk,
+            max_drawdown,
+            average_drawdown,
+            recovery_factor,
+            sharpe,
+            sortino,
+            calmar,
         } = nav_performance(&equity, years, input.time_unit as f64, input.risk_free_rate)?;
         let NavPerformance {
-            returns: bah_returns, drawdown: _, total_return: bah_total_return,
-            annualized_return: bah_annualized_return, std: bah_std,
-            annualized_std: bah_annualized_std, downside_risk: bah_downside_risk,
+            returns: bah_returns,
+            drawdown: _,
+            total_return: bah_total_return,
+            annualized_return: bah_annualized_return,
+            std: bah_std,
+            annualized_std: bah_annualized_std,
+            downside_risk: bah_downside_risk,
             annualized_downside_risk: bah_annualized_downside_risk,
-            max_drawdown: bah_max_drawdown, average_drawdown: bah_average_drawdown,
-            recovery_factor: bah_recovery_factor, sharpe: bah_sharpe,
-            sortino: bah_sortino, calmar: bah_calmar,
-        } = nav_performance(&bah_equity, years, input.time_unit as f64, input.risk_free_rate)?;
+            max_drawdown: bah_max_drawdown,
+            average_drawdown: bah_average_drawdown,
+            recovery_factor: bah_recovery_factor,
+            sharpe: bah_sharpe,
+            sortino: bah_sortino,
+            calmar: bah_calmar,
+        } = nav_performance(
+            &bah_equity,
+            years,
+            input.time_unit as f64,
+            input.risk_free_rate,
+        )?;
         let intraday_max_drawdown = if projected_indices.len() < end - start {
             Some(nan_min(&build_drawdown(&input.equity[start..end])))
         } else {

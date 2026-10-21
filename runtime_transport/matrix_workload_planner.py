@@ -15,10 +15,13 @@ WORKLOAD_POLICY_PROVENANCE = {
     "interpretation": "deterministic admission policy, not measured throughput",
 }
 
-# These are deterministic admission budgets. They are deliberately not named
-# or exposed as measured throughput, latency, or benchmark performance.
+# These are deterministic workload estimates. They are deliberately not named
+# or exposed as measured throughput, latency, or benchmark performance. They
+# are informational only; healthy work must not be rejected or killed because
+# an estimate is larger than a configured wall-clock value.
 MIN_EFFECTIVE_DEADLINE_SECONDS = 30
 MAX_EFFECTIVE_DEADLINE_SECONDS = 3_600
+STALL_HEARTBEAT_TIMEOUT_SECONDS = 120
 BASE_ADMISSION_BUDGET_SECONDS = 30
 ADMISSION_CANDIDATE_ROW_WORK_UNITS_PER_BUDGET_SECOND = 4_000
 FULL_ARTIFACT_ADMISSION_BUDGET_SECONDS_PER_RETAINED_CANDIDATE = 2.0
@@ -52,7 +55,8 @@ class MatrixWorkloadPlan:
     recommended_chunk_size: int
     chunk_recommendation_status: str
     admission_budget_seconds: int
-    effective_deadline_seconds: int
+    effective_deadline_seconds: int | None
+    explicit_timeout_seconds: int | None
     capacity_decision: str
     timeout_source: str
     policy: dict[str, Any]
@@ -153,42 +157,13 @@ def build_matrix_workload_plan(
         "admission_budget_seconds": admission_budget_seconds,
         "policy": policy,
     }
-    if admission_budget_seconds > MAX_EFFECTIVE_DEADLINE_SECONDS:
-        raise WorkloadPlanError(
-            "capacity_rejected",
-            "workload exceeds the configured capacity deadline; chunk or queue it",
-            context={**context, "capacity_decision": "reject_before_start"},
-        )
-
-    if explicit_timeout_seconds is None:
-        effective_deadline = admission_budget_seconds
-        timeout_source = "workload_admission_policy"
-    else:
+    explicit_timeout = None
+    if explicit_timeout_seconds is not None:
         explicit_timeout = _positive_int(
             explicit_timeout_seconds, "explicit_timeout_seconds"
         )
-        if explicit_timeout > MAX_EFFECTIVE_DEADLINE_SECONDS:
-            raise WorkloadPlanError(
-                "deadline_override_exceeded",
-                "explicit timeout exceeds the policy upper bound",
-                context={
-                    **context,
-                    "explicit_timeout_seconds": explicit_timeout,
-                    "capacity_decision": "reject_before_start",
-                },
-            )
-        if explicit_timeout < admission_budget_seconds:
-            raise WorkloadPlanError(
-                "capacity_rejected",
-                "explicit timeout is below the admission budget and acts as an upper bound",
-                context={
-                    **context,
-                    "explicit_timeout_seconds": explicit_timeout,
-                    "capacity_decision": "reject_before_start",
-                },
-            )
-        effective_deadline = explicit_timeout
-        timeout_source = "explicit_override"
+    effective_deadline = None
+    timeout_source = "informational_estimate"
 
     return MatrixWorkloadPlan(
         schema_version=WORKLOAD_PLAN_SCHEMA_VERSION,
@@ -203,6 +178,7 @@ def build_matrix_workload_plan(
         chunk_recommendation_status=CHUNK_RECOMMENDATION_STATUS,
         admission_budget_seconds=admission_budget_seconds,
         effective_deadline_seconds=effective_deadline,
+        explicit_timeout_seconds=explicit_timeout,
         capacity_decision="run",
         timeout_source=timeout_source,
         policy=policy,
@@ -212,7 +188,7 @@ def build_matrix_workload_plan(
 def resolve_workload_timeout_seconds(
     workload_plan: Mapping[str, Any] | None,
     explicit_timeout_seconds: int | None,
-) -> int:
+) -> int | None:
     """Resolve a client deadline while preserving explicit caller compatibility."""
 
     plan_timeout = None
@@ -228,18 +204,9 @@ def resolve_workload_timeout_seconds(
                 "workload plan has no valid effective deadline",
                 context=dict(workload_plan),
             ) from None
-    if explicit_timeout_seconds is None:
-        if plan_timeout is None:
-            raise WorkloadPlanError(
-                "missing_deadline",
-                "batch execution requires an explicit timeout or workload plan",
-                context={},
-            )
-        return plan_timeout
-    explicit = _positive_int(explicit_timeout_seconds, "timeout")
-    if plan_timeout is None:
-        return explicit
-    return min(explicit, int(plan_timeout))
+    if explicit_timeout_seconds is not None:
+        return _positive_int(explicit_timeout_seconds, "timeout")
+    return plan_timeout
 
 
 def _policy_snapshot() -> dict[str, Any]:
@@ -248,6 +215,8 @@ def _policy_snapshot() -> dict[str, Any]:
         "provenance": dict(WORKLOAD_POLICY_PROVENANCE),
         "min_effective_deadline_seconds": MIN_EFFECTIVE_DEADLINE_SECONDS,
         "max_effective_deadline_seconds": MAX_EFFECTIVE_DEADLINE_SECONDS,
+        "stall_heartbeat_timeout_seconds": STALL_HEARTBEAT_TIMEOUT_SECONDS,
+        "estimate_only": True,
         "base_admission_budget_seconds": BASE_ADMISSION_BUDGET_SECONDS,
         "admission_candidate_row_work_units_per_budget_second": (
             ADMISSION_CANDIDATE_ROW_WORK_UNITS_PER_BUDGET_SECOND

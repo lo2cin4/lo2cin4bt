@@ -32,7 +32,8 @@ from rich.table import Table
 
 from autorunner.utils import get_console
 from metricstracker.MetricConfig_metricstracker import resolve_metric_config
-from metricstracker.MetricsArtifactWriter_metricstracker import export_metrics_artifacts
+from metricstracker.MetricsArtifactWriter_metricstracker import export_metrics_artifacts, export_perpetual_metrics_artifacts
+from runtime_contracts.windows_path_io import is_file as io_is_file, read_text as io_read_text
 from utils import show_error, show_info, show_success
 from utils.filename_utils import bounded_filename_stem
 
@@ -91,6 +92,27 @@ class MetricsRunnerAutorunner:
                 "enable_metrics_analysis must be true"
             )
 
+        cash_children=backtest_results.get("cash_matrix_results")
+        if isinstance(cash_children,list):
+            from metricstracker.MetricsArtifactWriter_metricstracker import export_cash_metrics_artifacts
+            resolved=resolve_metric_config(config);tasks=[]
+            for child in cash_children:
+                paths=export_cash_metrics_artifacts(child["cash_performance"],child["cash_native_validation"],child["cash_valuation_result"],
+                    time_unit=self._resolve_time_unit(resolved),risk_free_rate=self._resolve_risk_free_rate(resolved))
+                tasks.append({"source_path":child["cash_performance"]["equity_curve"]["path"],"output_path":paths["parquet_path"],"metadata_path":paths["metadata_path"],"status":"success","error":None})
+            self.summary={"enabled":True,"executed":True,"success":len(tasks),"failed":0,"result_type":"cash_spot","tasks":tasks}
+            return self.summary
+
+        if isinstance(backtest_results.get("cash_performance"), dict):
+            from metricstracker.MetricsArtifactWriter_metricstracker import export_cash_metrics_artifacts
+            resolved = resolve_metric_config(config)
+            paths = export_cash_metrics_artifacts(backtest_results["cash_performance"], backtest_results["cash_native_validation"],
+                backtest_results["cash_valuation_result"], time_unit=self._resolve_time_unit(resolved), risk_free_rate=self._resolve_risk_free_rate(resolved))
+            self.summary = {"enabled":True,"executed":True,"success":1,"failed":0,"result_type":"cash_spot",
+                "tasks":[{"source_path":backtest_results["cash_performance"]["equity_curve"]["path"],
+                    "output_path":paths["parquet_path"],"metadata_path":paths["metadata_path"],"status":"success","error":None}]}
+            return self.summary
+
         canonical_bundle = self._load_validated_canonical_bundle(backtest_results)
         equity_path = str(
             canonical_bundle["bundle_paths"].get("execution_equity_curve")
@@ -99,16 +121,33 @@ class MetricsRunnerAutorunner:
         )
         target_files = [os.path.abspath(equity_path)] if equity_path else []
 
+        resolved_metrics = resolve_metric_config(config)
+        time_unit = self._resolve_time_unit(resolved_metrics)
+        risk_free_rate = self._resolve_risk_free_rate(resolved_metrics)
+        benchmark_path, benchmark_symbol = self._benchmark_context(metrics_context)
+
+        if backtest_results.get('result_type') == 'usdt_perpetual':
+            from backtester.PerpetualResult_backtester import publication_contexts
+            # Each native result owns its table; no aggregate finance is computed here.
+            root = Path(backtest_results['validated_canonical_bundle_path']).resolve().parent.parent
+            contexts = publication_contexts(backtest_results, root)
+            results = [result for result,_,_ in contexts]
+            reports = [report for _,report,_ in contexts]
+            paths = export_perpetual_metrics_artifacts(
+                results if len(results) > 1 else results[0], reports if len(reports) > 1 else reports[0], canonical_bundle,
+                time_unit=time_unit, risk_free_rate=risk_free_rate, benchmark_parquet_path=benchmark_path)
+            self.summary = {'enabled':True, 'executed':True, 'success':1, 'failed':0,
+                'result_type':'usdt_perpetual', 'tasks':[{
+                    'source_path':results[0].get('artifacts', {}).get('execution_equity_curve', {}).get('path') or backtest_results['validated_canonical_bundle_path'],
+                    'output_path':paths['parquet_path'], 'metadata_path':paths['metadata_path'],
+                    'status':'success', 'error':None}]}
+            return self.summary
+
         if not target_files:
             raise ValueError(
                 "validated canonical result bundle is missing execution_equity_curve "
                 "and equity_curve"
             )
-
-        resolved_metrics = resolve_metric_config(config)
-        time_unit = self._resolve_time_unit(resolved_metrics)
-        risk_free_rate = self._resolve_risk_free_rate(resolved_metrics)
-        benchmark_path, benchmark_symbol = self._benchmark_context(metrics_context)
 
         task_results: List[MetricsTaskResult] = []
         success_count = 0
@@ -159,11 +198,10 @@ class MetricsRunnerAutorunner:
             raise ValueError(
                 "metrics requires explicit validated_canonical_bundle_path handoff"
             )
-        if not path.lower().endswith(".json") or not os.path.isfile(path):
+        if not path.lower().endswith(".json") or not io_is_file(path):
             raise ValueError("validated_canonical_bundle_path cannot be read")
         try:
-            with open(path, encoding="utf-8") as handle:
-                payload = json.load(handle)
+            payload = json.loads(io_read_text(path, encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError("validated_canonical_bundle_path cannot be read") from exc
         if (
@@ -256,7 +294,7 @@ class MetricsRunnerAutorunner:
         abs_path = os.path.abspath(file_path)
         self.logger.info("Processing metrics for %s", abs_path)
 
-        if not os.path.exists(abs_path):
+        if not io_is_file(abs_path):
             warning = f"找不到檔案：{abs_path}"
             self.logger.error(warning)
             self._display_warning(warning)

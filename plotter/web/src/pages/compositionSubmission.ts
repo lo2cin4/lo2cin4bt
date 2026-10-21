@@ -1,7 +1,8 @@
-import type { CompositionJob } from './compositionModel'
+import type { CompositionIntent } from './compositionModel'
+import { validateCompositionAnalysis } from './compositionModel'
 
 const STORAGE_KEY = 'lo2cin4bt.composition.pending.v1'
-export type CompositionSubmission = { key: string; job: CompositionJob }
+export type CompositionSubmission = { key: string; job: CompositionIntent }
 
 export function pendingComposition(storage: Storage): CompositionSubmission | null {
   const raw = storage.getItem(STORAGE_KEY)
@@ -9,15 +10,19 @@ export function pendingComposition(storage: Storage): CompositionSubmission | nu
   if (raw.length > 128 * 1024) throw new Error('待確認的組合提交紀錄過大，請先核對執行中心。')
   const saved = JSON.parse(raw) as CompositionSubmission
   if (!saved || typeof saved.key !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(saved.key)
-    || saved.job?.schema_version !== 'strategy_composition_job.v1' || typeof saved.job.name !== 'string'
-    || !saved.job.config || !Array.isArray(saved.job.sources) || saved.job.sources.length > 32
-    || saved.job.sources.some(row => !row?.identity || typeof row.identity.candidate_id !== 'string' || typeof row.weight_bps !== 'number')) {
+    || !saved.job || typeof saved.job.name !== 'string') {
     throw new Error('待確認的組合提交紀錄無效，請先核對執行中心。')
+  }
+  if (saved.job.schema_version === 'strategy_composition_job.v2') validateCompositionAnalysis(saved.job)
+  else if (saved.job.schema_version !== 'strategy_composition_job.v1' || !saved.job.config
+    || !Array.isArray(saved.job.sources) || saved.job.sources.length > 32
+    || saved.job.sources.some(row => !row?.identity || typeof row.identity.candidate_id !== 'string' || typeof row.weight_bps !== 'number')) {
+    throw new Error('待確認的組合提交紀錄無效 / Invalid pending composition')
   }
   return saved
 }
 
-export function prepareComposition(job: CompositionJob, storage: Storage): CompositionSubmission {
+export function prepareComposition(job: CompositionIntent, storage: Storage): CompositionSubmission {
   const pending = pendingComposition(storage)
   if (pending) {
     if (JSON.stringify(pending.job) !== JSON.stringify(job)) {

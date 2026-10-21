@@ -477,6 +477,7 @@ test('backtest allocation timeline keeps distinct intraday timestamps', async ({
     '2024-07-03T13:31:00Z',
     '2024-07-03T13:35:00Z',
   ])
+  await expect(page.getByText(/逐筆現金金融明細|Cash financial detail/)).toHaveCount(0)
 })
 
 test('empty and error states render through the same production UI contracts', async ({ page }) => {

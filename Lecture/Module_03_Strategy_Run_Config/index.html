@@ -121,7 +121,20 @@
     "holdings": true
   }
 }</code></pre>
-  <p>這個例子保留所有必填契約（contract）。建立策略時要以結構綱要（schema）、操作登錄表（op registry）及現有範例（examples）為準。人工智能（AI）不可自創設定檔（config）欄位。</p>
+  <p>這個例子保留所有必填契約（contract）。建立策略時要以結構綱要（schema）、操作登錄表（op registry）及現有範例（examples）為準。人工智能（AI）不可自創設定檔（config）欄位。參數矩陣的 <code>admission_budget_seconds</code> 與 <code>rust_timeout_seconds</code> 是 informational estimate；不會因估算超過 timeout 而拒絕健康工作。</p>
+  <p>外部特徵的 <code>source.window.start</code> 要先符合宣告的交易日曆，再進入 DataLoader。使用 <code>XNYS</code> 時，早於 <code>2006-09-11</code> 會在設定檔驗證階段回傳 <code>calendar_window_start_before_first_session</code>；系統不會靜默截短、補造資料或移動 execution start。250 個觀測值的 warm-up、資料可用時間、session alignment 與成交時序仍由設定檔保留。</p>
+  <p>如果持倉中的新訊號要重設持有計時器，<code>fill_model.position_policy.on_entry_signal_while_holding</code> 會寫成 <code>reset_timer</code>。這時不能只放入場與恢復兩個 action；請同時把 <code>rebalance.trigger.op</code> 設為 <code>calendar.first_session</code>，並加入一個 <code>signal=rebalance</code>、<code>offset_bars=0</code>、<code>price=open</code> 的 <code>set_target_weights</code> baseline action。baseline 的 weights 要寫出策略的 fallback 配置。少了這一列，設定檔可能通過格式檢查，直到 <code>engine_prepare</code> 才被拒絕；建立 Parameter Matrix 前應在 preflight 揪出來。</p>
+
+  <h2>requested、effective、history 不是同一個日期</h2>
+  <table class="detail-table">
+    <tr><th>名稱</th><th>意思</th><th>讀者要避免的誤解</th></tr>
+    <tr><td><code>requested</code></td><td>設定檔要求的 score/window 邊界。</td><td>它是研究問題，不代表每個依賴在每個決策列都已可用。</td></tr>
+    <tr><td><code>effective</code></td><td>Rust 依 sealed coverage、角色與因果規則實際採用的 score window，並附在 <code>effective_scoring_context.v1</code>。</td><td>不要在 Python 用另一個 intersection 重寫 request 或 request hash。</td></tr>
+    <tr><td><code>history</code> / <code>history_start</code></td><td>為 indicator、rank 或 signal 建立允許 seed/readiness 所需的因果歷史。</td><td>prehistory 的歷史不會產生 score 前 fills、NAV 或財務統計。</td></tr>
+  </table>
+  <p><code>cold_start</code> 會保留 score grid。像 SMA3 尚未 ready 的前幾個決策列，現金帳戶仍保留 NAV 等待日。entry 不會執行，也不會把 effective start 偷移到第一筆交易。<code>prehistory</code> 則用允許的較早資料準備 readiness，再從要求的 score 起點計算。它不產生 score 前財務結果。</p>
+  <p>共同 <code>required raw</code> coverage 是 action-required dependency closure。它不等於每個 indicator 都已 ready。<code>comparison-only</code> benchmark/reference 不應縮短策略視窗；required gap 需在 accounting 前阻擋。<code>asof_available.v1</code> 搭配 <code>carry_policy = bounded_by_max_age</code> 時，carry 只能在因果 cutoff 與 max-age 內沿用來源觀測。它保留來源時間與身份，不能拿來填造 execution price，也不能代替 publication-time evidence。</p>
+  <div class="notice"><strong>日期與就緒時間</strong><span>正式回測沿用 Rust 的 <code>effective_scoring_context.v1</code>：請求期間、評分期間與暖機歷史分開保存。結果中的首次策略就緒、首次訂單與首次成交各取原生證據；零值且不下單也可能已就緒。能力預檢仍會拒絕未支援的模型或政策。</span></div>
 
   <h2>行情週期如何決定訊號與成交</h2>
   <ul>

@@ -564,6 +564,19 @@ pub(super) fn prepare_runtime_streams(
     request: &EngineRequestV2,
     bundle: &RuntimeMarketDataBundle,
 ) -> Result<PreparedRuntimeStreams, EngineRuntimeError> {
+    prepare_runtime_streams_from_frames(request, bundle, &runtime_stream_frames(bundle)?)
+}
+
+pub(super) fn validate_runtime_streams(
+    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+) -> Result<(), EngineRuntimeError> {
+    validate_runtime_streams_from_frames(request, bundle, &runtime_stream_frames(bundle)?)?;
+    Ok(())
+}
+
+fn runtime_stream_frames(
+    bundle: &RuntimeMarketDataBundle,
+) -> Result<BTreeMap<String, DataFrame>, EngineRuntimeError> {
     let mut frames = BTreeMap::new();
     for name in [
         bundle.execution_stream.ohlcv_tables.open.as_str(),
@@ -575,7 +588,7 @@ pub(super) fn prepare_runtime_streams(
     ] {
         frames.insert(name.to_string(), read_bundle_table(bundle, name)?);
     }
-    prepare_runtime_streams_from_frames(request, bundle, &frames)
+    Ok(frames)
 }
 
 pub(super) fn prepare_runtime_streams_from_frames(
@@ -583,31 +596,40 @@ pub(super) fn prepare_runtime_streams_from_frames(
     bundle: &RuntimeMarketDataBundle,
     frames: &BTreeMap<String, DataFrame>,
 ) -> Result<PreparedRuntimeStreams, EngineRuntimeError> {
+    Ok(prepare_runtime_streams_with_retention(request, bundle, frames, true)?.0
+        .expect("retained preparation returns validated streams"))
+}
+
+// None is validation-only completion; it can never escape as an invalid prepared object.
+pub(super) fn prepare_runtime_streams_with_retention(
+    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    frames: &BTreeMap<String, DataFrame>, retain_decisions: bool,
+) -> Result<(Option<PreparedRuntimeStreams>, usize, usize), EngineRuntimeError> {
     validate_bundle_request_binding(request, bundle)?;
     let execution = &bundle.execution_stream;
     let timeline = frames.get(&execution.timeline_table).ok_or_else(|| {
         EngineRuntimeError::InvalidBundle("execution_timeline frame is missing".to_string())
     })?;
-    let row_keys = time_strings(timeline, &bundle.time_column, execution.row_key_kind)?;
+    let row_keys = validated_time_values(timeline, &bundle.time_column, execution.row_key_kind)?;
     let sequence = table_u64_column(
         timeline,
         &execution
             .timestamp_semantics
             .external_execution_sequence_column,
     )?;
-    let open_timestamps = table_timestamp_column(
+    let open_timestamps = table_timestamp_values(
         timeline,
         &execution.timestamp_semantics.bar_open_time_column,
     )?;
-    let close_timestamps = table_timestamp_column(
+    let close_timestamps = table_timestamp_values(
         timeline,
         &execution.timestamp_semantics.bar_close_time_column,
     )?;
-    let available_timestamps = table_timestamp_column(
+    let available_timestamps = table_timestamp_values(
         timeline,
         &execution.timestamp_semantics.available_time_column,
     )?;
-    let session_labels = table_string_column(
+    let session_labels = table_string_values(
         timeline,
         &execution.timestamp_semantics.session_label_column,
     )?;
@@ -627,36 +649,36 @@ pub(super) fn prepare_runtime_streams_from_frames(
             "execution_timeline columns have inconsistent lengths".to_string(),
         ));
     }
-    validate_available_timeline(
+    validate_available_clock_rows(
         timeline,
-        &close_timestamps,
+        close_timestamps.len(), close_timestamps.iter().flatten(),
         &execution.timestamp_semantics.available_time_column,
     )?;
     validate_timeline_row_keys(
         execution.row_key_kind,
         execution.timestamp_semantics.timestamp_convention,
-        &row_keys,
-        &open_timestamps,
-        &close_timestamps,
-        &session_labels,
+        row_keys,
+        open_timestamps,
+        close_timestamps,
+        session_labels,
     )?;
 
-    let mut execution_bars_by_symbol = BTreeMap::new();
+    let mut source_columns_by_symbol = BTreeMap::new();
     for symbol in &bundle.symbols {
-        let open = table_price_column(
+        let open = validated_price_column(
             required_frame(frames, &execution.ohlcv_tables.open)?,
             symbol,
         )?;
-        let high = table_price_column(
+        let high = validated_price_column(
             required_frame(frames, &execution.ohlcv_tables.high)?,
             symbol,
         )?;
-        let low = table_price_column(required_frame(frames, &execution.ohlcv_tables.low)?, symbol)?;
-        let close = table_price_column(
+        let low = validated_price_column(required_frame(frames, &execution.ohlcv_tables.low)?, symbol)?;
+        let close = validated_price_column(
             required_frame(frames, &execution.ohlcv_tables.close)?,
             symbol,
         )?;
-        let volume = table_numeric_column(
+        let volume = table_numeric_values(
             required_frame(frames, &execution.ohlcv_tables.volume)?,
             symbol,
         )?;
@@ -667,45 +689,43 @@ pub(super) fn prepare_runtime_streams_from_frames(
             &execution.ohlcv_tables.close,
             &execution.ohlcv_tables.volume,
         ] {
-            let keys = bundle_time_strings(bundle, required_frame(frames, name)?)?;
-            if keys != row_keys {
+            let keys = validated_time_values(required_frame(frames, name)?,
+                &bundle.time_column, execution.row_key_kind)?;
+            if !keys.iter().eq(row_keys.iter()) {
                 return Err(EngineRuntimeError::MarketData(format!(
                     "{name} row keys do not match execution_timeline"
                 )));
             }
         }
-        let bars = (0..height)
-            .map(|index| SourceBar {
-                stream_id: execution.stream_id.clone(),
-                external_execution_sequence: sequence[index],
-                bar_open_timestamp: open_timestamps[index].clone(),
-                event_timestamp: close_timestamps[index].clone(),
-                available_timestamp: available_timestamps[index].clone(),
-                session_label: session_labels[index].clone(),
-                open: open[index],
-                high: high[index],
-                low: low[index],
-                close: close[index],
-                volume: volume[index],
-            })
-            .collect::<Vec<_>>();
-        validate_decoded_source_bars(bundle, &bars)?;
-        execution_bars_by_symbol.insert(symbol.clone(), bars);
+        let columns = ColumnarSourceBars { stream_id: &execution.stream_id, sequence: &sequence,
+            open_timestamps, close_timestamps, available_timestamps, session_labels,
+            open, high, low, close, volume };
+        validate_decoded_source_bars(bundle, columns.rows())?;
+        source_columns_by_symbol.insert(symbol.clone(), columns);
     }
 
+    let mut execution_bars_by_symbol = BTreeMap::new();
+    let mut root_owned_source_rows = 0;
     let decision_id = &request.strategy.stream_binding.decision_stream_id;
     let mut decision_bars_by_symbol = BTreeMap::new();
+    let mut retained_decisions_peak = 0;
     let aggregated = decision_id != &execution.stream_id;
+    if execution.stream_id.trim().is_empty() || decision_id.trim().is_empty() {
+        return Err(EngineRuntimeError::InvalidRequest(
+            "prepared runtime stream IDs must not be empty".to_string()));
+    }
+    if source_columns_by_symbol.is_empty() {
+        return Err(EngineRuntimeError::MarketData(
+            "prepared runtime streams must cover the same non-empty symbol set".to_string()));
+    }
     if !aggregated {
-        for (symbol, bars) in &execution_bars_by_symbol {
-            let execution_index = ExecutionBarIndex::new(bars)
+        for (symbol, columns) in source_columns_by_symbol {
+            let execution_index = ExecutionBarIndex::from_rows(sequence.len(), columns.rows())
                 .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-            decision_bars_by_symbol.insert(
-                symbol.clone(),
-                bars.iter()
+            let decisions = columns.rows()
                     .map(|bar| {
                         let next_execution_index = match execution_index.next_eligible(
-                            &bar.available_timestamp,
+                            bar.available_timestamp,
                             bar.external_execution_sequence,
                         ) {
                             Ok(index) => Some(index),
@@ -714,26 +734,32 @@ pub(super) fn prepare_runtime_streams_from_frames(
                                 return Err(EngineRuntimeError::MarketData(error.to_string()))
                             }
                         };
-                        Ok(PreparedDecisionBar {
-                            stream_id: execution.stream_id.clone(),
-                            bar_open_timestamp: bar.bar_open_timestamp.clone(),
-                            event_timestamp: bar.event_timestamp.clone(),
-                            available_timestamp: bar.available_timestamp.clone(),
-                            session_label: bar.session_label.clone(),
-                            open: bar.open,
-                            high: bar.high,
-                            low: bar.low,
-                            close: bar.close,
-                            volume: bar.volume,
-                            source_count: 1,
-                            source_first_execution_sequence: bar.external_execution_sequence,
-                            source_execution_sequence: bar.external_execution_sequence,
-                            aggregation_lineage: Vec::new(),
-                            next_execution_index,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, EngineRuntimeError>>()?,
-            );
+                        Ok(direct_prepared_decision(bar, next_execution_index))
+                    });
+            let mut retained = Vec::new();
+            let mut count = 0;
+            for decision in decisions {
+                let decision = decision?;
+                if !retain_decisions {
+                    validate_prepared_decision_with_sequences(&symbol,
+                        |index| sequence.get(index).copied(), decision_id, &decision)?;
+                }
+                count += 1;
+                if retain_decisions {
+                    retained.push(decision);
+                }
+            }
+            if sequence.is_empty() || count == 0 {
+                return Err(EngineRuntimeError::MarketData(format!(
+                    "prepared runtime stream for {symbol} must not be empty")));
+            }
+            retained_decisions_peak = retained_decisions_peak.max(retained.len());
+            if retain_decisions {
+                let bars = columns.rows().map(SourceBarView::to_owned).collect::<Vec<_>>();
+                root_owned_source_rows += bars.len();
+                execution_bars_by_symbol.insert(symbol.clone(), bars);
+                decision_bars_by_symbol.insert(symbol, retained);
+            }
         }
     } else {
         let sessions = bundle
@@ -745,12 +771,33 @@ pub(super) fn prepare_runtime_streams_from_frames(
                 close_timestamp: window.close_timestamp.clone(),
             })
             .collect::<Vec<_>>();
-        for (symbol, execution_bars) in &execution_bars_by_symbol {
-            let prepared = prepare_decision_graph(request, decision_id, execution_bars, &sessions)?;
-            decision_bars_by_symbol.insert(symbol.clone(), prepared);
+        for (symbol, columns) in source_columns_by_symbol {
+            // The current graph consumer still requires owned root bars. Only
+            // this consumer materializes them; the shared source checks above do not.
+            let execution_bars = columns.rows().map(SourceBarView::to_owned).collect::<Vec<_>>();
+            drop(columns);
+            root_owned_source_rows = root_owned_source_rows.max(execution_bars.len());
+            let prepared = prepare_decision_graph(request, decision_id, &execution_bars, &sessions)?;
+            if execution_bars.is_empty() || prepared.is_empty() {
+                return Err(EngineRuntimeError::MarketData(format!(
+                    "prepared runtime stream for {symbol} must not be empty")));
+            }
+            if !retain_decisions {
+                for decision in &prepared {
+                    validate_prepared_decision(&symbol, &execution_bars, decision_id, decision)?;
+                }
+            }
+            retained_decisions_peak = retained_decisions_peak.max(prepared.len());
+            if retain_decisions {
+                execution_bars_by_symbol.insert(symbol.clone(), execution_bars);
+                decision_bars_by_symbol.insert(symbol, prepared);
+            }
         }
     }
 
+    if !retain_decisions {
+        return Ok((None, retained_decisions_peak, root_owned_source_rows));
+    }
     let prepared = PreparedRuntimeStreams {
         execution_stream_id: execution.stream_id.clone(),
         decision_stream_id: decision_id.clone(),
@@ -759,5 +806,13 @@ pub(super) fn prepare_runtime_streams_from_frames(
         aggregated,
     };
     prepared.validate()?;
-    Ok(prepared)
+    Ok((Some(prepared), retained_decisions_peak, root_owned_source_rows))
+}
+
+// Returns the largest retained decision collection while validating the stream graph.
+pub(super) fn validate_runtime_streams_from_frames(
+    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    frames: &BTreeMap<String, DataFrame>,
+) -> Result<usize, EngineRuntimeError> {
+    Ok(prepare_runtime_streams_with_retention(request, bundle, frames, false)?.1)
 }

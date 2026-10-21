@@ -67,7 +67,14 @@ The current mental model is simple:
 
 - Runnable configs express timestamp and bar semantics through typed
   `data.bar_time` plus execution/decision stream bindings. Do not teach the
-  retired flat `frequency`, `calendar`, or `timezone` fields.
+  retired flat `frequency`, `calendar`, or `timezone` fields. For matrix
+  execution, `admission_budget_seconds` and `rust_timeout_seconds` are
+  informational estimates only: an estimate cannot reject or terminate healthy
+  work. The shared Rust request has no overall wall-clock deadline; manual
+  cancel, idle-heartbeat/stall fail-closed detection, crash recovery, and
+  bounded logs and retention remain required. Run Center shows elapsed time,
+  stage, latest progress/heartbeat, and estimate/budget when available, with
+  neutral copy such as “運行較久但仍正常”.
 - Direct daily input remains daily input. A declared higher-timeframe decision
   stream is derived by the shared Rust runtime from the execution stream; it is
   not a second Python aggregation route.
@@ -77,6 +84,41 @@ The current mental model is simple:
 - Missing, duplicated, or out-of-order rows fail the run with structured
   failure evidence. The loader does not invent, reorder, backfill, or silently
   switch provider data.
+
+Calendar lower bounds are validated before provider access. For an external
+feature whose calendar is `XNYS`, `source.window.start` and the execution
+start may not precede `2006-09-11`; return
+`calendar_window_start_before_first_session` instead of clamping or
+backfilling. Preserve declared warm-up, availability, session alignment,
+carry, and fill timing.
+
+### Requested, effective, and history windows
+
+Keep three meanings separate:
+
+- `requested` is the score/window requested by the config.
+- `effective` is the Rust-enforced score window with
+  `effective_scoring_context.v1` provenance.
+- `history` / `history_start` is causal seed/readiness input, not a second
+  score window.
+
+For `cold_start`, keep the requested/effective scoring grid and retain flat
+NAV waiting rows while a required indicator is unavailable; do not move the
+effective start to the first trade. For `prehistory`, permitted earlier data
+may establish readiness, but it must not create pre-score fills, NAV, or
+financial statistics. Shared required raw coverage is not
+`indicator-ready`; comparison-only references must not narrow the strategy
+window. `asof_available.v1` with `carry_policy = bounded_by_max_age` may
+carry only within the causal cutoff and max age, preserving source identity/time;
+it must never invent an execution price or publication evidence.
+
+Rust bounded-as-of and explicit evaluation policy are bounded capabilities.
+Python normal/matrix and WFA have not completed the
+`effective_scoring_context.v1` consumer binding, so do not teach this as full
+strategy-family or 2.3.0 support. `projection_admission.strict_coverage_status
+= unverified_expectations` remains unverified; unknown publication expectations
+cannot be upgraded to strict certification or rejected only because they are
+unknown.
 
 Teach the boundary explicitly:
 

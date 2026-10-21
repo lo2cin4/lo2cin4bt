@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import re
-import secrets
+import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
 from app.runtime.registry import AppRegistry
+from app.runtime.artifact_coordination import coordinate
 
 
 SHARED_SERIES_SCHEMA_VERSION = "chart_shared_series.v1"
@@ -75,6 +77,15 @@ BACKTEST_DETAIL_STORAGE_PAGE_SIZE = 500
 _CONTENT_HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
+@contextmanager
+def _shared_family_lock(base_path: Path):
+    # Identity excludes kind: legacy and salted entries share one value family.
+    # The coordinator owns both thread reentrancy and OS locking/lifecycle.
+    with coordinate(base_path.parents[3], base_path.parents[1].name,
+                    "shared", base_path.stem):
+        yield
+
+
 class SharedChartSeriesStore:
     """Store a run's repeated arrays once and address them by content hash."""
 
@@ -93,36 +104,39 @@ class SharedChartSeriesStore:
             "kind": normalized_kind,
         }
         path = self._path(run_id, content_hash)
-        if path.is_file():
-            existing = self.read_json(path)
-            if existing.get("kind") == normalized_kind:
-                self._load_envelope(
-                    run_id, ref, expected_kind=normalized_kind, verify_package=False
-                )
-                return ref
-            # The legacy key was value-only.  Keep it stable, but salt a
-            # same-value/different-kind entry so section references remain
-            # independently verifiable.
-            content_hash = hashlib.sha256(
-                value_bytes + b"\0" + normalized_kind.encode("utf-8")
-            ).hexdigest()
-            ref["series_id"] = content_hash
-            path = self._path(run_id, content_hash)
+        with _shared_family_lock(path):
             if path.is_file():
-                self._load_envelope(
-                    run_id, ref, expected_kind=normalized_kind, verify_package=False
+                existing = self.read_json(path)
+                existing_kind = existing.get("kind")
+                self._validate_envelope(
+                    existing, run_id=run_id, series_id=content_hash, kind=existing_kind
                 )
-                return ref
-        envelope = {
-            "schema_version": SHARED_SERIES_SCHEMA_VERSION,
-            "contract_id": SHARED_SERIES_CONTRACT_ID,
-            "run_id": str(run_id),
-            "series_id": content_hash,
-            "kind": normalized_kind,
-            "value": value,
-        }
-        self.write_json(path, envelope)
-        return ref
+                if existing_kind == normalized_kind:
+                    return ref
+                # The legacy key was value-only.  Keep it stable, but salt a
+                # same-value/different-kind entry so section references remain
+                # independently verifiable.
+                content_hash = hashlib.sha256(
+                    value_bytes + b"\0" + normalized_kind.encode("utf-8")
+                ).hexdigest()
+                ref["series_id"] = content_hash
+                path = self._path(run_id, content_hash)
+                if path.is_file():
+                    self._validate_envelope(
+                        self.read_json(path), run_id=run_id,
+                        series_id=content_hash, kind=normalized_kind,
+                    )
+                    return ref
+            envelope = {
+                "schema_version": SHARED_SERIES_SCHEMA_VERSION,
+                "contract_id": SHARED_SERIES_CONTRACT_ID,
+                "run_id": str(run_id),
+                "series_id": content_hash,
+                "kind": normalized_kind,
+                "value": value,
+            }
+            self.write_json(path, envelope)
+            return ref
 
     def load(
         self,
@@ -158,6 +172,23 @@ class SharedChartSeriesStore:
         if verify_package:
             self.registry.result_packages.verify_artifact_path(run_id, path)
         envelope = self.read_json(path)
+        return self._validate_envelope(
+            envelope, run_id=run_id, series_id=series_id, kind=kind
+        )
+
+    @staticmethod
+    def _validate_envelope(
+        envelope: Dict[str, Any], *, run_id: str, series_id: str, kind: Any
+    ) -> Any:
+        # Validate the already-read object before choosing another kind's salt.
+        # Missing value is invalid even when the expected value hashes as null.
+        if (
+            not isinstance(envelope, dict)
+            or not isinstance(kind, str)
+            or not kind.strip()
+            or "value" not in envelope
+        ):
+            raise ValueError("shared series envelope is invalid")
         if (
             envelope.get("schema_version") != SHARED_SERIES_SCHEMA_VERSION
             or envelope.get("contract_id") != SHARED_SERIES_CONTRACT_ID
@@ -166,7 +197,7 @@ class SharedChartSeriesStore:
             or envelope.get("kind") != kind
         ):
             raise ValueError("shared series envelope is invalid")
-        value_bytes = self._canonical_bytes(envelope.get("value"))
+        value_bytes = SharedChartSeriesStore._canonical_bytes(envelope["value"])
         valid_hashes = {
             hashlib.sha256(value_bytes).hexdigest(),
             hashlib.sha256(value_bytes + b"\0" + kind.encode("utf-8")).hexdigest(),
@@ -208,6 +239,19 @@ class SharedChartSeriesStore:
         index["payload"].pop("benchmark_series", None)
         index["benchmark_series"] = self._compact_one_series(run_id, benchmark)
         return index
+
+    def iter_verified_plot_series(self, run_id: str, index: Dict[str, Any]):
+        """Read and verify one complete persisted curve at a time."""
+        self._validate_index(
+            run_id, index, schema_version="plot_bundle_index.v1",
+            contract_id="lo2cin4bt.plot_bundle_index.v1",
+        )
+        if not isinstance(index.get("series"), list):
+            raise ValueError("series index must contain a series list")
+        for ref_item in index["series"]:
+            materialized = self._materialize_one_series(run_id, ref_item)
+            yield ref_item, materialized
+            del materialized
 
     def materialize_metrics_overview(
         self, run_id: str, index: Dict[str, Any]
@@ -740,15 +784,25 @@ class SharedChartSeriesStore:
     def _path(self, run_id: str, content_hash: str) -> Path:
         if not _CONTENT_HASH.fullmatch(content_hash):
             raise ValueError("shared series content hash is invalid")
-        return (
+        return self._io_path(
             self.registry.resolve_run_paths(run_id)["shared_series_dir"]
             / f"{content_hash}.json"
         )
 
     @staticmethod
+    def _io_path(path: Path) -> Path:
+        """Use Windows long-path I/O without shortening content identities."""
+        if os.name != "nt":
+            return path
+        text = os.path.abspath(path)
+        if not text.startswith("\\\\?\\"):
+            text = "\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text
+        return Path(text)
+
+    @staticmethod
     def read_json(path: Path) -> Dict[str, Any]:
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(SharedChartSeriesStore._io_path(path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise FileNotFoundError(
                 f"shared chart payload is unavailable: {path}"
@@ -759,6 +813,7 @@ class SharedChartSeriesStore:
 
     @staticmethod
     def write_json(path: Path, payload: Dict[str, Any]) -> None:
+        path = SharedChartSeriesStore._io_path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         encoded = json.dumps(
             payload,
@@ -770,9 +825,13 @@ class SharedChartSeriesStore:
 
     @staticmethod
     def _atomic_write(path: Path, content: bytes) -> None:
-        temporary = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+        path = SharedChartSeriesStore._io_path(path)
+        # mkstemp uses exclusive creation; the name does not grow with the target.
+        descriptor, name = tempfile.mkstemp(prefix=".s-", suffix=".tmp", dir=path.parent)
+        temporary = Path(name)
         try:
-            temporary.write_bytes(content)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)

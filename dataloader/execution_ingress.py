@@ -167,6 +167,9 @@ class _ExecutionIngressMixin:
         )
         stream_id = str(canonical_stream.get("stream_id") or "execution")
         window = self._file_execution_window(spec)
+        request_coverage = self._validated_xm2c_stream_coverage(
+            spec.get("request_coverage")
+        )
         if cancellation_check():
             raise MarketDataContractError(
                 "canceled_before_execution_ingress",
@@ -204,6 +207,8 @@ class _ExecutionIngressMixin:
                 "execution_contract": "canonical_ohlcv_v1",
                 "cancellation_token_id": f"xlsx-execution-{request_id}",
             }
+            if request_coverage is not None:
+                request["request_coverage"] = request_coverage
             return self._collect_v3_provider_descriptor(
                 request=request,
                 provider=provider_id,
@@ -287,7 +292,9 @@ class _ExecutionIngressMixin:
             issued=issued,
             issued_root=root,
             feature_spec=None,
+            request_coverage=request_coverage,
         )
+        descriptor["provider_id"] = provider_id
         descriptor["source_identity"] = {
             "schema_version": "connector_source_identity.v1",
             "stream_role": "execution",

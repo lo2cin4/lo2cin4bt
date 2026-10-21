@@ -12,6 +12,8 @@ import uuid
 from collections import deque
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
+DEFAULT_IDLE_HEARTBEAT_TIMEOUT_SECONDS = 120
+
 class EngineServiceError(RuntimeError):
     def __init__(
         self,
@@ -197,10 +199,11 @@ class EngineServiceClient:
         market_data_bundle: Dict[str, Any],
         *,
         market_data_bundle_root: str,
-        timeout: int,
+        timeout: int | None = None,
         artifact_output_dir: Optional[str] = None,
         artifact_run_id: Optional[str] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        idle_heartbeat_timeout: int | None = DEFAULT_IDLE_HEARTBEAT_TIMEOUT_SECONDS,
     ) -> Dict[str, Any]:
         result = self.request(
             "execute_engine_request",
@@ -213,6 +216,7 @@ class EngineServiceClient:
             },
             timeout=timeout,
             progress_callback=progress_callback,
+            idle_heartbeat_timeout=idle_heartbeat_timeout,
             max_payload_bytes=8 * 1024 * 1024,
         )
         if not isinstance(result, dict):
@@ -229,9 +233,10 @@ class EngineServiceClient:
         artifact_output_dir: Optional[str] = None,
         artifact_run_id: Optional[str] = None,
         result_materialization: str = "full",
+        candidate_artifact_run_ids: Optional[Mapping[str,str]] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         workload_plan: Optional[Mapping[str, Any]] = None,
-        idle_heartbeat_timeout: int | None = None,
+        idle_heartbeat_timeout: int | None = DEFAULT_IDLE_HEARTBEAT_TIMEOUT_SECONDS,
     ) -> Dict[str, Any]:
         workload_context = (
             {"workload_plan": dict(workload_plan)} if workload_plan is not None else {}
@@ -248,6 +253,7 @@ class EngineServiceClient:
             "execute_engine_request_batch",
             {
                 "engine_requests": engine_requests,
+                **({"candidate_artifact_run_ids":dict(candidate_artifact_run_ids)} if candidate_artifact_run_ids is not None else {}),
                 "market_data_bundle": market_data_bundle,
                 "market_data_bundle_root": market_data_bundle_root,
                 "artifact_output_dir": artifact_output_dir,
@@ -474,8 +480,12 @@ class EngineServiceClient:
         )
         encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
         try:
+            # Batch small JSON tokens without changing the streaming byte budget.
+            pending_fragments: list[str] = []
+            pending_bytes = 0
             for fragment in encoder.iterencode(envelope):
-                byte_count += len(fragment.encode("utf-8"))
+                fragment_bytes = len(fragment.encode("utf-8"))
+                byte_count += fragment_bytes
                 if max_payload_bytes is not None and byte_count > max_payload_bytes:
                     raise EngineServiceError(
                         "request_payload_too_large",
@@ -485,7 +495,14 @@ class EngineServiceClient:
                             "observed_payload_bytes": byte_count,
                         },
                     )
-                encoded.write(fragment)
+                pending_fragments.append(fragment)
+                pending_bytes += fragment_bytes
+                if pending_bytes >= 64 * 1024:
+                    encoded.write("".join(pending_fragments))
+                    pending_fragments.clear()
+                    pending_bytes = 0
+            if pending_fragments:
+                encoded.write("".join(pending_fragments))
             encoded.seek(0)
             serialization_ms = (time.perf_counter() - serialization_started) * 1000.0
             write_started = time.perf_counter()

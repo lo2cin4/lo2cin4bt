@@ -1,0 +1,585 @@
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import subprocess
+import struct
+from typing import Any
+
+import pandas as pd
+import pyarrow.parquet as pq
+import pytest
+
+from dataloader.atomic_ingress_handoff import (
+    _validate_v3_atomic_ingress_payload,
+    build_v3_atomic_ingress_seal_request,
+    materialize_v3_atomic_ingress_seal_request,
+)
+from dataloader.connectors.arrow_ingress import run_python_arrow_ingress
+from dataloader.market_data_bundle import build_v3_atomic_draft_manifest
+from dataloader.market_data_loader import MultiAssetMarketDataLoader
+from runtime_transport import EngineServiceClient
+from runtime_transport import rust_core_bridge
+from tests.support.v230_calendar_chain_fixture import explicit_engine_binary
+
+
+def _request(output_root: Path) -> dict[str, Any]:
+    return {
+        "request_id": "cash-v3-yfinance-test",
+        "provider_id": "yfinance",
+        "connector_id": "yfinance_python_v1",
+        "stream_role": "execution",
+        "canonical_source_id": "execution_daily",
+        "window": {
+            "start": "2024-01-02T00:00:00Z",
+            "end_exclusive": "2024-01-05T00:00:00Z",
+            "boundary": "left_closed_right_open",
+        },
+        "symbols": ["AAA", "BBB"],
+        "bar_spec": {"aggregation": "time", "step": 1, "unit": "day"},
+        "timestamp_semantics": {
+            "timestamp_convention": "bar_close",
+            "interval_boundary": "left_open_right_closed",
+            "availability_policy": "bar_close",
+        },
+        "price_basis": "raw",
+        "source_calendar_id": "XNYS",
+        "native_timezone": "America/New_York",
+        "start_policy": "",
+        "cash_quantity_capability": {
+            "schema_version": "cash_quantity_execution.v3",
+            "base_currency": "USD",
+            "price_basis": "raw_tradable",
+            "price_scale": 2,
+            "price_increment": 1,
+            "quantity_scale": 0,
+            "quantity_increment": 1,
+            "money_scale": 2,
+            "money_increment": 1,
+            "raw_price_source": {
+                "basis": "raw_tradable",
+                "corporate_action_policy": "reject_if_unresolved",
+                "source_identity": "yfinance:daily:ohlcv",
+            },
+            "settlement_currency_source": {
+                "source_identity": "declared:USD",
+            },
+            "capacity_policy": {
+                "kind": "prior_completed_bar",
+                "quantity_field": "volume",
+            },
+        },
+        "instrument_terms": [
+            {
+                "symbol": symbol,
+                "instrument_id": f"instrument:{symbol}",
+                "settlement_currency": "USD",
+                "corporate_action_status": "none",
+            }
+            for symbol in ("AAA", "BBB")
+        ],
+        "cash_evidence_ownership_capability": {
+            "schema_version": "loader_connector_ownership_capability.v1",
+            "ownership_token": "loader-cap-cash-token-test",
+            "allocator_root": str(output_root),
+            "stream_role": "execution",
+            "canonical_source_id": "execution_daily",
+            "cleanup_authority": "exact_allocator_issued_root_only",
+        },
+        "cash_evidence_output_root": str(output_root),
+    }
+
+
+def _native_frame(symbols: list[str], start: Any) -> pd.DataFrame:
+    index = pd.DatetimeIndex(
+        [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-04")]
+    )
+    fields = ["Open", "High", "Low", "Close", "Volume"]
+    rows = []
+    for day in range(len(index)):
+        rows.append(
+            [
+                value
+                for value in (100.0 + day, 105.0 + day, 99.0 + day, 102.0 + day, 10.0 + day)
+                for _symbol in symbols
+            ]
+        )
+    # yfinance commonly uses either (field, symbol) or (symbol, field).
+    return pd.DataFrame(rows, index=index, columns=pd.MultiIndex.from_product([fields, symbols]))
+
+
+def test_yfinance_tees_daily_ohlc_into_owned_v2_sidecar_without_network(
+    tmp_path: Path,
+) -> None:
+    module = importlib.import_module("dataloader.connectors.yfinance_connector")
+    output_root = tmp_path / "cash-evidence"
+    output_root.mkdir()
+
+    class FakeClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            return _native_frame(list(kwargs["tickers"]), kwargs["start"])
+
+    result = module.produce_transport(
+        _request(output_root),
+        scratch_root=tmp_path / "scratch",
+        output_root=output_root,
+        client=FakeClient(),
+        cancellation_check=lambda: False,
+    )
+    descriptor = result["cash_execution_evidence_artifact"]
+    path = output_root / descriptor["artifact_relative_path"]
+    table = pq.read_table(path)
+
+    assert descriptor["evidence_schema_version"] == "cash_execution_evidence.v3"
+    assert descriptor["artifact_root"] == str(output_root.resolve())
+    assert descriptor["capability"]["ownership_token"] == "loader-cap-cash-token-test"
+    assert descriptor["content_hash"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert table.num_rows == 6
+    assert table.column_names == [
+        "source_row_id",
+        "stream_id",
+        "symbol",
+        "instrument_id",
+        "event_timestamp",
+        "available_timestamp",
+        "session_label",
+        "open_price_atoms",
+        "close_price_atoms",
+        "open_source_f64_bits",
+        "close_source_f64_bits",
+        "open_source_precision",
+        "close_source_precision",
+        "open_normalization_method",
+        "close_normalization_method",
+        "price_scale",
+        "price_increment",
+        "raw_price_source_identity",
+        "price_basis",
+        "corporate_action_status",
+        "capacity_atoms",
+        "quantity_scale",
+        "quantity_increment",
+        "capacity_completed_at",
+        "capacity_source_row_id",
+        "capacity_source_identity",
+        "settlement_currency",
+        "currency_source_identity",
+        "money_scale",
+        "money_increment",
+    ]
+    rows = table.to_pylist()
+    by_symbol = {symbol: [row for row in rows if row["symbol"] == symbol] for symbol in ("AAA", "BBB")}
+    for symbol_rows in by_symbol.values():
+        assert [row["open_price_atoms"] for row in symbol_rows] == ["10000", "10100", "10200"]
+        assert [row["close_price_atoms"] for row in symbol_rows] == ["10200", "10300", "10400"]
+        assert [row["capacity_atoms"] for row in symbol_rows] == ["0", "10", "11"]
+        assert symbol_rows[0]["capacity_source_row_id"] == symbol_rows[0]["source_row_id"]
+        assert symbol_rows[1]["capacity_completed_at"] < symbol_rows[1]["event_timestamp"]
+        assert symbol_rows[1]["capacity_completed_at"] < pd.Timestamp("2024-01-03T14:30:00Z")
+        # Daily event/availability follows official session close; the session open
+        # remains the causal boundary used to select prior capacity.
+        assert symbol_rows[1]["event_timestamp"] == pd.Timestamp("2024-01-03T21:00:00Z")
+        assert symbol_rows[1]["available_timestamp"] == symbol_rows[1]["event_timestamp"]
+
+
+def test_arrow_ingress_forwards_yfinance_cash_descriptor_to_seal_result(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    connector = importlib.import_module("dataloader.connectors.yfinance_connector")
+    arrow_ingress = importlib.import_module("dataloader.connectors.arrow_ingress")
+    output_root = tmp_path / "cash-evidence"
+    output_root.mkdir()
+
+    class FakeClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            return _native_frame(list(kwargs["tickers"]), kwargs["start"])
+
+    class Adapter:
+        @staticmethod
+        def produce_transport(request: Any, **kwargs: Any) -> dict[str, Any]:
+            kwargs.setdefault("output_root", output_root)
+            return connector.produce_transport(
+                request,
+                client=FakeClient(),
+                **kwargs,
+            )
+
+    monkeypatch.setattr(
+        arrow_ingress,
+        "run_python_connector_ingress_via_cli",
+        lambda _payload: {"sealed": True},
+    )
+    result = arrow_ingress.run_python_arrow_ingress(
+        _request(output_root),
+        scratch_root=tmp_path / "scratch",
+        output_root=tmp_path / "execution-output",
+        adapter=Adapter(),
+        cancellation_check=lambda: False,
+    )
+
+    assert result["sealed"] is True
+    assert result["cash_execution_evidence_artifact"]["evidence_schema_version"] == (
+        "cash_execution_evidence.v3"
+    )
+
+
+def test_native_v3_payload_carries_official_session_identity_for_binance_tee(
+    tmp_path: Path,
+) -> None:
+    provider_ingress = importlib.import_module("dataloader.provider_ingress")
+    request = _request(tmp_path / "cash-evidence")
+    request.update(
+        {
+            "session_windows": [
+                {
+                    "session_label": "2024-01-02",
+                    "open_timestamp": "2024-01-02T14:30:00Z",
+                    "close_timestamp": "2024-01-02T21:00:00Z",
+                }
+            ],
+            "calendar_rules_version": "exchange_calendars-test",
+        }
+    )
+
+    payload = provider_ingress._ProviderIngressMixin._native_provider_ingress_payload(
+        request,
+        provider="binance",
+        output_root=tmp_path / "execution",
+    )
+
+    assert payload["cash_execution_evidence"]["schema_version"] == (
+        "cash_execution_evidence.v2"
+    )
+    assert payload["session_windows"] == request["session_windows"]
+    assert payload["calendar_rules_version"] == "exchange_calendars-test"
+
+
+def test_fake_yfinance_to_actual_rust_atomic_seal_preserves_v2_provenance(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    verified = explicit_engine_binary()
+    if verified is None:
+        pytest.skip(
+            "requires a PM-provided engine_service_cli path and matching SHA-256; "
+            "test will not invoke Cargo"
+        )
+    binary, _binary_sha256 = verified
+    client = EngineServiceClient(
+        lambda: subprocess.Popen(
+            [str(binary)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        ),
+        availability_check=lambda: True,
+        readiness_timeout=60,
+    )
+    monkeypatch.setattr(rust_core_bridge, "_ENGINE_SERVICE_CLIENT", client)
+
+    output_root = tmp_path / "execution-owned"
+    cash_root = tmp_path / "cash-owned"
+    output_root.mkdir()
+    cash_root.mkdir()
+    request = _request(cash_root)
+    request["cash_evidence_ownership_capability"]["allocator_root"] = str(
+        cash_root.resolve()
+    )
+    request["ownership_capability"] = {
+        "schema_version": "loader_connector_ownership_capability.v1",
+        "ownership_token": "loader-cap-execution-token-test",
+        "allocator_root": str(output_root.resolve()),
+        "stream_role": "execution",
+        "canonical_source_id": "execution_daily",
+        "cleanup_authority": "exact_allocator_issued_root_only",
+    }
+
+    connector = importlib.import_module("dataloader.connectors.yfinance_connector")
+
+    class FakeClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            return _native_frame(list(kwargs["tickers"]), kwargs["start"])
+
+    class Adapter:
+        @staticmethod
+        def produce_transport(payload: Any, **kwargs: Any) -> dict[str, Any]:
+            kwargs.setdefault("output_root", cash_root)
+            return connector.produce_transport(
+                payload,
+                client=FakeClient(),
+                **kwargs,
+            )
+
+    connector_result = run_python_arrow_ingress(
+        request,
+        scratch_root=tmp_path / "transport-scratch",
+        output_root=output_root,
+        adapter=Adapter(),
+        cancellation_check=lambda: False,
+    )
+    execution_artifact = connector_result["artifact"]
+    execution_relative = str(
+        execution_artifact.get("relative_path")
+        or Path(str(execution_artifact.get("published_path") or "")).name
+    )
+    execution_path = output_root / execution_relative
+    assert execution_path.is_file(), "Rust connector must publish canonical OHLC Parquet"
+    execution_table = pq.read_table(execution_path)
+    cash_descriptor = dict(connector_result["cash_execution_evidence_artifact"])
+    cash_path = cash_root / cash_descriptor["artifact_relative_path"]
+    cash_table = pq.read_table(cash_path)
+    assert execution_table.num_rows == cash_table.num_rows
+    assert cash_descriptor.pop("row_count") == connector_result["row_count"]
+    windows = list(cash_descriptor["session_windows"])
+    accounting = {
+        "reserved_rows": connector_result["row_count"],
+        "reserved_encoded_bytes": 1024,
+        "reservation_phase": "before_python_materialization",
+    }
+    execution_descriptor = {
+        "artifact_root": str(output_root.resolve()),
+        "artifact_relative_path": execution_relative,
+        "content_hash": str(execution_artifact["content_hash"]),
+        "capability": dict(execution_artifact["capability"]),
+        "metadata_accounting": dict(accounting),
+        "provider_id": "yfinance",
+        "connector_id": "yfinance_python_v1",
+        "source_identity": dict(connector_result["source_identity"]),
+        "session_windows": windows,
+        "calendar_rules_version": str(
+            connector_result.get("calendar_rules_version")
+            or cash_descriptor["calendar_rules_version"]
+        ),
+    }
+    cash_descriptor["metadata_accounting"] = {
+        **accounting,
+        "reserved_encoded_bytes": 2048,
+    }
+    atomic_payload = {
+        "schema_version": "market_data_loader_v3_atomic_ingress_seal_request.v1",
+        "execution_artifact": execution_descriptor,
+        "reference_artifacts": [],
+        "cash_evidence_artifact": cash_descriptor,
+        "aggregate_metadata": {
+            "reserved_rows": accounting["reserved_rows"],
+            "reserved_encoded_bytes": accounting["reserved_encoded_bytes"]
+            + cash_descriptor["metadata_accounting"]["reserved_encoded_bytes"],
+            "max_rows": 32_768,
+            "max_encoded_bytes": 64 * 1024 * 1024,
+            "reservation_mode": "streaming_before_materialize",
+        },
+    }
+    atomic_request = materialize_v3_atomic_ingress_seal_request(
+        build_v3_atomic_ingress_seal_request(atomic_payload)
+    )
+    _validate_v3_atomic_ingress_payload(atomic_request)
+    draft = build_v3_atomic_draft_manifest(
+        {
+            "symbols": ["AAA", "BBB"],
+            "adjustment_policy": "raw",
+            "session_model": {
+                "calendar_id": "XNYS",
+                "timezone": "America/New_York",
+            },
+            "execution_stream": {
+                "stream_id": "execution_daily",
+                "session_scope": "regular",
+                "bar_spec": {"step": 1, "unit": "day"},
+                "timestamp_semantics": {
+                    "timestamp_convention": "bar_close",
+                    "interval_boundary": "left_open_right_closed",
+                    "availability_policy": "bar_close",
+                },
+            },
+            "external_features": [],
+        },
+        atomic_request,
+    )
+
+    sealed = rust_core_bridge.run_market_data_bundle_v3_atomic_ingress_seal_via_cli(
+        atomic_request,
+        draft_manifest=draft,
+        output_root=tmp_path / "sealed",
+        timeout=120,
+    )
+    bundle_root = Path(str(sealed["bundle_root"])).resolve()
+    manifest = json.loads((bundle_root / "manifest.json").read_text(encoding="utf-8"))
+    cash_table_info = manifest["tables"]["cash_execution_evidence"]
+    sealed_cash = pq.read_table(bundle_root / cash_table_info["path"])
+    sealed_execution = pq.read_table(
+        bundle_root / manifest["tables"]["execution_rows"]["path"]
+    )
+
+    assert cash_table_info["role"] == "cash_execution_evidence_v3"
+    assert sealed_cash.num_rows == sealed_execution.num_rows == cash_table.num_rows
+    cash_rows = {row["source_row_id"]: row for row in sealed_cash.to_pylist()}
+    execution_rows = {row["source_row_id"]: row for row in sealed_execution.to_pylist()}
+    assert cash_rows.keys() == execution_rows.keys()
+    for source_row_id, parent in execution_rows.items():
+        evidence = cash_rows[source_row_id]
+        assert evidence["open_price_atoms"] == str(round(float(parent["open"]) * 100))
+        assert evidence["close_price_atoms"] == str(round(float(parent["close"]) * 100))
+        assert evidence["open_source_f64_bits"] == f"{struct.unpack('!Q', struct.pack('!d', float(parent['open'])))[0]:016x}"
+        assert evidence["close_source_f64_bits"] == f"{struct.unpack('!Q', struct.pack('!d', float(parent['close'])))[0]:016x}"
+    content_hash = str(manifest["seal"]["content_hash"])
+    assert len(content_hash) == 64 and set(content_hash) != {"0"}
+    assert manifest["bundle_id"] == f"mdbv3-sha256-{content_hash}"
+    assert execution_artifact["content_hash"] == hashlib.sha256(
+        execution_path.read_bytes()
+    ).hexdigest()
+    lineage_hash = manifest["lineage"]["execution"]["source_hash"]
+    assert len(lineage_hash) == 64 and set(lineage_hash) != {"0"}
+
+
+def test_formal_v3_loader_handoff_preserves_cash_parent_row_reservation(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    verified = explicit_engine_binary()
+    if verified is None:
+        pytest.skip(
+            "requires a PM-provided engine_service_cli path and matching SHA-256; "
+            "test will not invoke Cargo"
+        )
+    binary, _binary_sha256 = verified
+    client = EngineServiceClient(
+        lambda: subprocess.Popen(
+            [str(binary)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        ),
+        availability_check=lambda: True,
+        readiness_timeout=60,
+    )
+    monkeypatch.setattr(rust_core_bridge, "_ENGINE_SERVICE_CLIENT", client)
+
+    connector = importlib.import_module("dataloader.connectors.yfinance_connector")
+    arrow_ingress = importlib.import_module("dataloader.connectors.arrow_ingress")
+
+    class FakeClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            frame = _native_frame(list(kwargs["tickers"]), kwargs["start"])
+            def widen_f32(value: float) -> float:
+                return float(struct.unpack("!f", struct.pack("!f", value))[0])
+            for symbol in kwargs["tickers"]:
+                frame.loc[:, ("Open", symbol)] = [
+                    widen_f32(763.15), widen_f32(763.25), widen_f32(763.45)
+                ]
+                frame.loc[:, ("Close", symbol)] = [
+                    widen_f32(763.25), widen_f32(763.45), widen_f32(763.55)
+                ]
+                frame.loc[:, ("High", symbol)] = [764.0, 764.0, 764.0]
+                frame.loc[:, ("Low", symbol)] = [762.0, 762.0, 762.0]
+            return frame
+
+    class Adapter:
+        @staticmethod
+        def produce_transport(payload: Any, **kwargs: Any) -> dict[str, Any]:
+            kwargs.setdefault(
+                "output_root", Path(payload["cash_evidence_output_root"])
+            )
+            return connector.produce_transport(
+                payload,
+                client=FakeClient(),
+                **kwargs,
+            )
+
+    def fake_run_ingress(request: Any, **kwargs: Any) -> dict[str, Any]:
+        return arrow_ingress.run_python_arrow_ingress(
+            request,
+            adapter=Adapter(),
+            **kwargs,
+        )
+
+    monkeypatch.setattr(connector, "run_ingress", fake_run_ingress)
+    request = _request(tmp_path)
+    capability = request["cash_quantity_capability"]
+    capability["execution_timing"] = {"mode": "next_bar_open_proxy"}
+    spec = {
+        "bundle_schema_version": "market_data_bundle.v3",
+        "provider": "yfinance",
+        "symbols": ["AAA", "BBB"],
+        "start": "2024-01-02T00:00:00Z",
+        "end": "2024-01-05T00:00:00Z",
+        "adjustment_policy": "raw",
+        "session_model": {
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "session_scope": "regular",
+        },
+        "execution_stream": {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {"kind": "external", "provider_id": "yfinance"},
+            "session_scope": "regular",
+            "row_key_kind": "session_label",
+            "bar_spec": {
+                "aggregation": "time",
+                "step": 1,
+                "unit": "day",
+                "price_type": "last",
+                "alignment": "session_open",
+            },
+            "timestamp_semantics": {
+                "timestamp_convention": "bar_close",
+                "interval_boundary": "left_open_right_closed",
+                "availability_policy": "bar_close",
+                "external_execution_sequence_column": "external_execution_sequence",
+                "bar_open_time_column": "bar_open_timestamp",
+                "bar_close_time_column": "bar_close_timestamp",
+                "available_time_column": "available_timestamp",
+                "session_label_column": "session_label",
+            },
+            "timeline_table": "execution_timeline",
+            "ohlcv_tables": {
+                "open": "open",
+                "high": "high",
+                "low": "low",
+                "close": "close",
+                "volume": "volume",
+            },
+        },
+        "cash_quantity_capability": capability,
+        "instrument_terms": request["instrument_terms"],
+        "external_features": [],
+    }
+    loader = MultiAssetMarketDataLoader(repo_root=tmp_path / "repo")
+    bundle = loader.load_bundle(spec, output_root=tmp_path / "formal-sealed")
+    manifest = json.loads(bundle.manifest_path.read_text(encoding="utf-8"))
+    bundle_root = bundle.manifest_path.parent
+    cash_table = pq.read_table(
+        bundle_root / manifest["tables"]["cash_execution_evidence"]["path"]
+    )
+    execution_table = pq.read_table(
+        bundle_root / manifest["tables"]["execution_rows"]["path"]
+    )
+
+    assert manifest["tables"]["cash_execution_evidence"]["role"] == (
+        "cash_execution_evidence_v3"
+    )
+    assert cash_table.num_rows == execution_table.num_rows == 6
+    cash_rows = {row["source_row_id"]: row for row in cash_table.to_pylist()}
+    execution_rows = {
+        row["source_row_id"]: row for row in execution_table.to_pylist()
+    }
+    assert cash_rows.keys() == execution_rows.keys()
+    for source_row_id, parent in execution_rows.items():
+        evidence = cash_rows[source_row_id]
+        assert evidence["open_price_atoms"] == str(round(float(parent["open"]) * 100))
+        assert evidence["close_price_atoms"] == str(round(float(parent["close"]) * 100))
+        assert evidence["open_source_f64_bits"] == f"{struct.unpack('!Q', struct.pack('!d', float(parent['open'])))[0]:016x}"
+        assert evidence["close_source_f64_bits"] == f"{struct.unpack('!Q', struct.pack('!d', float(parent['close'])))[0]:016x}"
+    assert bundle.bundle_id == f"mdbv3-sha256-{bundle.content_hash}"
+    assert len(manifest["lineage"]["execution"]["source_hash"]) == 64

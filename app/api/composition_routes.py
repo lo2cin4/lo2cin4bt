@@ -9,7 +9,13 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.runtime.composition_benchmarks import CompositionBenchmarks, CompositionBenchmarkError
+from runtime_transport import EngineServiceError
 from app.runtime.composition_sources import CompositionSourceError
+from app.runtime.composition_saved_results import (
+    CompositionAnalysisSubmissions,
+    SavedCompositionError,
+)
 from app.runtime.result_package import ResultPackageError
 from .composition_queries import CompositionQueries
 from .composition_submission import CompositionSubmissionError, CompositionSubmissions
@@ -18,7 +24,9 @@ from .composition_submission import CompositionSubmissionError, CompositionSubmi
 def composition_router(service) -> APIRouter:
     router = APIRouter(prefix="/api/app/compositions")
     views = CompositionQueries(service.registry)
+    benchmarks = CompositionBenchmarks(service.registry)
     submissions = CompositionSubmissions(service, views.sources)
+    analysis_submissions = CompositionAnalysisSubmissions(service)
 
     def read(action):
         try:
@@ -33,9 +41,11 @@ def composition_router(service) -> APIRouter:
                 status_code=503,
                 content={"error": {"code": "composition_submission_storage", "message": "提交紀錄暫時無法讀寫，請保留同一提交稍後重試。"}},
             )
-        except (CompositionSourceError, ResultPackageError) as exc:
+        except EngineServiceError as exc:
+            return JSONResponse(status_code=503, content={"error": {"code": exc.code, "message": str(exc)}})
+        except (CompositionSourceError, SavedCompositionError, ResultPackageError, CompositionBenchmarkError) as exc:
             return JSONResponse(
-                status_code=409,
+                status_code=getattr(exc, "status", 409),
                 content={"error": {"code": exc.code, "message": str(exc)}},
             )
         except (ValueError, OSError, KeyError) as exc:
@@ -45,6 +55,31 @@ def composition_router(service) -> APIRouter:
                     "error": {"code": "composition_contract", "message": str(exc)}
                 },
             )
+
+    @router.get("/benchmarks/catalog")
+    def benchmark_catalog():
+        return read(benchmarks.imports.catalog)
+
+    @router.get("/benchmarks/sources/{run_id}/selection")
+    def benchmark_saved_selection(run_id: str, candidate_id: str = Query(..., max_length=256)):
+        return read(lambda: benchmarks.saved_selection(run_id, candidate_id))
+
+    @router.get("/benchmarks/{benchmark_id}/selection")
+    def benchmark_selection(benchmark_id: str):
+        return read(lambda: benchmarks.imports.selection(benchmark_id))
+
+    @router.post("/benchmarks/import")
+    async def benchmark_import(request: Request):
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 12 * 1024 * 1024:
+                return JSONResponse(status_code=413, content={"error": {"code": "composition_benchmark_import_budget", "message": "Benchmark envelope exceeds 12MiB"}})
+        try:
+            package = json.loads(body)
+        except (ValueError, UnicodeError):
+            return JSONResponse(status_code=400, content={"error": {"code": "composition_benchmark_request_invalid", "message": "Invalid benchmark import JSON"}})
+        return await run_in_threadpool(read, lambda: benchmarks.imports.import_package(package))
 
     @router.get("/catalog")
     def catalog(
@@ -70,6 +105,28 @@ def composition_router(service) -> APIRouter:
     @router.get("/sources/{run_id}/selection")
     def selection(run_id: str, candidate_id: str = Query(..., max_length=256)):
         return read(lambda: views.selection(run_id, candidate_id))
+
+    @router.get("/analysis/sources/{run_id}/selection")
+    def analysis_selection(run_id: str):
+        return read(lambda: views.analysis_selection(run_id))
+
+    @router.post("/analysis")
+    async def create_analysis(request: Request):
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 128 * 1024:
+                raise HTTPException(413, "Composition analysis request exceeds metadata budget")
+        try:
+            job = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise HTTPException(422, "Invalid composition analysis request JSON")
+        return await run_in_threadpool(
+            read,
+            lambda: analysis_submissions.submit(
+                job, request.headers.get("Idempotency-Key")
+            ),
+        )
 
     @router.post("")
     async def create(request: Request):

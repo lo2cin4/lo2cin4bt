@@ -31,6 +31,20 @@ class AppRuntimeService(
 ):
     """Run managed app jobs and write registry/snapshot/manifests."""
 
+    def run_selected_replay(self, plan, emit):
+        from .selected_replay import SelectedReplayService, SelectedReplayError
+        service = SelectedReplayService(self.registry)
+        try:
+            return service.execute(plan, emit)
+        except SelectedReplayError as exc:
+            if exc.code != 'financial_identity_mismatch':
+                service._close_attempt(plan, status='unavailable', code=exc.code, detail=str(exc))
+            return {'run_id':plan.source_run_id, 'status':'failed',
+                    'failure':{'stage':'selected_replay', 'code':exc.code, 'message':str(exc)}}
+        except Exception:
+            service.cancel(plan, reason='Replay stopped before publication')
+            raise
+
     def run_composition_config(self, config_path, emit):
         """Use the same scheduler lane; composition owns no worker pool."""
         from .composition_service import CompositionService, read_composition_job

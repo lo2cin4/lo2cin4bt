@@ -1,6 +1,13 @@
 use super::*;
 
 pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Result<(), String> {
+    if let Some(desc) = &manifest.execution_stream.account_inputs {
+        if manifest.execution_stream.market_type != Some(crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual)
+            || manifest.execution_stream.provider_id != "binance" || manifest.tables.cash_execution_evidence.is_some() {
+            return Err("account_inputs requires perpetual execution without cash evidence".into());
+        }
+        crate::perpetual_account_data::validate_descriptor(desc)?;
+    }
     let manifest_value = serde_json::to_value(manifest).map_err(|error| error.to_string())?;
     validate_text_limits(&manifest_value, "market_data_bundle")?;
     let mut manifest_nodes = 0usize;
@@ -94,6 +101,34 @@ pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Resul
     {
         return Err("MarketDataBundle v3 execution lineage is inconsistent".to_string());
     }
+    if let Some(table) = &manifest.tables.cash_execution_evidence {
+        if table.table_id != "cash_execution_evidence"
+            || !matches!(
+                table.role.as_str(),
+                "cash_execution_evidence" | "cash_execution_evidence_v2" | "cash_execution_evidence_v3"
+            )
+        {
+            return Err("cash execution evidence table identity is inconsistent".to_string());
+        }
+    }
+    if let Some(table) = &manifest.tables.cash_open_quote_evidence {
+        if table.table_id != "cash_open_quote_evidence"
+            || table.role != "cash_open_quote_evidence_v1"
+        {
+            return Err("cash open quote evidence table identity is inconsistent".to_string());
+        }
+        if manifest.tables.cash_execution_evidence.is_none() {
+            return Err("cash open quote evidence requires cash execution evidence".to_string());
+        }
+        if table.row_count == 0 {
+            return Err("cash open quote evidence must contain at least one row".to_string());
+        }
+    }
+    if let Some(table) = &manifest.tables.stock_basis_action_evidence {
+        if table.table_id != "stock_basis_action_evidence" || !matches!(table.role.as_str(),"stock_basis_action_evidence_v1"|"stock_basis_action_evidence_v2") || table.row_count < manifest.tables.execution_rows.row_count || manifest.tables.cash_execution_evidence.is_none() {
+            return Err("stock basis table identity/parent binding is inconsistent".into());
+        }
+    }
     validate_stream_calendar(
         &manifest.execution_stream.calendar_id,
         &manifest.execution_stream.timezone,
@@ -178,6 +213,23 @@ pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Resul
             "reference streams and eligibility mapping presence are inconsistent".to_string(),
         );
     }
+    let has_asof_feature = manifest.reference_streams.iter().any(|stream| {
+        matches!(
+            stream.feature_identity.alignment.policy_version,
+            crate::engine_request::ExternalFeatureAlignmentPolicyV1::AsofAvailableV1
+        )
+    });
+    let expected_mapping_policy = if has_asof_feature {
+        "cross_market_session_eligibility.v2"
+    } else {
+        "cross_market_session_eligibility.v1"
+    };
+    if manifest.mapping_derivation_policy.policy_id != expected_mapping_policy {
+        return Err(format!(
+            "mapping policy {} does not match feature alignment policy {}",
+            manifest.mapping_derivation_policy.policy_id, expected_mapping_policy
+        ));
+    }
     if manifest.mapping_derivation_policy.destination_calendar_id
         != manifest.execution_stream.calendar_id
     {
@@ -239,9 +291,12 @@ pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Resul
 }
 
 pub(super) fn validate_mapping_policy(policy: &MappingDerivationPolicy) -> Result<(), String> {
-    if policy.policy_id != "cross_market_session_eligibility.v1"
+    let is_v1 = policy.policy_id == "cross_market_session_eligibility.v1";
+    let is_v2 = policy.policy_id == "cross_market_session_eligibility.v2";
+    if !(is_v1 || is_v2)
         || policy.source_calendar_field != "reference_stream.calendar_id"
-        || policy.session_relation != "same_official_session_label"
+        || ((is_v1 && policy.session_relation != "same_official_session_label")
+            || (is_v2 && policy.session_relation != "latest_available_at_destination_cutoff"))
         || policy.order_cutoff.basis != "destination_open_minus"
         || policy.order_cutoff.offset != "PT1S"
         || policy.order_cutoff.available_time_comparison != "less_than_or_equal"
@@ -397,11 +452,20 @@ pub(super) fn validate_external_feature_identity(
 
     let alignment = &identity.alignment;
     let cutoff = &alignment.order_cutoff;
+    let alignment_policy_valid = match alignment.policy_version {
+        crate::engine_request::ExternalFeatureAlignmentPolicyV1::LegacyStrict => {
+            alignment.session_relation == "same_official_session_label"
+                && alignment.carry_policy == "forbidden"
+        }
+        crate::engine_request::ExternalFeatureAlignmentPolicyV1::AsofAvailableV1 => {
+            alignment.session_relation == "latest_available_at_destination_cutoff"
+                && alignment.carry_policy == "bounded_by_max_age"
+        }
+    };
     if alignment.destination_execution_stream_id != execution.stream_id
         || alignment.destination_calendar_id != execution.calendar_id
         || alignment.destination_timezone != execution.timezone
-        || alignment.session_relation != "same_official_session_label"
-        || alignment.carry_policy != "forbidden"
+        || !alignment_policy_valid
         || cutoff.model != "explicit_utc_timestamp_evidence"
         || cutoff.timestamp_field != "order_cutoff_timestamp"
         || cutoff.destination_open_field != "destination_open_timestamp"
@@ -635,6 +699,161 @@ pub(super) fn validate_ordered_fields(table: &TableSpec) -> Result<(), String> {
             ("eligible", "bool", false, "eligibility"),
             ("reason", "utf8", false, "eligibility_reason"),
         ],
+        "cash_execution_evidence" => &[
+            ("source_row_id", "utf8", false, "execution_row_identity"),
+            ("stream_id", "utf8", false, "execution_stream_identity"),
+            ("symbol", "utf8", false, "instrument_identity"),
+            ("instrument_id", "utf8", false, "instrument_identity"),
+            ("event_timestamp", "timestamp_ns_utc", false, "event_time"),
+            (
+                "available_timestamp",
+                "timestamp_ns_utc",
+                false,
+                "available_time",
+            ),
+            (
+                "external_execution_sequence",
+                "int64",
+                false,
+                "execution_sequence",
+            ),
+            ("session_label", "utf8", false, "session_identity"),
+            ("raw_price_atoms", "utf8", false, "raw_tradable_price_atoms"),
+            ("price_scale", "int64", false, "price_scale"),
+            ("price_increment", "int64", false, "price_increment"),
+            ("price_field", "utf8", false, "raw_price_field"),
+            (
+                "raw_price_source_identity",
+                "utf8",
+                false,
+                "raw_price_source",
+            ),
+            ("price_basis", "utf8", false, "price_basis"),
+            (
+                "corporate_action_status",
+                "utf8",
+                false,
+                "corporate_action_status",
+            ),
+            (
+                "capacity_atoms",
+                "utf8",
+                false,
+                "prior_completed_capacity_atoms",
+            ),
+            ("quantity_scale", "int64", false, "quantity_scale"),
+            ("quantity_increment", "int64", false, "quantity_increment"),
+            (
+                "capacity_completed_at",
+                "timestamp_ns_utc",
+                false,
+                "capacity_completed_time",
+            ),
+            (
+                "capacity_source_row_id",
+                "utf8",
+                false,
+                "capacity_source_row",
+            ),
+            ("capacity_source_identity", "utf8", false, "capacity_source"),
+            ("settlement_currency", "utf8", false, "settlement_currency"),
+            ("currency_source_identity", "utf8", false, "currency_source"),
+            ("money_scale", "int64", false, "money_scale"),
+            ("money_increment", "int64", false, "money_increment"),
+        ],
+        "cash_execution_evidence_v2" => &[
+            ("source_row_id", "utf8", false, "execution_row_identity"),
+            ("stream_id", "utf8", false, "execution_stream_identity"),
+            ("symbol", "utf8", false, "instrument_identity"),
+            ("instrument_id", "utf8", false, "instrument_identity"),
+            ("event_timestamp", "timestamp_ns_utc", false, "event_time"),
+            ("available_timestamp", "timestamp_ns_utc", false, "available_time"),
+            ("session_label", "utf8", false, "session_identity"),
+            ("open_price_atoms", "utf8", false, "raw_tradable_open_price_atoms"),
+            ("close_price_atoms", "utf8", false, "raw_tradable_close_price_atoms"),
+            ("price_scale", "int64", false, "price_scale"),
+            ("price_increment", "int64", false, "price_increment"),
+            ("raw_price_source_identity", "utf8", false, "raw_price_source"),
+            ("price_basis", "utf8", false, "price_basis"),
+            ("corporate_action_status", "utf8", false, "corporate_action_status"),
+            ("capacity_atoms", "utf8", false, "prior_completed_capacity_atoms"),
+            ("quantity_scale", "int64", false, "quantity_scale"),
+            ("quantity_increment", "int64", false, "quantity_increment"),
+            ("capacity_completed_at", "timestamp_ns_utc", false, "capacity_completed_time"),
+            ("capacity_source_row_id", "utf8", false, "capacity_source_row"),
+            ("capacity_source_identity", "utf8", false, "capacity_source"),
+            ("settlement_currency", "utf8", false, "settlement_currency"),
+            ("currency_source_identity", "utf8", false, "currency_source"),
+            ("money_scale", "int64", false, "money_scale"),
+            ("money_increment", "int64", false, "money_increment"),
+        ],
+        "cash_execution_evidence_v3" => &[
+            ("source_row_id", "utf8", false, "execution_row_identity"),
+            ("stream_id", "utf8", false, "execution_stream_identity"),
+            ("symbol", "utf8", false, "instrument_identity"),
+            ("instrument_id", "utf8", false, "instrument_identity"),
+            ("event_timestamp", "timestamp_ns_utc", false, "event_time"),
+            ("available_timestamp", "timestamp_ns_utc", false, "available_time"),
+            ("session_label", "utf8", false, "session_identity"),
+            ("open_price_atoms", "utf8", false, "raw_tradable_open_price_atoms"),
+            ("close_price_atoms", "utf8", false, "raw_tradable_close_price_atoms"),
+            ("open_source_f64_bits", "utf8", false, "source_open_float64_bits"),
+            ("close_source_f64_bits", "utf8", false, "source_close_float64_bits"),
+            ("open_source_precision", "utf8", false, "source_open_precision"),
+            ("close_source_precision", "utf8", false, "source_close_precision"),
+            ("open_normalization_method", "utf8", false, "open_tick_normalization"),
+            ("close_normalization_method", "utf8", false, "close_tick_normalization"),
+            ("price_scale", "int64", false, "price_scale"),
+            ("price_increment", "int64", false, "price_increment"),
+            ("raw_price_source_identity", "utf8", false, "raw_price_source"),
+            ("price_basis", "utf8", false, "price_basis"),
+            ("corporate_action_status", "utf8", false, "corporate_action_status"),
+            ("capacity_atoms", "utf8", false, "prior_completed_capacity_atoms"),
+            ("quantity_scale", "int64", false, "quantity_scale"),
+            ("quantity_increment", "int64", false, "quantity_increment"),
+            ("capacity_completed_at", "timestamp_ns_utc", false, "capacity_completed_time"),
+            ("capacity_source_row_id", "utf8", false, "capacity_source_row"),
+            ("capacity_source_identity", "utf8", false, "capacity_source"),
+            ("settlement_currency", "utf8", false, "settlement_currency"),
+            ("currency_source_identity", "utf8", false, "currency_source"),
+            ("money_scale", "int64", false, "money_scale"),
+            ("money_increment", "int64", false, "money_increment"),
+        ],
+        "cash_open_quote_evidence_v1" => &[
+            ("quote_row_id", "utf8", false, "quote_row_identity"),
+            ("execution_source_row_id", "utf8", false, "execution_row_identity"),
+            ("stream_id", "utf8", false, "execution_stream_identity"),
+            ("symbol", "utf8", false, "instrument_identity"),
+            ("instrument_id", "utf8", false, "instrument_identity"),
+            ("session_label", "utf8", false, "session_identity"),
+            ("quote_event_timestamp", "timestamp_ns_utc", false, "quote_event_time"),
+            ("quote_available_timestamp", "timestamp_ns_utc", false, "quote_available_time"),
+            ("external_execution_sequence", "int64", false, "execution_event_sequence"),
+            ("raw_price_atoms", "utf8", false, "raw_tradable_price_atoms"),
+            ("price_scale", "int64", false, "price_scale"),
+            ("price_increment", "int64", false, "price_increment"),
+            ("price_field", "utf8", false, "raw_price_field"),
+            ("raw_price_source_identity", "utf8", false, "raw_price_source"),
+            ("price_basis", "utf8", false, "price_basis"),
+            ("corporate_action_status", "utf8", false, "corporate_action_status"),
+        ],
+        "stock_basis_action_evidence_v1" | "stock_basis_action_evidence_v2" => &[
+            ("source_row_id", "utf8", false, "stock_source_field"),
+            ("symbol", "utf8", false, "stock_source_field"),
+            ("session_label", "utf8", false, "stock_source_field"),
+            ("evidence_scope", "utf8", false, "stock_source_field"),
+            ("source_basis", "utf8", false, "stock_source_field"),
+            ("quote_open", "float64", false, "stock_source_field"),
+            ("quote_high", "float64", false, "stock_source_field"),
+            ("quote_low", "float64", false, "stock_source_field"),
+            ("quote_close", "float64", false, "stock_source_field"),
+            ("quote_volume", "float64", false, "stock_source_field"),
+            ("adj_close", "float64", false, "stock_source_field"),
+            ("dividends", "float64", false, "stock_source_field"),
+            ("stock_splits", "float64", false, "stock_source_field"),
+            ("basis_asof", "utf8", false, "stock_source_field"),
+            ("source_input_sha256", "utf8", false, "stock_source_field"),
+        ],
         _ => return Err(format!("table {} has unsupported role", table.table_id)),
     };
     let actual: Vec<_> = table
@@ -644,7 +863,7 @@ pub(super) fn validate_ordered_fields(table: &TableSpec) -> Result<(), String> {
             (
                 field.name.as_str(),
                 field.arrow_type.as_str(),
-                field.nullable,
+                if matches!(table.role.as_str(),"stock_basis_action_evidence_v1"|"stock_basis_action_evidence_v2") && matches!(field.name.as_str(),"adj_close"|"dividends"|"stock_splits") {false} else {field.nullable},
                 field.semantic_role.as_str(),
             )
         })
@@ -682,6 +901,13 @@ pub(super) fn flattened_tables(manifest: &MarketDataBundleV3) -> Vec<&TableSpec>
     if let Some(table) = &manifest.tables.eligibility_mapping {
         tables.push(table);
     }
+    if let Some(table) = &manifest.tables.cash_execution_evidence {
+        tables.push(table);
+    }
+    if let Some(table) = &manifest.tables.cash_open_quote_evidence {
+        tables.push(table);
+    }
+    if let Some(table) = &manifest.tables.stock_basis_action_evidence { tables.push(table); }
     tables.sort_by(|left, right| left.table_id.cmp(&right.table_id));
     tables
 }
@@ -708,6 +934,13 @@ pub(super) fn normalize_draft_identities(manifest: &mut MarketDataBundleV3) {
     if let Some(table) = manifest.tables.eligibility_mapping.as_mut() {
         table.logical_rows_hash = zero.clone();
     }
+    if let Some(table) = manifest.tables.cash_execution_evidence.as_mut() {
+        table.logical_rows_hash = zero.clone();
+    }
+    if let Some(table) = manifest.tables.cash_open_quote_evidence.as_mut() {
+        table.logical_rows_hash = zero.clone();
+    }
+    if let Some(table) = manifest.tables.stock_basis_action_evidence.as_mut() { table.logical_rows_hash = zero.clone(); }
     for units in manifest.lineage.source_units.values_mut() {
         for unit in units {
             unit.logical_rows_hash = zero.clone();
@@ -774,6 +1007,28 @@ pub(super) fn recompute_seal_hash(manifest: &MarketDataBundleV3) -> Result<Strin
     reject_non_nfc_or_float(&descriptor, "seal_descriptor")?;
     let canonical = serde_jcs::to_vec(&descriptor).map_err(|error| error.to_string())?;
     Ok(format!("{:x}", Sha256::digest(canonical)))
+}
+
+#[cfg(test)]
+mod xm1b_tests {
+    use super::*;
+
+    const MDB_V3_FIXTURE: &str = include_str!(
+        "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
+    );
+
+    #[test]
+    fn xm1b_production_seal_hash_changes_for_alignment_policy_identity() {
+        let mut manifest: MarketDataBundleV3 = serde_json::from_str(MDB_V3_FIXTURE).unwrap();
+        let legacy_hash = recompute_seal_hash(&manifest).unwrap();
+        let alignment = &mut manifest.reference_streams[0].feature_identity.alignment;
+        alignment.policy_version =
+            crate::engine_request::ExternalFeatureAlignmentPolicyV1::AsofAvailableV1;
+        alignment.session_relation = "latest_available_at_destination_cutoff".to_string();
+        alignment.carry_policy = "bounded_by_max_age".to_string();
+        let asof_hash = recompute_seal_hash(&manifest).unwrap();
+        assert_ne!(legacy_hash, asof_hash);
+    }
 }
 
 pub(super) fn reject_non_nfc_or_float(value: &Value, node: &str) -> Result<(), String> {

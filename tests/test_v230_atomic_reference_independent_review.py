@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from runtime_transport.rust_core_bridge import _rust_target_root
 from dataloader.market_data_bundle import MarketDataBundleV3
 from dataloader.market_data_loader import MultiAssetMarketDataLoader
 
@@ -33,10 +34,7 @@ MANIFEST_PATH = (
 FEATURE_PATH = MANIFEST_PATH.with_name("external-feature-time-v1.example.json")
 INGRESS_ROOT = REPO_ROOT / "tests" / "fixtures" / "v230" / "cross-market-replay-v1"
 DEBUG_ENGINE = (
-    REPO_ROOT
-    / "rust"
-    / "lo2cin4bt_core"
-    / "target"
+    _rust_target_root()
     / "debug"
     / ("engine_service_cli.exe" if os.name == "nt" else "engine_service_cli")
 )

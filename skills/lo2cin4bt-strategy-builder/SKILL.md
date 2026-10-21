@@ -102,9 +102,14 @@ Return one verdict before writing any runnable config:
 5. Use `fill_model` for timing, price basis, cost, slippage, accounting, and session assumptions.
 6. Use `wfa_run` only as a wrapper that references a strategy config; do not duplicate strategy logic inside WFA.
 7. Check the name and logic contract in `skills/lo2cin4bt/references/strategy-identity-and-summary.md`.
-8. Run schema/support validation before calling any config runnable.
-9. Route strategy, data, WFA, cost/slippage, look-ahead, or backtest validity changes to `lo2cin4btTradingRiskReviewAgent`.
-
+8. Resolve the configured execution calendar before calling a config runnable: reject dates earlier than the calendar's first session, then apply the earliest tradable date implied by the universe and all required reference streams.
+9. Run schema, support, and actual `ConfigLoader -> EngineRequest` compilation validation before calling any config runnable.
+10. When `fill_model.position_policy.on_entry_signal_while_holding` is `reset_timer`, require a preflight baseline contract: `rebalance.trigger.op` must be `calendar.first_session`, and `fill_model.actions` must contain one `signal=rebalance`, `offset_bars=0`, `price=open`, `action=set_target_weights` action whose weights match the intended fallback allocation. Keep the two entry actions for the event and restore legs.
+11. Route strategy, data, WFA, cost/slippage, look-ahead, or backtest validity changes to `lo2cin4btTradingRiskReviewAgent`.
+12. Keep requested score bounds, Rust `effective_scoring_context.v1`, and
+    `history_start` as separate provenance. Do not let comparison-only
+    references narrow a strategy window, and do not treat shared required-raw
+    coverage as indicator readiness.
 ## Missing OP / Building Block Flow
 When an idea needs a missing OP, unsupported pattern/setup, order model, or calendar rule:
 
@@ -162,6 +167,14 @@ uv run --locked --exact --group dev python -m pytest tests/test_strategy_run_con
 Pass criteria: schema and support checks pass, previews derive from executable config, and the config compiles toward the shared EngineRequest.
 
 Fail action: return `needs_clarification` or `unsupported_needs_new_building_block`; do not emit a fake runnable config.
+
+For a `reset_timer` profile, a missing baseline is a preflight failure, not a runtime detail. Reject the config before data loading or Parameter Matrix admission and report the missing trigger/action fields. Do not add a baseline weight by guessing from a label or from `metadata.notes`; the author must state the fallback allocation.
+
+Rust `bounded_by_max_age` / `asof_available.v1` carry is a causal
+source-alignment policy, not an executable-price policy. Preserve source time
+and identity, and require explicit publication evidence before any strict
+certification claim. Python normal/matrix and WFA consumer binding remains an
+integration task; this skill must not call it full 2.3.0 support.
 
 ## Report Requirements
 

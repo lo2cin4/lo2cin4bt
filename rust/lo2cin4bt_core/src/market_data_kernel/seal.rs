@@ -1,5 +1,19 @@
 use super::*;
 
+fn evidence_processing_order(manifest: &MarketDataBundleV3) -> Vec<&TableSpec> {
+    let mut tables = flattened_tables(manifest);
+    tables.sort_by_key(|spec| match spec.role.as_str() {
+        "execution_rows" => 0,
+        "stock_basis_action_evidence_v1" | "stock_basis_action_evidence_v2" => 1,
+        "cash_execution_evidence" => if manifest.tables.stock_basis_action_evidence.is_some() { 2 } else { 1 },
+        "cash_execution_evidence_v2" | "cash_execution_evidence_v3" if manifest.tables.stock_basis_action_evidence.is_some() => 2,
+        "session_windows" => 2,
+        "cash_open_quote_evidence_v1" => 3,
+        _ => 4,
+    });
+    tables
+}
+
 pub fn seal_market_data_bundle_v3(
     input: MarketDataBundleV3SealInput,
 ) -> Result<MarketDataBundleV3SealReport, String> {
@@ -92,11 +106,23 @@ pub(crate) fn seal_market_data_bundle_v3_with_cancellation(
         &initial_marker,
     )?;
     debug_pause_at_seal_point("after_staging");
+    if let Some(desc) = &manifest.execution_stream.account_inputs {
+        crate::perpetual_account_data::copy_artifact(&ingress_root, &staging.path, desc, &manifest.execution_stream.symbols)?;
+    }
+    for spec in flattened_tables(&manifest) {
+        if let Some(original)=super::stock_share_units::verify_derivation_input(&ingress_root,spec)? {
+            let relative=&spec.source_derivation_input.as_ref().unwrap().path;
+            let destination=staging.path.join(relative);
+            if destination.exists() {return Err("derivation input staging collision".into());}
+            if let Some(parent)=destination.parent() {std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}
+            std::fs::copy(original,destination).map_err(|e|e.to_string())?;
+        }
+    }
     let evidence_path = staging.path.join(".seal-evidence.sqlite3");
     let mut database = Connection::open(&evidence_path).map_err(|error| error.to_string())?;
     prepare_evidence_database(&database, SQLITE_MAX_PAGE_COUNT)?;
     let mut state = ReplayState::default();
-    let specs: Vec<TableSpec> = flattened_tables(&manifest)
+    let specs: Vec<TableSpec> = evidence_processing_order(&manifest)
         .into_iter()
         .filter(|spec| spec.role != "eligibility_mapping")
         .cloned()
@@ -137,6 +163,7 @@ pub(crate) fn seal_market_data_bundle_v3_with_cancellation(
             .row_count = report.row_count;
         reports.insert(report.table_id.clone(), report);
     }
+    validate_cash_open_quote_bindings(&manifest, &database)?;
     apply_sealed_table_identities(&mut manifest, &reports)?;
     debug_corrupt_staged_table(&staging.path, &manifest)?;
     // Do not trust in-memory batches handed to ArrowWriter.  Re-open every
@@ -149,7 +176,7 @@ pub(crate) fn seal_market_data_bundle_v3_with_cancellation(
     prepare_evidence_database(&database, SQLITE_MAX_PAGE_COUNT)?;
     let mut verification_state = ReplayState::default();
     let mut verification_consumer = NoopReplayBatchConsumer;
-    for spec in flattened_tables(&manifest) {
+    for spec in evidence_processing_order(&manifest) {
         replay_table(
             &staging.path,
             spec,
@@ -160,6 +187,8 @@ pub(crate) fn seal_market_data_bundle_v3_with_cancellation(
         )?;
     }
     validate_raw_stream_bindings(&manifest, &database)?;
+    validate_account_input_window(&manifest, &database)?;
+    validate_cash_open_quote_bindings(&manifest, &database)?;
     validate_recomputed_eligibility(&manifest, &database)?;
     drop(database);
     std::fs::remove_file(&evidence_path)
@@ -315,6 +344,20 @@ pub(super) fn apply_sealed_table_identities(
         let hash = &report.logical_rows_hash;
         let table = if table_id == "execution_rows" {
             &mut manifest.tables.execution_rows
+        } else if table_id == "cash_execution_evidence" {
+            manifest
+                .tables
+                .cash_execution_evidence
+                .as_mut()
+                .ok_or_else(|| "cash_execution_evidence table is missing".to_string())?
+        } else if table_id == "cash_open_quote_evidence" {
+            manifest
+                .tables
+                .cash_open_quote_evidence
+                .as_mut()
+                .ok_or_else(|| "cash_open_quote_evidence table is missing".to_string())?
+        } else if table_id == "stock_basis_action_evidence" {
+            manifest.tables.stock_basis_action_evidence.as_mut().ok_or_else(|| "stock basis table is missing".to_string())?
         } else if table_id == "eligibility_mapping" {
             manifest
                 .tables

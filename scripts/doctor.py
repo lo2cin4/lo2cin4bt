@@ -103,7 +103,9 @@ def _preferred_command(command: str) -> str | None:
 
 def _rust_release_bins_ready() -> bool:
     suffix = ".exe" if sys.platform.startswith("win") else ""
-    release_dir = ROOT / "rust" / "lo2cin4bt_core" / "target" / "release"
+    from runtime_transport.rust_core_bridge import _rust_target_root
+
+    release_dir = _rust_target_root() / "release"
     return all((release_dir / f"{name}{suffix}").exists() for name in RUST_RELEASE_BINS)
 
 

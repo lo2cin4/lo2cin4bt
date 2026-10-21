@@ -11,7 +11,7 @@ contract against the unified Rust EngineRequest service:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import copy
 import json
 import math
@@ -32,13 +32,27 @@ from backtester.EngineRequest_backtester import (
 from backtester.ExecutionCapabilityPreflight_backtester import (
     preflight_execution_capability,
 )
+from backtester.EvaluationInterval_backtester import (
+    _required_reference_ids,
+    resolve_evaluation_interval,
+)
 from backtester.StrategyRunConfig_backtester import (
     expand_parameter_combinations,
     normalize_strategy_run_config,
 )
-from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+from backtester.UnifiedBacktestRunner_backtester import (
+    UnifiedBacktestRunnerBacktester,
+    _supports_rust_effective_context_route,
+    _requested_asof_feature_ids,
+)
 from dataloader.market_data_bundle import MarketDataBundleV3
+from utils.filename_utils import artifact_run_id_from_canonical_id
 from metricstracker.MetricConfig_metricstracker import resolve_metric_config
+from validation_workflow.WFAEffectiveContext_validation_workflow import (
+    WFAEffectiveContextUnsupportedError,
+    WFAFoldEffectiveContextValidation,
+    validate_wfa_fold_effective_contexts,
+)
 
 
 @dataclass
@@ -59,6 +73,7 @@ class UnifiedPortfolioWFARunner:
         strategy_config: Dict[str, Any],
         wfa_config: Optional[Dict[str, Any]] = None,
         artifact_output_dir: Optional[Path] = None,
+        oos_artifact_owner_resolver=None,
     ) -> None:
         if not isinstance(market_data_bundle, MarketDataBundleV3):
             raise TypeError(
@@ -67,6 +82,7 @@ class UnifiedPortfolioWFARunner:
         self.strategy_config = normalize_strategy_run_config(
             copy.deepcopy(strategy_config or {})
         )
+        self.oos_artifact_owner_resolver = oos_artifact_owner_resolver
         data_request = build_engine_request(
             self.strategy_config,
             request_id="validation_workflow:market_data",
@@ -87,6 +103,44 @@ class UnifiedPortfolioWFARunner:
         self._ordered_session_labels = self._validated_ordered_session_labels(
             self.execution_timeline["session_label"]
         )
+        requirements = data_request.get("data_requirements") or {}
+        reference_labels: Dict[str, List[str]] = {}
+        for feature_id in _required_reference_ids(requirements):
+            rows = market_data_bundle.load_reference_rows(feature_id)
+            if "source_session_label" in rows.columns:
+                reference_labels[feature_id] = rows["source_session_label"].astype(str).tolist()
+        interval_request = data_request
+        request_requirements = data_request.get("data_requirements")
+        request_workflow = data_request.get("workflow")
+        request_window = (
+            request_workflow.get("window")
+            if isinstance(request_workflow, dict)
+            and isinstance(request_workflow.get("window"), dict)
+            else {}
+        )
+        if (
+            isinstance(request_requirements, dict)
+            and "perpetual_execution_spec" not in data_request.get("simulation", {})
+            and not request_requirements.get("request_coverage")
+            and not request_window.get("start")
+            and not request_window.get("end")
+        ):
+            interval_request = copy.deepcopy(data_request)
+            interval_request["data_requirements"]["start_date"] = None
+            interval_request["data_requirements"]["end_date"] = None
+        self._evaluation_interval_metadata = resolve_evaluation_interval(
+            engine_request=interval_request,
+            manifest=market_data_bundle.read_manifest(),
+            execution_session_labels=self._ordered_session_labels,
+            reference_session_labels=reference_labels,
+        )
+        effective_start = self._evaluation_interval_metadata["effective_start"]
+        effective_end = self._evaluation_interval_metadata["effective_end"]
+        self._evaluation_session_labels = [
+            label
+            for label in self._ordered_session_labels
+            if effective_start <= label <= effective_end
+        ]
         self.wfa_config = copy.deepcopy(wfa_config or {})
         self.artifact_output_dir = (
             Path(artifact_output_dir).resolve()
@@ -96,6 +150,7 @@ class UnifiedPortfolioWFARunner:
         if self.artifact_output_dir is not None:
             self.artifact_output_dir.mkdir(parents=True, exist_ok=True)
         self._candidate_artifact_indexes: List[str] = []
+        self._native_train_batches: List[Dict[str, Any]] = []
         self.metric_config = resolve_metric_config(
             self.strategy_config.get("metricstracker")
             if isinstance(self.strategy_config.get("metricstracker"), dict)
@@ -191,6 +246,10 @@ class UnifiedPortfolioWFARunner:
                 )
 
             for objective in self.objectives:
+                for diagnostic, train in zip(diagnostic_rows[-len(train_results):], train_results, strict=True):
+                    if train.get('linked_backtest_run_id'):
+                        diagnostic.update(linked_backtest_run_id=train['linked_backtest_run_id'],
+                            linked_backtest_id=train['candidate']['candidate_id'], result_materialization='summary_only')
                 selected = self._select_candidate(train_results, objective)
                 selected = self._materialize_selected_train_result(
                     selected=selected,
@@ -285,6 +344,9 @@ class UnifiedPortfolioWFARunner:
                 "total_candidate_count": len(all_candidates),
                 **budget_metadata,
                 "windowing": self._last_windowing_metadata,
+                "evaluation_interval": copy.deepcopy(
+                    self._evaluation_interval_metadata
+                ),
                 "annualization": copy.deepcopy(self._metrics_annualization),
                 "warmup_projection": copy.deepcopy(self._warmup_projection_evidence),
                 "derived_bar_cache_evidence": copy.deepcopy(
@@ -300,9 +362,132 @@ class UnifiedPortfolioWFARunner:
                 ),
                 "diagnostic_artifacts": ["candidate_diagnostics"],
                 "candidate_artifact_indexes": list(self._candidate_artifact_indexes),
+                "native_train_batches": list(self._native_train_batches),
                 "legacy_grid_detected": False,
             },
         )
+
+    @staticmethod
+    def _effective_context_record(
+        *, candidate_id: str, raw_result: Any
+    ) -> Dict[str, Any]:
+        """Expose producer metadata without manufacturing missing identity fields."""
+        if isinstance(raw_result, dict):
+            source: Dict[str, Any] = raw_result
+        else:
+            report = getattr(raw_result, "validation_report", None)
+            source = report if isinstance(report, dict) else {}
+        nested = source.get("raw_result")
+        if isinstance(nested, dict) and (
+            "effective_scoring_context.v1" in nested
+            or "execution_identity" in nested
+        ):
+            source = nested
+        record: Dict[str, Any] = {"candidate_id": candidate_id}
+        for field in (
+            "execution_identity",
+            "effective_scoring_context.v1",
+            "projection_admission",
+            "score_grid",
+            "fold_id",
+            "candidate_index",
+        ):
+            if field in source:
+                record[field] = source[field]
+        return record
+
+    @classmethod
+    def _validate_effective_context_results(
+        cls,
+        *,
+        candidates: List[Dict[str, Any]],
+        requests: List[Dict[str, Any]],
+        raw_results: List[Any],
+        fold_id: str,
+        require_batch_plan: bool,
+    ) -> WFAFoldEffectiveContextValidation:
+        if len(raw_results) != len(candidates):
+            raise ValueError(
+                "WFA effective-context result cardinality does not match candidates"
+            )
+        records = [
+            cls._effective_context_record(
+                candidate_id=validate_canonical_candidate_id(
+                    candidate.get("candidate_id")
+                ),
+                raw_result=raw_result,
+            )
+            for candidate, raw_result in zip(candidates, raw_results)
+        ]
+        evidence = validate_wfa_fold_effective_contexts(
+            records,
+            fold_id=fold_id,
+            expected_requests=requests,
+            expected_candidate_order=[record["candidate_id"] for record in records],
+            require_batch_plan=require_batch_plan,
+        )
+        payload = asdict(evidence)
+        for raw_result in raw_results:
+            if isinstance(raw_result, dict):
+                raw_result["wfa_effective_context_validation"] = copy.deepcopy(payload)
+            else:
+                report = getattr(raw_result, "validation_report", None)
+                if not isinstance(report, dict):
+                    raise ValueError(
+                        "WFA supported result does not expose a mutable validation report"
+                    )
+                report["wfa_effective_context_validation"] = copy.deepcopy(payload)
+        return evidence
+
+    @staticmethod
+    def _ensure_supported_effective_context_capacity(
+        *,
+        supported: bool,
+        candidate_count: int,
+        chunk_size: int,
+        execute: Any = None,
+    ) -> Any:
+        if supported and chunk_size < candidate_count:
+            raise WFAEffectiveContextUnsupportedError(
+                "WFA supported effective-context comparison set requires one complete "
+                "Rust batch; configured chunk capacity would split batch_plan_hash"
+            )
+        return execute() if callable(execute) else None
+
+    def _effective_context_route_supported(
+        self, engine_request: Dict[str, Any]
+    ) -> bool:
+        return _supports_rust_effective_context_route(
+            engine_request, self.market_data_bundle.read_manifest()
+        )
+
+    def _effective_context_requests_for_candidates(
+        self,
+        *,
+        candidates: List[Dict[str, Any]],
+        run_scope: str,
+        market_data: Dict[str, pd.DataFrame],
+        evaluation_start: pd.Timestamp,
+        evaluation_end: pd.Timestamp,
+    ) -> tuple[List[Dict[str, Any]], bool]:
+        requests = [
+            self._candidate_engine_request(
+                candidate,
+                run_scope=run_scope,
+                market_data=market_data,
+                evaluation_start=evaluation_start,
+                evaluation_end=evaluation_end,
+            )
+            for candidate in candidates
+        ]
+        supported = [
+            self._effective_context_route_supported(request) for request in requests
+        ]
+        if any(supported) and not all(supported):
+            raise WFAEffectiveContextUnsupportedError(
+                "WFA comparison set mixes sealed effective-context and legacy routes"
+            )
+        return requests, bool(supported) and all(supported)
 
     def _run_train_candidates(
         self,
@@ -314,17 +499,36 @@ class UnifiedPortfolioWFARunner:
         evaluation_start: pd.Timestamp,
         evaluation_end: pd.Timestamp,
     ) -> tuple[List[Dict[str, Any]], str]:
+        requests, supported = self._effective_context_requests_for_candidates(
+            candidates=candidates,
+            run_scope="validation_train_window",
+            market_data=train_data,
+            evaluation_start=evaluation_start,
+            evaluation_end=evaluation_end,
+        )
+        if "perpetual_execution_spec" in requests[0].get("simulation", {}):
+            self._validate_perpetual_consumer_requirements(supported_effective_context=supported)
         capability = preflight_execution_capability(
-            self._candidate_engine_request(
+            requests[0],
+            candidate_count=len(candidates),
+            direct_artifacts_enabled=self.artifact_output_dir is not None,
+        )
+        if supported:
+            first_config = self._candidate_engine_config(
                 candidates[0],
                 run_scope="validation_train_window",
                 market_data=train_data,
                 evaluation_start=evaluation_start,
                 evaluation_end=evaluation_end,
-            ),
-            candidate_count=len(candidates),
-            direct_artifacts_enabled=self.artifact_output_dir is not None,
-        )
+            )
+            self._ensure_supported_effective_context_capacity(
+                supported=True,
+                candidate_count=len(candidates),
+                chunk_size=self._rust_batch_chunk_size(
+                    candidate_count=len(candidates),
+                    portfolio_config=first_config,
+                ),
+            )
         if capability.result_materialization == "full":
             results = self._run_candidates_with_rust(
                 candidates=candidates,
@@ -336,6 +540,14 @@ class UnifiedPortfolioWFARunner:
             )
             if not results or len(results) != len(candidates):
                 raise RuntimeError("WFA full train candidate execution was incomplete")
+            if supported:
+                self._validate_effective_context_results(
+                    candidates=candidates,
+                    requests=requests,
+                    raw_results=results,
+                    fold_id=f"train-fold-{window_id}",
+                    require_batch_plan=True,
+                )
             return [
                 self._train_item(
                     candidate=candidate,
@@ -355,6 +567,14 @@ class UnifiedPortfolioWFARunner:
             evaluation_end=evaluation_end,
         )
         if compact_rows is not None:
+            if supported:
+                self._validate_effective_context_results(
+                    candidates=candidates,
+                    requests=requests,
+                    raw_results=compact_rows,
+                    fold_id=f"train-fold-{window_id}",
+                    require_batch_plan=True,
+                )
             items = [
                 self._compact_train_item(
                     candidate=candidate,
@@ -388,6 +608,11 @@ class UnifiedPortfolioWFARunner:
     ) -> Dict[str, Any]:
         if selected.get("train_result") is not None:
             return selected
+        if selected.get('native_summary_only'):
+            from types import SimpleNamespace
+            materialized = dict(selected)
+            materialized['train_result'] = selected['summary_adapter']
+            return materialized
         candidate = selected["candidate"]
         results = self._run_candidates_with_rust(
             candidates=[candidate],
@@ -399,6 +624,21 @@ class UnifiedPortfolioWFARunner:
         )
         if not results or len(results) != 1:
             raise RuntimeError("WFA selected train candidate replay was incomplete")
+        selected_request = self._candidate_engine_request(
+            candidate,
+            run_scope="validation_train_window",
+            market_data=train_data,
+            evaluation_start=evaluation_start,
+            evaluation_end=evaluation_end,
+        )
+        if self._effective_context_route_supported(selected_request):
+            self._validate_effective_context_results(
+                candidates=[candidate],
+                requests=[selected_request],
+                raw_results=results,
+                fold_id=f"train-fold-{window_id}",
+                require_batch_plan=False,
+            )
         materialized = dict(selected)
         materialized.update(
             self._train_item(
@@ -447,6 +687,10 @@ class UnifiedPortfolioWFARunner:
             evaluation_start=evaluation_start,
             evaluation_end=evaluation_end,
         )
+        if 'perpetual_execution_spec' in base_request.get('simulation', {}):
+            preflight_execution_capability(base_request, candidate_count=len(candidates),
+                direct_artifacts_enabled=self.artifact_output_dir is not None,
+                requested_materialization='summary_only')
         bridge = UnifiedBacktestRunnerBacktester()
         chunk_size = self._rust_batch_chunk_size(
             candidate_count=len(variants),
@@ -463,6 +707,12 @@ class UnifiedPortfolioWFARunner:
             chunk_output_dir = (
                 self.artifact_output_dir / run_id_base / f"chunk_{chunk_index + 1:03d}"
             )
+            owner = None
+            if 'perpetual_execution_spec' in base_request.get('simulation', {}) and self.oos_artifact_owner_resolver:
+                owner_request = self._candidate_engine_request(candidates[start], run_scope=run_scope,
+                    market_data=market_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+                owner = self.oos_artifact_owner_resolver(owner_request)
+                chunk_output_dir = Path(owner['managed_root'])
             batch = bridge.try_run_rust_matrix_batch(
                 variants=chunk,
                 market_data=market_data,
@@ -487,7 +737,14 @@ class UnifiedPortfolioWFARunner:
             self._register_candidate_artifact_index(
                 chunk_exports,
                 chunk_output_dir=chunk_output_dir,
+                managed_owner_root=Path(owner['managed_root']) if owner else None,
             )
+            if owner:
+                publication = dict(chunk_rows[0].pop('_native_replay_batch'))
+                publication['owner'] = owner
+                self._native_train_batches.append(publication)
+                for row in chunk_rows:
+                    row['linked_backtest_run_id'] = owner['run_id']
             for variant, row in zip(chunk, chunk_rows):
                 expected = validate_canonical_candidate_id(variant["candidate_id"])
                 actual = validate_canonical_candidate_id(row.get("strategy_id"))
@@ -504,10 +761,11 @@ class UnifiedPortfolioWFARunner:
         exported_files: List[str],
         *,
         chunk_output_dir: Path,
+        managed_owner_root: Optional[Path] = None,
     ) -> None:
         if self.artifact_output_dir is None:
             raise RuntimeError("WFA artifact root is unavailable")
-        root = self.artifact_output_dir.resolve()
+        root = (managed_owner_root or self.artifact_output_dir).resolve()
         chunk_root = chunk_output_dir.resolve()
         if not chunk_root.is_relative_to(root):
             raise ValueError("WFA chunk artifact directory escaped its managed root")
@@ -516,14 +774,14 @@ class UnifiedPortfolioWFARunner:
             path = Path(raw_path).resolve()
             if not path.is_relative_to(chunk_root):
                 raise ValueError("WFA candidate artifact escaped its managed chunk")
-            if path.name.endswith("_candidate_detail_index.parquet"):
+            if path.name == "candidate_detail_index.parquet" or path.name.endswith("_candidate_detail_index.parquet"):
                 indexes.append(path)
         if len(indexes) != 1:
             raise RuntimeError(
                 "WFA summary batch must publish exactly one candidate detail index"
             )
         relative_path = indexes[0].relative_to(root).as_posix()
-        if relative_path not in self._candidate_artifact_indexes:
+        if managed_owner_root is None and relative_path not in self._candidate_artifact_indexes:
             self._candidate_artifact_indexes.append(relative_path)
 
     def _oos_result_for_candidate(
@@ -553,6 +811,21 @@ class UnifiedPortfolioWFARunner:
                 "OOS-window artifacts; WFA has no Python engine fallback"
             )
         result = results[0]
+        oos_request = self._candidate_engine_request(
+            candidate,
+            run_scope="validation_test_window",
+            market_data=test_data,
+            evaluation_start=evaluation_start,
+            evaluation_end=evaluation_end,
+        )
+        if self._effective_context_route_supported(oos_request):
+            self._validate_effective_context_results(
+                candidates=[candidate],
+                requests=[oos_request],
+                raw_results=[result],
+                fold_id=f"oos-{validate_canonical_candidate_id(candidate.get('candidate_id'))}",
+                require_batch_plan=False,
+            )
         cached = {
             "result": result,
             "metrics": self._metrics(
@@ -560,10 +833,32 @@ class UnifiedPortfolioWFARunner:
                 evaluation_start=evaluation_start,
                 evaluation_end=evaluation_end,
                 candidate_id=validate_canonical_candidate_id(result.strategy_id),
+                native_result=result if getattr(result, "account_model", None) == "usdt_perpetual" else None,
             ),
         }
         cache[cache_key] = cached
         return cached
+
+    def _validate_perpetual_consumer_requirements(self, *, supported_effective_context: bool) -> None:
+        self._validate_perpetual_selection_requirements(self.selection_constraints, supported_effective_context)
+        if self.artifact_output_dir is None:
+            raise ValueError("perpetual validation requires managed persistent artifact_output_dir")
+
+    @staticmethod
+    def _validate_perpetual_selection_requirements(constraints, supported_effective_context):
+        if supported_effective_context:
+            raise ValueError("perpetual validation does not yet expose native as-of batch effective-context evidence")
+        if bool(constraints.get("enabled")):
+            unsupported = [name for name in ("min_is_active_rebalances", "min_is_exposure_ratio", "min_is_nonzero_return_days")
+                           if constraints.get(name, 0) > 0]
+            if unsupported:
+                raise ValueError("perpetual validation lacks native evidence for selection constraints: " + ", ".join(unsupported))
+
+    @classmethod
+    def validate_input_admission(cls, request, workflow_config):
+        if "perpetual_execution_spec" in request.get("simulation", {}):
+            cls._validate_perpetual_selection_requirements(
+                cls._selection_constraints_for_config(workflow_config), bool(_requested_asof_feature_ids(request)))
 
     def _run_candidates_with_rust(
         self,
@@ -601,14 +896,26 @@ class UnifiedPortfolioWFARunner:
             evaluation_start=evaluation_start,
             evaluation_end=evaluation_end,
         )
+        perpetual = "perpetual_execution_spec" in base_request.get("simulation", {})
+        if perpetual:
+            self._validate_perpetual_consumer_requirements(
+                supported_effective_context=self._effective_context_route_supported(base_request))
         bridge = UnifiedBacktestRunnerBacktester()
         chunk_size = self._rust_batch_chunk_size(
             candidate_count=len(variants),
             portfolio_config=first_config,
         )
+        if perpetual:
+            run_id_base = f"{run_id_base}:{base_request['request_hash']}"
+        artifact_path_base = artifact_run_id_from_canonical_id(run_id_base) if perpetual else run_id_base
+        owner = None
+        if perpetual and run_scope == "validation_test_window" and getattr(self, "oos_artifact_owner_resolver", None):
+            owner = self.oos_artifact_owner_resolver(base_request)
+        output_root = Path(owner["managed_root"]) if owner else self.artifact_output_dir
         results: List[Any] = []
         for chunk_index, start in enumerate(range(0, len(variants), chunk_size)):
             chunk = variants[start : start + chunk_size]
+            chunk_output_dir = (output_root if owner else output_root / artifact_path_base / f"chunk_{chunk_index + 1:03d}") if perpetual else None
             chunk_config = dict(cast(Dict[str, Any], chunk[0]["config"]))
             batch = bridge.try_run_rust_matrix_batch(
                 variants=chunk,
@@ -617,12 +924,19 @@ class UnifiedPortfolioWFARunner:
                 engine_request=base_request,
                 portfolio_config=chunk_config,
                 cache_dir=None,
-                export_config={},
+                export_config=({"output_dir": str(chunk_output_dir)}
+                               if perpetual else {}),
                 run_id_base=f"{run_id_base}_chunk_{chunk_index + 1:03d}",
             )
             if batch is None:
                 return None
             chunk_results, _rows, _exported = batch
+            if perpetual:
+                self._register_candidate_artifact_index(_exported,
+                    chunk_output_dir=chunk_output_dir, managed_owner_root=output_root if owner else None)
+                if owner:
+                    for result in chunk_results:
+                        result.app_artifact_owner = dict(owner)
             if len(chunk_results) != len(chunk):
                 return None
             results.extend(chunk_results)
@@ -722,20 +1036,6 @@ class UnifiedPortfolioWFARunner:
             window=window,
         )
 
-    @staticmethod
-    def _engine_request_window(
-        market_data: Dict[str, pd.DataFrame],
-    ) -> Dict[str, str]:
-        close = market_data.get("close")
-        if not isinstance(close, pd.DataFrame) or close.empty:
-            raise ValueError("Validation EngineRequest requires non-empty close data")
-        index = pd.DatetimeIndex(pd.to_datetime(close.index, errors="coerce")).dropna()
-        if index.empty:
-            raise ValueError("Validation EngineRequest requires a valid datetime index")
-        return {
-            "start": pd.Timestamp(index.min()).isoformat(),
-            "end": pd.Timestamp(index.max()).isoformat(),
-        }
 
     def _train_item(
         self,
@@ -751,6 +1051,7 @@ class UnifiedPortfolioWFARunner:
             evaluation_start=evaluation_start,
             evaluation_end=evaluation_end,
             candidate_id=validate_canonical_candidate_id(candidate.get("candidate_id")),
+            native_result=train_result if getattr(train_result, "account_model", None) == "usdt_perpetual" else None,
         )
         viability = self._candidate_viability(
             candidate=candidate,
@@ -774,6 +1075,23 @@ class UnifiedPortfolioWFARunner:
         candidate_id = validate_canonical_candidate_id(candidate.get("candidate_id"))
         if validate_canonical_candidate_id(row.get("strategy_id")) != candidate_id:
             raise ValueError("WFA compact row does not match candidate identity")
+        if row.get('result_type') == 'usdt_perpetual':
+            from types import SimpleNamespace
+            performance = row['_native_performance']
+            annualization = {'account_model':'usdt_perpetual', 'periods_per_year':performance['periods_per_year'],
+                'risk_free_rate_annual':performance['risk_free_rate_annual'], 'valuation_projection':performance['valuation_projection']}
+            if self._metrics_annualization and self._metrics_annualization != annualization:
+                raise ValueError('native perpetual annualization changed within one run')
+            self._metrics_annualization = annualization
+            metrics = {name:self._finite_float(row.get(name)) for name in ('total_return','sharpe','calmar','max_drawdown')}
+            if any(metrics[key] is None for key in ('total_return','sharpe','max_drawdown')):
+                raise ValueError('native perpetual Summary lacks finite required metrics')
+            adapter = SimpleNamespace(account_model='usdt_perpetual', equity_curve=pd.DataFrame(),
+                result_materialization='summary_only', native_summary=copy.deepcopy(row['_native_summary']))
+            return {'candidate':candidate, 'train_result':None, 'native_summary_only':True, 'summary_adapter':adapter,
+                'linked_backtest_run_id':row.get('linked_backtest_run_id'), 'metrics':metrics,
+                'viability':self._candidate_viability(candidate=candidate,
+                    train_result=adapter, train_size=train_size)}
 
         def required(name: str) -> float:
             value = self._finite_float(row.get(name))
@@ -837,6 +1155,8 @@ class UnifiedPortfolioWFARunner:
         return {
             "candidate": candidate,
             "train_result": None,
+            "native_summary_only": row.get('result_type') == 'usdt_perpetual' and row.get('result_materialization') == 'summary_only',
+            "linked_backtest_run_id": row.get('linked_backtest_run_id'),
             "metrics": metrics,
             "viability": viability,
             "derived_bar_cache": copy.deepcopy(row.get("derived_bar_cache")),
@@ -945,33 +1265,37 @@ class UnifiedPortfolioWFARunner:
         }
 
     def _resolve_selection_constraints(self) -> Dict[str, Any]:
+        return self._selection_constraints_for_config(self.wfa_config)
+
+    @classmethod
+    def _selection_constraints_for_config(cls, wfa_config) -> Dict[str, Any]:
         optimizer = (
-            self.wfa_config.get("optimizer", {})
-            if isinstance(self.wfa_config.get("optimizer"), dict)
+            wfa_config.get("optimizer", {})
+            if isinstance(wfa_config.get("optimizer"), dict)
             else {}
         )
         raw = optimizer.get("selection_constraints")
         if not isinstance(raw, dict):
-            raw = self.wfa_config.get("selection_constraints")
+            raw = wfa_config.get("selection_constraints")
         if not isinstance(raw, dict):
             raw = {}
         enabled = (
-            self._bool_config(raw.get("enabled"), default=False)
+            cls._bool_config(raw.get("enabled"), default=False)
             if "enabled" in raw
             else bool(raw)
         )
         return {
             "enabled": enabled,
-            "min_is_active_rebalances": self._positive_int(
+            "min_is_active_rebalances": cls._positive_int(
                 raw.get("min_is_active_rebalances"), default=0
             ),
-            "min_is_exposure_ratio": self._nonnegative_float(
+            "min_is_exposure_ratio": cls._nonnegative_float(
                 raw.get("min_is_exposure_ratio"), default=0.0
             ),
-            "min_is_nonzero_return_days": self._positive_int(
+            "min_is_nonzero_return_days": cls._positive_int(
                 raw.get("min_is_nonzero_return_days"), default=0
             ),
-            "max_lookback_fraction_of_train": self._nonnegative_float(
+            "max_lookback_fraction_of_train": cls._nonnegative_float(
                 raw.get(
                     "max_lookback_fraction_of_train", raw.get("max_lookback_fraction")
                 ),
@@ -1034,9 +1358,10 @@ class UnifiedPortfolioWFARunner:
     ) -> Dict[str, Any]:
         snapshot = self._portfolio_snapshot(train_result)
         equity_curve = getattr(train_result, "equity_curve", pd.DataFrame())
-        active_rebalances = int(snapshot["active_rebalance_count"])
-        exposure_ratio = self._exposure_ratio(equity_curve)
-        nonzero_return_days = self._nonzero_return_days(equity_curve)
+        perpetual = getattr(train_result, "account_model", None) == "usdt_perpetual"
+        active_rebalances = None if perpetual else int(snapshot["active_rebalance_count"])
+        exposure_ratio = None if perpetual else self._exposure_ratio(equity_curve)
+        nonzero_return_days = None if perpetual else self._nonzero_return_days(equity_curve)
         max_lookback = self._strategy_max_lookback_days(
             candidate.get("config", {}), candidate.get("params", {})
         )
@@ -1086,7 +1411,7 @@ class UnifiedPortfolioWFARunner:
 
     def _windows(self) -> List[Dict[str, pd.Timestamp]]:
         close_index = pd.DatetimeIndex(
-            pd.to_datetime(self._ordered_session_labels, format="%Y-%m-%d")
+            pd.to_datetime(self._evaluation_session_labels, format="%Y-%m-%d")
         )
         windowing = (
             self.wfa_config.get("windowing", {})
@@ -1288,7 +1613,8 @@ class UnifiedPortfolioWFARunner:
         start_label = start.strftime("%Y-%m-%d")
         end_label = end.strftime("%Y-%m-%d")
         return sum(
-            start_label <= label <= end_label for label in self._ordered_session_labels
+            start_label <= label <= end_label
+            for label in self._evaluation_session_labels
         )
 
     def _required_warmup_sessions(
@@ -1584,6 +1910,20 @@ class UnifiedPortfolioWFARunner:
         return f"rank=1 by IS {objective_label}"
 
     def _portfolio_snapshot(self, result: Any) -> Dict[str, Any]:
+        if getattr(result, "account_model", None) == "usdt_perpetual":
+            if getattr(result, 'result_materialization', None) == 'summary_only':
+                summary = copy.deepcopy(result.native_summary)
+                return {"account_model":"usdt_perpetual", "accounting_backend":"rust_perpetual_account",
+                    "native_summary":summary, "fill_count":summary['actual_fills'], "artifact_paths":None,
+                    "allocation":None, "contribution":None, "active_rebalance_count":None,
+                    "exposure_ratio":None, "nonzero_return_days":None, "is_curve_available":False,
+                    "unavailable_reason":"Summary retains native metrics and counts; IS curve and tables were not saved"}
+            return {"account_model":"usdt_perpetual", "accounting_backend":"rust_perpetual_account",
+                    "native_summary":copy.deepcopy(result.native_result["summary"]),
+                    "artifact_paths":dict(result.artifact_paths), "fill_count":len(result.fills),
+                    "allocation":None, "contribution":None, "active_rebalance_count":None,
+                    "exposure_ratio":None, "nonzero_return_days":None,
+                    "unavailable_reason":"legacy portfolio allocation/rebalance statistics have no native perpetual contract"}
         equity_curve = getattr(result, "equity_curve", pd.DataFrame())
         rebalance_audit = getattr(result, "rebalance_audit", pd.DataFrame())
         risk_gate_summary = self._risk_gate_summary(result)
@@ -1758,6 +2098,10 @@ class UnifiedPortfolioWFARunner:
                 "event_count": 0,
                 "gates_triggered": [],
             }
+        if getattr(result, "account_model", None) == "usdt_perpetual":
+            return {"schema_version":"risk_gate_summary.v1", "account_model":"usdt_perpetual",
+                    "event_count":None, "gates_triggered":None,
+                    "unavailable_reason":"native perpetual output does not declare legacy risk-gate statistics"}
         validation_report = getattr(result, "validation_report", {})
         if isinstance(validation_report, dict):
             summary = validation_report.get("risk_gate_summary")
@@ -1846,7 +2190,25 @@ class UnifiedPortfolioWFARunner:
         evaluation_start: pd.Timestamp,
         evaluation_end: pd.Timestamp,
         candidate_id: str,
+        native_result: Any = None,
     ) -> Dict[str, Optional[float]]:
+        if native_result is not None:
+            request = native_result.native_request
+            window = request["workflow"]["window"]
+            if (native_result.strategy_id != candidate_id or window["start"] != evaluation_start.strftime("%Y-%m-%d")
+                    or window["end"] != evaluation_end.strftime("%Y-%m-%d")):
+                raise ValueError("native perpetual metrics identity/scoring window mismatch")
+            row = native_result.native_result["summary"]["performance"]
+            annualization = {"account_model":"usdt_perpetual", "periods_per_year":row["periods_per_year"],
+                             "risk_free_rate_annual":row["risk_free_rate_annual"], "valuation_projection":row["valuation_projection"]}
+            if self._metrics_annualization and self._metrics_annualization != annualization:
+                raise ValueError("native perpetual annualization changed within one run")
+            self._metrics_annualization = annualization
+            metrics = {key:self._finite_float(row.get(native)) for key,native in
+                       (("total_return","Total_return"),("sharpe","Sharpe"),("calmar","Calmar"),("max_drawdown","Max_drawdown"))}
+            if metrics["total_return"] is None or metrics["max_drawdown"] is None:
+                raise ValueError("native perpetual performance lacks finite required metrics")
+            return metrics
         if equity_curve.empty or "Equity_value" not in equity_curve.columns:
             raise ValueError("WFA metrics require a non-empty canonical equity curve")
         from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame

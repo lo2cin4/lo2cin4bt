@@ -24,6 +24,11 @@ pub(crate) enum RuntimeRouteError {
 pub(crate) fn classify_runtime_route(
     request: &EngineRequestV2,
 ) -> Result<RuntimeRoute, RuntimeRouteError> {
+    if request.simulation.cash_quantity_capability.as_ref().is_some_and(|capability| !matches!(capability["schema_version"].as_str(),Some("cash_quantity_execution.v4"|"cash_quantity_execution.v5"))) {
+        return Err(RuntimeRouteError::Unsupported(
+            "cash_quantity_runtime_adapter_unavailable".to_string(),
+        ));
+    }
     let mut specialized = Vec::new();
     if is_position_decision_same_session_request(request) {
         specialized.push(RuntimeRoute::PositionDecisionSameSession);

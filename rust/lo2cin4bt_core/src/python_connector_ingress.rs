@@ -1,7 +1,7 @@
 use arrow_array::{Array, Float64Array, RecordBatch, StringArray, UInt64Array};
 use arrow_ipc::reader::StreamReader;
 use arrow_schema::{DataType, Field, Schema};
-use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Utc, Weekday};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use serde_json::{json, Value};
@@ -80,6 +80,7 @@ struct Request {
     ownership_token: String,
     output_root: PathBuf,
     destination_name: String,
+    request_coverage: Option<Value>,
 }
 
 pub fn run_python_connector_ingress(input: Value) -> IngressResult<Value> {
@@ -234,6 +235,7 @@ fn parse_request(input: &Value) -> IngressResult<Request> {
         ownership_token,
         output_root: PathBuf::from(text(input, "output_root")?),
         destination_name,
+        request_coverage: input.get("request_coverage").cloned(),
     })
 }
 
@@ -499,7 +501,7 @@ where
         },
     )?);
     let final_progress = progress_events.last().cloned().expect("non-empty progress");
-    Ok(json!({
+    let mut result = json!({
         "schema_version": RESULT_SCHEMA,
         "contract_id": RESULT_CONTRACT,
         "trust_state": "rust_validated",
@@ -540,7 +542,11 @@ where
             "limit_bytes": FILE_INGRESS_MAX_DECODED_BATCH_BYTES
         },
         "progress": final_progress
-    }))
+    });
+    if let Some(coverage) = &request.request_coverage {
+        result["request_coverage"] = coverage.clone();
+    }
+    Ok(result)
 }
 
 fn validate_manifest_identity(request: &Request, manifest: &Value) -> IngressResult<()> {
@@ -584,6 +590,550 @@ fn validate_manifest_identity(request: &Request, manifest: &Value) -> IngressRes
             "python_connector_identity_mismatch",
             "provider and connector are not a certified pair",
         ));
+    }
+    let calendar = text_at(manifest, &["request_identity", "source_calendar_id"])?;
+    validate_session_windows(manifest, calendar)?;
+    validate_request_coverage(request, manifest)?;
+    Ok(())
+}
+
+fn validate_request_coverage(request: &Request, manifest: &Value) -> IngressResult<()> {
+    let manifest_coverage = manifest.pointer("/request_identity/request_coverage");
+    match (&request.request_coverage, manifest_coverage) {
+        (None, None) => Ok(()),
+        (Some(_), None) | (None, Some(_)) => Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_missing",
+            "request_coverage must be present in both ingress request and transport identity",
+        )),
+        (Some(expected), Some(actual)) => {
+            if expected != actual {
+                return Err(PythonConnectorIngressError::new(
+                    "python_connector_request_coverage_mismatch",
+                    "request_coverage differs between ingress request and transport identity",
+                ));
+            }
+            validate_stream_request_coverage(actual)
+        }
+    }
+}
+
+fn validate_stream_request_coverage(value: &Value) -> IngressResult<()> {
+    let object = value.as_object().ok_or_else(|| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "request_coverage stream must be an object",
+        )
+    })?;
+    for key in object.keys() {
+        if key != "declared_request_window" && key != "materialized_coverage" {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "request_coverage stream contains an unknown field",
+            ));
+        }
+    }
+    let window = object.get("declared_request_window").ok_or_else(|| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_missing",
+            "request_coverage declared_request_window is required",
+        )
+    })?;
+    validate_window_identity(window)?;
+    if let Some(coverage) = object.get("materialized_coverage") {
+        validate_materialized_coverage(coverage, window)?;
+    }
+    Ok(())
+}
+
+fn validate_window_identity(value: &Value) -> IngressResult<()> {
+    let object = value.as_object().ok_or_else(|| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "declared_request_window must be an object",
+        )
+    })?;
+    let fields = [
+        "kind",
+        "start",
+        "end_exclusive",
+        "boundary",
+        "calendar_id",
+        "timezone",
+        "calendar_rules_version",
+        "calendar_logical_rows_hash",
+        "identity_hash",
+    ];
+    for key in object.keys() {
+        if !fields.contains(&key.as_str()) {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "declared_request_window contains an unknown field",
+            ));
+        }
+    }
+    for key in fields {
+        if !object
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_missing",
+                format!("declared_request_window {key} must be non-empty text"),
+            ));
+        }
+    }
+    if object.get("boundary").and_then(Value::as_str) != Some("left_closed_right_open") {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "declared_request_window boundary is invalid",
+        ));
+    }
+    let kind = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let start = object
+        .get("start")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let end = object
+        .get("end_exclusive")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if kind == "instant" {
+        let start_value = DateTime::parse_from_rfc3339(start).map_err(|_| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "declared_request_window instant start is not RFC3339",
+            )
+        })?;
+        let end_value = DateTime::parse_from_rfc3339(end).map_err(|_| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "declared_request_window instant end_exclusive is not RFC3339",
+            )
+        })?;
+        if start_value >= end_value {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "declared_request_window is not ordered",
+            ));
+        }
+    } else if kind == "session_date" {
+        let start_value = NaiveDate::parse_from_str(start, "%Y-%m-%d").map_err(|_| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "declared_request_window session_date start is invalid",
+            )
+        })?;
+        let end_value = NaiveDate::parse_from_str(end, "%Y-%m-%d").map_err(|_| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "declared_request_window session_date end_exclusive is invalid",
+            )
+        })?;
+        if start_value >= end_value {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "declared_request_window is not ordered",
+            ));
+        }
+    } else {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "declared_request_window kind is unknown",
+        ));
+    }
+    for key in ["calendar_logical_rows_hash", "identity_hash"] {
+        let hash = object.get(key).and_then(Value::as_str).unwrap_or_default();
+        if !is_lower_sha256(hash) {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                format!("declared_request_window {key} is not a lowercase SHA-256 hash"),
+            ));
+        }
+    }
+    let mut canonical = value.clone();
+    canonical
+        .as_object_mut()
+        .expect("window object")
+        .remove("identity_hash");
+    let expected = sha256(&serde_jcs::to_vec(&canonical).map_err(|error| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            error.to_string(),
+        )
+    })?);
+    if object.get("identity_hash").and_then(Value::as_str) != Some(expected.as_str()) {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_hash_mismatch",
+            "declared_request_window identity_hash does not match canonical content",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_materialized_coverage(value: &Value, window: &Value) -> IngressResult<()> {
+    let object = value.as_object().ok_or_else(|| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "materialized_coverage must be an object",
+        )
+    })?;
+    let fields = [
+        "coverage_kind",
+        "calendar_identity",
+        "requested_window_identity_hash",
+        "session_window_table",
+        "session_window_table_logical_hash",
+        "first_session_label",
+        "last_session_label",
+        "session_count",
+        "row_count",
+        "coverage_identity_hash",
+    ];
+    for key in object.keys() {
+        if !fields.contains(&key.as_str()) {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "materialized_coverage contains an unknown field",
+            ));
+        }
+    }
+    for key in fields {
+        if !object.contains_key(key) {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_missing",
+                format!("materialized_coverage {key} is required"),
+            ));
+        }
+    }
+    if object.get("coverage_kind").and_then(Value::as_str) != Some("session_windows") {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "materialized_coverage coverage_kind is unknown",
+        ));
+    }
+    let calendar = object
+        .get("calendar_identity")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "materialized_coverage calendar_identity must be an object",
+            )
+        })?;
+    let window_object = window.as_object().expect("validated window object");
+    for (coverage_key, window_key) in [
+        ("calendar_id", "calendar_id"),
+        ("timezone", "timezone"),
+        ("calendar_rules_version", "calendar_rules_version"),
+        ("logical_rows_hash", "calendar_logical_rows_hash"),
+    ] {
+        if calendar.get(coverage_key) != window_object.get(window_key) {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_mismatch",
+                "materialized_coverage calendar identity differs from request window",
+            ));
+        }
+    }
+    let requested_hash = object
+        .get("requested_window_identity_hash")
+        .and_then(Value::as_str);
+    if requested_hash != window_object.get("identity_hash").and_then(Value::as_str) {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_mismatch",
+            "materialized_coverage requested window identity differs",
+        ));
+    }
+    let table = object
+        .get("session_window_table")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if table.trim().is_empty()
+        || !is_lower_sha256(
+            object
+                .get("session_window_table_logical_hash")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
+    {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "materialized_coverage table identity is invalid",
+        ));
+    }
+    let sessions = object
+        .get("session_count")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "session_count must be non-negative",
+            )
+        })?;
+    let rows = object
+        .get("row_count")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "row_count must be non-negative",
+            )
+        })?;
+    let first = object.get("first_session_label").and_then(Value::as_str);
+    let last = object.get("last_session_label").and_then(Value::as_str);
+    if sessions == 0 {
+        if first.is_some() || last.is_some() || rows != 0 {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "all-closed coverage must have null labels and zero rows",
+            ));
+        }
+    } else {
+        let first = first.ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "non-empty coverage requires first session label",
+            )
+        })?;
+        let last = last.ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "non-empty coverage requires last session label",
+            )
+        })?;
+        validate_coverage_label(first, window_object)?;
+        validate_coverage_label(last, window_object)?;
+        if first > last {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_request_coverage_invalid",
+                "coverage session labels are not ordered",
+            ));
+        }
+    }
+    if !is_lower_sha256(
+        object
+            .get("coverage_identity_hash")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    ) {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "coverage_identity_hash is invalid",
+        ));
+    }
+    let mut canonical = value.clone();
+    canonical
+        .as_object_mut()
+        .expect("coverage object")
+        .remove("coverage_identity_hash");
+    let expected = sha256(&serde_jcs::to_vec(&canonical).map_err(|error| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            error.to_string(),
+        )
+    })?);
+    if object.get("coverage_identity_hash").and_then(Value::as_str) != Some(expected.as_str()) {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_hash_mismatch",
+            "coverage_identity_hash does not match canonical content",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_coverage_label(
+    label: &str,
+    window: &serde_json::Map<String, Value>,
+) -> IngressResult<()> {
+    let date = NaiveDate::parse_from_str(label, "%Y-%m-%d").map_err(|_| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "coverage session label is not YYYY-MM-DD",
+        )
+    })?;
+    let start_text = window
+        .get("start")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let end_text = window
+        .get("end_exclusive")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let start = NaiveDate::parse_from_str(&start_text[..10], "%Y-%m-%d").map_err(|_| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "coverage window start is invalid",
+        )
+    })?;
+    let end = NaiveDate::parse_from_str(&end_text[..10], "%Y-%m-%d").map_err(|_| {
+        PythonConnectorIngressError::new(
+            "python_connector_request_coverage_invalid",
+            "coverage window end is invalid",
+        )
+    })?;
+    if date < start || date >= end {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_coverage_mismatch",
+            "coverage session label exceeds request window",
+        ));
+    }
+    Ok(())
+}
+
+fn is_lower_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn validate_session_windows(manifest: &Value, calendar: &str) -> IngressResult<()> {
+    if !matches!(calendar, "XNYS" | "XKRX" | "CRYPTO_24_7") {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_calendar_unsupported",
+            format!("calendar {calendar} has no certified session-window consumer"),
+        ));
+    }
+    let windows = manifest
+        .pointer("/request_identity/session_windows")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_metadata_missing",
+                "request identity must carry an explicit session_windows array",
+            )
+        })?;
+    let request_window = manifest
+        .pointer("/request_identity/window")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_metadata_missing",
+                "request window is required with session_windows metadata",
+            )
+        })?;
+    let window_start = request_window
+        .get("start")
+        .and_then(Value::as_str)
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.date_naive())
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_invalid",
+                "request window start is not RFC3339",
+            )
+        })?;
+    let window_end = request_window
+        .get("end_exclusive")
+        .and_then(Value::as_str)
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.date_naive())
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_invalid",
+                "request window end_exclusive is not RFC3339",
+            )
+        })?;
+    if window_start >= window_end {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_calendar_session_invalid",
+            "request window is not ordered",
+        ));
+    }
+    let mut previous: Option<String> = None;
+    let mut seen = BTreeSet::new();
+    for (index, window) in windows.iter().enumerate() {
+        let object = window.as_object().ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_invalid",
+                format!("session_windows[{index}] must be an object for {calendar}"),
+            )
+        })?;
+        let label = object
+            .get("session_label")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                PythonConnectorIngressError::new(
+                    "python_connector_calendar_session_invalid",
+                    format!("session_windows[{index}] has no session_label"),
+                )
+            })?;
+        let parsed_label = NaiveDate::parse_from_str(label, "%Y-%m-%d").map_err(|_| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_invalid",
+                format!("session_windows[{index}] label is not YYYY-MM-DD"),
+            )
+        })?;
+        if !seen.insert(label.to_string()) {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_calendar_session_duplicate",
+                format!("duplicate session label {label}"),
+            ));
+        }
+        if previous.as_deref().is_some_and(|prior| label <= prior) {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_calendar_session_order",
+                "session_windows labels must be strictly ascending",
+            ));
+        }
+        let open = object
+            .get("open_timestamp")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                PythonConnectorIngressError::new(
+                    "python_connector_calendar_session_invalid",
+                    format!("session {label} has no open timestamp"),
+                )
+            })?;
+        let close = object
+            .get("close_timestamp")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                PythonConnectorIngressError::new(
+                    "python_connector_calendar_session_invalid",
+                    format!("session {label} has no close timestamp"),
+                )
+            })?;
+        let open_ns = DateTime::parse_from_rfc3339(open)
+            .ok()
+            .and_then(|value| value.timestamp_nanos_opt())
+            .ok_or_else(|| {
+                PythonConnectorIngressError::new(
+                    "python_connector_calendar_session_invalid",
+                    format!("session {label} open timestamp is invalid"),
+                )
+            })?;
+        let close_ns = DateTime::parse_from_rfc3339(close)
+            .ok()
+            .and_then(|value| value.timestamp_nanos_opt())
+            .ok_or_else(|| {
+                PythonConnectorIngressError::new(
+                    "python_connector_calendar_session_invalid",
+                    format!("session {label} close timestamp is invalid"),
+                )
+            })?;
+        if open_ns >= close_ns {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_calendar_session_invalid",
+                format!("session {label} open must precede close"),
+            ));
+        }
+        if parsed_label.to_string() != label {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_calendar_session_invalid",
+                format!("session {label} has a non-canonical label"),
+            ));
+        }
+        if parsed_label < window_start || parsed_label >= window_end {
+            return Err(PythonConnectorIngressError::new(
+                "python_connector_calendar_session_mismatch",
+                format!("session {label} is outside the declared request window"),
+            ));
+        }
+        previous = Some(label.to_string());
     }
     Ok(())
 }
@@ -1015,33 +1565,36 @@ fn reference_availability(manifest: &Value) -> IngressResult<ReferenceAvailabili
 }
 
 fn session_close_ns(date: NaiveDate, calendar: &str, manifest: &Value) -> IngressResult<i64> {
-    if let Some(windows) = manifest
+    let windows = manifest
         .pointer("/request_identity/session_windows")
         .and_then(Value::as_array)
-    {
-        let label = date.to_string();
-        if !windows.is_empty() {
-            let window = windows
-                .iter()
-                .find(|window| {
-                    window.get("session_label").and_then(Value::as_str) == Some(label.as_str())
-                })
-                .ok_or_else(|| {
-                    PythonConnectorIngressError::new(
-                        "python_connector_calendar_session_missing",
-                        format!("session {label} is not present in official calendar {calendar}"),
-                    )
-                })?;
-            let close = window
-                .get("close_timestamp")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    PythonConnectorIngressError::new(
-                        "python_connector_calendar_session_invalid",
-                        format!("session {label} has no official close timestamp"),
-                    )
-                })?;
-            return DateTime::parse_from_rfc3339(close)
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_metadata_missing",
+                "session_windows metadata is required for session-aligned rows",
+            )
+        })?;
+    let label = date.to_string();
+    let window = windows
+        .iter()
+        .find(|window| window.get("session_label").and_then(Value::as_str) == Some(label.as_str()))
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_missing",
+                format!("session {label} is not present in supplied calendar {calendar}"),
+            )
+        })?;
+    let close = window
+        .get("close_timestamp")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            PythonConnectorIngressError::new(
+                "python_connector_calendar_session_invalid",
+                format!("session {label} has no close timestamp"),
+            )
+        })
+        .and_then(|value| {
+            DateTime::parse_from_rfc3339(value)
                 .ok()
                 .and_then(|timestamp| timestamp.timestamp_nanos_opt())
                 .ok_or_else(|| {
@@ -1049,44 +1602,9 @@ fn session_close_ns(date: NaiveDate, calendar: &str, manifest: &Value) -> Ingres
                         "python_connector_calendar_session_invalid",
                         format!("session {label} close timestamp is invalid"),
                     )
-                });
-        }
-    }
-    let (utc_hour, minute) = match calendar {
-        "XNYS" => {
-            let offset = if us_dst(date) { 4 } else { 5 };
-            (16 + offset, 0)
-        }
-        "XKRX" => (6, 30),
-        _ => {
-            return Err(PythonConnectorIngressError::new(
-                "python_connector_calendar_unsupported",
-                format!("calendar {calendar} has no certified session-close authority"),
-            ))
-        }
-    };
-    date.and_hms_opt(utc_hour, minute, 0)
-        .and_then(|value| value.and_utc().timestamp_nanos_opt())
-        .ok_or_else(|| {
-            PythonConnectorIngressError::new(
-                "python_connector_time_invalid",
-                "session close timestamp is out of range",
-            )
-        })
-}
-
-fn us_dst(date: NaiveDate) -> bool {
-    let march = nth_weekday(date.year(), 3, Weekday::Sun, 2);
-    let november = nth_weekday(date.year(), 11, Weekday::Sun, 1);
-    date >= march && date < november
-}
-
-fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: u32) -> NaiveDate {
-    let first = NaiveDate::from_ymd_opt(year, month, 1).expect("valid calendar month");
-    let delta = (7 + weekday.num_days_from_monday() as i64
-        - first.weekday().num_days_from_monday() as i64)
-        % 7;
-    first + Duration::days(delta + 7 * i64::from(nth - 1))
+                })
+        })?;
+    Ok(close)
 }
 
 fn strings(batch: &RecordBatch, index: usize) -> IngressResult<&StringArray> {

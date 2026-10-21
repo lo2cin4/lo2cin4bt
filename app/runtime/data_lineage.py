@@ -1325,20 +1325,6 @@ class _DataLineageMixin:
             "static_universe",
         }
 
-    @staticmethod
-    def _lineage_survivorship_known(raw_config: Dict[str, Any]) -> bool:
-        universe = _RunOrchestrationMixin._dict_or_empty(raw_config.get("universe"))
-        symbols = (
-            [str(item) for item in universe.get("symbols", [])]
-            if isinstance(universe.get("symbols"), list)
-            else []
-        )
-        provenance = _DataLineageMixin._lineage_universe_provenance_from_universe(
-            universe=universe,
-            symbols=symbols,
-            windows=[],
-        )
-        return provenance.get("survivorship_bias_risk") == "low"
 
     @staticmethod
     def _lineage_corporate_actions_known(raw_config: Dict[str, Any]) -> bool:

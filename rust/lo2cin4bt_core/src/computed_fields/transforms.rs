@@ -1,13 +1,16 @@
-use super::{field, scalar_or_field, ComputedFieldError, ComputedFieldSpec};
+use super::{
+    collect_history, collect_history_result, field, nan_history, scalar_or_field,
+    ComputedFieldError, ComputedFieldSpec, NumericHistory, StoredField,
+};
 use std::collections::BTreeMap;
 
 pub(crate) fn compute(
     op: &str,
     spec: &ComputedFieldSpec,
-    fields: &BTreeMap<String, Vec<f64>>,
+    fields: &BTreeMap<String, StoredField>,
     rows: usize,
     cols: usize,
-) -> Result<Vec<f64>, ComputedFieldError> {
+) -> Result<NumericHistory, ComputedFieldError> {
     let source = field(
         fields,
         spec.source
@@ -17,7 +20,7 @@ pub(crate) fn compute(
     match op {
         "transform.lag" => {
             let period = spec.required_period()?;
-            let mut output = vec![f64::NAN; rows * cols];
+            let mut output = nan_history(rows, cols)?;
             for row in period..rows {
                 for col in 0..cols {
                     output[row * cols + col] = source[(row - period) * cols + col];
@@ -31,10 +34,12 @@ pub(crate) fn compute(
                     "transform.fill_missing requires value".to_string(),
                 )
             })?;
-            Ok(source
-                .iter()
-                .map(|value| if value.is_finite() { *value } else { fill })
-                .collect())
+            collect_history(
+                source
+                    .iter()
+                    .map(|value| if value.is_finite() { *value } else { fill }),
+                rows * cols,
+            )
         }
         "transform.where" => {
             let right = scalar_or_field(
@@ -65,31 +70,30 @@ pub(crate) fn compute(
                 })?
                 .trim()
                 .to_lowercase();
-            source
-                .iter()
-                .zip(right)
-                .zip(when_true)
-                .zip(when_false)
-                .map(|(((left, right), when_true), when_false)| {
-                    if !left.is_finite() || !right.is_finite() {
-                        return Ok(f64::NAN);
-                    }
-                    let selected = match comparator.as_str() {
-                        "gt" => left > &right,
-                        "ge" => left >= &right,
-                        "lt" => left < &right,
-                        "le" => left <= &right,
-                        "eq" => left == &right,
-                        "ne" => left != &right,
-                        _ => {
-                            return Err(ComputedFieldError::InvalidParameter(format!(
-                                "transform.where unsupported condition={comparator}"
-                            )))
+            collect_history_result(
+                source.iter().zip(right).zip(when_true).zip(when_false).map(
+                    |(((left, right), when_true), when_false)| {
+                        if !left.is_finite() || !right.is_finite() {
+                            return Ok(f64::NAN);
                         }
-                    };
-                    Ok(if selected { when_true } else { when_false })
-                })
-                .collect()
+                        let selected = match comparator.as_str() {
+                            "gt" => left > &right,
+                            "ge" => left >= &right,
+                            "lt" => left < &right,
+                            "le" => left <= &right,
+                            "eq" => left == &right,
+                            "ne" => left != &right,
+                            _ => {
+                                return Err(ComputedFieldError::InvalidParameter(format!(
+                                    "transform.where unsupported condition={comparator}"
+                                )))
+                            }
+                        };
+                        Ok(if selected { when_true } else { when_false })
+                    },
+                ),
+                rows * cols,
+            )
         }
         _ => Err(ComputedFieldError::UnsupportedOperation(op.to_string())),
     }

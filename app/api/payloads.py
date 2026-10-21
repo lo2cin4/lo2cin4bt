@@ -12,6 +12,7 @@ from app.runtime.module_identity import (
     canonical_module_id,
 )
 from app.runtime.registry import AppRegistry
+from app.runtime.result_package import ResultPackageError
 
 from .payload_builders.ai_readable import _AiReadableMixin
 from .payload_builders.parameter_matrix import _ParameterMatrixMixin
@@ -85,29 +86,60 @@ class AppPayloadService(
             )
 
         if module_name == "autorunner":
-            from app.api.metrics_contract_payload import MetricsContractPayloadService
-
-            report("metrics_overview_start", "Building metrics overview")
-            created["metrics_overview"] = str(
-                MetricsContractPayloadService(self.registry).ensure(run_id)
-            )
-            report("metrics_overview_complete", "Metrics overview completed")
-            try:
-                report("parameter_matrix_start", "Building parameter matrix")
-                created["parameter_matrix"] = str(
-                    self.ensure_parameter_matrix_payload(run_id)
+            if self._is_committed_cash_ledger_only_run(run_id):
+                report(
+                    "metrics_overview_start",
+                    "Cash ledger-only result has no performance metrics",
                 )
-                report("parameter_matrix_complete", "Parameter matrix completed")
-            except FileNotFoundError as exc:
-                message = str(exc)
-                if (
-                    "at least two semantic parameter axes" not in message
-                    and "portfolio parameter matrix requires at least two varied parameters"
-                    not in message
-                ):
-                    raise
-                created["parameter_matrix"] = "skipped: not a parameter-matrix run"
-                report("parameter_matrix_complete", "Parameter matrix not required")
+                created["metrics_overview"] = (
+                    "skipped: cash ledger-only result has no performance metrics"
+                )
+                report(
+                    "metrics_overview_complete",
+                    "Metrics overview not applicable to a cash ledger-only result",
+                )
+                report(
+                    "parameter_matrix_start",
+                    "Cash ledger-only result has no parameter matrix",
+                )
+                created["parameter_matrix"] = (
+                    "skipped: cash ledger-only result has no parameter matrix"
+                )
+                report(
+                    "parameter_matrix_complete",
+                    "Parameter matrix not applicable to a cash ledger-only result",
+                )
+            else:
+                from app.api.metrics_contract_payload import MetricsContractPayloadService
+
+                report("metrics_overview_start", "Building metrics overview")
+                metadata = self.load_committed_candidate_index_metadata(run_id)
+                from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
+                indexed = load_candidate_detail_index(metadata,
+                    managed_root=self.registry.resolve_run_paths(run_id)['snapshot_dir'] / 'managed_artifacts')
+                if indexed.get('summary_refs'):
+                    created['metrics_overview'] = 'unavailable: Summary retains native metrics without NAV series'
+                else:
+                    created["metrics_overview"] = str(
+                        MetricsContractPayloadService(self.registry).ensure(run_id)
+                    )
+                report("metrics_overview_complete", "Metrics overview completed")
+                try:
+                    report("parameter_matrix_start", "Building parameter matrix")
+                    created["parameter_matrix"] = str(
+                        self.ensure_parameter_matrix_payload(run_id)
+                    )
+                    report("parameter_matrix_complete", "Parameter matrix completed")
+                except FileNotFoundError as exc:
+                    message = str(exc)
+                    if (
+                        "at least two semantic parameter axes" not in message
+                        and "portfolio parameter matrix requires at least two varied parameters"
+                        not in message
+                    ):
+                        raise
+                    created["parameter_matrix"] = "skipped: not a parameter-matrix run"
+                    report("parameter_matrix_complete", "Parameter matrix not required")
         elif module_name == VALIDATION_WORKFLOW_CANONICAL:
             report("wfa_dashboard_start", "Building WFA dashboard")
             created["wfa_dashboard"] = str(self.ensure_wfa_dashboard_payload(run_id))
@@ -124,3 +156,47 @@ class AppPayloadService(
         )
         report("ai_review_index_complete", "Bounded review index completed")
         return created
+
+    def _is_committed_cash_ledger_only_run(self, run_id: str) -> bool:
+        """Recognize only a valid cash ledger projection with a committed candidate."""
+
+        snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+        validation_path = snapshot / "cash_ledger_validation.json"
+        index_path = snapshot / "backtest_result_index.json"
+        if not validation_path.is_file() or not index_path.is_file():
+            return False
+        validation = self._load_json(validation_path, {})
+        index = self._load_json(index_path, {})
+        if not (
+            isinstance(validation, dict)
+            and validation.get("schema_version") == "cash_ledger_validation.v1"
+            and validation.get("status") == "valid"
+            and validation.get("run_id") == run_id
+            and validation.get("performance_claims") is False
+            and validation.get("cash_ledger_status") in {"filled", "no_trade"}
+            and isinstance(index, dict)
+            and index.get("run_id") == run_id
+            and isinstance(index.get("backtests"), list)
+        ):
+            return False
+        candidate_id = str(validation.get("candidate_id") or "").strip()
+        if not candidate_id:
+            return False
+        matching = [
+            row
+            for row in index["backtests"]
+            if isinstance(row, dict)
+            and row.get("backtest_id") == candidate_id
+            and row.get("strategy_id") == candidate_id
+            and row.get("result_type") == "cash_ledger_only"
+            and row.get("performance_claims") is False
+        ]
+        if len(matching) != 1:
+            return False
+        try:
+            candidate = self.registry.result_packages.require_candidate(
+                run_id, candidate_id
+            )
+        except ResultPackageError:
+            return False
+        return candidate.get("candidate_id") == candidate_id

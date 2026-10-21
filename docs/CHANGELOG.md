@@ -1,62 +1,8 @@
 # Changelog
 
-## 開發中 — 多策略資金配置（開發版介面已接通，未發布）
+## 開發中 — 多策略資金配置
 
-- 重複回測版本改用已保存、正規化 `strategy_run` 正式執行內容雜湊作系列身份；明確排除顯示標題、建立日期及文件備註等非計算欄位，不再以顯示標題或設定檔名去重。策略組合來源預設只列每個相同執行設定系列的最新已提交結果，可展開全部歷史版本；歷史檔案及既有組合的精確 `run_id`／候選引用保持不變。缺失、損壞或流程不一致的設定快照會保持獨立，絕不猜測合併。
-- 策略組合來源改為勾選時即作正式相容性核對：有效來源才會進入已選清單；缺完整資產帳本、實際持倉或來源證據的舊回測會保持未勾選，並提示用現版本重跑，避免最後按「加入」才整批無效。策略／參數搜尋忽略分隔符、空格及大小寫；單一候選明示為「固定配置（無參數矩陣）」並隱藏無意義的候選搜尋欄。
-- 修正組合候選目錄漏讀精簡結果的參數：共用讀取器核對正式候選設定與矩陣摘要，恢復全部已存參數、策略標題及 `key = value` 搜尋；拒絕身份／數值衝突，不從識別碼猜值，亦不放寬組合來源准入。固定配置與參數缺失明確區分。
-- 策略選擇新增跨批次／跨頁「已選清單」，顯示策略、參數與批次，支援逐項移除、勾選批量移除及清空；原卡片勾選與各批次已選數同步更新。大畫面並排顯示，窄畫面可切換清單，不新增回測刪除或資料計算路徑。
-- 策略組合改用獨立選擇視窗：跨批次／分頁勾選參數、窄畫面分步選取、來源逐一核對後整批加入、關閉取消查詢；主頁集中配置、平均分配、摺疊進階設定與固定合計操作列，不改動計算核心。
-- 新增純 Rust 初始配置／定期再平衡核心、明確時間聚合、額外費用守恆、來源交易筆數統計與相關性分析。
-- 抽出舊回測及新組合共用的 NAV 績效與統計基本運算。
-- 共用回測刪除入口新增持久化來源引用保護，包含執行中預留及已保存引用。
-- 共用 Rust 權重會計新增資產開平倉週期及成交帳本、逐步盈虧核對、三份共用 Parquet 與候選身份／列數／雜湊保護。
-- 修正 timeline 多資產同時成交時，交易明細重複列入整次調倉費用的問題；依各資產成交比例分攤，不更改原資金曲線。
-- 全量與串流結果匯出共用標準 UTF-8 Parquet 寫入器，避免文字欄型不相容令下游無法按候選篩選；新增帳本完整性及跨語言讀取驗收。
-- 排名策略共用結果補齊正式候選 locator；全量結果讀回及再次匯出保留帳本三表，並拒絕遺失已聲明的證據表。
-- 新增組合已提交來源轉接、既有 Rust 服務 operation、八份完整 Parquet／原子發布及同一條 FIFO 排程；不把完整曲線傳成巨大 JSON。
-- 原會計核心新增逐時點實際持倉證據；新增同檔前後雜湊、時間完整性、取消與引用生命週期驗收。金融 golden 基準保持不變，結果 hash 因新增證據更新。
-- 共用帳本再增加逐估值 P&L Parquet（合共四表），逐持倉／逐估值核對原 NAV；組合使用當時實際策略份額換算交易盈虧，完整保存第九份組合資料表。
-- 資金加權 profit factor、金額勝率、總盈利／虧損已接線；未平倉、跨邊界盈虧及外層費用分列，保留原來源交易統計，不把百分比相加、不重複扣費、不假裝已換匯。
-- 新增「策略資金組合」頁：搜尋全部正式候選參數、100% 配置、初始配置／定期再平衡、費用及滾動配對，確認後交給既有逐一排程。
-- 新增已驗證的來源及結果 API、九表完整分頁／Parquet 下載、資金與曝險圖、相關性及原候選跳轉。缺值保留原因；不把抽樣曲線用作績效來源。
-- 補齊本地介面、離頁圖表回收、檔案大小與隔離 Rust→API→瀏覽器驗收。原回測候選不在總覽前20名或最近目錄時，明確跳轉不會改選其他候選。
-- **範圍限制**：尚未完成全部真實歷史／最大規模測試、全部舊回測指標與圖表等價、組合基準選取及正式 FX。現有證據不完整的舊結果必須明確拒絕；不以零或假資料補齊。
-
-## v2.3.0 architecture hardening (2026-08-12)
-
-- Updated Lecture, AI guidance, and repo-local agent instructions to describe the single descriptor-to-Rust MDBv3 atomic-seal route and the completed Phase 14–20 architecture work.
-
-- Retired the old direct-target position action and consolidated external-data
-  strategies on one backtester-owned `position_decision` route.
-- Moved process transport and shared provider/timeframe contracts into neutral
-  `runtime_transport` and `runtime_contracts` packages, removing circular
-  package dependencies and obsolete bridge modules.
-- Added exact Rust runtime-route classification, v3-only provider authority,
-  a single CSV/Parquet/XLSX execution handoff, and closed raw-ingress validation.
-- Hardened the local app to loopback hosts, same-origin mutations and
-  WebSockets, browser security headers, and structured API errors.
-- Made Rust startup readiness separate from request deadlines and added bounded
-  stderr draining so cold compilation cannot deadlock the service pipe.
-- Removed the second market-data file read: the batches validated by MDBv3
-  replay are now the exact in-memory batches consumed by the backtester.
-- Made calendar, pair-spread, overlay and reset-timer routing mutually
-  exclusive and fail-closed instead of depending on route priority.
-- Split canonical Arrow hashing, runtime table access, loader seal handoff and
-  strict payload JSON serialization into focused internal modules without
-  changing public interfaces.
-- Completed the Phase 18–20 decomposition: Rust execution and MDBv3 data cores
-  are thin facades over cohesive modules, while their public APIs remain stable.
-- Removed certification tests for deleted Python provider/frame projection
-  routes and replaced them with active connector and retired-name gates, so
-  there is only one production market-data path.
-- Made stale scratch recovery idempotent under concurrent Windows workers by
-  locking ownership before marker inspection and accepting already-completed
-  cleanup as success.
-- Historical release-candidate evidence (2026-08-13 snapshot): Python 1344
-  passed, Rust full serial and parallel passed, Golden 26/26, frontend production
-  build and all static gates passed. These counts do not certify later changes;
-  final release acceptance must be repeated for the exact version being shipped.
+多策略資金配置仍在開發中，未納入 2.3.0。
 
 All notable project changes should be recorded here.
 
@@ -66,7 +12,7 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 - MINOR: meaningful user-facing feature changes.
 - MAJOR: large compatibility-breaking changes.
 
-## 2.3.0 - Larger Intraday Research And Multi-Market Signals
+## 2.3.0 - Simulated accounts and backtest analysis
 
 Status: Draft / Unreleased.
 
@@ -74,86 +20,51 @@ Release date: TBD.
 
 ### 繁體中文
 
-2.3.0 是「新研究能力＋效能及架構改善＋問題修正」，不是純修補版。
-以下新增項目以已記錄的 2.2.1 為比較基準；未有獨立版本快照的中間
-本機修補版，不另行推定其功能歸屬或發布日期。
+2.3.0 草稿加入模擬帳戶回測與股息再投資選項，並修正回測、參數矩陣及總覽頁的結果檢視。版本尚未發布，發佈日期待定。
 
-#### 新增功能
+#### 回測與策略設定
 
-- **來源市場獨立計算與跨市場訊號配對。** 外部參考資料可指定固定時間窗，計算欄位可在來源市場的原始時間線上計算，再按資料可用時間配對到交易市場。例如先計算 KOSPI 自己的日報酬，再用它決定 SNDK 的持倉方向；不會先補成美股日期再計算韓股報酬。
-- **跨市場同一交易時段的動態多空持倉。** 共用 `position_decision` 積木可把正／負／零訊號分別轉成做多／做空／空倉；缺失或不合資格的資料不採取動作。有效訊號須在目的市場開市前截止時間可用且未過期，才可開市進場、同一時段收市平倉，並計入雙邊成本；休市、過期或遲到訊號不沿用（no-carry）。這是新增的跨市場時序組合，不是第一次支援一般做空。
-- **新增正式研究範本。** 包括 BTCUSD 1 分鐘 SMA 參數矩陣及 WFA（110 組參數）、BTCUSDT 跌幅 2–5%（每次 0.1%）× 持有 1–20 根 K 線的矩陣及 WFA（620 組），以及 KOSPI→SNDK 同一交易時段方向策略。這些是可初始化的設定範本，不代表所有資料供應者在任何日期都可提供所需資料。
+- 可沿既有策略積木及 CONFIG 設定執行模擬帳戶回測。永續合約範例使用 BTCUSDT，以 USDT 結算，計入模擬交易成本及資金費。
+- 股票／現貨現金帳戶可按來源提供的資料處理公司事件；股息可保留為現金，或選擇模擬再投資。來源沒有股息資料時不補造股息。股息稅未建模，再投資也不等同券商的股息再投資服務或真實到帳日期。
+- 保留普通回測、參數矩陣及前向分析（WFA）入口。跨市場策略按來源資料的日期、可用時間及有效期限判斷能否使用訊號，避免提前使用尚未可用的資料；範例中的可用時間假設不代表已還原歷史當時的資料狀態。
 
-#### 效能、架構與操作改善
+#### 結果與圖表
 
-- **大型分鐘線研究採用分批處理。** 資料逐批讀取、檢查及封存；矩陣候選以有界批次計算摘要，再按保留設定重播詳細結果。620 組範本保留全體排名並重播前十名，WFA 則保留所選訓練候選再做樣本外測試；不是首次加入 Parameter Matrix 或 WFA。
-- **統一 Rust 資料核心及責任邊界。** MDBv3 集中處理時間、交易時段、參考資料資格、驗證與完整封存；回測使用已驗證的資料批次，避免驗證後重讀另一份資料。大型模組按責任拆分，保留同一正式入口，移除循環依賴及互相重疊的執行路線。
-- **結果保存及載入控制資源用量。** 以共用 Parquet 結果表、正式候選索引及共用圖表資料減少重複存取和大型 JSON 複製；完整記錄可分頁讀取，圖表載入量有界。計算指標仍使用完整資料，不能以畫面摘要代替。
-- **操作提示及預先檢查更清楚。** 進度加入電腦本地時間、子步驟、資料頁數／列數及失敗位置；執行前檢查策略積木組合及輸出能力，缺少支援時明確拒絕。批次提交的工作按次序執行，日誌按工作區分。
-- **本機與瀏覽器安全加強。** 限制本機服務存取及請求來源，保留檔案完整性檢查；離開頁面釋放圖表，並以檔案大小與記憶體驗收防止資源用量退步。維持本機 Plotly，不加入外部 CDN 或第二套圖表框架。
+- 回測頁可查看訂單、實際模擬成交、完整交易週期、現金、持倉及成本，並檢視資金曲線、回撤、月度圖和逐筆紀錄。
+- 可從總覽、參數矩陣開啟所選候選的回測結果；已平倉週期勝率可用於篩選候選，零值與缺值分開顯示。沒有符合計算條件的數據時，相關指標標示未提供。
+- 參數矩陣及 WFA 訓練結果可先保存摘要（Summary），需要詳細紀錄時再使用同一來源補看所選候選；普通回測及選定的樣本外測試可查看完整結果。
 
-#### 問題修正與既有功能恢復
+#### 使用限制
 
-- 修正候選結果位置、識別碼、資料表及指標交接不一致，避免回測完成後仍在驗證、績效匯出或前端載入失敗。
-- 修正 WFA 執行前檢查與實際窗口執行混淆，以及日內參考資料時間驗證問題。
-- 修正持倉、訊號、配置變化及資產貢獻已保存但畫面漏讀，並把完整配置歷史與表格當頁資料分開。
-- 修正分鐘觀察數被標示為回撤日數；明確區分完整執行時間線、交易時段績效及組合區段盈虧，不能冒充單一資產平倉交易統計。
-- 完整原始資料仍可用時，舊版顯示快取可由已驗證來源重新產生，不必重新回測；真正缺少或損壞的來源仍會明確報錯。
+- 舊本機 BTCUSD 設定及 WFA 副本不會自動切換市場或重算結果；研究 BTCUSDT 永續合約時，請選用新範例重新回測。
 
-#### 版本及驗收邊界
-
-Rust 回測／績效計算、Parquet、持倉與資產貢獻、Parameter Matrix 及 WFA
-在舊版已存在；分鐘／多周期研究及日內資金曲線在 2.2.0 已加入。
-恢復這些功能屬問題修正，不列作 2.3.0 首創。來源資料可用延遲如果是
-範本假設，不能宣稱已證明歷史逐時點正確。正式發布仍須對最終版本重新驗收；
-本紀錄保持未發布狀態，不代表已上傳 GitHub，也不代表實盤交易支援。
+- 內建 12 份回測設定，請透過所選資料來源執行；新市場與完整參數網格仍須自行檢查。
+- 資料供應商、日期、周期及成本資料仍限制可執行的研究。缺少必要資料或成本時會顯示缺值或停止執行，不補造結果。
+- 市場價格參考不等同可交易的買入持有比較；本次回測未啟用該比較時會明示。訂單、成交、成本及資金費均屬回測模擬，不代表券商報價或實盤成交，也不保證盈利。
 
 ### English
 
-2.3.0 combines new research capabilities, performance/architecture improvements,
-and fixes. New items are compared with the recorded 2.2.1 baseline. Feature
-ownership and release dates are not inferred for intermediate local patch
-versions without a separate snapshot.
+The 2.3.0 draft adds simulated-account backtests and optional dividend reinvestment, and fixes result views in Backtests, Parameter Matrix and Overview. The version remains unreleased, with its release date to be determined.
 
-#### Added
+#### Backtests and strategy settings
 
-- **Source-domain computation and cross-market signal alignment.** External reference data can declare a fixed source window; computed fields operate on the original source timeline before availability-based alignment to the execution market. For example, KOSPI returns are computed on KOSPI sessions before driving SNDK decisions, not on a forward-filled US timeline.
-- **Cross-market same-session dynamic positions.** The shared `position_decision` block maps positive/negative/zero signals to long/short/flat, with no action for missing or ineligible data. Eligible evidence must be available by the pre-open cutoff and within its age limit; positions open and flatten within the destination session with both trading legs costed. Closed-market, stale or late signals are not carried forward. This extends cross-market timing combinations, not short-selling in general.
-- **New research templates.** BTCUSD 1-minute SMA Matrix/WFA (110 candidates), BTCUSDT 2–5% drops in 0.1% steps with 1–20 bar holds (620 candidates), and KOSPI-to-SNDK same-session direction. Templates can be initialized locally; they do not guarantee every provider/date combination supplies the required data.
+- Run simulated-account backtests through the existing strategy blocks and CONFIG settings. Perpetual-contract examples use BTCUSDT, settle in USDT, and include simulated trading costs and funding fees.
+- Stock/spot cash accounts handle corporate events when the source provides the corresponding data. Keep dividends as cash or choose simulated reinvestment. Missing dividend data is not invented. Dividend tax is not modeled; reinvestment does not reproduce a broker's dividend reinvestment service or actual payment dates.
+- Ordinary backtests, Parameter Matrix and walk-forward analysis (WFA) remain available. Cross-market strategies use source dates, availability times and age limits to decide whether a signal can be used, avoiding data that was not yet available. Availability assumptions in examples do not establish historical point-in-time correctness.
 
-#### Improved
+#### Results and charts
 
-- **Bounded large intraday studies.** Data ingress and candidate summaries are processed in batches, with detail replay governed by retention settings. The 620-candidate example retains every ranking row and replays the top ten; WFA retains the selected training candidate before OOS testing. Matrix and WFA themselves predate this release.
-- **Shared Rust data kernel and cohesive modules.** MDBv3 owns time/session semantics, reference eligibility, validation and atomic sealing. Execution consumes the verified batches without reopening a different copy. Focused modules preserve the public entry while removing circular dependencies and overlapping routes.
-- **Bounded storage and delivery.** Shared Parquet tables, canonical candidate indexes and shared chart objects reduce redundant reads and large JSON copies. Full records remain pageable and charts have bounded delivery; metrics still use complete source data.
-- **Clearer progress and early admission.** Progress includes local computer time, substeps, page/row counts and failure locations. Strategy combinations and output capabilities are checked before execution. Submitted jobs run in order with separate logs.
-- **Local/browser safety.** Local access, request-origin checks and artifact integrity are enforced. Charts release resources on page exit and build/memory gates guard regressions; the application keeps local Plotly without a CDN or another chart framework.
+- View orders, actual simulated fills, complete trade cycles, cash, positions and costs on the backtest page, alongside equity, drawdown, monthly charts and individual records.
+- Open the selected candidate's backtest from Overview or Parameter Matrix. Filter candidates by closed-cycle win rate, with zero values distinguished from missing values. Metrics are marked unavailable when their calculation requirements are not met.
+- Parameter Matrix and WFA training results can retain a Summary first; use the same source to inspect a selected candidate's detailed records when needed. Ordinary backtests and selected out-of-sample tests provide full results.
 
-#### Fixed
+#### Limitations
 
-- Candidate locators, identities, tables and metric handoffs that caused completed simulations to fail validation, export or frontend loading.
-- WFA admission confused with actual window execution, and intraday reference timing validation.
-- Saved holdings, signals, allocation changes and contributions missing from views; whole-history allocation charts no longer depend on the current table page.
-- Minute observation counts labelled as drawdown days. Execution time, session-based performance and portfolio interval outcomes are distinguished; intervals are not relabelled as closed asset trades.
-- Stale display caches can be rebuilt from intact verified originals without rerunning the backtest. Missing or corrupt original evidence still fails explicitly.
+- Existing local BTCUSD settings and WFA copies do not switch markets or recalculate results automatically; select the new examples and run a new backtest to study BTCUSDT perpetual contracts.
 
-#### Release boundaries
-
-Rust backtesting/metrics, Parquet, holdings/contributions, Matrix and WFA already
-existed; intraday/multi-timeframe research and intraday equity arrived in 2.2.0.
-Restoring them is a fix, not a new 2.3.0 feature. Assumed source-availability lag
-is not proof of historical point-in-time correctness. Final acceptance must be
-repeated for the exact release. This remains an unreleased record, not proof of
-a GitHub publication or live-trading capability.
-
-### Evidence / 核對入口
-
-- [來源市場計算欄位測試](../tests/test_v230_phase4_source_domain_computed_fields_red.py)
-- [跨市場同一時段動態持倉測試](../tests/test_v230_phase4_dynamic_target_same_session_action_red.py)
-- [110 組矩陣／WFA 範本測試](../tests/test_v230_phase3_matrix_wfa_examples.py)
-- [620 組分鐘線研究測試](../tests/test_v230_phase4_large_minute_matrix_wfa.py)
-- [共用結果讀取及資料完整性測試](../tests/test_indexed_detail_projection.py)
-- [目前架構及責任邊界](../skills/lo2cin4bt/references/runtime-architecture.md)
+- Run the 12 included backtest configurations through your selected data source; new markets and complete parameter grids still need your own checks.
+- Providers, dates, timeframes and cost data still limit which studies can run. Missing required data or costs produce missing values or stop execution; results are not fabricated.
+- A market-price reference is not a tradable buy-and-hold comparison. A backtest states when that comparison was not enabled. Orders, fills, costs and funding fees are backtest simulations; they do not represent broker quotes or live executions and do not guarantee profits.
 
 ## 2.2.1 - Adjusted Price Data Validation Fix
 

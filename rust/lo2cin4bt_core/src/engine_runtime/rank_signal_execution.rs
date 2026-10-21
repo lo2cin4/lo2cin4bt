@@ -9,7 +9,7 @@ pub(super) fn execute_daily_rank_request_batch(
     let expected_config = serde_json::to_value(accounting_config(first_request)?)
         .map_err(|error| EngineRuntimeError::InvalidRequest(error.to_string()))?;
     for request in &input.engine_requests {
-        request.validate().map_err(runtime_request_error)?;
+        validate_runtime_request_for_bundle(request, &input.market_data_bundle)?;
         if request.data_requirements.symbols != input.market_data_bundle.symbols {
             return Err(EngineRuntimeError::InvalidBundle(
                 "bundle symbols do not match EngineRequest batch".to_string(),
@@ -183,6 +183,24 @@ pub(super) fn execute_daily_rank(
     serde_json::to_value(summary).map_err(|error| EngineRuntimeError::Accounting(error.to_string()))
 }
 
+fn rank_history_prices(request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle, frame: &DataFrame) -> Result<Vec<Vec<f64>>, EngineRuntimeError> {
+    let sparse = request.simulation.cash_quantity_capability.as_ref().is_some_and(|capability| capability["schema_version"] == "cash_quantity_execution.v5")
+        && bundle.execution_stream.bar_spec.unit == ContractBarUnitV1::Day;
+    if !sparse { return close_prices(frame, &bundle.symbols); }
+    let start = request.workflow.window.as_ref().ok_or_else(|| EngineRuntimeError::InvalidRequest("stock rank financial window missing".into()))?.start.as_str();
+    let dates = bundle_time_strings(bundle, frame)?;
+    bundle.symbols.iter().map(|symbol| {
+        let column=frame.column(symbol).map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?.cast(&DataType::Float64).map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
+        column.f64().map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?.iter().enumerate().map(|(row,value)| {
+            match value {
+                Some(price) if price.is_finite() && price > 0.0 => Ok(price),
+                Some(price) if price.is_nan() && dates[row].get(..10).is_some_and(|label| label < start) => Ok(f64::NAN),
+                _ => Err(EngineRuntimeError::MarketData(format!("stock rank price unavailable in financial window for {symbol}"))),
+            }
+        }).collect()
+    }).collect()
+}
+
 pub(super) fn daily_rank_evaluation_data(
     requests: &[EngineRequestV2],
     history_bundles: &[&RuntimeMarketDataBundle],
@@ -203,7 +221,7 @@ pub(super) fn daily_rank_evaluation_data(
     let (history_dates, history_open) = if requires_open {
         let open_frame = read_bundle_table(history_bundle, "open")?;
         let dates = aligned_dates(history_bundle, &close_frame, &open_frame)?;
-        let prices = close_prices(&open_frame, &history_bundle.symbols)?;
+        let prices = rank_history_prices(first_request, history_bundle, &open_frame)?;
         let flattened = (0..open_frame.height())
             .flat_map(|row| prices.iter().map(move |column| column[row]))
             .collect::<Vec<_>>();
@@ -214,7 +232,7 @@ pub(super) fn daily_rank_evaluation_data(
             Vec::new(),
         )
     };
-    let prices = close_prices(&close_frame, &history_bundle.symbols)?;
+    let prices = rank_history_prices(first_request, history_bundle, &close_frame)?;
     let history_close = (0..close_frame.height())
         .flat_map(|row| prices.iter().map(move |column| column[row]))
         .collect::<Vec<_>>();
@@ -236,7 +254,7 @@ pub(super) fn daily_rank_evaluation_data(
                 "candidate source-domain bundle timeline does not match the batch".to_string(),
             ));
         }
-        let candidate_prices = close_prices(&candidate_close_frame, &candidate_bundle.symbols)?;
+        let candidate_prices = rank_history_prices(request, candidate_bundle, &candidate_close_frame)?;
         let candidate_history_close = (0..candidate_close_frame.height())
             .flat_map(|row| candidate_prices.iter().map(move |column| column[row]))
             .collect::<Vec<_>>();
@@ -251,6 +269,7 @@ pub(super) fn daily_rank_evaluation_data(
             &history_dates,
         )?;
         materialize_daily_rank_candidate_for_evaluation(
+            request,
             &mut candidate,
             &history_dates,
             &candidate_history_close,
@@ -296,6 +315,7 @@ pub(super) fn daily_rank_evaluation_data(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_daily_rank_candidate_for_evaluation(
+    request: &EngineRequestV2,
     candidate: &mut DailyRankBatchCandidateInput,
     history_dates: &[String],
     history_close: &[f64],
@@ -315,6 +335,16 @@ pub(super) fn materialize_daily_rank_candidate_for_evaluation(
         &candidate.feature_specs,
     )
     .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
+    if let Some(rank_by) = candidate.rank_by.as_deref() {
+        super::dependency_readiness::admit_rank(
+            request,
+            &fields,
+            rank_by,
+            candidate.eligible_rule.as_ref(),
+            evaluation_start,
+            columns,
+        )?;
+    }
     if candidate.eligible.len() != expected_len {
         candidate.eligible = if let Some(rule) = &candidate.eligible_rule {
             evaluate_condition(rule, &fields, history_rows, columns)
@@ -334,11 +364,14 @@ pub(super) fn materialize_daily_rank_candidate_for_evaluation(
             })?
             .trim()
             .to_lowercase();
-        candidate.score = fields.get(&rank_by).cloned().ok_or_else(|| {
-            EngineRuntimeError::InvalidAllocation(format!(
-                "rank_by field was not produced by Rust computed fields: {rank_by}"
-            ))
-        })?;
+        candidate.score = fields
+            .get(&rank_by)
+            .map(|values| values.as_slice().to_vec())
+            .ok_or_else(|| {
+                EngineRuntimeError::InvalidAllocation(format!(
+                    "rank_by field was not produced by Rust computed fields: {rank_by}"
+                ))
+            })?;
     }
     candidate.eligible = slice_flat_rows(
         &candidate.eligible,

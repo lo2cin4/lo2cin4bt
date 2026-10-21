@@ -37,13 +37,10 @@ MANIFEST_PATH = (
     / "market-data-bundle-v3.example.json"
 )
 FIXTURE_ROOT = REPO_ROOT / "tests" / "fixtures" / "v230" / "cross-market-replay-v1"
-ENGINE_BINARY = (
-    REPO_ROOT
-    / "rust"
-    / "lo2cin4bt_core"
-    / "target"
-    / "release"
-    / ("engine_service_cli.exe" if os.name == "nt" else "engine_service_cli")
+from runtime_transport.rust_core_bridge import _rust_target_root
+
+ENGINE_BINARY = _rust_target_root() / "release" / (
+    "engine_service_cli.exe" if os.name == "nt" else "engine_service_cli"
 )
 RUST_CRATE = REPO_ROOT / "rust" / "lo2cin4bt_core"
 
@@ -56,8 +53,12 @@ def _resolve_project_rust_authority() -> tuple[str, Path, Path, Path]:
     rustup_command = shutil.which("rustup")
     assert rustup_command is not None
     rustup_path = Path(rustup_command).resolve()
-    cargo_home = rustup_path.parent.parent
-    rustup_home = cargo_home.parent / ".rustup"
+    # Capture the selected host layout once. The graph probe below still clears
+    # polluted per-test variables and explicitly uses these verified paths.
+    cargo_home = Path(os.environ.get("CARGO_HOME") or rustup_path.parent.parent)
+    rustup_home = Path(
+        os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"
+    )
     environment = os.environ.copy()
     environment["CARGO_HOME"] = str(cargo_home)
     environment["RUSTUP_HOME"] = str(rustup_home)
@@ -71,6 +72,16 @@ def _resolve_project_rust_authority() -> tuple[str, Path, Path, Path]:
         "CARGO_ENCODED_RUSTFLAGS",
     ):
         environment.pop(key, None)
+    candidates = sorted((rustup_home / "toolchains").glob(f"{channel}-*/bin/cargo*"))
+    installed = [p for p in candidates if p.name in {"cargo", "cargo.exe"}]
+    if len(installed) == 1:
+        cargo_path = installed[0].resolve()
+        version = subprocess.run(
+            [str(cargo_path), "--version"], capture_output=True, text=True,
+            timeout=30, check=True, env=environment,
+        ).stdout.split()
+        assert version[:2] == ["cargo", channel], version
+        return channel, cargo_path, cargo_home, rustup_home
     completed = subprocess.run(
         [str(rustup_path), "which", "cargo", "--toolchain", channel],
         capture_output=True,

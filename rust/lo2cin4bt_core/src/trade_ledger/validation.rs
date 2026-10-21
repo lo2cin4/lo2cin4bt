@@ -34,11 +34,11 @@ pub(super) fn count(row: &BTreeMap<String, Value>, key: &str) -> Result<usize, L
 /// Re-run at publication/read boundaries. The presence of a summary is the
 /// capability proof, including a validated zero-trade result. All three roles
 /// are mandatory together; an absent old ledger is never interpreted as empty.
-pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerError> {
+pub fn validate_ledger_sources(view: LedgerSourceView<'_>) -> Result<(), LedgerError> {
     if view.summary.len() != 1 {
         return Err(fail("expected exactly one ledger summary"));
     }
-    for row in view.summary.iter().chain(view.cycles).chain(view.fills) {
+    for row in view.summary {
         if text(row, "Ledger_contract")? != CONTRACT {
             return Err(fail("unsupported ledger contract"));
         }
@@ -50,7 +50,7 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
     {
         return Err(fail("unsupported ledger accounting basis"));
     }
-    let mut cycles = BTreeMap::new();
+    let index=crate::result_validator::identity_index::ValidationIdentityIndex::new().map_err(|e|fail(e.0))?;
     let mut closed = 0;
     let mut wins = 0;
     let mut gross = 0.0;
@@ -58,9 +58,11 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
     let mut borrow = 0.0;
     let mut closed_pnl = 0.0;
     let mut open_pnl = 0.0;
-    for row in view.cycles {
+    visit_rows(view.cycles, &mut |row, position| {
+        if text(row, "Ledger_contract")? != CONTRACT { return Err(fail("unsupported ledger contract")); }
+        index.set_row("cycle_rows", &position.to_string(), row).map_err(|e|fail(e.0))?;
         let id = text(row, "Trade_id")?;
-        if cycles.insert(id, row).is_some() {
+        if !index.insert("cycles",id,position).map_err(|e|fail(e.0))? {
             return Err(fail("duplicate trade id"));
         }
         text(row, "Asset")?;
@@ -108,15 +110,12 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
         gross += g;
         fees += f;
         borrow += b;
-    }
-    let mut fill_ids = BTreeSet::new();
+        Ok(())
+    })?;
     let mut fill_cost = 0.0;
-    let mut allocated: BTreeMap<&str, (usize, f64, f64)> = BTreeMap::new();
-    let mut opened = BTreeSet::new();
-    let mut exited = BTreeSet::new();
-    let mut active_assets = BTreeMap::new();
-    for row in view.fills {
-        if !fill_ids.insert(text(row, "Order_id")?) {
+    visit_rows(view.fills, &mut |row, _| {
+        if text(row, "Ledger_contract")? != CONTRACT { return Err(fail("unsupported ledger contract")); }
+        if !index.insert("fill_ids",text(row,"Order_id")?,1).map_err(|e|fail(e.0))? {
             return Err(fail("duplicate fill id"));
         }
         let time = text(row, "Time")?;
@@ -135,8 +134,10 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
         let get_ref = |key: &str| -> Result<Option<&str>, LedgerError> {
             match row.get(key) {
                 Some(Value::Null) => Ok(None),
-                Some(Value::String(id)) if cycles.contains_key(id.as_str()) => {
-                    if text(cycles[id.as_str()], "Asset")? != asset {
+                Some(Value::String(id)) => {
+                    let position=index.position("cycles",id).map_err(|e|fail(e.0))?
+                        .ok_or_else(||fail("missing/unknown fill trade reference"))?;
+                    if text(&cycle_row(&index, position)?, "Asset")? != asset {
                         return Err(fail("cross-asset fill reference"));
                     }
                     Ok(Some(id.as_str()))
@@ -147,7 +148,9 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
         let close = get_ref("Closed_trade_id")?;
         let open = get_ref("Opened_trade_id")?;
         let prior = get_ref("Position_trade_id")?;
-        if prior != active_assets.get(asset).copied() {
+        let active_id = index.position("active_assets",asset).map_err(|e|fail(e.0))?
+            .map(|position|cycle_row(&index,position).and_then(|row|text(&row,"Trade_id").map(str::to_owned))).transpose()?;
+        if prior != active_id.as_deref() {
             return Err(fail(
                 "asset has overlapping or discontinuous position cycles",
             ));
@@ -166,72 +169,76 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
             1.0
         };
         if let Some(id) = prior {
-            let c = cycles[id];
-            if (text(c, "Side")? == "long") != (b > 0.0) {
+            let c = cycle_row(&index,index.position("cycles",id).map_err(|e|fail(e.0))?.ok_or_else(||fail("unknown cycle"))?)?;
+            if (text(&c, "Side")? == "long") != (b > 0.0) {
                 return Err(fail("fill side mismatch"));
             }
-            if !opened.contains(id) || exited.contains(id) {
+            if !index.contains("opened",id).map_err(|e|fail(e.0))? || index.contains("exited",id).map_err(|e|fail(e.0))? {
                 return Err(fail("fill outside active lifecycle"));
             }
-            let value = allocated.entry(id).or_default();
-            value.0 += 1;
-            value.1 += if reversed { fee * fraction } else { fee };
+            let mut value = index.f64_totals::<2>("allocated",id).map_err(|e|fail(e.0))?.unwrap_or([0.0;2]);
+            index.increment("allocation_counts",id).map_err(|e|fail(e.0))?;
+            value[0] += if reversed { fee * fraction } else { fee };
             if !reversed && a.abs() > b.abs() {
-                value.2 += notional;
+                value[1] += notional;
             }
+            index.set_f64_totals("allocated",id,value).map_err(|e|fail(e.0))?;
         }
         if let Some(id) = close {
-            active_assets.remove(asset);
-            let c = cycles[id];
-            if !exited.insert(id)
-                || text(c, "Status")? != "closed"
-                || text(c, "Exit_time")? != time
-                || text(c, "Exit_phase")? != phase
+            index.remove("active_assets",asset).map_err(|e|fail(e.0))?;
+            let c = cycle_row(&index,index.position("cycles",id).map_err(|e|fail(e.0))?.ok_or_else(||fail("unknown cycle"))?)?;
+            if !index.insert("exited",id,1).map_err(|e|fail(e.0))?
+                || text(&c, "Status")? != "closed"
+                || text(&c, "Exit_time")? != time
+                || text(&c, "Exit_phase")? != phase
             {
                 return Err(fail("invalid closing fill"));
             }
         }
         if let Some(id) = open {
-            active_assets.insert(asset, id);
-            let c = cycles[id];
-            if !opened.insert(id)
-                || text(c, "Entry_time")? != time
-                || text(c, "Entry_phase")? != phase
-                || (text(c, "Side")? == "long") != (a > 0.0)
+            index.insert("active_assets",asset,index.position("cycles",id).map_err(|e|fail(e.0))?.ok_or_else(||fail("unknown cycle"))?).map_err(|e|fail(e.0))?;
+            let c = cycle_row(&index,index.position("cycles",id).map_err(|e|fail(e.0))?.ok_or_else(||fail("unknown cycle"))?)?;
+            if !index.insert("opened",id,1).map_err(|e|fail(e.0))?
+                || text(&c, "Entry_time")? != time
+                || text(&c, "Entry_phase")? != phase
+                || (text(&c, "Side")? == "long") != (a > 0.0)
             {
                 return Err(fail("invalid opening fill"));
             }
-            let value = allocated.entry(id).or_default();
-            value.0 += 1;
-            value.1 += if reversed {
+            let mut value = index.f64_totals::<2>("allocated",id).map_err(|e|fail(e.0))?.unwrap_or([0.0;2]);
+            index.increment("allocation_counts",id).map_err(|e|fail(e.0))?;
+            value[0] += if reversed {
                 fee * (1.0 - fraction)
             } else {
                 fee
             };
-            value.2 += if reversed {
+            value[1] += if reversed {
                 notional * (1.0 - fraction)
             } else {
                 notional
             };
+            index.set_f64_totals("allocated",id,value).map_err(|e|fail(e.0))?;
         }
         fill_cost += fee;
-    }
-    for (id, row) in &cycles {
-        let &(fills, fee, entry) = allocated
-            .get(id)
-            .ok_or_else(|| fail("position without fills"))?;
-        if fills != count(row, "Fill_count")?
-            || (text(row, "Status")? == "closed") != exited.contains(id)
-        {
+        Ok(())
+    })?;
+    visit_rows(view.cycles, &mut |row, _| {
+        let id=text(row,"Trade_id")?;
+        let [fee,entry]=index.f64_totals::<2>("allocated",id).map_err(|e|fail(e.0))?
+            .ok_or_else(||fail("position without fills"))?;
+        let fills=index.position("allocation_counts",id).map_err(|e|fail(e.0))?.ok_or_else(||fail("missing allocation count"))?;
+        if fills != count(row,"Fill_count")?
+            || (text(row,"Status")?=="closed") != index.contains("exited",id).map_err(|e|fail(e.0))? {
             return Err(fail("position fill count/exit mismatch"));
         }
-        equal(fee, number(row, "Trade_cost")?, "per-position fee")?;
-        equal(entry, number(row, "Entry_notional")?, "entry notional")?;
-    }
+        equal(fee,number(row,"Trade_cost")?,"per-position fee")?;
+        equal(entry,number(row,"Entry_notional")?,"entry notional")?;
+        Ok(())
+    })?;
     for (key, actual) in [
         ("Closed_count", closed),
-        ("Open_count", cycles.len() - closed),
-        ("Fill_count", view.fills.len()),
+        ("Open_count", view.cycles.row_count() - closed),
+        ("Fill_count", view.fills.row_count()),
         ("Win_count", wins),
     ] {
         if count(summary, key)? != actual {
@@ -249,7 +256,7 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
     }
     equal(fill_cost, fees, "fill fee sum")?;
     if let Some(rows) = view.pnl {
-        super::attribution::validate(view, rows)?;
+        super::attribution::validate_sources(view, rows, &index)?;
     } else if summary.get("Pnl_contract").is_some_and(|v| !v.is_null()) {
         return Err(fail("declared valuation P&L ledger is missing"));
     }
@@ -263,4 +270,57 @@ pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerErr
         closed_pnl + open_pnl,
         "published ledger equity",
     )
+}
+
+/// Complete repeatable ledger sources. Summary stays a single bounded row.
+#[derive(Clone, Copy)]
+pub struct LedgerSourceView<'a> {
+    pub cycles: &'a dyn crate::result_validator::ResultRowSource,
+    pub fills: &'a dyn crate::result_validator::ResultRowSource,
+    pub summary: &'a [BTreeMap<String, Value>],
+    pub pnl: Option<&'a dyn crate::result_validator::ResultRowSource>,
+}
+
+
+/// Borrowed inline results use the very same validator as staged disk results.
+pub fn validate_ledger_tables(view: LedgerTableView<'_>) -> Result<(), LedgerError> {
+    validate_ledger_sources(view.sources().view())
+}
+
+pub(crate) struct InlineLedgerSources<'a> {
+    cycles: crate::result_validator::SliceResultRows<'a>,
+    fills: crate::result_validator::SliceResultRows<'a>,
+    summary: &'a [BTreeMap<String, Value>],
+    pnl: Option<crate::result_validator::SliceResultRows<'a>>,
+}
+impl<'a> LedgerTableView<'a> {
+    pub(crate) fn sources(self) -> InlineLedgerSources<'a> {
+        InlineLedgerSources {cycles: crate::result_validator::SliceResultRows(self.cycles),
+            fills: crate::result_validator::SliceResultRows(self.fills), summary: self.summary,
+            pnl: self.pnl.map(crate::result_validator::SliceResultRows)}
+    }
+}
+impl InlineLedgerSources<'_> {
+    pub(crate) fn view(&self) -> LedgerSourceView<'_> {
+        LedgerSourceView {cycles:&self.cycles, fills:&self.fills, summary:self.summary,
+            pnl:self.pnl.as_ref().map(|rows|rows as &dyn crate::result_validator::ResultRowSource)}
+    }
+}
+
+pub(super) fn visit_rows(source: &dyn crate::result_validator::ResultRowSource,
+    visitor: &mut dyn FnMut(&BTreeMap<String,Value>,usize)->Result<(),LedgerError>)
+    ->Result<(),LedgerError> {
+    let mut seen = 0usize;
+    source.visit(&mut |row| {
+        if seen >= source.row_count() { return Err(crate::result_validator::ResultValidationError("extra ledger source rows".into())); }
+        visitor(row,seen).map_err(|e|crate::result_validator::ResultValidationError(e.0))?;
+        seen += 1; Ok(())
+    }).map_err(|e|fail(e.0))?;
+    if seen != source.row_count() { return Err(fail("missing ledger source rows")); }
+    Ok(())
+}
+pub(super) fn cycle_row(index: &crate::result_validator::identity_index::ValidationIdentityIndex,
+    position: usize)->Result<BTreeMap<String,Value>,LedgerError> {
+    index.row("cycle_rows",&position.to_string()).map_err(|e|fail(e.0))?
+        .ok_or_else(||fail("unknown indexed cycle"))
 }

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import inspect
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,9 +15,115 @@ from app.runtime.runtime import AppRuntimeService
 from app.runtime import run_orchestration as orchestration
 from dataloader.market_data_loader import MarketDataContractError
 from dataloader.bundle_loader import classify_atomic_seal_failure_progress_kind
+from runtime_contracts.windows_path_io import io_path, read_bytes as io_read_bytes
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _source_continuation_fixture(tmp_path, monkeypatch):
+    from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config, plan_strategy_execution
+    runtime = AppRuntimeService(tmp_path)
+    config = REPO_ROOT / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    raw = runtime._load_json_config(config)
+    normalized = normalize_strategy_run_config(raw, source_path=config, repo_root=runtime.repo_root)
+    root = runtime.registry.build_run_paths("source-failed")["snapshot_dir"]
+    for name, value in {"run_config.json": raw, "strategy_run.json": normalized,
+                        "execution_plan.json": plan_strategy_execution(normalized)}.items():
+        runtime.registry.write_snapshot_file("source-failed", name, value)
+    bundle_id = "mdbv3-sha256-" + "a" * 64
+    manifest_path = root / "market_data_bundle" / bundle_id / "manifest.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text("{}")
+    ref = {"source_run_id": "source-failed", "bundle_id": bundle_id, "content_hash": "a" * 64}
+    runtime.registry.write_snapshot_file("source-failed", "market_data_bundle_ref.json", {
+        **ref, "manifest_path": str(manifest_path),
+    })
+    entry = {"run_id": "source-failed", "module": "autorunner", "status": "failed",
+             "market_data_bundle_id": bundle_id, "market_data_bundle_hash": "a" * 64,
+             "market_data_bundle_manifest": str(manifest_path)}
+    stage = runtime._new_stage_status("source-failed", "autorunner")
+    for row in stage["stages"]:
+        if row["stage"] in {"config_validation", "dataloader"}:
+            row["status"] = "completed"
+    runtime.registry.write_registry_entry(entry)
+    runtime.registry.write_stage_status("source-failed", stage)
+    manifest = {"schema_version": "market_data_bundle.v3", "bundle_id": bundle_id,
+                "tables": {"execution_rows": {"row_count": 2}}}
+    def opened(path):
+        return SimpleNamespace(manifest_path=Path(path), bundle_id=bundle_id, content_hash="a" * 64,
+            read_manifest=lambda: manifest, validate_against_engine_request=lambda request: None,
+            primary_frame=lambda: pd.DataFrame({"BTCUSDT": [100., 101.]}, index=pd.date_range("2026-06-01", periods=2)))
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", opened)
+    def replay(*args, **kwargs):
+        pytest.fail("source continuation must not duplicate full native replay")
+    monkeypatch.setattr(orchestration, "validate_market_data_bundle_v3_replay", replay)
+    return runtime, config, ref, root, entry, stage
+
+
+@pytest.mark.parametrize("damage", ["running", "finance", "config", "hash", "typed_source", "manifest"])
+def test_source_continuation_rejects_before_new_attempt_mutation(tmp_path, monkeypatch, damage):
+    runtime, config, ref, root, entry, stage = _source_continuation_fixture(tmp_path, monkeypatch)
+    if damage == "running":
+        entry["status"] = "running"
+        runtime.registry.write_registry_entry(entry)
+    elif damage == "finance":
+        next(s for s in stage["stages"] if s["stage"] == "backtester")["status"] = "completed"
+        runtime.registry.write_stage_status("source-failed", stage)
+    elif damage == "config":
+        runtime.registry.write_snapshot_file("source-failed", "run_config.json", {})
+    elif damage == "hash":
+        ref["content_hash"] = "b" * 64
+    elif damage == "typed_source":
+        monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: (_ for _ in ()).throw(ValueError("typed manifest rejected")))
+    else:
+        runtime.registry.write_snapshot_file("source-failed", "market_data_bundle_ref.json", {
+            **ref, "manifest_path": str(tmp_path / "outside"),
+        })
+    before = runtime.registry.load_registry_entry("source-failed")
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: pytest.fail("no new attempt before guards"))
+    with pytest.raises(ValueError, match="manifest ownership" if damage == "manifest" else None):
+        runtime.run_autorunner_config(str(config), lambda *_: None, source_continuation=ref)
+    assert runtime.registry.load_registry_entry("source-failed") == before
+
+
+def test_source_continuation_uses_normal_backtester_without_provider(tmp_path, monkeypatch):
+    runtime, config, ref, root, entry, stage = _source_continuation_fixture(tmp_path, monkeypatch)
+    before = runtime.registry.load_registry_entry("source-failed")
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: "continued-attempt")
+    calls = []
+    class Loader:
+        def __init__(self, **kwargs): pass
+        def load_market_data_bundle(self, *args, **kwargs): pytest.fail("no provider download")
+    class Runner:
+        def __init__(self, **kwargs): pass
+        def run_backtest(self, *args, **kwargs):
+            calls.append("normal backtester")
+            raise RuntimeError("deliberate financial stop")
+    monkeypatch.setattr(orchestration, "_autorunner_data_loader_cls", lambda: Loader)
+    monkeypatch.setattr(orchestration, "_autorunner_backtest_runner_cls", lambda: Runner)
+    result = runtime.run_autorunner_config(str(config), lambda *_: None, source_continuation=ref)
+    assert calls == ["normal backtester"]
+    assert result["status"] == "failed"
+    assert runtime.registry.load_registry_entry("source-failed") == before
+    new = runtime.registry.load_registry_entry("continued-attempt")
+    assert new["source_continuation"]["source_run_id"] == "source-failed"
+    assert new["source_continuation"]["new_provider_request"] is False
+
+
+@pytest.mark.parametrize("long_path", [False, True])
+def test_registry_manifest_path_comparison_normalizes_windows_extended_paths(
+    tmp_path: Path,
+    long_path: bool,
+) -> None:
+    manifest = tmp_path / "run_snapshots" / "source" / "manifest.json"
+    if long_path:
+        manifest = manifest.parent / ("nested" * 15) / ("nested" * 15) / "manifest.json"
+    Path(io_path(manifest.parent)).mkdir(parents=True)
+    Path(io_path(manifest)).write_text("{}", encoding="utf-8")
+    registered = "\\\\?\\" + str(manifest)
+
+    assert orchestration._same_resolved_registry_path(registered, manifest)
 
 
 def test_shared_candidate_table_names_remain_stable_after_index_publication(
@@ -51,6 +158,31 @@ def test_shared_candidate_table_names_remain_stable_after_index_publication(
     assert candidate_table.is_file()
 
 
+def test_sealed_bundle_reuse_rejects_uncommitted_source_without_creating_snapshot(
+    tmp_path: Path,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    destination = (
+        runtime.registry.resolve_run_paths("new-run")["snapshot_dir"]
+        / "market_data_bundle"
+        / ("mdbv3-sha256-" + "a" * 64)
+    )
+    reference = {
+        "source_run_id": "missing-source",
+        "bundle_id": "mdbv3-sha256-" + "a" * 64,
+        "content_hash": "a" * 64,
+    }
+
+    with pytest.raises(ValueError, match="source run is not a matching completed run"):
+        runtime._reuse_sealed_market_data_bundle(
+            reference=reference,
+            engine_request={},
+            destination_root=destination,
+        )
+
+    assert not destination.exists()
+
+
 def test_atomic_seal_failure_progress_only_labels_reference_evidence_rejections() -> None:
     assert (
         classify_atomic_seal_failure_progress_kind(
@@ -69,7 +201,7 @@ def test_atomic_seal_failure_progress_only_labels_reference_evidence_rejections(
 
 
 def test_app_export_progress_starts_before_artifact_finalization() -> None:
-    source = inspect.getsource(orchestration._RunOrchestrationMixin.run_autorunner_config)
+    source = inspect.getsource(orchestration._RunOrchestrationMixin._finalize_autorunner_outputs)
 
     assert source.index('substep="export_start"') < source.index(
         "artifacts = self._collect_autorunner_artifacts"
@@ -729,6 +861,1239 @@ def test_result_validation_stage_fails_closed_when_report_is_missing(
         )
 
 
+def test_result_validation_stage_accepts_verified_cash_ledger_without_portfolio_report(
+    tmp_path: Path,
+) -> None:
+    from backtester.BacktestResult_backtester import CashLedgerOnlyResult
+    from utils.filename_utils import artifact_run_id_from_canonical_id
+
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "cash_ledger_validation_run"
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    artifact_run_id = artifact_run_id_from_canonical_id(candidate_id)
+    financial_path = tmp_path / "cash_financial_events.v1.parquet"
+    lineage_path = tmp_path / "cash_fill_lineage.v1.parquet"
+    lineage_manifest_path = tmp_path / "cash_fill_lineage.v1.manifest.json"
+    pd.DataFrame(
+        {
+            "stable_event_id": ["event-1"],
+            "event_order": [1],
+            "fill_id": ["fill-1"],
+            "event_kind": ["fill"],
+            "effective_time_decimal": ["20260922100000000000"],
+            "sequence_decimal": ["1"],
+            "canonical_payload": ['{"schema_version":"cash_financial_event.v1","event_id":"event-1","event_kind":"fill","fill_id":"fill-1"}'],
+        }
+    ).to_parquet(financial_path, index=False)
+    pd.DataFrame(
+        {
+            "fill_id": ["fill-1"],
+            "execution_source_row_id": ["execution-row-1"],
+            "destination_row_id": ["destination-row-1"],
+            "prior_capacity_source_row_id": ["capacity-row-0"],
+            "prior_capacity_source_identity": ["provider:fixture:volume"],
+        }
+    ).to_parquet(lineage_path, index=False)
+    financial_hash = hashlib.sha256(financial_path.read_bytes()).hexdigest()
+    lineage_hash = hashlib.sha256(lineage_path.read_bytes()).hexdigest()
+    lineage_manifest = {
+        "schema_version": "cash_fill_lineage.v1",
+        "run_id": artifact_run_id,
+        "candidate_id": candidate_id,
+        "input_key": "b" * 64,
+        "financial_artifact_sha256": financial_hash,
+        "artifact_file_sha256": lineage_hash,
+        "row_count": 1,
+    }
+    lineage_manifest_bytes = json.dumps(lineage_manifest).encode("utf-8")
+    lineage_manifest_path.write_bytes(lineage_manifest_bytes)
+    ledger = CashLedgerOnlyResult.from_rust_result(
+        {
+            "schema_version": "cash_ledger_result.v1",
+            "result_type": "cash_ledger_only",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "status": "filled",
+            "currency": "USD",
+            "starting_cash_atoms": "1000000",
+            "cash_atoms": "250000",
+            "position_quantity_atoms": "7",
+            "position_basis_atoms": "750000",
+            "execution_source_row_id": "execution-row-1",
+            "destination_row_id": "destination-row-1",
+            "prior_capacity_source_row_id": "capacity-row-0",
+            "prior_capacity_source_identity": "provider:fixture:volume",
+            "performance_claims": False,
+            "artifacts": {
+                "financial_events": {
+                    "schema_version": "cash_financial_events.v1",
+                    "path": str(financial_path),
+                    "sha256": financial_hash,
+            "row_count": 1,
+                },
+                "fill_lineage": {
+                    "schema_version": "cash_fill_lineage.v1",
+                    "path": str(lineage_path),
+                    "manifest_path": str(lineage_manifest_path),
+                    "sha256": lineage_hash,
+                    "manifest_sha256": hashlib.sha256(
+                        lineage_manifest_bytes
+                    ).hexdigest(),
+                    "financial_artifact_sha256": financial_hash,
+                    "row_count": 1,
+                },
+            },
+        },
+        expected_candidate_id=candidate_id,
+    )
+    from backtester.BacktestResult_backtester import CashValuationResult
+
+    long_dir = tmp_path
+    while len(str(long_dir / "cash_valuation_series.v1.parquet")) <= 280:
+        long_dir = long_dir / f"long-path-segment-{len(long_dir.parts):02d}-0123456789"
+    os.makedirs(io_path(long_dir), exist_ok=True)
+    valuation_path = long_dir / "cash_valuation_series.v1.parquet"
+    valuation_manifest_path = long_dir / "cash_valuation_series.v1.manifest.json"
+    pd.DataFrame(
+        {
+            "stable_mark_event_id": ["request-1::valuation_mark:14:close-row-1"],
+            "source_row_id": ["close-row-1"],
+            "source_identity": ["provider:fixture:SNDK:raw"],
+            "event_time_ns": ["1720209600000000000"],
+            "available_time_ns": ["1720209601000000000"],
+            "sequence_decimal": ["3"],
+            "mark_price_atoms": ["100000"],
+            "cash_atoms": ["250000"],
+            "position_quantity_atoms": ["7"],
+            "position_basis_atoms": ["750000"],
+            "entry_fee_pool_atoms": ["0"],
+            "market_value_atoms": ["700000"],
+            "unrealized_atoms": ["-50000"],
+            "nav_atoms": ["950000"],
+            "currency": ["USD"],
+            "currency_source_identity": ["resolver:fixture:SNDK:USD"],
+            "price_scale": ["3"],
+            "price_basis": ["raw_tradable"],
+            "corporate_action_status": ["none"],
+        }
+    ).to_parquet(io_path(valuation_path), index=False)
+    assert len(str(valuation_path)) > 260
+    valuation_hash = hashlib.sha256(io_read_bytes(valuation_path)).hexdigest()
+    valuation_manifest = {
+        "schema_version": "cash_valuation_series.v1",
+        "run_id": artifact_run_id,
+        "candidate_id": candidate_id,
+        "request_id": "request-1",
+        "request_hash": "a" * 64,
+        "source_bundle_id": "bundle-1",
+        "source_content_hash": "b" * 64,
+        "valuation_model_id": "sealed_raw_bar_close_r1",
+        "series_complete": True,
+        "expected_mark_count": 1,
+        "observed_mark_count": 1,
+        "row_count": 1,
+        "artifact_file_sha256": valuation_hash,
+        "artifact_path": str(valuation_path),
+    }
+    valuation_manifest_bytes = json.dumps(valuation_manifest).encode("utf-8")
+    with open(io_path(valuation_manifest_path), "wb") as handle:
+        handle.write(valuation_manifest_bytes)
+    valuation = CashValuationResult.from_rust_result(
+        {
+            "schema_version": "cash_valuation_result.v1",
+            "result_type": "cash_valuation",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "currency": "USD",
+            "valuation_model_id": "sealed_raw_bar_close_r1",
+            "nav_status": "available",
+            "series_complete": True,
+            "expected_mark_count": "1",
+            "observed_mark_count": "1",
+            "window_start": "2026-09-01",
+            "window_end": "2026-09-02",
+            "final_nav_atoms": "950000",
+            "terminal_position_open": True,
+            "terminal_liquidation": False,
+            "performance_claims": False,
+            "total_return_status": "unavailable",
+            "unavailable_reason": None,
+            "artifacts": {
+                "valuation_series": {
+                    "schema_version": "cash_valuation_series.v1",
+                    "path": str(valuation_path),
+                    "manifest_path": str(valuation_manifest_path),
+                    "sha256": valuation_hash,
+                    "manifest_sha256": hashlib.sha256(
+                        valuation_manifest_bytes
+                    ).hexdigest(),
+                    "row_count": "1",
+                }
+            },
+        },
+        expected_candidate_id=candidate_id,
+        expected_request_id="request-1",
+        expected_request_hash="a" * 64,
+        expected_source_bundle_id="bundle-1",
+        expected_source_content_hash="b" * 64,
+    )
+    stage_status = runtime._new_stage_status(run_id, "autorunner")  # noqa: SLF001
+
+    payload = runtime._run_result_validation_stage(  # noqa: SLF001
+        run_id=run_id,
+        stage_status=stage_status,
+        backtest_results={
+            "result_type": "cash_ledger_only",
+            "cash_ledger_result": ledger,
+            "cash_valuation_result": valuation,
+            "portfolio_results": [],
+            "results": [],
+        },
+        emit=lambda _stage, _message: None,
+    )
+
+    assert payload["schema_version"] == "cash_ledger_validation.v1"
+    assert payload["status"] == "valid"
+    assert payload["performance_claims"] is False
+    assert payload["candidate_id"] == candidate_id
+    valuation_validation_path = (
+        runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+        / "cash_valuation_validation.json"
+    )
+    valuation_validation = json.loads(valuation_validation_path.read_text(encoding="utf-8"))
+    assert valuation_validation["schema_version"] == "cash_valuation_validation.v1"
+    assert valuation_validation["status"] == "valid"
+    assert valuation_validation["final_nav_atoms"] == "950000"
+    assert valuation_validation["performance_claims"] is False
+    assert valuation_validation["total_return_status"] == "unavailable"
+    assert not (
+        runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+        / "result_validation_report.json"
+    ).exists()
+
+
+def test_cash_ledger_validation_rejects_artifact_hash_mismatch(
+    tmp_path: Path,
+) -> None:
+    from backtester.BacktestResult_backtester import CashLedgerOnlyResult
+
+    runtime = AppRuntimeService(tmp_path)
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    result = CashLedgerOnlyResult.from_rust_result(
+        {
+            "schema_version": "cash_ledger_result.v1",
+            "result_type": "cash_ledger_only",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "status": "filled",
+            "currency": "USD",
+            "starting_cash_atoms": "1000000",
+            "cash_atoms": "250000",
+            "position_quantity_atoms": "7",
+            "position_basis_atoms": "750000",
+            "execution_source_row_id": "execution-row-1",
+            "destination_row_id": "destination-row-1",
+            "prior_capacity_source_row_id": "capacity-row-0",
+            "prior_capacity_source_identity": "provider:fixture:volume",
+            "performance_claims": False,
+            "artifacts": {
+                "financial_events": {
+                    "schema_version": "cash_financial_events.v1",
+                    "path": str(tmp_path / "missing-financial.parquet"),
+                    "sha256": "c" * 64,
+                    "row_count": 2,
+                },
+                "fill_lineage": {
+                    "schema_version": "cash_fill_lineage.v1",
+                    "path": str(tmp_path / "missing-lineage.parquet"),
+                    "manifest_path": str(tmp_path / "missing-lineage.json"),
+                    "sha256": "d" * 64,
+                    "manifest_sha256": "e" * 64,
+                    "financial_artifact_sha256": "c" * 64,
+                    "row_count": 1,
+                },
+            },
+        },
+        expected_candidate_id=candidate_id,
+    )
+
+    with pytest.raises(ValueError, match="cash_ledger_artifact_invalid"):
+        runtime._run_result_validation_stage(  # noqa: SLF001
+            run_id="cash_ledger_invalid_artifact",
+            stage_status=runtime._new_stage_status(
+                "cash_ledger_invalid_artifact", "autorunner"
+            ),
+            backtest_results={
+                "result_type": "cash_ledger_only",
+                "cash_ledger_result": result,
+                "portfolio_results": [],
+                "results": [],
+            },
+            emit=lambda _stage, _message: None,
+        )
+
+
+def _no_trade_flat_valuation_fixture(tmp_path: Path):
+    from backtester.BacktestResult_backtester import CashLedgerOnlyResult, CashValuationResult
+    from utils.filename_utils import artifact_run_id_from_canonical_id
+
+    candidate_id = "cash_v3_no_entry_probe:single_backtest:fixed"
+    run_id = artifact_run_id_from_canonical_id(candidate_id)
+    series_path = tmp_path / "cash_valuation_series.v1.parquet"
+    manifest_path = tmp_path / "cash_valuation_series.v1.manifest.json"
+    dates = pd.date_range("2026-01-05", periods=5, freq="B")
+    pd.DataFrame(
+        {
+            "stable_mark_event_id": [f"request-1::valuation_mark:{i}:close-{i}" for i in range(5)],
+            "source_row_id": [f"close-{i}" for i in range(5)],
+            "source_identity": ["provider:fixture:SPY:raw"] * 5,
+            "event_time_ns": [str(int(item.timestamp() * 1_000_000_000)) for item in dates],
+            "available_time_ns": [str(int(item.timestamp() * 1_000_000_000) + 1_000_000_000) for item in dates],
+            "sequence_decimal": [str(i + 1) for i in range(5)],
+            "mark_price_atoms": ["100000"] * 5,
+            "cash_atoms": ["1000000"] * 5,
+            "position_quantity_atoms": ["0"] * 5,
+            "position_basis_atoms": ["0"] * 5,
+            "entry_fee_pool_atoms": ["0"] * 5,
+            "market_value_atoms": ["0"] * 5,
+            "unrealized_atoms": ["0"] * 5,
+            "nav_atoms": ["1000000"] * 5,
+            "currency": ["USD"] * 5,
+            "currency_source_identity": ["resolver:fixture:SPY:USD"] * 5,
+            "price_scale": ["3"] * 5,
+            "price_basis": ["raw_tradable"] * 5,
+            "corporate_action_status": ["none"] * 5,
+        }
+    ).to_parquet(io_path(series_path), index=False)
+    series_hash = hashlib.sha256(io_read_bytes(series_path)).hexdigest()
+    manifest = {
+        "schema_version": "cash_valuation_series.v1",
+        "run_id": run_id,
+        "candidate_id": candidate_id,
+        "request_id": "request-1",
+        "request_hash": "a" * 64,
+        "source_bundle_id": "bundle-1",
+        "source_content_hash": "b" * 64,
+        "valuation_model_id": "sealed_raw_bar_close_r1",
+        "series_complete": True,
+        "expected_mark_count": 5,
+        "observed_mark_count": 5,
+        "row_count": 5,
+        "artifact_file_sha256": series_hash,
+        "artifact_path": str(series_path),
+    }
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
+    ledger = CashLedgerOnlyResult.from_rust_result(
+        {
+            "schema_version": "cash_ledger_result.v1",
+            "result_type": "cash_ledger_only",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "status": "no_trade",
+            "currency": "USD",
+            "starting_cash_atoms": "1000000",
+            "cash_atoms": "1000000",
+            "position_quantity_atoms": "0",
+            "position_basis_atoms": "0",
+            "performance_claims": False,
+            "artifacts": {},
+        },
+        expected_candidate_id=candidate_id,
+    )
+    valuation = CashValuationResult.from_rust_result(
+        {
+            "schema_version": "cash_valuation_result.v1",
+            "result_type": "cash_valuation",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "currency": "USD",
+            "valuation_model_id": "sealed_raw_bar_close_r1",
+            "nav_status": "available",
+            "series_complete": True,
+            "expected_mark_count": "5",
+            "observed_mark_count": "5",
+            "window_start": "2026-01-05",
+            "window_end": "2026-01-09",
+            "final_nav_atoms": "1000000",
+            "terminal_position_open": False,
+            "terminal_liquidation": False,
+            "performance_claims": False,
+            "total_return_status": "unavailable",
+            "unavailable_reason": None,
+            "artifacts": {
+                "valuation_series": {
+                    "schema_version": "cash_valuation_series.v1",
+                    "path": str(series_path),
+                    "manifest_path": str(manifest_path),
+                    "sha256": series_hash,
+                    "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                    "row_count": "5",
+                }
+            },
+        },
+        expected_candidate_id=candidate_id,
+        expected_request_id="request-1",
+        expected_request_hash="a" * 64,
+        expected_source_bundle_id="bundle-1",
+        expected_source_content_hash="b" * 64,
+    )
+    return ledger, valuation
+
+
+def _no_trade_flat_engine_request(
+    *,
+    target_weight: object = 1,
+    capability_schema: str | None = "cash_quantity_execution.v3",
+) -> dict:
+    request = {
+        "schema_version": "engine_request.v2",
+        "request_id": "request-1",
+        "request_hash": "a" * 64,
+        "strategy": {
+            "strategy_id": "cash_v3_no_entry_probe:single_backtest:fixed",
+            "decision_plan": {"signals": {"target_weight": target_weight}},
+        },
+        "simulation": {
+            "cash_quantity_capability": {
+                "schema_version": capability_schema
+            }
+        },
+        "workflow": {
+            "window": {"start": "2026-01-05", "end": "2026-01-09"}
+        },
+    }
+    if capability_schema is None:
+        request["simulation"].pop("cash_quantity_capability")
+    return request
+
+
+def _validate_no_trade_flat_valuation(
+    runtime, *, run_id, result, ledger_result, engine_request=None
+):
+    return runtime._validate_cash_valuation_result(  # noqa: SLF001
+        run_id=run_id,
+        result=result,
+        ledger_result=ledger_result,
+        engine_request=engine_request or _no_trade_flat_engine_request(),
+        cash_runtime_reason="no_entry_signal",
+        runner_bundle_id="bundle-1",
+        runner_bundle_hash="b" * 64,
+        source_bundle_id="bundle-1",
+        source_content_hash="b" * 64,
+    )
+
+
+def test_cash_no_trade_flat_valuation_is_accepted_with_empty_financial_ledger(
+    tmp_path: Path,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+    backtest_results = {
+        "result_type": "cash_ledger_only",
+        "cash_ledger_result": ledger,
+        "cash_valuation_result": valuation,
+        "_cash_runtime_reason": "no_entry_signal",
+        "_market_data_bundle_hash": "b" * 64,
+        "market_data_bundle_id": "bundle-1",
+        "market_data_bundle_hash": "b" * 64,
+        "portfolio_results": [],
+        "results": [],
+    }
+
+    ledger_validation = runtime._run_result_validation_stage(  # noqa: SLF001
+        run_id="cash_no_trade_flat_run",
+        stage_status=runtime._new_stage_status(  # noqa: SLF001
+            "cash_no_trade_flat_run", "autorunner"
+        ),
+        backtest_results=backtest_results,
+        engine_request=_no_trade_flat_engine_request(),
+        source_bundle_id="bundle-1",
+        source_content_hash="b" * 64,
+        emit=lambda _stage, _message: None,
+    )
+    runtime._write_backtest_result_index(  # noqa: SLF001
+        "cash_no_trade_flat_run", backtest_results
+    )
+
+    valuation_validation_path = (
+        runtime.registry.build_run_paths("cash_no_trade_flat_run")["snapshot_dir"]
+        / "cash_valuation_validation.json"
+    )
+    valuation_validation = json.loads(
+        valuation_validation_path.read_text(encoding="utf-8")
+    )
+    assert ledger_validation["status"] == "valid"
+    assert ledger_validation["cash_ledger_status"] == "no_trade"
+    assert ledger_validation["artifacts"] == []
+    assert valuation_validation["status"] == "valid"
+    assert valuation_validation["final_nav_atoms"] == "1000000"
+    assert valuation_validation["artifacts"][0]["row_count"] == 5
+    result_index = (
+        runtime.registry.build_run_paths("cash_no_trade_flat_run")["snapshot_dir"]
+        / "backtest_result_index.json"
+    )
+    index_payload = result_index.read_text(encoding="utf-8")
+    assert "_cash_runtime_reason" not in index_payload
+    assert "_market_data_bundle_hash" not in index_payload
+
+
+@pytest.mark.parametrize(
+    ("target_weight", "reason", "capability_schema"),
+    [
+        (0, "no_entry_signal", "cash_quantity_execution.v3"),
+        (1, "quantity_tick_floor", "cash_quantity_execution.v3"),
+        (1, None, "cash_quantity_execution.v3"),
+        (True, "no_entry_signal", "cash_quantity_execution.v3"),
+        (1, "no_entry_signal", "cash_quantity_execution.v2"),
+        (1, "no_entry_signal", None),
+    ],
+)
+def test_app_rejects_forged_no_trade_valuation_policy_attestation(
+    tmp_path: Path,
+    target_weight: object,
+    reason: str | None,
+    capability_schema: str | None,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+
+    with pytest.raises(ValueError, match="no-trade policy attestation"):
+        runtime._run_result_validation_stage(  # noqa: SLF001
+            run_id="cash_no_trade_forged_policy",
+            stage_status=runtime._new_stage_status(  # noqa: SLF001
+                "cash_no_trade_forged_policy", "autorunner"
+            ),
+            backtest_results={
+                "result_type": "cash_ledger_only",
+                "cash_ledger_result": ledger,
+                "cash_valuation_result": valuation,
+                "_cash_runtime_reason": reason,
+                "_market_data_bundle_hash": "b" * 64,
+                "market_data_bundle_id": "bundle-1",
+                "market_data_bundle_hash": "b" * 64,
+                "portfolio_results": [],
+                "results": [],
+            },
+            engine_request=_no_trade_flat_engine_request(
+                target_weight=target_weight,
+                capability_schema=capability_schema,
+            ),
+            source_bundle_id="bundle-1",
+            source_content_hash="b" * 64,
+            emit=lambda _stage, _message: None,
+        )
+
+
+def test_app_no_trade_valuation_requires_private_context_for_legacy_callers(
+    tmp_path: Path,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+
+    with pytest.raises(ValueError, match="no-trade policy attestation"):
+        runtime._run_result_validation_stage(  # noqa: SLF001
+            run_id="cash_no_trade_missing_private_context",
+            stage_status=runtime._new_stage_status(  # noqa: SLF001
+                "cash_no_trade_missing_private_context", "autorunner"
+            ),
+            backtest_results={
+                "result_type": "cash_ledger_only",
+                "cash_ledger_result": ledger,
+                "cash_valuation_result": valuation,
+                "_cash_runtime_reason": "no_entry_signal",
+                "_market_data_bundle_hash": "b" * 64,
+                "market_data_bundle_id": "bundle-1",
+                "portfolio_results": [],
+                "results": [],
+            },
+            emit=lambda _stage, _message: None,
+        )
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    ["request_id", "request_hash", "bundle_id", "bundle_hash", "window"],
+)
+def test_app_rejects_no_trade_valuation_identity_mismatch(
+    tmp_path: Path,
+    mismatch: str,
+) -> None:
+    from dataclasses import replace
+
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+    request = _no_trade_flat_engine_request()
+    results = {
+        "result_type": "cash_ledger_only",
+        "cash_ledger_result": ledger,
+        "cash_valuation_result": valuation,
+        "_cash_runtime_reason": "no_entry_signal",
+        "_market_data_bundle_hash": "b" * 64,
+        "market_data_bundle_id": "bundle-1",
+        "market_data_bundle_hash": "b" * 64,
+        "portfolio_results": [],
+        "results": [],
+    }
+    if mismatch == "request_id":
+        request["request_id"] = "other-request"
+    elif mismatch == "request_hash":
+        request["request_hash"] = "c" * 64
+    elif mismatch == "bundle_id":
+        results["market_data_bundle_id"] = "other-bundle"
+    elif mismatch == "bundle_hash":
+        results["_market_data_bundle_hash"] = "c" * 64
+    else:
+        results["cash_valuation_result"] = replace(
+            valuation, window_end="2026-01-08"
+        )
+
+    with pytest.raises(ValueError, match="no-trade policy attestation"):
+        runtime._run_result_validation_stage(  # noqa: SLF001
+            run_id=f"cash_no_trade_identity_mismatch_{mismatch}",
+            stage_status=runtime._new_stage_status(  # noqa: SLF001
+                f"cash_no_trade_identity_mismatch_{mismatch}", "autorunner"
+            ),
+            backtest_results=results,
+            engine_request=request,
+            source_bundle_id="bundle-1",
+            source_content_hash="b" * 64,
+            emit=lambda _stage, _message: None,
+        )
+
+
+def _rewrite_flat_valuation_rows(valuation, mutate) -> object:
+    from dataclasses import replace
+
+    artifact = valuation.artifacts["valuation_series"]
+    path = Path(artifact["path"])
+    manifest_path = Path(artifact["manifest_path"])
+    frame = pd.read_parquet(io_path(path))
+    mutate(frame)
+    frame.to_parquet(io_path(path), index=False)
+    series_hash = hashlib.sha256(io_read_bytes(path)).hexdigest()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["artifact_file_sha256"] = series_hash
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
+    updated_artifact = {
+        **artifact,
+        "sha256": series_hash,
+        "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+    }
+    return replace(valuation, artifacts={"valuation_series": updated_artifact})
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("position_basis_atoms", "1"),
+        ("entry_fee_pool_atoms", "1"),
+        ("market_value_atoms", "1"),
+        ("unrealized_atoms", "1"),
+        ("nav_atoms", "1000001"),
+    ],
+)
+def test_cash_no_trade_flat_valuation_rejects_nonflat_accounting(
+    tmp_path: Path,
+    column: str,
+    value: str,
+) -> None:
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+    valuation = _rewrite_flat_valuation_rows(
+        valuation, lambda frame: frame.__setitem__(column, value)
+    )
+
+    with pytest.raises(ValueError, match="exact accounting identity"):
+        _validate_no_trade_flat_valuation(
+            runtime,
+            run_id="cash_no_trade_invalid_flat_run",
+            result=valuation,
+            ledger_result=ledger,
+        )
+
+
+def test_cash_no_trade_flat_valuation_rejects_missing_or_tampered_series(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+    artifact = valuation.artifacts["valuation_series"]
+    missing = replace(
+        valuation,
+        artifacts={
+            "valuation_series": {
+                **artifact,
+                "path": str(tmp_path / "missing.parquet"),
+            }
+        },
+    )
+    with pytest.raises(ValueError, match="series path is unavailable"):
+        _validate_no_trade_flat_valuation(
+            runtime,
+            run_id="cash_no_trade_missing_series",
+            result=missing,
+            ledger_result=ledger,
+        )
+
+    Path(artifact["path"]).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="series hash differs"):
+        _validate_no_trade_flat_valuation(
+            runtime,
+            run_id="cash_no_trade_tampered_series",
+            result=valuation,
+            ledger_result=ledger,
+        )
+
+    manifest_case = tmp_path / "manifest-case"
+    manifest_case.mkdir()
+    ledger, valuation = _no_trade_flat_valuation_fixture(manifest_case)
+    manifest_artifact = valuation.artifacts["valuation_series"]
+    manifest_path = Path(manifest_artifact["manifest_path"])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["source_content_hash"] = "c" * 64
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
+    from dataclasses import replace
+
+    tampered_manifest = replace(
+        valuation,
+        artifacts={
+            "valuation_series": {
+                **manifest_artifact,
+                "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            }
+        },
+    )
+    with pytest.raises(ValueError, match="manifest provenance differs"):
+        _validate_no_trade_flat_valuation(
+            runtime,
+            run_id="cash_no_trade_tampered_manifest",
+            result=tampered_manifest,
+            ledger_result=ledger,
+        )
+
+
+def test_cash_no_trade_flat_valuation_rejects_row_count_and_window_mismatch(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+    artifact = valuation.artifacts["valuation_series"]
+    wrong_count = replace(
+        valuation,
+        observed_mark_count="4",
+        artifacts={
+            "valuation_series": {**artifact, "row_count": "4"},
+        },
+    )
+    with pytest.raises(ValueError, match="no-trade flat result is unsupported"):
+        _validate_no_trade_flat_valuation(
+            runtime,
+            run_id="cash_no_trade_wrong_count",
+            result=wrong_count,
+            ledger_result=ledger,
+        )
+
+    window = replace(valuation, window_end="2026-01-08")
+    window_request = _no_trade_flat_engine_request()
+    window_request["workflow"]["window"]["end"] = "2026-01-08"
+    with pytest.raises(ValueError, match="mark window differs"):
+        _validate_no_trade_flat_valuation(
+            runtime,
+            run_id="cash_no_trade_wrong_window",
+            result=window,
+            ledger_result=ledger,
+            engine_request=window_request,
+        )
+
+
+def test_cash_no_trade_flat_valuation_rejects_late_close_prefix(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    runtime = AppRuntimeService(tmp_path)
+    ledger, valuation = _no_trade_flat_valuation_fixture(tmp_path)
+    artifact = valuation.artifacts["valuation_series"]
+    path = Path(artifact["path"])
+    frame = pd.read_parquet(io_path(path)).iloc[:-1]
+    frame.to_parquet(io_path(path), index=False)
+    series_hash = hashlib.sha256(io_read_bytes(path)).hexdigest()
+    manifest_path = Path(artifact["manifest_path"])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.update(
+        artifact_file_sha256=series_hash,
+        observed_mark_count=4,
+        row_count=4,
+    )
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
+    prefix = replace(
+        valuation,
+        nav_status="unavailable",
+        series_complete=False,
+        observed_mark_count="4",
+        final_nav_atoms=None,
+        unavailable_reason="late_close_unavailable",
+        artifacts={
+            "valuation_series": {
+                **artifact,
+                "sha256": series_hash,
+                "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                "row_count": "4",
+            }
+        },
+    )
+
+    with pytest.raises(ValueError, match="no-trade flat result is unsupported"):
+        _validate_no_trade_flat_valuation(
+            runtime,
+            run_id="cash_no_trade_late_prefix",
+            result=prefix,
+            ledger_result=ledger,
+        )
+
+
+def test_cash_ledger_metrics_stage_is_explicitly_unavailable(tmp_path: Path) -> None:
+    from backtester.BacktestResult_backtester import CashLedgerOnlyResult
+
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "cash_ledger_metrics_run"
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    result = CashLedgerOnlyResult.from_rust_result(
+        {
+            "schema_version": "cash_ledger_result.v1",
+            "result_type": "cash_ledger_only",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "status": "no_trade",
+            "currency": "USD",
+            "starting_cash_atoms": "1000000",
+            "cash_atoms": "1000000",
+            "position_quantity_atoms": "0",
+            "position_basis_atoms": "0",
+            "performance_claims": False,
+            "artifacts": {},
+        },
+        expected_candidate_id=candidate_id,
+    )
+    results = {"cash_ledger_result": result}
+    stage_status = runtime._new_stage_status(run_id, "autorunner")  # noqa: SLF001
+
+    summary = runtime._cash_ledger_metrics_unavailable(  # noqa: SLF001
+        stage_status=stage_status,
+        backtest_results=results,
+        emit=lambda _stage, _message: None,
+    )
+
+    assert summary == {
+        "executed": False,
+        "status": "unavailable",
+        "reason": "cash_ledger_only_no_performance",
+        "performance_claims": False,
+    }
+    metrics_stage = next(
+        item for item in stage_status["stages"] if item["stage"] == "metricstracker"
+    )
+    assert metrics_stage["status"] == "skipped"
+    assert results["metrics_status"]["status"] == "unavailable"
+    assert "metrics_matrix" not in results
+
+
+def test_cash_ledger_index_and_package_publish_event_artifact_for_candidate(
+    tmp_path: Path,
+) -> None:
+    from backtester.BacktestResult_backtester import CashLedgerOnlyResult
+    from backtester.BacktestResult_backtester import CashValuationResult
+    from utils.filename_utils import artifact_run_id_from_canonical_id
+
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "cash_ledger_package_run"
+    candidate_id = "cash_v3_ordinary_request_atoms_probe:single_backtest:fixed"
+    managed = (
+        runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+        / "managed_artifacts"
+        / "cash"
+    )
+    managed.mkdir(parents=True, exist_ok=True)
+    financial_path = managed / "cash_financial_events.v1.parquet"
+    financial_manifest_path = managed / "cash_financial_events.v1.manifest.json"
+    lineage_path = managed / "cash_fill_lineage.v1.parquet"
+    lineage_manifest_path = managed / "cash_fill_lineage.v1.manifest.json"
+    pd.DataFrame(
+        {
+            "stable_event_id": ["event-1"],
+            "event_order": [1],
+            "fill_id": ["fill-1"],
+            "event_kind": ["fill"],
+            "effective_time_decimal": ["20260922100000000000"],
+            "sequence_decimal": ["1"],
+            "canonical_payload": [
+                json.dumps(
+                    {
+                        "schema_version": "cash_financial_event.v1",
+                        "event_id": "event-1",
+                        "event_kind": "fill",
+                        "fill_id": "fill-1",
+                        "quantity_decimal": "1.000000000000",
+                        "price_decimal": "10.000000000000",
+                        "fee_decimal": "0.000000000000",
+                        "cash_delta_decimal": "-10.000000000000",
+                        "currency": "USD",
+                    },
+                    separators=(",", ":"),
+                )
+            ],
+        }
+    ).to_parquet(financial_path, index=False)
+    financial_hash = hashlib.sha256(financial_path.read_bytes()).hexdigest()
+    financial_manifest_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "cash_financial_events.v1",
+                "run_id": artifact_run_id_from_canonical_id(candidate_id),
+                "candidate_id": candidate_id,
+                "input_key": "b" * 64,
+                "artifact_file_sha256": financial_hash,
+                "row_count": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        {
+            "fill_id": ["fill-1"],
+            "execution_source_row_id": ["source-1"],
+            "destination_row_id": ["destination-1"],
+            "prior_capacity_source_row_id": ["capacity-0"],
+            "prior_capacity_source_identity": ["provider:fixture:volume"],
+        }
+    ).to_parquet(lineage_path, index=False)
+    lineage_hash = hashlib.sha256(lineage_path.read_bytes()).hexdigest()
+    lineage_manifest = {
+        "schema_version": "cash_fill_lineage.v1",
+        "run_id": artifact_run_id_from_canonical_id(candidate_id),
+        "candidate_id": candidate_id,
+        "financial_artifact_sha256": financial_hash,
+        "artifact_file_sha256": lineage_hash,
+        "row_count": 1,
+    }
+    lineage_manifest_bytes = json.dumps(lineage_manifest).encode("utf-8")
+    lineage_manifest_path.write_bytes(lineage_manifest_bytes)
+    ledger = CashLedgerOnlyResult.from_rust_result(
+        {
+            "schema_version": "cash_ledger_result.v1",
+            "result_type": "cash_ledger_only",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "status": "filled",
+            "currency": "USD",
+            "starting_cash_atoms": "1000000",
+            "cash_atoms": "250000",
+            "position_quantity_atoms": "7",
+            "position_basis_atoms": "750000",
+            "execution_source_row_id": "source-1",
+            "destination_row_id": "destination-1",
+            "prior_capacity_source_row_id": "capacity-0",
+            "prior_capacity_source_identity": "provider:fixture:volume",
+            "performance_claims": False,
+            "artifacts": {
+                "financial_events": {
+                    "schema_version": "cash_financial_events.v1",
+                    "path": str(financial_path),
+                    "manifest_path": str(financial_manifest_path),
+                    "sha256": financial_hash,
+                    "row_count": 1,
+                },
+                "fill_lineage": {
+                    "schema_version": "cash_fill_lineage.v1",
+                    "path": str(lineage_path),
+                    "manifest_path": str(lineage_manifest_path),
+                    "sha256": lineage_hash,
+                    "manifest_sha256": hashlib.sha256(
+                        lineage_manifest_bytes
+                    ).hexdigest(),
+                    "financial_artifact_sha256": financial_hash,
+                    "row_count": 1,
+                },
+            },
+        },
+        expected_candidate_id=candidate_id,
+    )
+    long_dir = managed
+    while len(str(long_dir / "cash_valuation_series.v1.parquet")) <= 280:
+        long_dir = long_dir / f"long-path-segment-{len(long_dir.parts):02d}-0123456789"
+    os.makedirs(io_path(long_dir), exist_ok=True)
+    valuation_path = long_dir / "cash_valuation_series.v1.parquet"
+    valuation_manifest_path = long_dir / "cash_valuation_series.v1.manifest.json"
+    pd.DataFrame(
+        {
+            "stable_mark_event_id": ["request-1::valuation_mark:9:close-row"],
+            "source_row_id": ["close-row"],
+            "source_identity": ["provider:fixture:SNDK:raw"],
+            "event_time_ns": ["1720209600000000000"],
+            "available_time_ns": ["1720209601000000000"],
+            "sequence_decimal": ["3"],
+            "mark_price_atoms": ["100000"],
+            "cash_atoms": ["250000"],
+            "position_quantity_atoms": ["7"],
+            "position_basis_atoms": ["750000"],
+            "entry_fee_pool_atoms": ["0"],
+            "market_value_atoms": ["700000"],
+            "unrealized_atoms": ["-50000"],
+            "nav_atoms": ["950000"],
+            "currency": ["USD"],
+            "currency_source_identity": ["resolver:fixture:SNDK:USD"],
+            "price_scale": ["3"],
+            "price_basis": ["raw_tradable"],
+            "corporate_action_status": ["none"],
+        }
+    ).to_parquet(io_path(valuation_path), index=False)
+    assert len(str(valuation_path)) > 260
+    valuation_hash = hashlib.sha256(io_read_bytes(valuation_path)).hexdigest()
+    valuation_manifest = {
+        "schema_version": "cash_valuation_series.v1",
+        "run_id": artifact_run_id_from_canonical_id(candidate_id),
+        "candidate_id": candidate_id,
+        "request_id": "request-1",
+        "request_hash": "a" * 64,
+        "source_bundle_id": "bundle-1",
+        "source_content_hash": "b" * 64,
+        "valuation_model_id": "sealed_raw_bar_close_r1",
+        "series_complete": True,
+        "expected_mark_count": 1,
+        "observed_mark_count": 1,
+        "row_count": 1,
+        "artifact_file_sha256": valuation_hash,
+        "artifact_path": str(valuation_path),
+    }
+    valuation_manifest_bytes = json.dumps(valuation_manifest).encode("utf-8")
+    with open(io_path(valuation_manifest_path), "wb") as handle:
+        handle.write(valuation_manifest_bytes)
+    valuation = CashValuationResult.from_rust_result(
+        {
+            "schema_version": "cash_valuation_result.v1",
+            "result_type": "cash_valuation",
+            "candidate_id": candidate_id,
+            "request_id": "request-1",
+            "request_hash": "a" * 64,
+            "source_bundle_id": "bundle-1",
+            "source_content_hash": "b" * 64,
+            "currency": "USD",
+            "valuation_model_id": "sealed_raw_bar_close_r1",
+            "nav_status": "available",
+            "series_complete": True,
+            "expected_mark_count": "1",
+            "observed_mark_count": "1",
+            "window_start": "2026-09-01",
+            "window_end": "2026-09-02",
+            "final_nav_atoms": "950000",
+            "terminal_position_open": True,
+            "terminal_liquidation": False,
+            "performance_claims": False,
+            "total_return_status": "unavailable",
+            "unavailable_reason": None,
+            "artifacts": {
+                "valuation_series": {
+                    "schema_version": "cash_valuation_series.v1",
+                    "path": str(valuation_path),
+                    "manifest_path": str(valuation_manifest_path),
+                    "sha256": valuation_hash,
+                    "manifest_sha256": hashlib.sha256(
+                        valuation_manifest_bytes
+                    ).hexdigest(),
+                    "row_count": "1",
+                }
+            },
+        },
+        expected_candidate_id=candidate_id,
+        expected_request_id="request-1",
+        expected_request_hash="a" * 64,
+        expected_source_bundle_id="bundle-1",
+        expected_source_content_hash="b" * 64,
+    )
+    backtest_results = {
+        "result_type": "cash_ledger_only",
+        "cash_ledger_result": ledger,
+        "cash_valuation_result": valuation,
+        "results": [],
+        "portfolio_results": [],
+    }
+
+    runtime._write_backtest_result_index(run_id, backtest_results)  # noqa: SLF001
+    artifacts = runtime._collect_autorunner_artifacts(  # noqa: SLF001
+        backtest_results=backtest_results, metrics_summary=None, stat_summary=None
+    )
+    cash_artifact_hashes = {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (
+            financial_path,
+            financial_manifest_path,
+            lineage_path,
+            lineage_manifest_path,
+        )
+    }
+    config_file = tmp_path / "cash-ledger-config.json"
+    config_file.write_text("{}", encoding="utf-8")
+    config_data = SimpleNamespace(
+        raw_config={}, dataloader_config={}, backtester_config={}, wfa_config={}
+    )
+    artifacts = runtime._normalize_managed_artifact_names(  # noqa: SLF001
+        run_id=run_id,
+        module="autorunner",
+        config_file=config_file,
+        config_data=config_data,
+        artifacts=artifacts,
+    )
+    assert financial_path in artifacts
+    assert financial_manifest_path not in artifacts
+    assert lineage_path in artifacts
+    assert lineage_manifest_path in artifacts
+    assert {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in cash_artifact_hashes
+    } == cash_artifact_hashes
+    manifest = runtime._build_artifact_manifest(run_id, artifacts)  # noqa: SLF001
+    runtime._publish_result_package(  # noqa: SLF001
+        run_id=run_id,
+        workflow="backtest",
+        artifacts=artifacts,
+        backtest_results=backtest_results,
+        artifact_manifest=manifest,
+    )
+
+    index = json.loads(
+        (runtime.registry.resolve_run_paths(run_id)["snapshot_dir"]
+         / "backtest_result_index.json").read_text(encoding="utf-8")
+    )
+    assert index["backtests"][0]["result_type"] == "cash_ledger_only"
+    assert index["backtests"][0]["cash_valuation"]["nav_status"] == "available"
+    assert index["backtests"][0]["cash_valuation"]["performance_claims"] is False
+    record, resolved = runtime.registry.result_packages.require_candidate_artifact(
+        run_id, candidate_id, ("cash_financial_events.v1",)
+    )
+    assert resolved == financial_path.resolve()
+    assert record["candidate_id"] == candidate_id
+    lineage_manifest_record, lineage_manifest_resolved = (
+        runtime.registry.result_packages.require_candidate_artifact(
+            run_id, candidate_id, ("cash_fill_lineage_manifest.v1",)
+        )
+    )
+    assert lineage_manifest_resolved == lineage_manifest_path.resolve()
+    assert lineage_manifest_record["candidate_id"] == candidate_id
+    committed_package = runtime.registry.result_packages.load_committed(run_id)
+    financial_manifest_relative = financial_manifest_path.resolve().relative_to(
+        runtime.registry.app_paths["root"].resolve()
+    ).as_posix()
+    assert all(
+        artifact["relative_path"] != financial_manifest_relative
+        for artifact in committed_package["artifacts"]
+    )
+    valuation_record, valuation_resolved = runtime.registry.result_packages.require_candidate_artifact(
+        run_id, candidate_id, ("cash_valuation_series.v1",)
+    )
+    assert valuation_resolved == valuation_path.resolve()
+    assert valuation_record["candidate_id"] == candidate_id
+    manifest_record, manifest_resolved = runtime.registry.result_packages.require_candidate_artifact(
+        run_id, candidate_id, ("cash_valuation_series_manifest.v1",)
+    )
+    assert manifest_resolved == valuation_manifest_path.resolve()
+    assert manifest_record["candidate_id"] == candidate_id
+    summary_record, summary_resolved = runtime.registry.result_packages.require_candidate_artifact(
+        run_id, candidate_id, ("cash_valuation_result.v1",)
+    )
+    assert summary_record["candidate_id"] == candidate_id
+    summary = json.loads(summary_resolved.read_text(encoding="utf-8"))
+    assert summary["schema_version"] == "cash_valuation_result.v1"
+    assert summary["candidate_id"] == candidate_id
+    assert summary["request_id"] == valuation.request_id
+    assert summary["request_hash"] == valuation.request_hash
+    assert summary["source_bundle_id"] == valuation.source_bundle_id
+    assert summary["source_content_hash"] == valuation.source_content_hash
+    assert summary["nav_status"] == "available"
+    assert summary["window_start"] == valuation.window_start
+    assert summary["window_end"] == valuation.window_end
+    assert summary["final_nav_atoms"] == "950000"
+    assert summary["unavailable_reason"] is None
+    summary_manifest_record, summary_manifest_path = runtime.registry.result_packages.require_candidate_artifact(
+        run_id, candidate_id, ("cash_valuation_result_manifest.v1",)
+    )
+    assert summary_manifest_record["candidate_id"] == candidate_id
+    summary_manifest = json.loads(summary_manifest_path.read_text(encoding="utf-8"))
+    assert summary_manifest["candidate_id"] == candidate_id
+    assert summary_manifest["summary_sha256"] == summary_record["content_hash"]
+    assert summary_manifest["source_content_hash"] == valuation.source_content_hash
+    from dataclasses import replace
+
+    unavailable = replace(
+        valuation,
+        nav_status="unavailable",
+        series_complete=False,
+        expected_mark_count="2",
+        observed_mark_count="1",
+        final_nav_atoms=None,
+        unavailable_reason="required_mark_unavailable",
+    )
+    unavailable_paths = runtime._write_cash_valuation_summary_artifacts(  # noqa: SLF001
+        "cash_ledger_unavailable_summary_run", unavailable
+    )
+    unavailable_summary = json.loads(
+        Path(unavailable_paths["summary_path"]).read_text(encoding="utf-8")
+    )
+    unavailable_manifest = json.loads(
+        Path(unavailable_paths["manifest_path"]).read_text(encoding="utf-8")
+    )
+    assert unavailable_summary["nav_status"] == "unavailable"
+    assert unavailable_summary["final_nav_atoms"] is None
+    assert unavailable_manifest["final_nav_atoms"] is None
+    assert unavailable_manifest["unavailable_reason"] == "required_mark_unavailable"
+    from app.runtime.result_package import ResultPackageError
+
+    with pytest.raises(ResultPackageError, match="candidate_not_published"):
+        runtime.registry.result_packages.require_candidate_artifact(
+            run_id, f"{candidate_id}:other", ("cash_valuation_result.v1",)
+        )
+    summary_resolved.write_bytes(summary_resolved.read_bytes() + b" ")
+    with pytest.raises(ResultPackageError, match="artifact_size|artifact_hash"):
+        runtime.registry.result_packages.verify_artifact_path(run_id, summary_resolved)
+    from app.api.cash_financial_detail_contract import CashFinancialDetailContractService
+
+    detail = CashFinancialDetailContractService(runtime.registry).load_page(
+        run_id, candidate_id, page_size=50
+    )
+    assert detail["rows"]["fills"][0]["fill_id"] == "fill-1"
+    assert detail["rows"]["fills"][0]["execution_source_row_id"] == "source-1"
+    assert detail["rows"]["fills"][0]["destination_row_id"] == "destination-1"
+    assert detail["rows"]["fills"][0]["prior_capacity_source_row_id"] == "capacity-0"
+
+
 @pytest.mark.parametrize("result_shape", ["scalar", "single", "matrix", "profile"])
 def test_result_validation_hands_off_one_authoritative_canonical_bundle(
     tmp_path: Path,
@@ -1185,7 +2550,7 @@ def test_app_runtime_materializes_included_examples_into_empty_workspace(
     examples = repo / "backtester" / "contracts" / "strategy" / "examples"
     examples.mkdir(parents=True)
     expected_runs = [
-        "strategy-run-btcusd-binance-1m-sma-matrix-example.json",
+        "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
         "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
         "strategy-run-btcusdt-binance-1m-sma-10-20-example.json",
         "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
@@ -2552,3 +3917,384 @@ def test_detail_metrics_matrix_carries_rust_sortino_into_portfolio_contract() ->
     )
 
     assert metrics["sortino"] == pytest.approx(1.25)
+
+
+def test_cash_series_manifest_package_schema_is_stable_for_short_paths(
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / "cash_valuation_series.v1.manifest.json"
+    manifest_path.write_text(
+        json.dumps({"schema_version": "cash_valuation_series.v1"}),
+        encoding="utf-8",
+    )
+
+    schema = AppRuntimeService._result_artifact_schema(  # noqa: SLF001
+        manifest_path,
+        "cash_valuation_series_manifest.v1",
+    )
+
+    assert schema == "cash_valuation_series_manifest.v1"
+
+
+@pytest.fixture
+def saved_reporting_fixture(tmp_path, monkeypatch):
+    from backtester.RuntimeContracts_backtester import build_canonical_result_bundle
+    from app.runtime import artifact_store
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "saved-report"
+    root = runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+    portfolio = root / "managed_artifacts" / "portfolio"
+    portfolio.mkdir(parents=True)
+    table = portfolio / "execution_equity_curve.parquet"
+    pd.DataFrame({"Equity_value": [100.0, 101.0]}).to_parquet(table, index=False)
+    report = _valid_result_report()
+    candidate = {"strategy_id": "candidate-1", "run_validation": {"result_validation": report}}
+    canonical = build_canonical_result_bundle(
+        run_id=run_id, candidates=[candidate], table_paths={"execution_equity_curve": str(table)},
+        artifact_paths=[str(table)], result_table_kernel="rust_arrow_parquet_bundle.v1",
+    )
+    runtime.registry.write_snapshot_file(run_id, "canonical_result_bundle.json", canonical)
+    runtime.registry.write_snapshot_file(run_id, "result_validation_report.json", {
+        "status": "valid", "validated_results": 1, "reports": [report],
+    })
+    summary = {"run_id": run_id, "candidate_count": 1,
+               "rows": [{"backtest_id": "candidate-1", "result_validation": report}],
+               "shared_artifact_metadata": {}}
+    (portfolio / "portfolio_matrix_summary.json").write_text(json.dumps(summary))
+    # Index validation has its own integrity suite; isolate the prior byte receipt here.
+    monkeypatch.setattr(artifact_store, "load_candidate_detail_index", lambda *a, **k: {
+        "index_path": str(table), "table_paths": {"execution_equity_curve": [str(table)]},
+    })
+    receipt = {"run_id": run_id, "bundle_hash": canonical["bundle_hash"],
+               "canonical_candidate_count": 1, "validation_status": "valid",
+               "validated_results": 1, "hashes_match_validation_report": True,
+               "finalized_parquet_footers_readable": [{"path": str(table), "rows": 2,
+                   "sha256": hashlib.sha256(table.read_bytes()).hexdigest()}]}
+    return runtime, run_id, receipt, table
+
+
+def test_saved_reporting_context_keeps_financial_bytes_and_no_finance_objects(saved_reporting_fixture):
+    runtime, run_id, receipt, table = saved_reporting_fixture
+    before = table.read_bytes()
+    context = runtime._load_saved_autorunner_reporting_context(run_id, financial_integrity_receipt=receipt)
+    assert table.read_bytes() == before
+    assert context["financial_paths"] == [table.resolve()]
+    assert "portfolio_results" not in context["backtest_results"]
+    assert context["backtest_results"]["portfolio_matrix_summary"]["candidate_count"] == 1
+
+
+@pytest.mark.parametrize("damage", [None, "sha", "outside", "existing_corrupt"])
+def test_saved_reporting_context_trusted_managed_authority(saved_reporting_fixture, tmp_path, damage):
+    runtime, run_id, receipt, table = saved_reporting_fixture
+    root = runtime.registry.resolve_run_paths(run_id)["snapshot_dir"]
+    original = root / "canonical_result_bundle.json"
+    authority = table.parent / "native_authority.json"
+    original.replace(authority)
+    receipt["canonical_path"] = str(authority)
+    receipt["canonical_sha256"] = hashlib.sha256(authority.read_bytes()).hexdigest()
+    if damage == "sha":
+        receipt["canonical_sha256"] = "0" * 64
+    elif damage == "outside":
+        outside = tmp_path / "outside-authority.json"
+        outside.write_bytes(authority.read_bytes())
+        receipt["canonical_path"] = str(outside)
+    elif damage == "existing_corrupt":
+        original.write_text("{}")
+    if damage:
+        with pytest.raises(ValueError):
+            runtime._load_saved_autorunner_reporting_context(run_id, financial_integrity_receipt=receipt)
+    else:
+        context = runtime._load_saved_autorunner_reporting_context(run_id, financial_integrity_receipt=receipt)
+        assert Path(io_path(context["backtest_results"]["validated_canonical_bundle_path"])).resolve() == Path(io_path(authority)).resolve()
+
+
+@pytest.mark.parametrize("damage", [None, "sha", "missing", "extra", "duplicate", "escape"])
+def test_saved_reporting_source_byte_baseline_is_complete(tmp_path, damage):
+    from types import SimpleNamespace
+    root = tmp_path / "source"
+    root.mkdir()
+    manifest = root / "manifest.json"
+    manifest.write_text('{}')
+    table = root / "execution.parquet"
+    table.write_bytes(b"exact saved source bytes")
+    tables = {"execution_rows": {"path": table.name}}
+    bundle = SimpleNamespace(manifest_path=manifest, read_manifest=lambda: {"tables": tables})
+    records = [{"path": str(p), "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+               for p in [manifest, table]]
+    if damage == "sha":
+        records[-1]["sha256"] = "0" * 64
+    elif damage == "missing":
+        records.pop()
+    elif damage == "extra":
+        extra = root / "extra.parquet"
+        extra.write_bytes(b"unrelated")
+        records.append({"path": str(extra), "sha256": hashlib.sha256(extra.read_bytes()).hexdigest()})
+    elif damage == "duplicate":
+        records.append(dict(records[0]))
+    elif damage == "escape":
+        tables["execution_rows"]["path"] = "../execution.parquet"
+    if damage:
+        with pytest.raises(ValueError, match="baseline|escapes"):
+            AppRuntimeService._verify_saved_reporting_source_bytes(bundle, {"source_and_copy_identity": records})
+    else:
+        assert AppRuntimeService._verify_saved_reporting_source_bytes(bundle, {"source_and_copy_identity": records})
+        assert not AppRuntimeService._verify_saved_reporting_source_bytes(bundle, {})
+
+
+@pytest.mark.parametrize("damage", ["missing", "sha", "rows", "count", "bundle", "validation", "extra"])
+def test_saved_reporting_context_rejects_untrusted_receipt(saved_reporting_fixture, damage):
+    import copy
+    runtime, run_id, original, table = saved_reporting_fixture
+    receipt = copy.deepcopy(original)
+    if damage == "missing":
+        receipt["finalized_parquet_footers_readable"] = []
+    elif damage == "sha":
+        receipt["finalized_parquet_footers_readable"][0]["sha256"] = "0" * 64
+    elif damage == "rows":
+        receipt["finalized_parquet_footers_readable"][0]["rows"] = 3
+    elif damage == "count":
+        receipt["canonical_candidate_count"] = 2
+    elif damage == "bundle":
+        receipt["bundle_hash"] = "0" * 64
+    elif damage == "validation":
+        receipt["validation_status"] = "invalid"
+    else:
+        receipt["finalized_parquet_footers_readable"].append(dict(receipt["finalized_parquet_footers_readable"][0]))
+    with pytest.raises(ValueError, match="receipt"):
+        runtime._load_saved_autorunner_reporting_context(run_id, financial_integrity_receipt=receipt)
+
+
+def test_saved_reporting_context_rejects_changed_formal_validation(saved_reporting_fixture):
+    runtime, run_id, receipt, _table = saved_reporting_fixture
+    runtime.registry.write_snapshot_file(run_id, "result_validation_report.json", {
+        "status": "invalid", "validated_results": 1, "reports": [],
+    })
+    with pytest.raises(ValueError, match="canonical financial validation"):
+        runtime._load_saved_autorunner_reporting_context(run_id, financial_integrity_receipt=receipt)
+
+
+@pytest.mark.parametrize("damage", ["running", "invalid_stage", "export_started", "committed"])
+def test_report_resume_rejects_ineligible_run_before_any_write(tmp_path, monkeypatch, damage):
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "report-reject"
+    registry = {"run_id": run_id, "module": "autorunner", "status": "failed"}
+    stage = runtime._new_stage_status(run_id, "autorunner")
+    for item in stage["stages"]:
+        if item["stage"] in {"config_validation", "dataloader", "backtester", "valid"}:
+            item["status"] = "completed"
+    if damage == "running":
+        registry["status"] = "running"
+    elif damage == "invalid_stage":
+        next(x for x in stage["stages"] if x["stage"] == "valid")["status"] = "failed"
+    elif damage == "export_started":
+        next(x for x in stage["stages"] if x["stage"] == "app_export")["status"] = "running"
+    else:
+        commit = runtime.registry.result_packages.commit_path(run_id)
+        commit.parent.mkdir(parents=True, exist_ok=True)
+        commit.write_text("{}")
+    runtime.registry.write_registry_entry(registry)
+    runtime.registry.write_stage_status(run_id, stage)
+    before = runtime.registry.load_registry_entry(run_id)
+    monkeypatch.setattr(runtime, "_load_saved_autorunner_reporting_context", lambda *a, **k: pytest.fail("must reject before loader"))
+    with pytest.raises(ValueError, match="closed valid run"):
+        runtime.resume_validated_autorunner_reports(run_id, lambda *_: None, financial_integrity_receipt={})
+    assert runtime.registry.load_registry_entry(run_id) == before
+
+
+@pytest.mark.parametrize("metrics_failure", [False, True])
+@pytest.mark.parametrize("manifest_form", ["ordinary", "extended", "outside"])
+def test_report_resume_uses_saved_context_without_provider_or_backtester(tmp_path, monkeypatch, metrics_failure, manifest_form):
+    from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config, plan_strategy_execution
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    from backtester.EngineRequest_backtester import strategy_run_from_engine_request
+    from backtester import EvaluationInterval_backtester as intervals
+    from app.runtime.runtime_support import _autorunner_config_loader_cls
+
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "report-resume"
+    config_file = REPO_ROOT / "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    raw = runtime._load_json_config(config_file)
+    config_data = _autorunner_config_loader_cls()().load_config(str(config_file))
+    normalized = normalize_strategy_run_config(raw, source_path=config_file, repo_root=runtime.repo_root)
+    root = runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+    for name, value in {
+        "run_config.json": raw, "strategy_run.json": normalized,
+        "execution_plan.json": plan_strategy_execution(normalized),
+        "run_snapshot.json": {"resolved_configs": {"run_config": {"config_path": str(config_file)}}},
+    }.items():
+        runtime.registry.write_snapshot_file(run_id, name, value)
+    manifest = root / "manifest.json"
+    if manifest_form == "outside":
+        manifest = tmp_path / "outside-manifest.json"
+    manifest.write_text("{}")
+    manifest_ref = str(manifest)
+    if manifest_form == "extended" and os.name == "nt":
+        manifest_ref = "\\\\?\\" + manifest_ref
+    runtime.registry.write_snapshot_file(run_id, "market_data_bundle_ref.json", {
+        "manifest_path": manifest_ref, "bundle_id": "sealed-id", "content_hash": "sealed-hash",
+    })
+    registry = {"run_id": run_id, "module": "autorunner", "status": "failed",
+                "market_data_bundle_id": "sealed-id", "market_data_bundle_hash": "sealed-hash"}
+    stage = runtime._new_stage_status(run_id, "autorunner")
+    for row in stage["stages"]:
+        if row["stage"] in {"config_validation", "dataloader", "backtester"}:
+            row["status"] = "completed"
+    runtime.registry.write_registry_entry(registry)
+    runtime.registry.write_stage_status(run_id, stage)
+    runner = UnifiedBacktestRunnerBacktester()
+    execution_config = strategy_run_from_engine_request(config_data.engine_request)
+    portfolio = runner._portfolio_config_from_normalized(execution_config)
+    portfolio["execution_plan"] = runner._execution_plan(execution_config)
+    variants = runner._portfolio_variants_for_workflow(portfolio_config=portfolio, raw_config=execution_config)
+    requests = runner._resolved_engine_requests_for_variants(engine_request=config_data.engine_request, variants=variants)
+    context = {"canonical": {"candidates": [{"config": v["config"]} for v in variants]},
+               "summary": {"rows": [{"candidate_detail_artifact": {
+                   "run_id": run_id, "candidate_index": i,
+                   "candidate_id": r["strategy"]["strategy_id"], "request_id": r["request_id"],
+                   "request_hash": r["request_hash"],
+               }} for i, r in enumerate(requests)]},
+               "summary_path": root / "summary.json", "backtest_results": {"result_type": "portfolio"}}
+    bundle = SimpleNamespace(
+        manifest_path=manifest, bundle_id="sealed-id", content_hash="sealed-hash",
+        read_manifest=lambda: {}, validate_against_engine_request=lambda request: None,
+        load_execution_timeline=lambda: pd.DataFrame({"session_label": ["2026-06-01"]}),
+        load_reference_rows=lambda feature: pd.DataFrame(),
+        primary_frame=lambda: pd.DataFrame({"QQQ": [100.0]}),
+    )
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
+    monkeypatch.setattr(orchestration, "validate_market_data_bundle_v3_replay", lambda *a: {})
+    monkeypatch.setattr(intervals, "resolve_evaluation_interval", lambda **k: {})
+    monkeypatch.setattr(intervals, "apply_evaluation_interval", lambda request, interval: request)
+    monkeypatch.setattr(runtime, "_load_saved_autorunner_reporting_context", lambda *a, **k: context)
+    monkeypatch.setattr(orchestration, "_autorunner_backtest_runner_cls", lambda: pytest.fail("no backtester"))
+    monkeypatch.setattr(orchestration, "_autorunner_data_loader_cls", lambda: pytest.fail("no provider"))
+    calls = []
+    def metrics(*args, **kwargs):
+        calls.append("metrics")
+        if metrics_failure:
+            raise RuntimeError("metrics deliberately failed")
+        return {"status": "completed"}
+    def tail(**kwargs):
+        calls.append("tail")
+        assert kwargs["backtest_results"] is context["backtest_results"]
+        assert "portfolio_results" not in kwargs["backtest_results"]
+        assert next(s for s in kwargs["stage_status"]["stages"] if s["stage"] == "valid")["status"] == "completed"
+        return {"run_id": run_id, "status": "completed"}
+    monkeypatch.setattr(runtime, "_run_metrics_stage", metrics)
+    monkeypatch.setattr(runtime, "_finalize_autorunner_outputs", tail)
+    if manifest_form == "outside":
+        with pytest.raises(ValueError, match="subpath"):
+            runtime.resume_validated_autorunner_reports(run_id, lambda *_: None, financial_integrity_receipt={})
+        assert calls == []
+        assert runtime.registry.load_registry_entry(run_id)["status"] == "failed"
+        return
+    result = runtime.resume_validated_autorunner_reports(run_id, lambda *_: None, financial_integrity_receipt={})
+    assert calls == (["metrics"] if metrics_failure else ["metrics", "tail"])
+    assert result["status"] == ("failed" if metrics_failure else "completed")
+    if metrics_failure:
+        assert runtime.registry.load_registry_entry(run_id)["status"] == "failed"
+    attempt = json.loads(next(root.glob("report_resume_*.json")).read_text())
+    assert next(s for s in attempt["original_stage_status"]["stages"] if s["stage"] == "valid")["status"] == "pending"
+
+
+@pytest.mark.parametrize("first_count", [3, 8201])
+def test_chart_bounded_batches_materialize_exact_eager_contract(tmp_path, monkeypatch, first_count):
+    from app.api.shared_chart_series import SharedChartSeriesStore
+    from app.api.static_result_projections import build_benchmark_projection
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "bounded-chart"
+    root = runtime.registry.build_run_paths(run_id)["snapshot_dir"]
+    strategy_config = {"benchmark": {"provider": "binance", "symbol": "BTCUSD", "label": "BTCUSD B&H"}}
+    runtime.registry.write_snapshot_file(run_id, "strategy_run.json", strategy_config)
+    frame = pd.DataFrame({
+        "Backtest_id": ["candidate-a"] * first_count + ["candidate-b"] * 4,
+        "Time": pd.date_range("2026-01-01", periods=first_count + 4, freq="min", tz="UTC"),
+        "Equity_value": [100.0 + i / 1000 for i in range(first_count + 4)],
+        "BAH_Equity": [200.0 + i / 1000 for i in range(first_count + 4)],
+    })
+    metrics = root / "metrics.parquet"
+    frame.to_parquet(metrics, index=False)
+    canonical = root / "canonical_result_bundle.json"
+    canonical.write_text(json.dumps({"schema_version": "canonical_result_bundle.v1",
+        "validation": {"status": "valid"}, "result_hashes": ["a" * 64, "b" * 64]}))
+    monkeypatch.setattr(runtime, "_select_primary_artifact", lambda artifacts, kind: metrics if kind == "metricstracker_parquet" else None)
+    monkeypatch.setattr(runtime, "_now_iso", lambda: "2026-10-09T00:00:00Z")
+    calls = []
+    def native(request, **kwargs):
+        import math
+        assert len(request["series"]) == 1
+        item = request["series"][0]
+        assert len(item["x"]) <= 8192
+        assert len(item["x"]) == len(item["y"])
+        assert all(math.isfinite(v) for v in item["y"])
+        calls.append(len(item["x"]))
+        return {"schema_version": "plot_bundle.v1", "contract_id": "lo2cin4bt.plot_bundle.v1",
+            **{k: v for k, v in request.items() if k not in {"series", "x_axis", "y_axis"}},
+            "series": [{**item, "annotations": []}], "legend": [item["label"]],
+            "axes": {"x": request["x_axis"], "y": request["y_axis"]}}
+    monkeypatch.setattr("runtime_transport.rust_core_bridge.run_plot_bundle_via_cli", native)
+    monkeypatch.setattr(pd, "read_parquet", lambda *a, **k: pytest.fail("must not read complete Parquet"))
+    artifacts = runtime._write_backtest_chart_payloads(run_id, [metrics, canonical])
+    index = runtime._read_json_artifact(Path(artifacts[0]["path"]))
+    store = SharedChartSeriesStore(runtime.registry)
+    # Package publication is tested separately; validate the actual shared envelopes here.
+    monkeypatch.setattr(runtime.registry.result_packages, "verify_artifact_path", lambda *a, **k: None)
+    payload = store.materialize_plot_bundle(run_id, index)
+    expected = []
+    for candidate_id, group in frame.groupby("Backtest_id", sort=False):
+        expected.append({"series_id": candidate_id, "label": candidate_id, "annotations": [],
+            "x": [str(v) for v in group["Time"].tolist()], "y": group["Equity_value"].tolist()})
+    benchmark = {"series_id": "benchmark", "label": "Buy and Hold",
+        "x": expected[0]["x"], "y": frame.iloc[:first_count]["BAH_Equity"].tolist()}
+    benchmark = build_benchmark_projection(strategy_config, [benchmark])["benchmark_series"] or benchmark
+    expected.append({**benchmark, "annotations": []})
+    assert payload["series"] == expected
+    assert payload["legend"] == [item["label"] for item in expected]
+    assert payload["axes"] == {"x": "time", "y": "equity"}
+    assert payload["source_hashes"] == ["a" * 64, "b" * 64]
+    assert payload["artifact_source_refs"] == [str(canonical), str(metrics)]
+    assert payload["generated_at"] == "2026-10-09T00:00:00Z"
+    assert max(calls) <= 8192
+    assert len(calls) == (3 if first_count == 3 else 5)
+
+
+@pytest.mark.parametrize("damage", ["missing_canonical", "nonfinite", "all_null"])
+def test_chart_bounded_reader_keeps_original_rejections(tmp_path, monkeypatch, damage):
+    runtime = AppRuntimeService(tmp_path)
+    metrics = tmp_path / "backtest_metrics.parquet"
+    pd.DataFrame({"Time": ["2026-01-01"], "Equity_value": [None if damage == "all_null" else float("inf")]}).to_parquet(metrics, index=False)
+    canonical = tmp_path / "canonical_result_bundle.json"
+    canonical.write_text(json.dumps({"schema_version": "canonical_result_bundle.v1",
+        "validation": {"status": "valid"}, "result_hashes": ["a" * 64]}))
+    monkeypatch.setattr(runtime, "_select_primary_artifact", lambda artifacts, kind: metrics if kind == "metricstracker_parquet" else None)
+    def native(request, **kwargs):
+        assert request["series"][0]["y"] == [float("inf")]
+        raise ValueError("plot values must be finite")
+    monkeypatch.setattr("runtime_transport.rust_core_bridge.run_plot_bundle_via_cli", native)
+    with pytest.raises(ValueError, match="validated canonical" if damage == "missing_canonical" else "finite"):
+        runtime._write_backtest_chart_payloads("rejected-chart", [metrics] if damage == "missing_canonical" else [metrics, canonical])
+
+@pytest.mark.parametrize("defect,error", [("missing", "manifest is missing"), ("mismatch", "manifest differs from source registry"), ("symlink", "contains a symbolic link")])
+def test_sealed_bundle_reuse_io_guards(tmp_path, monkeypatch, defect, error):
+    runtime = AppRuntimeService(tmp_path)
+    bundle_id = "mdbv3-sha256-" + "a" * 64
+    snapshot = runtime.registry.resolve_run_paths("source")["snapshot_dir"]
+    bundle_root = snapshot / "market_data_bundle" / bundle_id
+    bundle_root.mkdir(parents=True)
+    manifest = bundle_root / "manifest.json"
+    if defect != "missing":
+        manifest.write_text("{}")
+    entry = dict(run_id="source", status="completed", market_data_bundle_id=bundle_id,
+                 market_data_bundle_hash="a" * 64, market_data_bundle_manifest=str(manifest))
+    if defect == "mismatch":
+        entry["market_data_bundle_manifest"] = str(bundle_root / "other.json")
+    monkeypatch.setattr(runtime.registry, "load_registry_entry", lambda _: entry)
+    if defect == "symlink":
+        original = Path.is_symlink
+        monkeypatch.setattr(Path, "is_symlink", lambda path: str(path).endswith("manifest.json") or original(path))
+    destination = tmp_path / "not-created"
+    with pytest.raises(ValueError, match=error):
+        runtime._reuse_sealed_market_data_bundle(
+            reference=dict(source_run_id="source", bundle_id=bundle_id, content_hash="a" * 64),
+            engine_request={}, destination_root=destination)
+    assert not destination.exists()

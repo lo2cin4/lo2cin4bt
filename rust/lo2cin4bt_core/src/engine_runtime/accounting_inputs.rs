@@ -64,26 +64,37 @@ pub(super) fn bundle_time_strings(
     )
 }
 
+#[cfg(test)]
 pub(super) fn validate_available_timeline(
     frame: &DataFrame,
     event_times: &[String],
     available_time_column: &str,
 ) -> Result<(), EngineRuntimeError> {
-    let available_times = time_strings(
+    validate_available_clock_rows(frame, event_times.len(),
+        event_times.iter().map(String::as_str), available_time_column)
+}
+
+pub(super) fn validate_available_clock_rows<'a>(
+    frame: &DataFrame, event_count: usize,
+    event_times: impl Iterator<Item = &'a str>, available_time_column: &str,
+) -> Result<(), EngineRuntimeError> {
+    let available_times = validated_time_values(
         frame,
         available_time_column,
         MarketDataIndexKind::EventTimestamp,
     )?;
-    if event_times.len() != available_times.len() {
+    if event_count != available_times.len() {
         return Err(EngineRuntimeError::MarketData(
             "event timestamps and available timestamps have different lengths".to_string(),
         ));
     }
     let mut previous = None;
-    for (event_time, available_time) in event_times.iter().zip(available_times) {
+    // Preflight the complete immutable column before relational checks, as before.
+    // The validated view has no nulls and needs no owned timestamp history.
+    for (event_time, available_time) in event_times.zip(available_times.iter().flatten()) {
         let event = parse_utc_nanos(event_time)
             .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-        let available = parse_utc_nanos(&available_time)
+        let available = parse_utc_nanos(available_time)
             .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
         if available < event {
             return Err(EngineRuntimeError::MarketData(format!(
@@ -121,52 +132,55 @@ pub(super) fn attach_timeline_session_labels(
 pub(super) fn bundle_session_label_map(
     bundle: &RuntimeMarketDataBundle,
     frame: &DataFrame,
-) -> Result<BTreeMap<String, String>, EngineRuntimeError> {
-    let event_times = time_strings(
+) -> Result<crate::session_labels::SessionLabelMap, EngineRuntimeError> {
+    let event_times = validated_time_values(
         frame,
         &bundle.time_column,
         bundle.execution_stream.row_key_kind,
     )?;
-    let session_labels = match bundle.execution_stream.row_key_kind {
-        MarketDataIndexKind::SessionLabel => event_times.clone(),
+    match bundle.execution_stream.row_key_kind {
+        MarketDataIndexKind::SessionLabel => session_map_from_columns(event_times, event_times),
         MarketDataIndexKind::EventTimestamp => {
             let timeline = read_bundle_table(bundle, &bundle.execution_stream.timeline_table)?;
-            let timeline_keys = time_strings(
+            let timeline_keys = validated_time_values(
                 &timeline,
                 &bundle.time_column,
                 MarketDataIndexKind::EventTimestamp,
             )?;
-            if timeline_keys != event_times {
+            if timeline_keys.len() != event_times.len()
+                || !timeline_keys.iter().eq(event_times.iter()) {
                 return Err(EngineRuntimeError::MarketData(
                     "execution_timeline row keys do not match OHLCV row keys".to_string(),
                 ));
             }
-            session_label_strings(
+            let session_labels = validated_session_label_values(
                 &timeline,
                 &bundle
                     .execution_stream
                     .timestamp_semantics
                     .session_label_column,
-            )?
+            )?;
+            session_map_from_columns(event_times, session_labels)
         }
-    };
+    }
+}
+
+fn session_map_from_columns(
+    event_times: &StringChunked,
+    session_labels: &StringChunked,
+) -> Result<crate::session_labels::SessionLabelMap, EngineRuntimeError> {
     if event_times.len() != session_labels.len() {
         return Err(EngineRuntimeError::MarketData(
             "event timestamps and session labels have different lengths".to_string(),
         ));
     }
-    let mut result = BTreeMap::new();
-    for (event_time, session_label) in event_times.into_iter().zip(session_labels) {
-        if result
-            .insert(event_time.clone(), session_label.clone())
-            .is_some()
-        {
-            return Err(EngineRuntimeError::MarketData(format!(
-                "duplicate event timestamp while building session map: {event_time}"
-            )));
-        }
-    }
-    Ok(result)
+    crate::session_labels::SessionLabelMap::from_columns(event_times, session_labels)
+        .map_err(EngineRuntimeError::MarketData)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static OWNED_TIME_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn time_strings(
@@ -174,6 +188,19 @@ pub(super) fn time_strings(
     time_column: &str,
     index_kind: MarketDataIndexKind,
 ) -> Result<Vec<String>, EngineRuntimeError> {
+    let values = validated_time_values(frame, time_column, index_kind)?;
+    let result = values.iter().flatten().map(str::to_string).collect::<Vec<_>>();
+    #[cfg(test)]
+    OWNED_TIME_ROWS.with(|rows| rows.set(rows.get() + result.len()));
+    Ok(result)
+}
+
+/// Validate the whole column in row order without duplicating its string buffers.
+pub(super) fn validated_time_values<'a>(
+    frame: &'a DataFrame,
+    time_column: &str,
+    index_kind: MarketDataIndexKind,
+) -> Result<&'a StringChunked, EngineRuntimeError> {
     let source = frame
         .column(time_column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
@@ -185,24 +212,24 @@ pub(super) fn time_strings(
     let values = source
         .str()
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-    values
-        .iter()
-        .map(|value| {
-            let value = value
-                .ok_or_else(|| EngineRuntimeError::MarketData("invalid Time value".to_string()))?;
-            match index_kind {
-                MarketDataIndexKind::SessionLabel if valid_runtime_session_label(value) => {
-                    Ok(value.to_string())
-                }
-                MarketDataIndexKind::SessionLabel => Err(EngineRuntimeError::MarketData(
-                    "session_label Time values must use canonical YYYY-MM-DD strings".to_string(),
-                )),
-                MarketDataIndexKind::EventTimestamp => normalize_utc_timestamp(value),
+    for value in values.iter() {
+        let value = value
+            .ok_or_else(|| EngineRuntimeError::MarketData("invalid Time value".to_string()))?;
+        match index_kind {
+            MarketDataIndexKind::SessionLabel if valid_runtime_session_label(value) => {}
+            MarketDataIndexKind::SessionLabel => return Err(EngineRuntimeError::MarketData(
+                "session_label Time values must use canonical YYYY-MM-DD strings".to_string(),
+            )),
+            MarketDataIndexKind::EventTimestamp => {
+                parse_utc_nanos(value)
+                    .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
             }
-        })
-        .collect()
+        }
+    }
+    Ok(values)
 }
 
+#[cfg(test)]
 pub(super) fn normalize_utc_timestamp(value: &str) -> Result<String, EngineRuntimeError> {
     parse_utc_nanos(value).map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
     Ok(value.to_string())
@@ -220,6 +247,14 @@ pub(super) fn session_label_strings(
     frame: &DataFrame,
     session_label_column: &str,
 ) -> Result<Vec<String>, EngineRuntimeError> {
+    Ok(validated_session_label_values(frame, session_label_column)?
+        .iter().flatten().map(str::to_string).collect())
+}
+
+fn validated_session_label_values<'a>(
+    frame: &'a DataFrame,
+    session_label_column: &str,
+) -> Result<&'a StringChunked, EngineRuntimeError> {
     let column = frame
         .column(session_label_column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
@@ -231,15 +266,70 @@ pub(super) fn session_label_strings(
     let values = column
         .str()
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-    values
-        .iter()
-        .map(|value| {
-            value
-                .filter(|value| valid_runtime_session_label(value))
-                .map(str::to_string)
-                .ok_or_else(|| EngineRuntimeError::MarketData("invalid session label".to_string()))
-        })
-        .collect()
+    for value in values.iter() {
+        value.filter(|value| valid_runtime_session_label(value))
+            .ok_or_else(|| EngineRuntimeError::MarketData("invalid session label".to_string()))?;
+    }
+    Ok(values)
+}
+
+#[cfg(test)]
+mod session_column_tests {
+    use super::*;
+
+    fn frame(times: &[&str], labels: &[Option<&str>]) -> DataFrame {
+        DataFrame::new(times.len(), vec![
+            Series::new("Time".into(), times).into(),
+            Series::new("Session".into(), labels).into(),
+        ]).unwrap()
+    }
+
+    #[test]
+    fn session_map_borrows_columns_and_preserves_chunked_keys_and_labels() {
+        let mut source = frame(&["2024-01-02T00:00:00Z", "2024-01-01T00:00:00Z"],
+            &[Some("2024-01-02"), Some("2023-12-31")]);
+        source.vstack_mut(&frame(&["2024-01-03T00:00:00Z"], &[Some("2024-01-03")])).unwrap();
+        let times = validated_time_values(&source, "Time", MarketDataIndexKind::EventTimestamp).unwrap();
+        let labels = validated_session_label_values(&source, "Session").unwrap();
+        assert!(std::ptr::eq(labels, source.column("Session").unwrap().str().unwrap()));
+        assert_eq!(session_map_from_columns(times, labels).unwrap(), BTreeMap::from([
+            ("2024-01-01T00:00:00Z".into(), "2023-12-31".into()),
+            ("2024-01-02T00:00:00Z".into(), "2024-01-02".into()),
+            ("2024-01-03T00:00:00Z".into(), "2024-01-03".into()),
+        ]));
+    }
+
+    #[test]
+    fn session_map_retains_column_label_buffer_instead_of_copying_every_row() {
+        let source = frame(&["2024-01-01T00:00:00Z", "2024-01-01T00:01:00Z"],
+            &[Some("2024-01-01"), Some("2024-01-01")]);
+        let times = validated_time_values(&source, "Time", MarketDataIndexKind::EventTimestamp).unwrap();
+        let labels = validated_session_label_values(&source, "Session").unwrap();
+        let map = session_map_from_columns(times, labels).unwrap();
+        assert_eq!(map.get("2024-01-01T00:00:00Z").unwrap().as_ptr(), labels.get(0).unwrap().as_ptr(),
+            "session lookup must share Arrow label buffers, not allocate one String per event");
+    }
+
+    #[test]
+    fn session_map_preflights_late_invalid_label_before_duplicate_detection() {
+        let source = frame(&["2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z"],
+            &[Some("2024-01-01"), Some("2024-01-01"), None]);
+        validated_time_values(&source, "Time", MarketDataIndexKind::EventTimestamp).unwrap();
+        assert_eq!(validated_session_label_values(&source, "Session").unwrap_err().to_string(),
+            EngineRuntimeError::MarketData("invalid session label".into()).to_string());
+    }
+
+    #[test]
+    fn session_map_rejects_duplicate_keys_and_length_mismatch() {
+        let source = frame(&["2024-01-01", "2024-01-01"], &[Some("2024-01-01"), Some("2024-01-01")]);
+        let times = validated_time_values(&source, "Time", MarketDataIndexKind::SessionLabel).unwrap();
+        assert!(session_map_from_columns(times, times).unwrap_err().to_string()
+            .contains("duplicate event timestamp while building session map: 2024-01-01"));
+        let shorter = frame(&["2024-01-01"], &[Some("2024-01-01")]);
+        let labels = validated_session_label_values(&shorter, "Session").unwrap();
+        assert!(session_map_from_columns(times, labels).unwrap_err().to_string()
+            .contains("event timestamps and session labels have different lengths"));
+    }
 }
 
 pub(super) fn close_prices(
@@ -249,27 +339,32 @@ pub(super) fn close_prices(
     symbols
         .iter()
         .map(|symbol| {
-            let casted = frame
-                .column(symbol)
-                .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
-                .cast(&DataType::Float64)
-                .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-            casted
+            let casted = validated_price_column(frame, symbol)?;
+            Ok(casted
                 .f64()
                 .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
                 .iter()
-                .map(|value| {
-                    value
-                        .filter(|value| value.is_finite() && *value > 0.0)
-                        .ok_or_else(|| {
-                            EngineRuntimeError::MarketData(format!(
-                                "close table contains invalid price for {symbol}"
-                            ))
-                        })
-                })
-                .collect()
+                .flatten()
+                .collect())
         })
         .collect()
+}
+
+pub(super) fn validated_price_column(
+    frame: &DataFrame, symbol: &str,
+) -> Result<Column, EngineRuntimeError> {
+    let casted = frame.column(symbol)
+        .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
+        .cast(&DataType::Float64)
+        .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
+    if casted.f64()
+        .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
+        .iter().any(|value| !value.is_some_and(|value| value.is_finite() && value > 0.0)) {
+        return Err(EngineRuntimeError::MarketData(format!(
+            "close table contains invalid price for {symbol}"
+        )));
+    }
+    Ok(casted)
 }
 
 pub(super) fn fixed_weights(
@@ -436,7 +531,7 @@ pub(super) fn accounting_config(
         borrow_day_count,
         metric_time_unit,
         metric_risk_free_rate,
-        session_label_by_event_time: BTreeMap::new(),
+        session_label_by_event_time: Default::default(),
         risk_gates: AccountingRiskGateConfig {
             max_positions: risk
                 .get("max_positions")
@@ -521,6 +616,12 @@ pub(super) fn simulated_venue_config(
 pub(super) fn simulated_account_config(
     request: &EngineRequestV2,
 ) -> Result<crate::simulation::SimulatedAccountConfig, EngineRuntimeError> {
+    if request.simulation.account.account_type == crate::engine_request::AccountType::UsdtPerpetual
+    {
+        return Err(EngineRuntimeError::UnsupportedProfile(
+            "perpetual_account_cannot_use_normalized_margin".into(),
+        ));
+    }
     let is_cash =
         request.simulation.account.account_type == crate::engine_request::AccountType::Cash;
     let maintenance_margin_ratio = request

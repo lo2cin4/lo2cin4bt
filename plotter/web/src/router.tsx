@@ -142,6 +142,28 @@ function formatRunLabel(run: any, language: Language) {
   return runIdText
 }
 
+export function candidateDisplayOptions(rows: any[], summary: any, language: Language) {
+  const name = typeof summary?.display_label === 'string' ? summary.display_label.trim() : ''
+  const options = rows.map((row: any) => {
+    const value = row.backtest_id
+    const fallback = row.label || value
+    const combo = row.semantic_combo
+    const fields = row.semantic_fields
+    const keys = combo && typeof combo === 'object' && !Array.isArray(combo) ? Object.keys(combo).sort() : []
+    const complete = keys.length > 0 && Array.isArray(fields)
+      && (fields.length === 0 || (fields.length === keys.length
+        && new Set(fields).size === keys.length && fields.every((key: any) => keys.includes(key))))
+      && keys.every(key => ['string','number','boolean'].includes(typeof combo[key]) && (typeof combo[key] !== 'number' || Number.isFinite(combo[key])))
+    const fixed = rows.length === 1 && typeof value === 'string' && /^[^:]+:[^:]+:fixed$/.test(value)
+      && keys.length === 0 && Array.isArray(fields) && fields.length === 0 && name
+    return { value, label: complete ? keys.map(key => `${key}=${String(combo[key])}`).join(' · ')
+      : fixed ? `${name} · ${language === 'zh-Hant' ? '固定候選' : 'Fixed candidate'}` : fallback, title: value }
+  })
+  const counts = new Map<string,number>()
+  for (const option of options) counts.set(option.label,(counts.get(option.label)||0)+1)
+  return options.map(option => counts.get(option.label)! > 1 ? {...option,label:`${option.label} · ${option.value}`} : option)
+}
+
 function MetricsLayout({ children }: PropsWithChildren) {
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -185,9 +207,18 @@ function MetricsLayout({ children }: PropsWithChildren) {
   const resolvedBacktestId = searchBacktestId || (availableBacktestIds.includes(String(backtestId))
     ? String(backtestId)
     : overviewQuery.data?.rows?.[0]?.backtest_id || '')
+  const detailSummaryQuery = useQuery({
+    queryKey: ['backtest-detail', resolvedRunId, resolvedBacktestId],
+    queryFn: ({ signal }) => api.backtestDetail(resolvedRunId, resolvedBacktestId, signal),
+    enabled: Boolean(isBacktestsPage && resolvedRunId && resolvedBacktestId),
+    staleTime: 60000,
+  })
+  const detailStrategySummary = detailSummaryQuery.data?.strategy_summary || {}
   const overviewStrategySummary = overviewQuery.data?.strategy_summary || {}
   const runStrategySummary = selectedMetricsRun.strategy_summary || {}
-  const strategySummary = hasRenderableStrategySummary(overviewStrategySummary)
+  const strategySummary = hasRenderableStrategySummary(detailStrategySummary)
+    ? detailStrategySummary
+    : hasRenderableStrategySummary(overviewStrategySummary)
     ? overviewStrategySummary
     : runStrategySummary
   const strategyLoading = runsQuery.isLoading || (overviewQuery.isLoading && !hasRenderableStrategySummary(strategySummary))
@@ -272,10 +303,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
                 <CustomSelect
                   className="metrics-header-select"
                   value={resolvedBacktestId}
-                  options={[...(!availableBacktestIds.includes(resolvedBacktestId) && resolvedBacktestId ? [{ value: resolvedBacktestId, label: resolvedBacktestId }] : []), ...(overviewQuery.data?.rows || []).map((row: any) => ({
-                    value: row.backtest_id,
-                    label: row.label,
-                  }))]}
+                  options={[...(!availableBacktestIds.includes(resolvedBacktestId) && resolvedBacktestId ? [{ value: resolvedBacktestId, label: resolvedBacktestId, title: resolvedBacktestId }] : []), ...candidateDisplayOptions(overviewQuery.data?.rows || [], overviewStrategySummary, language)]}
                   redactValues
                   onChange={(nextBacktestId) => {
                     navigate({

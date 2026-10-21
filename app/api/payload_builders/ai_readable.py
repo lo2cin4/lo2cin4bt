@@ -8,6 +8,8 @@ import pandas as pd
 
 from app.api.shared_chart_series import SharedChartSeriesStore
 from app.runtime.result_package import ResultPackageError
+from app.runtime.artifact_coordination import serialized_projection
+from runtime_contracts.windows_path_io import io_path
 from .payload_support import (
     AI_READABLE_OUTPUT_SCHEMA_VERSION,
     AI_REVIEW_ARTIFACT_PROFILE_LIMIT_PER_TYPE,
@@ -20,6 +22,8 @@ from .payload_support import (
 
 
 class _AiReadableMixin:
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
     def ensure_ai_readable_output(
         self,
         run_id: str,
@@ -35,6 +39,8 @@ class _AiReadableMixin:
         self._register_ai_readable_output_artifact(run_id, path)
         return path
 
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
     def _build_ai_readable_output(
         self,
         run_id: str,
@@ -128,6 +134,8 @@ class _AiReadableMixin:
             "metric_field_catalog": metric_field_catalog,
         }
 
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
     def _load_ai_payload_directory(
         self, run_id: str, directory: Path, artifact_manifest: Dict[str, Any]
     ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -216,6 +224,8 @@ class _AiReadableMixin:
             "top_level_keys": top_level_keys,
         }
 
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
     def _build_ai_artifact_profiles(
         self,
         run_id: str,
@@ -329,7 +339,7 @@ class _AiReadableMixin:
         }
         try:
             if path.suffix.lower() == ".parquet":
-                frame = pd.read_parquet(path)
+                frame = pd.read_parquet(io_path(path))
             else:
                 frame = pd.read_csv(path)
             profile.update(
@@ -438,31 +448,6 @@ class _AiReadableMixin:
             registry_entry["artifacts_ready"] = len(package["artifacts"])
             self.registry.write_registry_entry(registry_entry)
 
-    def _build_pcp_dimensions(
-        self,
-        rows: List[Dict[str, Any]],
-        param_axes: List[str],
-        metric_axes: List[str],
-    ) -> List[Dict[str, Any]]:
-        dimensions: List[Dict[str, Any]] = []
-        for axis in [*param_axes, *metric_axes]:
-            values = [row.get(axis) for row in rows]
-            numeric_values = [
-                self._as_float(value) for value in values if value is not None
-            ]
-            numeric_values = [
-                value for value in numeric_values if not math.isnan(value)
-            ]
-            dimension: Dict[str, Any] = {
-                "key": axis,
-                "label": axis,
-                "values": values,
-                "kind": "metric" if axis in metric_axes else "parameter",
-            }
-            if numeric_values:
-                dimension["range"] = [min(numeric_values), max(numeric_values)]
-            dimensions.append(dimension)
-        return dimensions
 
     def _strategy_profile_label(self, profile_id: str) -> str:
         if not profile_id:

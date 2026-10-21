@@ -7,7 +7,7 @@
     "created_at": "2026-08-01",
     "run_type": "example",
     "is_default": false,
-    "display_label": "BTCUSDT | 1m Drop 2-5% Hold 1-20 Bars | Binance"
+    "display_label": "BTCUSDT | 1m Drop >2% Hold 1 or 20 Bars | Binance"
   },
   "data": {
     "provider": "binance",
@@ -62,14 +62,26 @@
       "execution_stream_id": "execution_1m",
       "decision_stream_id": "execution_1m"
     },
-    "start_date": "2020-01-01T00:00:00Z",
-    "end_date": "2026-08-01T00:00:00Z",
+    "start_date": "2026-09-15T00:00:00Z",
+    "end_date": "2026-10-15T00:00:00Z",
     "start_policy": "common_available",
     "benchmark": {
       "provider": "binance",
       "symbol": "BTCUSDT",
       "label": "BTCUSDT buy and hold"
-    }
+    },
+    "provider_options": {
+      "market_type": "usdt_perpetual",
+      "account_inputs": {
+        "schema_version": "perpetual_account_inputs.v1",
+        "mark_interval": "1h"
+      }
+    },
+    "evaluation_policy": {
+      "contract_version": "evaluation-policy.v1",
+      "start_mode": "cold_start"
+    },
+    "market_type": "usdt_perpetual"
   },
   "universe": {
     "symbols": [
@@ -150,14 +162,8 @@
         }
       }
     ],
-    "cost": {
-      "transaction_cost": 0.001,
-      "slippage": 0.0005
-    },
-    "matrix_workers": 8,
-    "matrix_result_retention": 10,
-    "rust_batch_chunk_size": 10,
-    "rust_timeout_seconds": 1200
+    "execution_model": "perpetual_ioc_bar_timeline.v2",
+    "time_in_force": "ioc_market"
   },
   "risk": {
     "max_positions": 1,
@@ -167,18 +173,17 @@
   },
   "parameter_domains": {
     "entry_drop_pct": {
-      "type": "range",
-      "start": 2.0,
-      "end": 5.0,
-      "step": 0.1,
-      "inclusive_end": true
+      "type": "set",
+      "values": [
+        2.0
+      ]
     },
     "hold_bars": {
-      "type": "range",
-      "start": 1,
-      "end": 20,
-      "step": 1,
-      "inclusive_end": true
+      "type": "set",
+      "values": [
+        1,
+        20
+      ]
     }
   },
   "combo_limits": {
@@ -205,9 +210,64 @@
     "strategy_id": "btcusdt_binance_1m_drop_hold",
     "notes": [
       "Public non-default template for the bounded BTCUSDT one-minute drop/hold Parameter Matrix and WFA route.",
-      "The matrix contains 31 one-minute return thresholds and 20 holding lengths, producing 620 independent candidates.",
+      "The matrix fixes the one-minute drop threshold at 2.0% and uses holding lengths 1 and 20 bars, producing 2 independent candidates (user-reduced default on 2026-10-09).",
       "Signals use completed one-minute bars, enter at the next one-minute open and restore cash after the selected holding window.",
-      "This example is for local research and contract testing only, not investment advice or a live-trading instruction."
+      "This example is for local research and contract testing only, not investment advice or a live-trading instruction.",
+      "Native USDT-linear perpetual simulation: 1000 USDT, fee10bps/slippage5bps, initial margin1000bps/maintenance500bps; explicit source-gate assumptions, hourly marks, no tick/exchange-filter claim."
     ]
+  },
+  "simulation": {
+    "account": {
+      "base_currency": "USDT",
+      "balance_mode": "cash",
+      "starting_balance": 1000.0,
+      "position_mode": "netting",
+      "account_type": "usdt_perpetual",
+      "leverage_limit": 1.0
+    },
+    "venue": {
+      "venue_id": "SIM",
+      "oms_type": "netting",
+      "book_type": "bar",
+      "routing": "simulated",
+      "settlement_days": 0
+    },
+    "clock": {
+      "mode": "historical_event_time",
+      "event_ordering": "event_time_then_sequence",
+      "tie_breaker": "source_then_sequence"
+    },
+    "perpetual_execution_config": {
+      "account": {
+        "initial_margin_bps": 1000,
+        "maintenance_margin_bps": 500,
+        "max_events": 100000,
+        "max_mark_age_ns": "3600000000000",
+        "same_timestamp": "FundingBeforeFill",
+        "scales": {
+          "money_increment": "1",
+          "money_scale": 8,
+          "price_increment": "1000000",
+          "price_scale": 8,
+          "quantity_increment": "1",
+          "quantity_scale": 3
+        },
+        "terms_policy": "explicit-source-gate-assumptions.v1"
+      },
+      "capacity_policy": "known_completed_volume.v1",
+      "cost": {
+        "fee": {
+          "fixed_fee": "0",
+          "notional_bps": 10
+        },
+        "max_fills_per_order": 1,
+        "slippage": {
+          "bps": 5
+        }
+      },
+      "liquidation_policy": "reject_unsupported.v1",
+      "open_eligibility": "exact_next_bar",
+      "schema_version": "perpetual_execution_config.v2"
+    }
   }
 }

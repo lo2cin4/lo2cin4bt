@@ -12,6 +12,7 @@ from app.runtime.result_package import (
     ResultPackageError,
     ResultPackageStore,
 )
+from runtime_contracts.windows_path_io import io_path
 
 
 WORKFLOWS = ("single", "matrix", "multiasset", "allocation", "calendar", "wfa")
@@ -32,6 +33,170 @@ def test_candidate_scoped_projection_replacement_preserves_other_candidate_and_o
         store.append_artifacts(run_id="run-1", artifacts=[new], replace_candidate_artifacts=[("c-2", "candidate_detail_json")])
 
 
+def test_long_candidate_json_artifact_is_committed_and_read_through_package(tmp_path: Path) -> None:
+    store = ResultPackageStore(tmp_path)
+    long_dir = tmp_path
+    while len(str(long_dir / "cash_valuation_result.v1.json")) <= 280:
+        long_dir = long_dir / f"long-path-segment-{len(long_dir.parts):02d}-0123456789"
+    os.makedirs(io_path(long_dir), exist_ok=True)
+    artifact_path = long_dir / "cash_valuation_result.v1.json"
+    payload = {"schema_version": "cash_valuation_result.v1", "rows": [{"nav_atoms": "1007"}]}
+    with open(io_path(artifact_path), "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    assert len(str(artifact_path)) > 260
+
+    committed = store.publish(
+        run_id="long-path-run",
+        workflow="single",
+        candidates=[{"candidate_id": "cash:single_backtest:base"}],
+        artifacts=[
+            {
+                "path": artifact_path,
+                "artifact_type": "cash_valuation_result.v1",
+                "schema_version": "cash_valuation_result.v1",
+                "row_count": 1,
+                "candidate_id": "cash:single_backtest:base",
+            }
+        ],
+    )
+    record, resolved = store.require_candidate_artifact(
+        "long-path-run", "cash:single_backtest:base", {"cash_valuation_result.v1"}
+    )
+    assert record["candidate_id"] == "cash:single_backtest:base"
+    assert resolved == artifact_path.resolve()
+    assert store.verify_artifact_path("long-path-run", resolved)["content_hash"]
+    assert store.read_artifact(
+        "long-path-run", "cash:single_backtest:base", "cash_valuation_result.v1"
+    ) == payload
+    assert committed["artifacts"][0]["candidate_id"] == "cash:single_backtest:base"
+    with open(io_path(resolved), "wb") as handle:
+        handle.write(b'{"schema_version":"cash_valuation_result.v1","rows":[]}')
+    with pytest.raises(ResultPackageError, match="artifact_size|artifact_hash"):
+        store.verify_artifact_path("long-path-run", resolved)
+
+
+def test_cash_series_manifest_record_and_json_schemas_are_distinct(tmp_path: Path) -> None:
+    store = ResultPackageStore(tmp_path)
+    path = tmp_path / "managed" / "cash_valuation_series.v1.manifest.json"
+    path.parent.mkdir(parents=True)
+    payload = {
+        "schema_version": "cash_valuation_series.v1",
+        "candidate_id": "cash:single_backtest:base",
+        "row_count": 3,
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    store.publish(
+        run_id="cash-schema-run",
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "cash:single_backtest:base"}],
+        artifacts=[
+            {
+                "path": path,
+                "artifact_type": "cash_valuation_series_manifest.v1",
+                "schema_version": "cash_valuation_series_manifest.v1",
+                "row_count": 1,
+                "candidate_id": "cash:single_backtest:base",
+            }
+        ],
+    )
+
+    record = store.verify_artifact_path("cash-schema-run", path)
+    assert record["schema_version"] == "cash_valuation_series_manifest.v1"
+    assert store.read_artifact(
+        "cash-schema-run",
+        "cash:single_backtest:base",
+        "cash_valuation_series_manifest.v1",
+    ) == payload
+
+
+@pytest.mark.parametrize(
+    ("record_type", "record_schema", "payload_schema"),
+    [
+        (
+            "cash_valuation_series_manifest.v1",
+            "cash_valuation_series.v1",
+            "cash_valuation_series.v1",
+        ),
+        (
+            "cash_valuation_series_manifest.v1",
+            "cash_valuation_series_manifest.v1",
+            "cash_valuation_series_manifest.v1",
+        ),
+        (
+            "cash_valuation_series.v1",
+            "cash_valuation_series_manifest.v1",
+            "cash_valuation_series.v1",
+        ),
+    ],
+)
+def test_reader_rejects_invalid_cash_manifest_schema_pair(
+    tmp_path: Path,
+    record_type: str,
+    record_schema: str,
+    payload_schema: str,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    path = tmp_path / "managed" / "cash_valuation_series.v1.manifest.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"schema_version": payload_schema, "candidate_id": "cash:single_backtest:base"}),
+        encoding="utf-8",
+    )
+    store.publish(
+        run_id="cash-invalid-schema-run",
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "cash:single_backtest:base"}],
+        artifacts=[
+            {
+                "path": path,
+                "artifact_type": record_type,
+                "schema_version": record_schema,
+                "row_count": 1,
+                "candidate_id": "cash:single_backtest:base",
+            }
+        ],
+    )
+
+    with pytest.raises(ResultPackageError, match="artifact_schema"):
+        store.verify_artifact_path("cash-invalid-schema-run", path)
+    with pytest.raises(ResultPackageError, match="artifact_schema"):
+        store.read_artifact(
+            "cash-invalid-schema-run",
+            "cash:single_backtest:base",
+            record_type,
+        )
+
+
+def test_cash_manifest_schema_alias_does_not_skip_committed_byte_hash(
+    tmp_path: Path,
+) -> None:
+    store = ResultPackageStore(tmp_path)
+    path = tmp_path / "managed" / "cash_valuation_series.v1.manifest.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema_version": "cash_valuation_series.v1"}), encoding="utf-8")
+    store.publish(
+        run_id="cash-schema-tamper-run",
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "cash:single_backtest:base"}],
+        artifacts=[
+            {
+                "path": path,
+                "artifact_type": "cash_valuation_series_manifest.v1",
+                "schema_version": "cash_valuation_series_manifest.v1",
+                "row_count": 1,
+                "candidate_id": "cash:single_backtest:base",
+            }
+        ],
+    )
+    path.write_text(
+        json.dumps({"schema_version": "xash_valuation_series.v1"}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ResultPackageError, match="artifact_hash"):
+        store.verify_artifact_path("cash-schema-tamper-run", path)
+
+
 def _make_directory_link(link: Path, target: Path) -> None:
     try:
         link.symlink_to(target, target_is_directory=True)
@@ -42,8 +207,9 @@ def _make_directory_link(link: Path, target: Path) -> None:
     completed = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
         check=False,
+        # Only the return code is used. cmd emits the host's OEM encoding,
+        # which need not match Python's UTF-8 mode.
         capture_output=True,
-        text=True,
     )
     if completed.returncode != 0:
         pytest.skip("directory symlink/junction creation is unavailable")

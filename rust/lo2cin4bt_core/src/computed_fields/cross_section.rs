@@ -1,20 +1,23 @@
-use super::{field, quantile, ComputedFieldError, ComputedFieldSpec};
+use super::{
+    field, nan_history, quantile, ComputedFieldError, ComputedFieldSpec, NumericHistory,
+    StoredField,
+};
 use std::collections::BTreeMap;
 
 pub(crate) fn compute(
     op: &str,
     spec: &ComputedFieldSpec,
-    fields: &BTreeMap<String, Vec<f64>>,
+    fields: &BTreeMap<String, StoredField>,
     rows: usize,
     cols: usize,
-) -> Result<Vec<f64>, ComputedFieldError> {
+) -> Result<NumericHistory, ComputedFieldError> {
     let source = field(
         fields,
         spec.source
             .as_deref()
             .ok_or_else(|| ComputedFieldError::InvalidParameter(format!("{op} requires source")))?,
     )?;
-    let mut output = vec![f64::NAN; rows * cols];
+    let mut output = nan_history(rows, cols)?;
     for row in 0..rows {
         let offset = row * cols;
         let valid = (0..cols)

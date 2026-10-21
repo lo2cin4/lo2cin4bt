@@ -65,14 +65,19 @@ def test_shared_locator_list_of_parts_validates_all_tables_without_reading_parqu
             )
 
 
+@pytest.mark.parametrize("materialization", ["summary_only", "full", "full_invalid"])
 def test_summary_only_accepts_rust_durable_artifact_bundle_with_locator_index(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, monkeypatch: Any, materialization: str
 ) -> None:
     """Rust may return the transport bundle metadata alongside compact rows.
 
     The detailed parquet files stay on disk; this test deliberately provides
     only their paths and checks that Python does not materialize their content.
     """
+    from contextlib import nullcontext
+    invalid_native_proof = materialization == "full_invalid"
+    if invalid_native_proof:
+        materialization = "full"
     from backtester.UnifiedBacktestRunner_backtester import (
         UnifiedBacktestRunnerBacktester,
     )
@@ -87,7 +92,7 @@ def test_summary_only_accepts_rust_durable_artifact_bundle_with_locator_index(
         "rebalance_audit", "rebalance_trades", "risk_gate_events", "settlements",
     )
     candidate_ids = [
-        f"matrix:parameter_matrix:candidate_{index}" for index in range(24)
+        f"matrix:parameter_matrix:candidate_{index}" for index in range(2 if materialization == "full" else 24)
     ]
     table_paths = {table_name: [] for table_name in table_names}
     candidate_tables = {}
@@ -169,12 +174,21 @@ def test_summary_only_accepts_rust_durable_artifact_bundle_with_locator_index(
             assert _kwargs["artifact_run_id"] == artifact_run_id_from_canonical_id(
                 "matrix:parameter_matrix:fixed"
             )
+            assert _kwargs["result_materialization"] == materialization
             return batch
+
+    if materialization == "full":
+        batch["shape"] = "reset_timer"
+        if invalid_native_proof:
+            batch["result"]["results"][0]["result_validation"]["status"] = "invalid"
+        batch["result"].pop("candidate_artifact_index")
+        batch["result"]["artifact_bundle"]["locator_path"] = str(locator_path)
 
     locator_reads = 0
     run_level_path_set_calls = 0
     candidate_path_validation_calls = 0
-    original_read_text = Path.read_text
+    from runtime_contracts import candidate_detail_locator as locator_io
+    original_read_text = locator_io.io_read_text
 
     def count_locator_reads(path: Path, *args: Any, **kwargs: Any) -> str:
         nonlocal locator_reads
@@ -182,7 +196,7 @@ def test_summary_only_accepts_rust_durable_artifact_bundle_with_locator_index(
             locator_reads += 1
         return original_read_text(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", count_locator_reads)
+    monkeypatch.setattr(locator_io, "io_read_text", count_locator_reads)
     original_build_path_set = UnifiedBacktestRunnerBacktester._build_shared_approved_path_set
     original_validate_candidate_refs = UnifiedBacktestRunnerBacktester._validate_shared_candidate_table_refs
 
@@ -210,6 +224,17 @@ def test_summary_only_accepts_rust_durable_artifact_bundle_with_locator_index(
     )
     monkeypatch.setattr(rust_core_bridge, "_ENGINE_SERVICE_CLIENT", _FakeClient())
     runner = UnifiedBacktestRunnerBacktester()
+    persisted_reports = []
+    if materialization == "full":
+        def save_native_proof(**kwargs: Any) -> list[str]:
+            for item in kwargs["items"]:
+                persisted_reports.append(runner._required_result_validation(item["result_validation"]))
+            return []
+        monkeypatch.setattr(runner, "_export_rust_direct_signal_bundle_metadata", save_native_proof)
+        monkeypatch.setattr(runner, "_multi_asset_result_from_rust_compact",
+                            lambda **kwargs: pytest.fail("Full matrix must not build dense objects"))
+        monkeypatch.setattr(pd, "read_parquet",
+                            lambda *args, **kwargs: pytest.fail("No complete table read"))
     variants = [
         {"config": {"strategy_id": candidate_id}}
         for candidate_id in candidate_ids
@@ -224,6 +249,7 @@ def test_summary_only_accepts_rust_durable_artifact_bundle_with_locator_index(
     bundle.manifest_path.parent.mkdir()
     bundle.manifest_path.write_text("{}", encoding="utf-8")
     engine_request = {
+        "workflow": {"workflow_id": "parameter_matrix"},
         "data_requirements": {"symbols": ["BTCUSDT"]},
         "strategy": {
             "decision_plan": {
@@ -236,21 +262,30 @@ def test_summary_only_accepts_rust_durable_artifact_bundle_with_locator_index(
         },
     }
 
-    result = runner._try_run_portfolio_rust_batch(
-        variants=variants,
-        market_data={},
-        market_data_bundle=bundle,  # type: ignore[arg-type]
-        engine_request=engine_request,
-        portfolio_config={},
-        cache_dir=None,
-        export_config={"output_dir": str(output_dir), "rust_direct_artifacts": True},
-        run_id_base="matrix:parameter_matrix:fixed",
-        result_materialization="summary_only",
-        workload_plan={},
-    )
+    rejection = pytest.raises(ValueError) if invalid_native_proof else nullcontext()
+    with rejection:
+        result = runner._try_run_portfolio_rust_batch(
+            variants=variants,
+            market_data={},
+            market_data_bundle=bundle,  # type: ignore[arg-type]
+            engine_request=engine_request,
+            portfolio_config={},
+            cache_dir=None,
+            export_config={"output_dir": str(output_dir), "rust_direct_artifacts": True},
+            run_id_base="matrix:parameter_matrix:fixed",
+            result_materialization=materialization,
+            workload_plan={},
+        )
+    if invalid_native_proof:
+        return
 
     assert result is not None
-    _, rows, exported_files = result
+    results, rows, exported_files = result
+    assert results == []
+    assert all(row["result_materialization"] == materialization for row in rows)
+    if materialization == "full":
+        assert len(persisted_reports) == 2
+        assert all(report["status"] == "valid" for report in persisted_reports)
     assert len(rows) == len(candidate_ids)
     assert all(row["artifact_available"] for row in rows)
     assert table_paths["equity_curve"][0] in exported_files
@@ -769,32 +804,27 @@ def test_workload_plan_handles_four_hundred_full_candidates_without_300_second_f
 
     assert plan.estimated_candidate_row_work == 400 * 3287
     assert plan.capacity_decision == "run"
-    assert plan.effective_deadline_seconds > 300
-    assert (
-        plan.effective_deadline_seconds <= plan.policy["max_effective_deadline_seconds"]
-    )
+    assert plan.estimated_deadline_seconds > 300
+    assert plan.effective_deadline_seconds is None
+    assert plan.policy["estimate_only"] is True
     assert plan.recommended_chunk_size < 400
 
 
-def test_workload_plan_rejects_unbounded_work_before_service_start() -> None:
-    from runtime_transport.matrix_workload_planner import (
-        WorkloadPlanError,
-        build_matrix_workload_plan,
+def test_workload_estimate_does_not_reject_unbounded_work_before_service_start() -> None:
+    from runtime_transport.matrix_workload_planner import build_matrix_workload_plan
+
+    plan = build_matrix_workload_plan(
+        candidate_count=1_000_000,
+        row_count=1_000_000,
+        symbol_count=10,
+        route="arbitrary_batch",
+        result_materialization="full",
+        artifact_retention="all",
     )
 
-    with pytest.raises(WorkloadPlanError, match="capacity") as exc_info:
-        build_matrix_workload_plan(
-            candidate_count=1_000_000,
-            row_count=1_000_000,
-            symbol_count=10,
-            route="arbitrary_batch",
-            result_materialization="full",
-            artifact_retention="all",
-        )
-
-    assert exc_info.value.code == "capacity_rejected"
-    assert exc_info.value.context["candidate_count"] == 1_000_000
-    assert exc_info.value.context["capacity_decision"] == "reject_before_start"
+    assert plan.capacity_decision == "run"
+    assert plan.effective_deadline_seconds is None
+    assert plan.estimated_deadline_seconds > plan.policy["max_effective_deadline_seconds"]
 
 
 def test_summary_only_is_less_expensive_than_full_artifacts() -> None:
@@ -844,11 +874,8 @@ def test_retention_subset_reduces_materialization_budget() -> None:
     )
 
 
-def test_explicit_timeout_is_an_upper_bound_and_not_the_only_planning_input() -> None:
-    from runtime_transport.matrix_workload_planner import (
-        WorkloadPlanError,
-        build_matrix_workload_plan,
-    )
+def test_explicit_timeout_is_informational_and_not_an_upper_bound() -> None:
+    from runtime_transport.matrix_workload_planner import build_matrix_workload_plan
 
     plan = build_matrix_workload_plan(
         candidate_count=400,
@@ -859,20 +886,21 @@ def test_explicit_timeout_is_an_upper_bound_and_not_the_only_planning_input() ->
         artifact_retention=400,
         explicit_timeout_seconds=1200,
     )
-    assert plan.timeout_source == "explicit_override"
-    assert plan.effective_deadline_seconds == 1200
-    assert plan.estimated_deadline_seconds < plan.effective_deadline_seconds
+    assert plan.timeout_source == "informational_estimate"
+    assert plan.explicit_timeout_seconds == 1200
+    assert plan.effective_deadline_seconds is None
 
-    with pytest.raises(WorkloadPlanError, match="upper bound"):
-        build_matrix_workload_plan(
-            candidate_count=400,
-            row_count=3287,
-            symbol_count=1,
-            route="matrix",
-            result_materialization="full",
-            artifact_retention=400,
-            explicit_timeout_seconds=60,
-        )
+    short = build_matrix_workload_plan(
+        candidate_count=400,
+        row_count=3287,
+        symbol_count=1,
+        route="matrix",
+        result_materialization="full",
+        artifact_retention=400,
+        explicit_timeout_seconds=60,
+    )
+    assert short.capacity_decision == "run"
+    assert short.explicit_timeout_seconds == 60
 
 
 def test_plan_has_no_btc_or_fixed_400_assumption() -> None:
@@ -1156,7 +1184,8 @@ def test_runner_derives_plan_from_engine_request_and_loaded_rows() -> None:
     assert plan["route"] == "rust_runtime_route_authority"
     assert plan["candidate_count"] == 400
     assert plan["row_count"] == 3287
-    assert plan["effective_deadline_seconds"] > 300
+    assert plan["estimated_deadline_seconds"] > 300
+    assert plan["effective_deadline_seconds"] is None
 
 
 def test_runner_forwards_plan_into_matrix_summary() -> None:
@@ -1194,3 +1223,23 @@ def test_runner_forwards_plan_into_matrix_summary() -> None:
 
     assert calls[0]["workload_plan"] == plan
     assert summary["workload_plan"] == plan
+
+
+def test_native_metadata_is_persisted_before_eager_result_builder(monkeypatch: Any) -> None:
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+
+    runner = UnifiedBacktestRunnerBacktester()
+    events = []
+    monkeypatch.setattr(runner, "_export_rust_direct_signal_bundle_metadata",
+                        lambda **kwargs: events.append("metadata") or [])
+
+    def fail_builder(item: Any, config: Any) -> Any:
+        events.append("builder")
+        raise RuntimeError("injected materialization failure")
+
+    with pytest.raises(RuntimeError, match="injected materialization failure"):
+        runner._build_rust_direct_bundle_outputs(
+            artifact_bundle={}, variants=[{"config": {}}], items=[{}],
+            cost_rate=0.0, result_builder=fail_builder,
+        )
+    assert events == ["metadata", "builder"]

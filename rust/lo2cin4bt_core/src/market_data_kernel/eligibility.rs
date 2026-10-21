@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine_request::ExternalFeatureAlignmentPolicyV1;
 
 fn local_file_event_matches_session(
     event_ns: i64,
@@ -193,6 +194,297 @@ pub(super) fn write_eligibility_mapping_batch(
     Ok(count)
 }
 
+fn is_asof_alignment(stream: &ReferenceStream) -> bool {
+    matches!(
+        stream.feature_identity.alignment.policy_version,
+        ExternalFeatureAlignmentPolicyV1::AsofAvailableV1
+    )
+}
+
+fn expected_mapping_row_count(
+    manifest: &MarketDataBundleV3,
+    database: &Connection,
+) -> Result<i64, String> {
+    let destination_calendar = &manifest.mapping_derivation_policy.destination_calendar_id;
+    let mut count = 0_i64;
+    for stream in &manifest.reference_streams {
+        if !is_asof_alignment(stream) {
+            let distinct_source_sessions: i64 = database
+                .query_row(
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT session_label FROM reference_rows WHERE feature_id=?1)",
+                    params![stream.feature_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            count += distinct_source_sessions;
+            continue;
+        }
+        let mut destinations = database
+            .prepare(
+                "SELECT session_label, open_ns FROM sessions WHERE calendar_id=?1 ORDER BY session_label COLLATE BINARY ASC",
+            )
+            .map_err(|error| error.to_string())?;
+        let mut rows = destinations
+            .query(params![destination_calendar])
+            .map_err(|error| error.to_string())?;
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            let open_ns: i64 = row.get(1).map_err(|error| error.to_string())?;
+            let cutoff = open_ns
+                .checked_sub(1_000_000_000)
+                .ok_or_else(|| "destination cutoff underflow".to_string())?;
+            let candidate: Option<i64> = database
+                .query_row(
+                    "SELECT 1 FROM reference_rows WHERE feature_id=?1 AND available_ns<=?2 LIMIT 1",
+                    params![stream.feature_id, cutoff],
+                    |candidate| candidate.get(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            if candidate.is_some() {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
+}
+
+fn validated_asof_candidates(
+    stream: &ReferenceStream,
+    database: &Connection,
+) -> Result<(), String> {
+    let lag_ns = parse_pt_seconds_ns(stream.availability_identity.lag())?;
+    let mut candidates = database
+        .prepare(
+            "SELECT source_row_id, symbol, session_label, event_ns, available_ns FROM reference_rows WHERE feature_id=?1 ORDER BY available_ns DESC, event_ns DESC, source_row_id COLLATE BINARY ASC",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = candidates
+        .query(params![stream.feature_id])
+        .map_err(|error| error.to_string())?;
+    while let Some(candidate) = rows.next().map_err(|error| error.to_string())? {
+        let _source_row_id: String = candidate.get(0).map_err(|error| error.to_string())?;
+        let symbol: String = candidate.get(1).map_err(|error| error.to_string())?;
+        let source_session_label: String = candidate.get(2).map_err(|error| error.to_string())?;
+        let event_ns: i64 = candidate.get(3).map_err(|error| error.to_string())?;
+        let available_ns: i64 = candidate.get(4).map_err(|error| error.to_string())?;
+        let source_session: Option<(i64, i64)> = database
+            .query_row(
+                "SELECT open_ns, close_ns FROM sessions WHERE calendar_id=?1 AND session_label=?2",
+                params![stream.calendar_id, source_session_label],
+                |source| Ok((source.get(0)?, source.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let (source_open, source_close) = source_session.ok_or_else(|| {
+            format!(
+                "reference {} source session {} is missing",
+                stream.feature_id, source_session_label
+            )
+        })?;
+        let evidence_valid = match (&stream.source, &stream.availability_identity) {
+            (
+                ReferenceSource::ProviderBars {
+                    symbol: expected_symbol,
+                    ..
+                },
+                AvailabilityIdentity::ProviderSessionClosePlusAssumedLag { .. },
+            ) => provider_session_close_reference_evidence_is_valid(
+                expected_symbol,
+                &symbol,
+                event_ns,
+                available_ns,
+                source_close,
+                lag_ns,
+            ),
+            (
+                ReferenceSource::ProviderBars {
+                    symbol: expected_symbol,
+                    ..
+                },
+                AvailabilityIdentity::ProviderBarClosePlusAssumedLag { .. },
+            ) => provider_bar_close_reference_evidence_is_valid(ProviderBarCloseEvidence {
+                expected_symbol,
+                observed_symbol: &symbol,
+                event_ns,
+                available_ns,
+                source_open,
+                source_close,
+                bar_spec: &stream.bar_spec,
+                lag_ns,
+            }),
+            (ReferenceSource::LocalFile { .. }, AvailabilityIdentity::ExplicitColumn { .. }) => {
+                !symbol.is_empty()
+                    && local_file_event_matches_session(
+                        event_ns,
+                        source_open,
+                        source_close,
+                        &source_session_label,
+                    )
+                    && available_ns >= event_ns
+            }
+            _ => false,
+        };
+        if !evidence_valid {
+            return Err(format!(
+                "reference {} session/availability evidence is invalid",
+                stream.feature_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn asof_expected_row(
+    stream: &ReferenceStream,
+    database: &Connection,
+    destination_label: &str,
+    destination_open: i64,
+) -> Result<Option<DerivedEligibilityRow>, String> {
+    let cutoff = destination_open
+        .checked_sub(1_000_000_000)
+        .ok_or_else(|| "destination cutoff underflow".to_string())?;
+    let max_age_ns = parse_external_feature_max_age_ns(stream.availability_identity.max_age())
+        .map_err(str::to_string)?;
+    let selected: Option<(String, String, i64, i64)> = database
+        .query_row(
+            "SELECT source_row_id, session_label, event_ns, available_ns FROM reference_rows WHERE feature_id=?1 AND available_ns<=?2 ORDER BY available_ns DESC, event_ns DESC, source_row_id COLLATE BINARY ASC LIMIT 1",
+            params![stream.feature_id, cutoff],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((source_row_id, source_session_label, selected_event_ns, selected_available_ns)) =
+        selected
+    else {
+        return Ok(None);
+    };
+    let fresh = reference_is_fresh(destination_open, selected_available_ns, max_age_ns)?;
+    Ok(Some(DerivedEligibilityRow {
+        feature_id: stream.feature_id.clone(),
+        source_row_id,
+        source_session_label,
+        destination_session_label: Some(destination_label.to_string()),
+        order_cutoff_ns: Some(cutoff),
+        destination_open_ns: Some(destination_open),
+        selected_event_ns,
+        selected_available_ns,
+        eligible: fresh,
+        reason: if fresh {
+            "eligible_available_by_cutoff".to_string()
+        } else {
+            "stale_by_max_age".to_string()
+        },
+    }))
+}
+
+fn validate_sealed_stream_coverage(
+    manifest: &MarketDataBundleV3,
+    value: &Option<Value>,
+    label: &str,
+    stream_calendar_id: &str,
+    stream_timezone: &str,
+    stream_session_window_table: &str,
+) -> Result<(), String> {
+    let Some(value) = value else {
+        return Err(format!("xm2c-1 eligibility {label} coverage is missing"));
+    };
+    let coverage: crate::engine_request::StreamRequestCoverageV1 =
+        serde_json::from_value(value.clone())
+            .map_err(|error| format!("xm2c-1 eligibility {label} coverage is invalid: {error}"))?;
+    let contract = crate::engine_request::RequestCoverageContractV1 {
+        contract_version: "xm2c-1".to_string(),
+        execution: coverage.clone(),
+        references: BTreeMap::new(),
+    };
+    contract
+        .validate()
+        .map_err(|error| format!("xm2c-1 eligibility {label} coverage failed: {error}"))?;
+    let window = &coverage.declared_request_window;
+    let calendar = manifest.calendars.get(stream_calendar_id).ok_or_else(|| {
+        format!("xm2c-1 eligibility {label} calendar is missing: {stream_calendar_id}")
+    })?;
+    if window.calendar_id != stream_calendar_id
+        || window.timezone != stream_timezone
+        || calendar.calendar_id != window.calendar_id
+        || calendar.timezone != window.timezone
+        || calendar.rules_version != window.calendar_rules_version
+        || calendar.logical_rows_hash != window.calendar_logical_rows_hash
+        || calendar.session_window_table != stream_session_window_table
+    {
+        return Err(format!(
+            "xm2c-1 eligibility {label} calendar identity does not match sealed stream"
+        ));
+    }
+    let materialized = coverage
+        .materialized_coverage
+        .as_ref()
+        .ok_or_else(|| format!("xm2c-1 eligibility {label} materialized coverage is missing"))?;
+    let table = manifest
+        .tables
+        .session_windows
+        .get(&calendar.session_window_table)
+        .ok_or_else(|| {
+            format!(
+                "xm2c-1 eligibility {label} session table is missing: {}",
+                calendar.session_window_table
+            )
+        })?;
+    if materialized.session_window_table != calendar.session_window_table
+        || materialized.session_window_table_logical_hash != table.logical_rows_hash
+        || materialized.session_count != table.row_count as u64
+        || materialized.row_count != table.row_count as u64
+    {
+        return Err(format!(
+            "xm2c-1 eligibility {label} materialized coverage does not match sealed table"
+        ));
+    }
+    if materialized.session_count == 0
+        && (materialized.row_count != 0
+            || materialized.first_session_label.is_some()
+            || materialized.last_session_label.is_some())
+    {
+        return Err(format!(
+            "xm2c-1 eligibility {label} all-closed coverage must be explicit zero"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_sealed_request_coverage(
+    manifest: &MarketDataBundleV3,
+) -> Result<(), String> {
+    let opt_in = manifest.request_coverage_contract_version.is_some()
+        || manifest.execution_stream.request_coverage.is_some()
+        || manifest
+            .reference_streams
+            .iter()
+            .any(|stream| stream.request_coverage.is_some());
+    if !opt_in {
+        return Ok(());
+    }
+    if manifest.request_coverage_contract_version.as_deref() != Some("xm2c-1") {
+        return Err("xm2c-1 eligibility coverage version is missing".to_string());
+    }
+    validate_sealed_stream_coverage(
+        manifest,
+        &manifest.execution_stream.request_coverage,
+        "execution",
+        &manifest.execution_stream.calendar_id,
+        &manifest.execution_stream.timezone,
+        &manifest.execution_stream.session_window_table,
+    )?;
+    for stream in &manifest.reference_streams {
+        validate_sealed_stream_coverage(
+            manifest,
+            &stream.request_coverage,
+            &format!("reference {}", stream.feature_id),
+            &stream.calendar_id,
+            &stream.timezone,
+            &stream.session_window_table,
+        )?;
+    }
+    Ok(())
+}
 pub(super) fn derive_eligibility_mapping(
     manifest: &MarketDataBundleV3,
     staging_root: &Path,
@@ -201,16 +493,11 @@ pub(super) fn derive_eligibility_mapping(
     database: &Connection,
     state: &mut ReplayState,
 ) -> Result<MarketDataTableReplayReport, String> {
+    validate_sealed_request_coverage(manifest)?;
     if draft_spec.role != "eligibility_mapping" || batch_rows == 0 || batch_rows > MAX_BATCH_ROWS {
         return Err("eligibility_mapping derivation contract is invalid".to_string());
     }
-    let expected_row_count: i64 = database
-        .query_row(
-            "SELECT COUNT(*) FROM (SELECT feature_id, session_label FROM reference_rows GROUP BY feature_id, session_label)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
+    let expected_row_count = expected_mapping_row_count(manifest, database)?;
     let mut spec = draft_spec.clone();
     spec.row_count = usize::try_from(expected_row_count)
         .map_err(|_| "eligibility_mapping row_count exceeds platform limits".to_string())?;
@@ -241,6 +528,42 @@ pub(super) fn derive_eligibility_mapping(
     streams.sort_by(|left, right| left.feature_id.cmp(&right.feature_id));
 
     for stream in streams {
+        if is_asof_alignment(stream) {
+            validated_asof_candidates(stream, database)?;
+            let mut destinations = database
+                .prepare(
+                    "SELECT session_label, open_ns FROM sessions WHERE calendar_id=?1 ORDER BY session_label COLLATE BINARY ASC",
+                )
+                .map_err(|error| error.to_string())?;
+            let mut destination_rows = destinations
+                .query(params![destination_calendar])
+                .map_err(|error| error.to_string())?;
+            while let Some(destination) =
+                destination_rows.next().map_err(|error| error.to_string())?
+            {
+                let destination_label: String =
+                    destination.get(0).map_err(|error| error.to_string())?;
+                let destination_open: i64 =
+                    destination.get(1).map_err(|error| error.to_string())?;
+                if let Some(row) =
+                    asof_expected_row(stream, database, &destination_label, destination_open)?
+                {
+                    pending.push(row);
+                    if pending.len() == batch_rows {
+                        row_count += write_eligibility_mapping_batch(
+                            &mut pending,
+                            &schema,
+                            &spec,
+                            &mut writer,
+                            &mut hasher,
+                            state,
+                        )?;
+                        batch_count += 1;
+                    }
+                }
+            }
+            continue;
+        }
         let lag_ns = parse_pt_seconds_ns(stream.availability_identity.lag())?;
         let max_age_ns = parse_external_feature_max_age_ns(stream.availability_identity.max_age())
             .map_err(str::to_string)?;
@@ -463,6 +786,67 @@ pub(super) fn validate_recomputed_eligibility(
     let destination_calendar = &manifest.mapping_derivation_policy.destination_calendar_id;
     let mut expected_count = 0usize;
     for stream in &manifest.reference_streams {
+        if is_asof_alignment(stream) {
+            validated_asof_candidates(stream, database)?;
+            let mut destinations = database
+                .prepare(
+                    "SELECT session_label, open_ns FROM sessions WHERE calendar_id=?1 ORDER BY session_label COLLATE BINARY ASC",
+                )
+                .map_err(|error| error.to_string())?;
+            let mut destination_rows = destinations
+                .query(params![destination_calendar])
+                .map_err(|error| error.to_string())?;
+            while let Some(destination) =
+                destination_rows.next().map_err(|error| error.to_string())?
+            {
+                let destination_label: String =
+                    destination.get(0).map_err(|error| error.to_string())?;
+                let destination_open: i64 =
+                    destination.get(1).map_err(|error| error.to_string())?;
+                let Some(expected_row) =
+                    asof_expected_row(stream, database, &destination_label, destination_open)?
+                else {
+                    continue;
+                };
+                let actual: Option<(
+                    String,
+                    String,
+                    Option<String>,
+                    Option<i64>,
+                    Option<i64>,
+                    i64,
+                    i64,
+                    i64,
+                    String,
+                )> = database
+                    .query_row(
+                        "SELECT source_row_id, source_session_label, destination_session_label, cutoff_ns, destination_open_ns, selected_event_ns, selected_available_ns, eligible, reason FROM eligibility_actual WHERE feature_id=?1 AND session_label=?2",
+                        params![stream.feature_id, destination_label],
+                        |actual| Ok((actual.get(0)?, actual.get(1)?, actual.get(2)?, actual.get(3)?, actual.get(4)?, actual.get(5)?, actual.get(6)?, actual.get(7)?, actual.get(8)?)),
+                    )
+                    .optional()
+                    .map_err(|error| error.to_string())?;
+                let expected = (
+                    expected_row.source_row_id,
+                    expected_row.source_session_label,
+                    expected_row.destination_session_label,
+                    expected_row.order_cutoff_ns,
+                    expected_row.destination_open_ns,
+                    expected_row.selected_event_ns,
+                    expected_row.selected_available_ns,
+                    i64::from(expected_row.eligible),
+                    expected_row.reason,
+                );
+                if actual != Some(expected) {
+                    return Err(format!(
+                        "eligibility mapping mismatch for {} destination {}",
+                        stream.feature_id, destination_label
+                    ));
+                }
+                expected_count += 1;
+            }
+            continue;
+        }
         let lag_ns = parse_pt_seconds_ns(stream.availability_identity.lag())?;
         let max_age_ns = parse_external_feature_max_age_ns(stream.availability_identity.max_age())
             .map_err(str::to_string)?;
@@ -616,6 +1000,7 @@ pub(super) fn validate_recomputed_eligibility(
             let (source_row_id, event_ns, available_ns) = selected;
             type EligibilityActualRow = (
                 String,
+                String,
                 Option<String>,
                 Option<i64>,
                 Option<i64>,
@@ -626,14 +1011,15 @@ pub(super) fn validate_recomputed_eligibility(
             );
             let actual: Option<EligibilityActualRow> = database
                 .query_row(
-                    "SELECT source_row_id, destination_session_label, cutoff_ns, destination_open_ns, selected_event_ns, selected_available_ns, eligible, reason FROM eligibility_actual WHERE feature_id=?1 AND session_label=?2",
+                    "SELECT source_row_id, source_session_label, destination_session_label, cutoff_ns, destination_open_ns, selected_event_ns, selected_available_ns, eligible, reason FROM eligibility_actual WHERE feature_id=?1 AND session_label=?2",
                     params![stream.feature_id, session_label],
-                    |actual| Ok((actual.get(0)?, actual.get(1)?, actual.get(2)?, actual.get(3)?, actual.get(4)?, actual.get(5)?, actual.get(6)?, actual.get(7)?)),
+                    |actual| Ok((actual.get(0)?, actual.get(1)?, actual.get(2)?, actual.get(3)?, actual.get(4)?, actual.get(5)?, actual.get(6)?, actual.get(7)?, actual.get(8)?)),
                 )
                 .optional()
                 .map_err(|error| error.to_string())?;
             let expected = (
                 source_row_id,
+                session_label.clone(),
                 destination_label,
                 cutoff,
                 destination,

@@ -26,6 +26,7 @@
           <li>確認 <code>data.bar_time</code> 已聲明交易時段、時區、棒週期、時間戳語義及可用時間，並核對資料來源支援該外部執行資料流週期</li>
           <li>確認 <code>data.stream_binding</code> 的執行資料流（execution stream）與決策資料流（decision stream）都存在；衍生決策資料流要由執行資料流建立</li>
           <li>檢查比較基準（benchmark）欄位；多資產投資組合要寫出比較基準</li>
+          <li>若有外部特徵，先核對 <code>source.window.start</code> 與來源日曆的第一個 session；<code>XNYS</code> 不接受早於 <code>2006-09-11</code> 的日期，會回傳 <code>calendar_window_start_before_first_session</code>，不得用截短、補造或靜默改期來掩蓋資料契約問題</li>
           <li>若使用富途（FUTU）或盈透證券（IBKR），帳戶、應用程式（app）或應用程式介面（API）權限只用於讀取行情；登入與權限開通由用戶完成，本實驗不做下單、不操作資金</li>
         </ol>
 
@@ -36,7 +37,7 @@
 如果資料來源需要外部應用程式（app）、主機與連接埠（host / port）、權杖（token）或行情權限，請列為需要澄清（needs_clarification）。
 不要下單，不要操作資金，不要做實盤交易。
 若需要登入、開通行情應用程式介面（API）、主機與連接埠（host / port）、權杖（token）或行情權限，請列為需要澄清（needs_clarification），由用戶完成。</code></pre>
-        <p>資料品質或週期驗證失敗時，執行中心應顯示結構化失敗資料（<code>run_failure.v1</code>）。人工智能要指出失敗的資料來源、資產、週期及規則，不能建議補造、重排或改用另一資料來源。</p>
+        <p>資料品質、日曆下限或週期驗證失敗時，執行中心應顯示結構化失敗資料（<code>run_failure.v1</code>）。人工智能要指出失敗的資料來源、資產、日期、週期及規則，不能建議補造、重排或改用另一資料來源。</p>
 
         <section class="evidence">
           <h2>專案證據</h2>

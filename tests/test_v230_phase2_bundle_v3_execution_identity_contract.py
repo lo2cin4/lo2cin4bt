@@ -86,12 +86,18 @@ def test_python_v3_seal_preserves_declared_execution_identity(
         for row in sessions.itertuples()
     ]
 
-    def fake_rust_seal(
+    atomic_seal_calls: list[dict[str, Any]] = []
+
+    def fake_atomic_ingress_seal(
+        request: dict[str, Any],
+        *,
         draft_manifest: dict[str, Any],
-        _ingress_root: Path,
         output_root: Path,
         **_: Any,
     ) -> dict[str, Any]:
+        atomic_seal_calls.append(
+            {"request": request, "draft_manifest": draft_manifest}
+        )
         sealed_root = Path(output_root) / "fake-sealed-v3"
         sealed_root.mkdir()
         (sealed_root / "manifest.json").write_text(
@@ -101,8 +107,8 @@ def test_python_v3_seal_preserves_declared_execution_identity(
         return {"bundle_root": str(sealed_root)}
 
     monkeypatch.setattr(
-        "dataloader.market_data_bundle.seal_market_data_bundle_v3",
-        fake_rust_seal,
+        "runtime_transport.rust_core_bridge.run_market_data_bundle_v3_atomic_ingress_seal_via_cli",
+        fake_atomic_ingress_seal,
     )
     bundle = seal_execution_ingress_as_v3(
         ingress_path=ingress,
@@ -128,6 +134,10 @@ def test_python_v3_seal_preserves_declared_execution_identity(
         output_root=tmp_path,
     )
 
+    assert len(atomic_seal_calls) == 1
+    assert atomic_seal_calls[0]["draft_manifest"]["execution_stream"][
+        "timestamp_semantics"
+    ] == EXECUTION_TIMESTAMP_SEMANTICS
     execution = bundle.read_manifest()["execution_stream"]
     assert execution["session_scope"] == "regular"
     assert execution["price_basis"] == "split_dividend_adjusted"

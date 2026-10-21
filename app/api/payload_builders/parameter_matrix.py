@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
 from app.api.metrics_contract_payload import METRICS_OVERVIEW_SCHEMA_VERSION
+from app.runtime.result_package import ResultPackageError
+from runtime_contracts.windows_path_io import read_bytes as io_read_bytes
+from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
 from backtester.EngineRequest_backtester import validate_canonical_candidate_id
 from .payload_support import (
-    CATEGORY_MAP,
     PARAMETER_HEATMAP_SCHEMA_VERSION,
 )
 
@@ -189,20 +191,188 @@ class _ParameterMatrixMixin:
         )
 
     def load_persisted_parameter_matrix_payload(self, run_id: str) -> Dict[str, Any]:
-        """Load the run-scoped matrix snapshot without rebuilding it."""
+        """Read a saved heatmap, or the committed summary before projection exists."""
 
         path = self._chart_path(run_id, "parameter_heatmap_payload.json")
         if not path.is_file():
-            raise FileNotFoundError(
-                f"persisted parameter matrix payload not found for run {run_id}"
-            )
+            _, summary = self._load_portfolio_matrix_summary(run_id)
+            if not summary:
+                raise FileNotFoundError(
+                    f"persisted parameter matrix payload not found for run {run_id}"
+                )
+            return self._verified_matrix_metadata(run_id, summary)
         payload = self._load_json(path, {})
         if (
             not isinstance(payload, dict)
             or payload.get("schema_version") != PARAMETER_HEATMAP_SCHEMA_VERSION
         ):
             raise ValueError("persisted parameter matrix payload is stale or invalid")
-        return payload
+        return self._verified_matrix_metadata(run_id, payload)
+
+    def load_committed_candidate_index_metadata(self, run_id: str) -> Dict[str, Any]:
+        """Read the canonical index without requiring a heatmap projection."""
+        _, summary = self._load_portfolio_matrix_summary(run_id)
+        if not summary:
+            raise ResultPackageError("artifact_identity_mismatch", "committed candidate summary is missing")
+        return self._verified_matrix_metadata(run_id, summary)["shared_artifact_metadata"]
+
+    def _verified_matrix_metadata(
+        self, run_id: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Enrich only from one authenticated same-run canonical summary."""
+        rows = payload.get("rows", [])
+        if not isinstance(rows, list):
+            raise ResultPackageError("artifact_identity_mismatch", "matrix rows must be a list")
+        requires_index = any(
+            isinstance(row, dict)
+            and isinstance(row.get("candidate_detail_artifact"), dict)
+            and row["candidate_detail_artifact"].get("index_schema")
+            == "candidate_detail_index.v1"
+            for row in rows
+        )
+        # The committed artifact set, not a possibly empty projection, decides
+        # whether canonical matrix metadata and candidate binding are required.
+        manifest = self.registry.load_artifact_manifest(run_id)
+        records = [
+            item for item in manifest.get("artifacts", [])
+            if item.get("artifact_type") == "portfolio_matrix_summary_json"
+            or (
+                item.get("artifact_type") == "portfolio_metadata_json"
+                and any(name in Path(str(item.get("path") or "")).name.lower()
+                        for name in ("portfolio_matrix_summary", "portfolio-matrix-summary"))
+            )
+        ]
+        if not records and not requires_index and "shared_artifact_metadata" not in payload:
+            # Non-shared runs have no canonical matrix summary to enrich from.
+            return payload
+        if len(records) != 1:
+            raise ResultPackageError("artifact_identity_mismatch", "matrix metadata requires exactly one committed summary")
+        path = self.registry.verified_artifact_path(run_id, records[0])
+        # Parse the same bytes whose hash is checked, not a second unchecked read.
+        raw = io_read_bytes(path)
+        if "sha256:" + hashlib.sha256(raw).hexdigest() != records[0]["content_hash"]:
+            raise ResultPackageError("artifact_hash", "matrix summary changed during read")
+        try:
+            summary = json.loads(raw)
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise ResultPackageError("artifact_schema", "matrix summary JSON is invalid") from exc
+        if (
+            not isinstance(summary, dict)
+            or summary.get("schema_version") != "portfolio_matrix_summary.v1"
+            or summary.get("run_id") != run_id
+            or payload.get("run_id") != run_id
+            or not isinstance(summary.get("rows"), list)
+        ):
+            raise ResultPackageError("artifact_identity_mismatch", "matrix summary schema or run binding is invalid")
+        canonical_path = self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "canonical_result_bundle.json"
+        canonical = self._load_json(canonical_path, {})
+        if canonical.get("artifact_type") == "cash_spot_bundle":
+            self.registry.result_packages.verify_artifact_path(run_id, canonical_path)
+            package = self.registry.result_packages.load_committed(run_id)
+            committed = {row["candidate_id"] for row in package["candidates"]}
+            native = {row["strategy_id"]: row for row in canonical.get("candidates", [])}
+            source = {row["backtest_id"]: row for row in summary["rows"]}
+            projected = {row["backtest_id"] for row in rows}
+            counts = {key: summary.get(key) for key in ("domain_count", "selected_count", "executed_count")}
+            no_domain = payload.get("availability") == "no_parameter_domain"
+            if (canonical.get("validation", {}).get("status") != "valid"
+                    or set(source) != committed or set(native) != committed
+                    or len(source) != len(summary["rows"])
+                    or counts["selected_count"] != len(source) or counts["executed_count"] != len(source)
+                    or type(counts["domain_count"]) is not int or counts["domain_count"] < len(source)
+                    or (not no_domain and projected != committed)
+                    or (no_domain and (rows or payload.get("source_row_count") != len(source)))):
+                raise ResultPackageError("artifact_identity_mismatch", "cash matrix committed candidate/count binding differs")
+            for candidate, row in native.items():
+                report = row.get("run_validation", {}).get("result_validation", {})
+                if report.get("status") != "valid" or report.get("result_hash") not in canonical.get("result_hashes", []):
+                    raise ResultPackageError("artifact_identity_mismatch", "cash matrix native validation binding differs")
+            if payload.get("execution_counts") not in (None, counts):
+                raise ResultPackageError("artifact_identity_mismatch", "cash matrix execution counts conflict")
+            payload["execution_counts"] = counts
+            payload["result_type"] = "cash_spot"
+            return payload
+        metadata = summary.get("shared_artifact_metadata")
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("schema_version") != "shared_matrix_artifact_metadata.v2"
+            or metadata.get("index_schema") != "candidate_detail_index.v1"
+            or metadata.get("hash_algorithm") != "sha256"
+            or not isinstance(metadata.get("storage_run_id"), str)
+            or not metadata["storage_run_id"].strip()
+        ):
+            raise ResultPackageError("artifact_identity_mismatch", "matrix summary shared metadata is invalid")
+        if "shared_artifact_metadata" in payload and payload["shared_artifact_metadata"] != metadata:
+            raise ResultPackageError("artifact_identity_mismatch", "persisted matrix metadata conflicts with committed summary")
+        def by_candidate(values):
+            if not isinstance(values, list):
+                raise ResultPackageError("artifact_identity_mismatch", "matrix summary candidate binding is invalid")
+            result = {}
+            for row in values:
+                if not isinstance(row, dict):
+                    raise ResultPackageError("artifact_identity_mismatch", "matrix summary candidate binding is invalid")
+                try:
+                    candidate = validate_canonical_candidate_id(row.get("backtest_id"))
+                except ValueError as exc:
+                    raise ResultPackageError("artifact_identity_mismatch", "matrix summary candidate binding is invalid") from exc
+                if candidate in result:
+                    raise ResultPackageError("artifact_identity_mismatch", "matrix summary duplicate candidate binding")
+                result[candidate] = row
+            return result
+        canonical = by_candidate(summary["rows"])
+        projected = by_candidate(rows)
+        package = self.registry.result_packages.load_committed(run_id)
+        committed = {row["candidate_id"] for row in package["candidates"]}
+        no_domain = payload.get("availability") == "no_parameter_domain"
+        if set(canonical) != committed or (
+            not no_domain and set(projected) != committed
+        ):
+            raise ResultPackageError("artifact_identity_mismatch", "matrix summary candidate binding differs from committed package")
+        canonical_axes = self._infer_param_axes(list(canonical.values())) if no_domain else []
+        if no_domain and (
+            len(canonical_axes) >= 2
+            or (len(canonical_axes) == 1 and len(canonical) > 1)
+            or rows != []
+            or type(payload.get("source_row_count")) is not int
+            or payload["source_row_count"] != len(canonical)
+        ):
+            raise ResultPackageError("artifact_identity_mismatch", "no-domain summary source count or empty-row contract is invalid")
+        if metadata.get("candidate_count") != len(canonical):
+            raise ResultPackageError("artifact_identity_mismatch", "matrix summary metadata candidate count is invalid")
+        for candidate, row in projected.items():
+            source = canonical[candidate]
+            for field in ("candidate_detail_artifact", "candidate_detail_locator", "detail_available", "result_materialization"):
+                if (field in row) != (field in source) or row.get(field) != source.get(field):
+                    raise ResultPackageError("artifact_identity_mismatch", "matrix summary descriptor or locator binding conflicts")
+        for candidate, source in canonical.items():
+            descriptor = source.get("candidate_detail_artifact")
+            if (
+                not isinstance(descriptor, dict)
+                or descriptor.get("schema_version") != "candidate_artifact_descriptor.v1"
+                or descriptor.get("contract_id") != "lo2cin4bt.candidate_detail_artifact.v1"
+                or descriptor.get("artifact_type") != "backtest_candidate_detail"
+                or descriptor.get("run_id") != run_id
+                or descriptor.get("storage_run_id") != metadata["storage_run_id"]
+                or descriptor.get("candidate_id") != candidate
+                or descriptor.get("index_schema") != "candidate_detail_index.v1"
+                or descriptor.get("index_ref") != {
+                    "candidate_id": candidate,
+                    "candidate_index": descriptor.get("candidate_index"),
+                }
+            ):
+                raise ResultPackageError("artifact_identity_mismatch", "matrix summary descriptor binding is invalid")
+        for candidate, source in canonical.items():
+            if source.get("detail_available") is False:
+                if source.get("result_materialization") != "summary_only":
+                    raise ResultPackageError("artifact_identity_mismatch", "no-detail candidate is not Summary")
+                paths = self.registry.resolve_run_paths(run_id)
+                indexed = load_candidate_detail_index(metadata,
+                    managed_root=paths["snapshot_dir"] / "managed_artifacts", candidate_id=candidate)
+                if indexed.get("detail_available") is not False or candidate not in indexed.get("summary_refs", {}):
+                    raise ResultPackageError("artifact_identity_mismatch", "Summary row lacks verified no-detail index")
+        enriched = copy.deepcopy(payload)
+        enriched["shared_artifact_metadata"] = copy.deepcopy(metadata)
+        return enriched
 
     def _build_parameter_matrix_payload(
         self,
@@ -241,7 +411,7 @@ class _ParameterMatrixMixin:
             from app.api.metrics_contract_payload import MetricsContractPayloadService
 
             overview_path = MetricsContractPayloadService(self.registry).ensure(run_id)
-            overview = self._load_json(overview_path, {})
+            overview = MetricsContractPayloadService(self.registry).load(run_id)
         except (FileNotFoundError, ValueError):
             if not has_portfolio_matrix_rows:
                 raise
@@ -250,7 +420,7 @@ class _ParameterMatrixMixin:
             overview = {
                 "schema_version": METRICS_OVERVIEW_SCHEMA_VERSION,
                 "artifact_type": "multi_asset_portfolio_matrix_bundle",
-                "result_type": "portfolio",
+                "result_type": "cash_spot" if all(row.get("result_type") == "cash_spot" for row in matrix_summary.get("rows", [])) else ("usdt_perpetual" if all(row.get("result_type") == "usdt_perpetual" for row in matrix_summary.get("rows", [])) else "portfolio"),
                 "rows": matrix_summary.get("rows", []),
             }
         rows = overview.get("rows", []) if isinstance(overview, dict) else []
@@ -461,20 +631,40 @@ class _ParameterMatrixMixin:
             payload_row["semantic_combo"] = combo if isinstance(combo, dict) else {}
             payload_row["strategy_display_label"] = row.get("label")
             matrix_rows.append(payload_row)
+        def with_shared_metadata(payload):
+            if isinstance(matrix_summary, dict):
+                payload["execution_counts"] = {key: matrix_summary[key] for key in ("domain_count", "selected_count", "executed_count") if key in matrix_summary}
+            if matrix_summary_path is not None and "shared_artifact_metadata" in matrix_summary:
+                payload["shared_artifact_metadata"] = copy.deepcopy(
+                    matrix_summary["shared_artifact_metadata"]
+                )
+            return payload
+
         param_axes = self._infer_param_axes(matrix_rows)
+        if overview.get("result_type") == "cash_spot":
+            payload = self._build_table_only_parameter_matrix_payload(
+                run_id=run_id, rows=matrix_rows, param_axes=param_axes,
+                overview_path=source_path, result_type="cash_spot", artifact_type="cash_spot_bundle")
+            payload["availability"] = "selected_candidates_table"
+            payload["reason"] = "Retained selected cash candidates; summary reads native metrics."
+            payload["study_summary"]["mode"] = "selected_native_summary"
+            payload["study_summary"]["best_robust_score"] = None
+            payload["study_summary"]["warnings"] = []
+            return with_shared_metadata(payload)
+
         if len(param_axes) < 2:
             if len(param_axes) == 1 and len(matrix_rows) > 1:
-                return self._build_table_only_parameter_matrix_payload(
+                return with_shared_metadata(self._build_table_only_parameter_matrix_payload(
                     run_id=run_id,
                     rows=matrix_rows,
                     param_axes=param_axes,
                     overview_path=source_path,
-                    result_type="portfolio",
+                    result_type=str(overview.get("result_type") or "portfolio"),
                     artifact_type=str(
                         overview.get("artifact_type", "multi_asset_portfolio_backtest")
                     ),
-                )
-            return self._build_no_parameter_matrix_payload(
+                ))
+            return with_shared_metadata(self._build_no_parameter_matrix_payload(
                 run_id=run_id,
                 overview=overview,
                 overview_path=overview_path,
@@ -482,11 +672,11 @@ class _ParameterMatrixMixin:
                     "No varied portfolio parameter domain is available for this run. "
                     "Fixed portfolios and single-policy portfolio runs should be reviewed in Backtests."
                 ),
-                result_type="portfolio",
+                result_type=str(overview.get("result_type") or "portfolio"),
                 artifact_type=str(
                     overview.get("artifact_type", "multi_asset_portfolio_backtest")
                 ),
-            )
+            ))
         ranking_config = copy.deepcopy(ranking_config_override or {})
         acceptance_config = copy.deepcopy(acceptance_config_override or {})
         payload = self.heatmap_builder.build_payload(
@@ -510,10 +700,11 @@ class _ParameterMatrixMixin:
             source_row = source_rows.get(str(payload_row.get("backtest_id") or ""))
             if not isinstance(source_row, dict):
                 continue
-            for field in ("candidate_detail_artifact", "candidate_detail_locator"):
+            for field in ("candidate_detail_artifact", "candidate_detail_locator", "detail_available", "result_materialization"):
                 if field in source_row:
                     payload_row[field] = source_row[field]
-        payload["result_type"] = "portfolio"
+        payload = with_shared_metadata(payload)
+        payload["result_type"] = str(overview.get("result_type") or "portfolio")
         payload["artifact_type"] = overview.get(
             "artifact_type", "multi_asset_portfolio_backtest"
         )
@@ -546,7 +737,7 @@ class _ParameterMatrixMixin:
                 "coverage": matrix_summary.get("coverage"),
                 "materialization_summary": materialization_summary,
             }
-        return payload
+        return with_shared_metadata(payload)
 
     def _parameter_strategy_summary(
         self, run_id: str, overview: Dict[str, Any]
@@ -662,7 +853,7 @@ class _ParameterMatrixMixin:
                 "best_robust_score": rows[0].get("sharpe") if rows else None,
                 "accepted_candidate_count": len(rows),
                 "cluster_count": 0,
-                "warnings": ["single_axis_table_only"],
+                "warnings": ["single_axis_table_only", "study_summary_derived_from_existing_results"],
             },
             "objectives": ["sharpe", "total_return", "cagr", "max_drawdown"],
             "param_axes": param_axes,
@@ -685,72 +876,6 @@ class _ParameterMatrixMixin:
             "generated_at": self._now_iso(),
         }
 
-    def _portfolio_ohlc_by_asset(
-        self,
-        trades_df: pd.DataFrame,
-        *,
-        market_frames: Dict[str, pd.DataFrame],
-    ) -> Dict[str, List[Dict[str, Any]]]:
-        if trades_df.empty or "Asset" not in trades_df.columns:
-            return {}
-        open_frame = self._normalized_market_frame(market_frames.get("open"))
-        high_frame = self._normalized_market_frame(market_frames.get("high"))
-        low_frame = self._normalized_market_frame(market_frames.get("low"))
-        close_frame = self._normalized_market_frame(market_frames.get("close"))
-        if close_frame is None:
-            return {}
-        assets = [
-            asset
-            for asset in trades_df["Asset"]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .unique()
-            .tolist()
-            if asset
-        ]
-        output: Dict[str, List[Dict[str, Any]]] = {}
-        for asset in assets:
-            if asset not in close_frame.columns and len(close_frame.columns) != 1:
-                continue
-            series_rows: List[Dict[str, Any]] = []
-            for timestamp in close_frame.index:
-                open_source = open_frame if open_frame is not None else close_frame
-                high_source = high_frame if high_frame is not None else close_frame
-                low_source = low_frame if low_frame is not None else close_frame
-                row = {
-                    "time": self._to_iso(timestamp),
-                    "open": self._market_price_at(open_source, timestamp, asset),
-                    "high": self._market_price_at(high_source, timestamp, asset),
-                    "low": self._market_price_at(low_source, timestamp, asset),
-                    "close": self._market_price_at(close_frame, timestamp, asset),
-                }
-                if row["close"] is not None:
-                    series_rows.append(row)
-            if series_rows:
-                output[asset] = series_rows
-        return output
-
-    def _portfolio_allocation_change_events(
-        self, trades_df: pd.DataFrame
-    ) -> pd.DataFrame:
-        if trades_df.empty:
-            return trades_df
-        mask: pd.Series = pd.Series(False, index=trades_df.index, dtype=bool)
-        if "Action" in trades_df.columns:
-            actions = trades_df["Action"].astype(str).str.strip().str.lower()
-            mask = mask | ~actions.isin({"", "hold", "noop", "no_op", "none"})
-        if "Trade_delta" in trades_df.columns:
-            delta = self._required_numeric_column(trades_df, "Trade_delta")
-            mask = mask | (delta.abs() > 1e-12)
-        if {"Before_weight", "Target_weight"}.issubset(trades_df.columns):
-            before = self._required_numeric_column(trades_df, "Before_weight")
-            target = self._required_numeric_column(trades_df, "Target_weight")
-            mask = mask | ((target - before).abs() > 1e-12)
-        filtered = trades_df.loc[mask].copy()
-        if filtered.empty:
-            return filtered
-        return self._annotate_allocation_change_trade_side(filtered)
 
     def _annotate_allocation_change_trade_side(
         self,
@@ -943,113 +1068,6 @@ class _ParameterMatrixMixin:
         )
         return f"{timestamp.date().isoformat()} {local_time} {suffix}".strip()
 
-    def _portfolio_asset_contribution_rows(
-        self, equity_df: pd.DataFrame
-    ) -> List[Dict[str, Any]]:
-        contribution_cols = [
-            str(col)
-            for col in equity_df.columns
-            if str(col).startswith("Contribution_")
-        ]
-        rows: List[Dict[str, Any]] = []
-        for contribution_col in contribution_cols:
-            asset = contribution_col.removeprefix("Contribution_")
-            contribution = self._required_numeric_column(
-                equity_df,
-                contribution_col,
-            )
-            weight = self._required_numeric_column(equity_df, f"Weight_{asset}")
-            rows.append(
-                {
-                    "asset": asset,
-                    "return_contribution": self._finite_or_none(contribution.sum()),
-                    "avg_weight": self._finite_or_none(weight.mean()),
-                    "active_days": int((weight.abs() > 1e-12).sum()),
-                }
-            )
-        rows.sort(
-            key=lambda item: abs(
-                self._required_record_number(item, "return_contribution")
-            ),
-            reverse=True,
-        )
-        return rows
-
-    @staticmethod
-    def _portfolio_universe_provenance(
-        metadata: Dict[str, Any],
-        data_quality: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        candidates = [
-            metadata.get("universe_provenance"),
-            data_quality.get("universe_provenance")
-            if isinstance(data_quality, dict)
-            else None,
-        ]
-        validation = (
-            metadata.get("run_validation", {})
-            if isinstance(metadata.get("run_validation"), dict)
-            else {}
-        )
-        candidates.append(validation.get("universe_provenance"))
-        for candidate in candidates:
-            if isinstance(candidate, dict) and candidate:
-                return dict(candidate)
-
-        config = (
-            metadata.get("config", {})
-            if isinstance(metadata.get("config"), dict)
-            else {}
-        )
-        universe = (
-            config.get("universe", {})
-            if isinstance(config.get("universe"), dict)
-            else {}
-        )
-        symbols = (
-            universe.get("symbols", [])
-            if isinstance(universe.get("symbols"), list)
-            else []
-        )
-        source_ref = (
-            universe.get("historical_constituents_path")
-            or universe.get("universe_constituents_path")
-            or universe.get("constituents_path")
-            or universe.get("constituents_path")
-            or universe.get("source_path")
-            or universe.get("universe_path")
-            or universe.get("source_ref")
-            or universe.get("source")
-        )
-        return {
-            "schema_version": "universe_provenance.v1",
-            "source_type": "explicit_config_symbols" if symbols else "unknown",
-            "source_ref": str(source_ref) if source_ref not in (None, "", []) else None,
-            "policy": str(
-                universe.get("universe_policy")
-                or universe.get("survivorship_policy")
-                or ""
-            )
-            or None,
-            "as_of_date": str(universe.get("as_of_date") or universe.get("as_of") or "")
-            or None,
-            "configured_symbols": [str(item) for item in symbols],
-            "runtime_symbols": [str(item) for item in symbols],
-            "window_count": 0,
-            "window_source_snapshots": [],
-            "point_in_time_constituents": False,
-            "constituents_validation": {
-                "schema_version": "historical_universe_constituents_validation.v1",
-                "status": "not_available",
-                "path": str(source_ref) if source_ref not in (None, "", []) else None,
-                "warnings": ["portfolio_metadata_missing_constituents_validation"],
-                "errors": [],
-            },
-            "delisted_policy": str(universe.get("delisted_policy") or "") or None,
-            "survivorship_bias_risk": "high" if symbols else "unknown",
-            "provenance_status": "review",
-            "warnings": ["legacy_metadata_missing_universe_provenance"],
-        }
 
     @staticmethod
     def _truth_source_policy() -> Dict[str, Any]:
@@ -1071,191 +1089,6 @@ class _ParameterMatrixMixin:
             or preset == "single_asset_signal"
         )
 
-    @classmethod
-    def _portfolio_strategy_table_label(
-        cls,
-        *,
-        run_id: str,
-        metadata: Dict[str, Any],
-        config: Dict[str, Any],
-        strategy_id: str,
-        params: Dict[str, Any],
-    ) -> str:
-        asset_label = cls._portfolio_asset_label(metadata, config, strategy_id)
-        display_rules = cls._strategy_rule_display_overrides(metadata, config)
-        mode_label = display_rules.get(
-            "mode_label"
-        ) or cls._portfolio_strategy_identity_label(
-            strategy_id, asset_label, params, config
-        )
-        param_parts = cls._semantic_combo_parts(params)
-        parts = [
-            part.strip()
-            for part in [asset_label, mode_label, *param_parts]
-            if isinstance(part, str) and part.strip()
-        ]
-        if not parts:
-            return f"Strategy {str(run_id or strategy_id)[:8]}"
-        deduped: List[str] = []
-        seen: set[str] = set()
-        for part in parts:
-            key = part.lower()
-            if key in seen:
-                continue
-            deduped.append(part)
-            seen.add(key)
-        return " | ".join(deduped)
-
-    @classmethod
-    def _portfolio_asset_label(
-        cls,
-        metadata: Dict[str, Any],
-        config: Dict[str, Any],
-        strategy_id: str,
-    ) -> str:
-        universe = (
-            config.get("universe", {})
-            if isinstance(config.get("universe"), dict)
-            else {}
-        )
-        symbols = (
-            universe.get("symbols", [])
-            if isinstance(universe.get("symbols"), list)
-            else []
-        )
-        clean_symbols = [
-            str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()
-        ]
-        if clean_symbols:
-            return "-".join(clean_symbols)
-        summary = (
-            metadata.get("summary", {})
-            if isinstance(metadata.get("summary"), dict)
-            else {}
-        )
-        summary_symbols = (
-            summary.get("symbols", [])
-            if isinstance(summary.get("symbols"), list)
-            else []
-        )
-        clean_summary_symbols = [
-            str(symbol).strip().upper()
-            for symbol in summary_symbols
-            if str(symbol).strip()
-        ]
-        if clean_summary_symbols:
-            return "-".join(clean_summary_symbols)
-        known_symbols = {
-            "agg",
-            "btc",
-            "dia",
-            "dbc",
-            "eem",
-            "efa",
-            "eth",
-            "gld",
-            "iau",
-            "ief",
-            "iwm",
-            "qqq",
-            "qqqm",
-            "shy",
-            "slv",
-            "smh",
-            "soxx",
-            "spy",
-            "sso",
-            "tlt",
-            "tmf",
-            "ung",
-            "upro",
-            "usd",
-            "usdt",
-            "uso",
-            "voo",
-        }
-        leading_symbols: List[str] = []
-        for token in re.split(r"[^A-Za-z0-9]+", str(strategy_id or "")):
-            clean = token.strip().lower()
-            if clean in known_symbols:
-                leading_symbols.append(clean.upper())
-                continue
-            break
-        if leading_symbols:
-            return "-".join(leading_symbols)
-        first_token = str(strategy_id or "").split("_", 1)[0].strip()
-        return first_token.upper() if first_token else "Portfolio"
-
-    @classmethod
-    def _portfolio_strategy_identity_label(
-        cls,
-        strategy_id: str,
-        asset_label: str,
-        params: Dict[str, Any],
-        config: Dict[str, Any],
-    ) -> str:
-        tokens = [
-            token
-            for token in re.split(r"[^A-Za-z0-9]+", str(strategy_id or ""))
-            if token
-        ]
-        filtered = cls._filtered_strategy_id_tokens(tokens, asset_label, params)
-        if filtered:
-            return cls._humanize_strategy_tokens(filtered)
-
-        platform = (
-            config.get("platform", {})
-            if isinstance(config.get("platform"), dict)
-            else {}
-        )
-        strategy_profile_id = str(
-            platform.get("strategy_profile_id")
-            or config.get("strategy_profile_id")
-            or ""
-        ).strip()
-        strategy_preset_id = str(
-            platform.get("strategy_preset_id") or config.get("strategy_preset_id") or ""
-        ).strip()
-        strategy_mode_id = str(
-            platform.get("strategy_mode_id") or config.get("strategy_mode_id") or ""
-        ).strip()
-        identity_label = cls._render_strategy_identity_label_static(
-            strategy_profile_id=strategy_profile_id,
-            strategy_preset_id=strategy_preset_id,
-            strategy_mode_id=strategy_mode_id,
-        )
-        if identity_label:
-            return identity_label
-
-        signals = (
-            config.get("signals", {}) if isinstance(config.get("signals"), dict) else {}
-        )
-        entry = (
-            signals.get("entry", {}) if isinstance(signals.get("entry"), dict) else {}
-        )
-        field_tokens = " ".join(
-            str(entry.get(key, "")) for key in ("field", "right_field", "op")
-        ).lower()
-        if "ma" in field_tokens or "moving" in field_tokens:
-            return "MA Cross"
-        return "Portfolio Strategy"
-
-    def _build_category_map(self, rows: List[Dict[str, Any]]) -> Dict[str, List[str]]:
-        mapping: Dict[str, List[str]] = {}
-        for category_id, config in CATEGORY_MAP.items():
-            key = config["key"]
-            sorted_rows = sorted(
-                rows,
-                key=lambda item: self._sort_value(
-                    item.get(key),
-                    ascending=bool(config["ascending"]),
-                ),
-                reverse=not bool(config["ascending"]),
-            )
-            mapping[category_id] = [
-                str(item.get("backtest_id")) for item in sorted_rows[:20]
-            ]
-        return mapping
 
     def _infer_param_axes(self, rows: List[Dict[str, Any]]) -> List[str]:
         axis_counts: Dict[str, int] = {}

@@ -1,3 +1,6 @@
+use crate::runtime_coverage::{
+    run_market_data_bundle_v3_coverage_probe, MarketDataBundleV3CoverageProbeInput,
+};
 use crate::{
     execute_engine_request_batch_v3_with_callbacks, execute_engine_request_v3,
     materialize_execution_timeline_from_ingress, preflight_metrics_parquet,
@@ -7,19 +10,20 @@ use crate::{
     run_coinbase_market_data_ingress, run_coinbase_market_data_ingress_multi,
     run_coinbase_market_data_reference_ingress, run_csv_market_data_ingress,
     run_daily_rank_accounting, run_daily_rank_accounting_batch, run_metrics_batch,
-    run_metrics_parquet, run_parquet_market_data_ingress, run_python_connector_ingress,
-    run_rank_selection, run_reset_timer_batch, run_single_asset_calendar_same_session_batch,
-    run_single_asset_next_open_signal_batch, run_single_asset_next_open_signal_timeline,
-    run_timeline_accounting, validate_reference_ingress_artifact, AccountingInput,
-    BacktestDetailProjectionInput, BinanceCancellation, BinanceMarketDataIngressInput,
-    BinanceMultiMarketDataIngressInput, BinanceReqwestTransport, CalendarOverlayBatchInput,
-    CalendarSameSessionBatchInput, CoinbaseCancellation, CoinbaseMarketDataIngressInput,
-    CoinbaseMultiMarketDataIngressInput, CoinbaseReqwestTransport, CsvMarketDataIngressInput,
-    DailyRankAccountingInput, DailyRankBatchInput, EngineRequestBatchExecutionV3Input,
-    EngineRequestExecutionV3Input, EngineRequestV2, EngineRuntimeError,
-    MarketDataBundleV3AtomicIngressSealInput, MarketDataBundleV3ReplayInput,
-    MarketDataBundleV3SealInput, MarketDataIngressTimelineInput, MetricsBatchInput,
-    MetricsParquetInput, ParquetMarketDataIngressInput, PlotProjectionInput, RankSelectionInput,
+    run_metrics_parquet, run_metrics_parquet_files, run_parquet_market_data_ingress,
+    run_python_connector_ingress, run_rank_selection, run_reset_timer_batch,
+    run_single_asset_calendar_same_session_batch, run_single_asset_next_open_signal_batch,
+    run_single_asset_next_open_signal_timeline, run_timeline_accounting,
+    validate_reference_ingress_artifact, AccountingInput, BacktestDetailProjectionInput,
+    BinanceCancellation, BinanceMarketDataIngressInput, BinanceMultiMarketDataIngressInput,
+    BinanceReqwestTransport, CalendarOverlayBatchInput, CalendarSameSessionBatchInput,
+    CoinbaseCancellation, CoinbaseMarketDataIngressInput, CoinbaseMultiMarketDataIngressInput,
+    CoinbaseReqwestTransport, CsvMarketDataIngressInput, DailyRankAccountingInput,
+    DailyRankBatchInput, EngineRequestBatchExecutionV3Input, EngineRequestExecutionV3Input,
+    EngineRequestV2, EngineRuntimeError, MarketDataBundleV3AtomicIngressSealInput,
+    MarketDataBundleV3ReplayInput, MarketDataBundleV3SealInput, MarketDataIngressTimelineInput,
+    MetricsBatchInput, MetricsParquetFilesInput, MetricsParquetInput,
+    ParquetMarketDataIngressInput, PlotProjectionInput, RankSelectionInput,
     ReferenceIngressValidationInput, ResetTimerBatchInput, SingleAssetNextOpenSignalInput,
     SingleAssetSignalBatchInput, TimelineAccountingInput, MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
     MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
@@ -78,6 +82,8 @@ pub enum EngineServiceCommand {
 #[serde(rename_all = "snake_case")]
 pub enum EngineOperation {
     StrategyCompositionFiles,
+    StrategyCompositionAnalysisFiles,
+    StrategyCompositionBenchmarkFiles,
     Accounting,
     TimelineAccounting,
     SignalTimeline,
@@ -88,10 +94,16 @@ pub enum EngineOperation {
     MetricsBatch,
     MetricsParquetPreflight,
     MetricsParquet,
+    MetricsParquetFiles,
     RankSelection,
     DailyRankAccounting,
     DailyRankBatch,
     PlotBundle,
+    PerpetualTradeReport,
+    PerpetualEquityReport,
+    CashAnalysis,
+    PerpetualBenchmarkReport,
+    MarketPriceReference,
     BacktestDetailBundle,
     CsvMarketDataIngress,
     ParquetMarketDataIngress,
@@ -101,6 +113,7 @@ pub enum EngineOperation {
     MarketDataIngressTimeline,
     ReferenceIngressValidate,
     MarketDataBundleV3Replay,
+    MarketDataBundleV3CoverageProbe,
     MarketDataBundleV3Seal,
     MarketDataBundleV3AtomicIngressSeal,
 }
@@ -436,6 +449,7 @@ where
         request.operation,
         Some(
             EngineOperation::MarketDataBundleV3Replay
+                | EngineOperation::MarketDataBundleV3CoverageProbe
                 | EngineOperation::MarketDataBundleV3Seal
                 | EngineOperation::MarketDataBundleV3AtomicIngressSeal
         )
@@ -480,16 +494,19 @@ where
             "market_data_bundle_contract_id": MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
             "operations": [
                 "strategy_composition_files",
+                "strategy_composition_analysis_files",
+                "strategy_composition_benchmark_files",
                 "accounting", "timeline_accounting", "signal_timeline",
                 "signal_timeline_batch", "calendar_same_session_batch",
                 "calendar_overlay_batch", "reset_timer_batch", "metrics_batch",
-                "metrics_parquet_preflight", "metrics_parquet", "rank_selection", "daily_rank_accounting",
-                "daily_rank_batch", "plot_bundle", "backtest_detail_bundle",
+                "metrics_parquet_preflight", "metrics_parquet", "metrics_parquet_files", "rank_selection", "daily_rank_accounting",
+                "daily_rank_batch", "plot_bundle", "perpetual_trade_report", "perpetual_equity_report", "cash_analysis", "perpetual_benchmark_report", "market_price_reference", "backtest_detail_bundle",
                 "csv_market_data_ingress", "parquet_market_data_ingress",
                 "python_connector_ingress",
                 "market_data_ingress_timeline",
                 "reference_ingress_validate",
                 "market_data_bundle_v3_replay", "market_data_bundle_v3_seal",
+                "market_data_bundle_v3_coverage_probe",
                 "market_data_bundle_v3_atomic_ingress_seal"
             ],
             "commands": ["health", "capabilities", "validate_engine_request", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
@@ -538,10 +555,18 @@ where
             let response = match require_active_engine_request_bundle_contract(&identity, &payload)
             {
                 Ok(()) => {
-                    match serde_json::from_value::<EngineRequestExecutionV3Input>(payload) {
-                        Err(error) => identity.failure("invalid_request", error.to_string()),
-                        Ok(input) => identity
-                            .runtime_result_or_failure(execute_engine_request_v3(input)),
+                    let mut payload = payload;
+                    let mode = payload.as_object_mut().and_then(|object|object.remove("result_materialization"));
+                    let mode = mode.map(serde_json::from_value::<crate::engine_runtime::ResultMaterializationV1>)
+                        .unwrap_or(Ok(crate::engine_runtime::ResultMaterializationV1::Full));
+                    match mode {
+                        Err(error) => identity.failure("invalid_request",error.to_string()),
+                        Ok(mode) => match serde_json::from_value::<EngineRequestExecutionV3Input>(payload) {
+                            Err(error) => identity.failure("invalid_request",error.to_string()),
+                            Ok(input) => identity.runtime_result_or_failure(
+                                crate::engine_runtime::execute_engine_request_v3_retained_with_callbacks(
+                                    input,mode,&should_cancel,&|value|progress(identity.progress(value)))),
+                        }
                     }
                 }
                 Err(response) => *response,
@@ -700,6 +725,35 @@ fn run_binance_market_data_ingress_service(
         return Err("symbol is required".to_string());
     }
     let source_identity = required_text(&payload, "source_identity")?;
+    let market: crate::binance_market_data_ingress::BinanceMarket = match payload.get("market_type")
+    {
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| "unsupported Binance market_type".to_string())?,
+        None => Default::default(),
+    };
+    let account_config = payload
+        .get("account_inputs")
+        .map(|value| {
+            serde_json::from_value::<crate::perpetual_account_data::AccountInputConfig>(
+                value.clone(),
+            )
+        })
+        .transpose()
+        .map_err(|e| format!("account_inputs invalid: {e}"))?;
+    if let Some(config) = &account_config {
+        config.interval_ms()?;
+        if market != crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual
+            || payload.get("stream_role").and_then(Value::as_str) != Some("execution")
+        {
+            return Err("account_inputs requires perpetual execution".into());
+        }
+    }
+    if market == crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual
+        && (payload.get("cash_execution_evidence").is_some()
+            || payload.get("stream_role").and_then(Value::as_str) != Some("execution"))
+    {
+        return Err("perpetual ingress requires execution role without cash evidence; account model pending".into());
+    }
     let start = parse_utc(&payload, "start")?;
     let end = parse_utc(&payload, "end")?;
     let interval = required_text(&payload, "interval")?;
@@ -720,14 +774,38 @@ fn run_binance_market_data_ingress_service(
         checkpoint: required_text(cancellation, "checkpoint")?,
     };
     let output_path = ingress_output_path(&payload)?;
-    let mut transport = BinanceReqwestTransport::new().map_err(|error| error.to_string())?;
+    let cash_evidence_request = payload.get("cash_execution_evidence");
+    let cash_evidence_metadata = if let Some(cash_request) = cash_evidence_request {
+        if payload.get("stream_role").and_then(Value::as_str) != Some("execution") {
+            return Err(
+                "cash execution evidence opt-in requires execution stream_role".to_string(),
+            );
+        }
+        let session_windows = payload
+            .get("session_windows")
+            .ok_or_else(|| "cash evidence session_windows is required".to_string())?;
+        let calendar_rules_version = required_text(&payload, "calendar_rules_version")?;
+        crate::binance_market_data_ingress::validate_binance_cash_evidence_request(
+            cash_request,
+            &source_identity,
+            "binance_rust_v1",
+            session_windows,
+            &calendar_rules_version,
+        )?;
+        Some((session_windows.clone(), calendar_rules_version))
+    } else {
+        None
+    };
+    let mut transport =
+        BinanceReqwestTransport::for_market(market).map_err(|error| error.to_string())?;
     if symbols.len() > 1 {
         let input = BinanceMultiMarketDataIngressInput {
-            symbols,
-            source_identity,
+            market,
+            symbols: symbols.clone(),
+            source_identity: source_identity.clone(),
             start,
             end,
-            interval,
+            interval: interval.clone(),
             batch_rows,
             max_live_bytes,
             max_attempts,
@@ -750,7 +828,7 @@ fn run_binance_market_data_ingress_service(
             output_path,
         )
         .map_err(|error| error.to_string())?;
-        return Ok(serde_json::json!({
+        let mut response = serde_json::json!({
             "schema_version": "binance_market_data_ingress_result.v1",
             "contract_id": "lo2cin4bt.binance_market_data_ingress_result.v1",
             "trust_state": "rust_validated",
@@ -761,6 +839,7 @@ fn run_binance_market_data_ingress_service(
             "ingress_path": result.ingress_path,
             "atomic_publish": result.atomic_publish,
             "source_identity": result.source_identity,
+            "market_type": market,
             "symbols": result.symbols,
             "pages_completed": result.pages_completed,
             "rows_completed": result.rows_completed,
@@ -771,14 +850,42 @@ fn run_binance_market_data_ingress_service(
             "logical_rows_hash": result.logical_rows_hash,
             "cancellation": {"token_id": result.cancellation.token_id, "checkpoint": result.cancellation.checkpoint},
             "validation_state": result.validation_state,
-        }));
+        });
+        if let (Some(cash_request), Some((session_windows, calendar_rules_version))) =
+            (cash_evidence_request, cash_evidence_metadata.as_ref())
+        {
+            let execution_path = result.ingress_path.as_deref().ok_or_else(|| {
+                "native Binance ingress did not publish its execution artifact".to_string()
+            })?;
+            response["cash_execution_evidence_artifact"] = tee_binance_cash_artifact_or_cleanup(
+                execution_path,
+                cash_request,
+                &source_identity,
+                "binance_rust_v1",
+                session_windows,
+                calendar_rules_version,
+                &interval,
+                canceled,
+            )?;
+        }
+        attach_binance_account_inputs(
+            &mut response,
+            &mut transport,
+            account_config.as_ref(),
+            &symbols,
+            start,
+            end,
+            canceled,
+        )?;
+        return Ok(response);
     }
     let input = BinanceMarketDataIngressInput {
+        market,
         symbol: symbols[0].clone(),
-        source_identity,
+        source_identity: source_identity.clone(),
         start,
         end,
-        interval,
+        interval: interval.clone(),
         batch_rows,
         max_live_bytes,
         max_attempts,
@@ -850,7 +957,7 @@ fn run_binance_market_data_ingress_service(
         .ingress_path
         .clone()
         .ok_or_else(|| "native Binance ingress did not publish an artifact".to_string())?;
-    Ok(serde_json::json!({
+    let mut response = serde_json::json!({
         "schema_version": "binance_market_data_ingress_result.v1",
         "contract_id": "lo2cin4bt.binance_market_data_ingress_result.v1",
         "trust_state": "rust_validated",
@@ -861,6 +968,7 @@ fn run_binance_market_data_ingress_service(
         "ingress_path": ingress_path,
         "atomic_publish": result.atomic_publish,
         "source_identity": result.source_identity,
+        "market_type": market,
         "pages_completed": result.pages_completed,
         "rows_completed": result.rows_completed,
         "batch_count": result.batch_count,
@@ -873,7 +981,93 @@ fn run_binance_market_data_ingress_service(
             "checkpoint": result.cancellation.checkpoint
         },
         "validation_state": result.validation_state,
-    }))
+    });
+    if let (Some(cash_request), Some((session_windows, calendar_rules_version))) =
+        (cash_evidence_request, cash_evidence_metadata.as_ref())
+    {
+        let execution_path = result.ingress_path.as_deref().ok_or_else(|| {
+            "native Binance ingress did not publish its execution artifact".to_string()
+        })?;
+        response["cash_execution_evidence_artifact"] = tee_binance_cash_artifact_or_cleanup(
+            execution_path,
+            cash_request,
+            &source_identity,
+            "binance_rust_v1",
+            session_windows,
+            calendar_rules_version,
+            &interval,
+            canceled,
+        )?;
+    }
+    attach_binance_account_inputs(
+        &mut response,
+        &mut transport,
+        account_config.as_ref(),
+        &symbols,
+        start,
+        end,
+        canceled,
+    )?;
+    Ok(response)
+}
+
+fn attach_binance_account_inputs(
+    response: &mut Value,
+    transport: &mut BinanceReqwestTransport,
+    config: Option<&crate::perpetual_account_data::AccountInputConfig>,
+    symbols: &[String],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if let Some(config) = config {
+        let path = PathBuf::from(required_text(response, "ingress_path")?);
+        let root = path
+            .parent()
+            .ok_or_else(|| "account_inputs output root missing".to_string())?;
+        let descriptor = transport.account_inputs(
+            config,
+            symbols,
+            start.timestamp_millis(),
+            end.timestamp_millis(),
+            root,
+            canceled,
+        )?;
+        response["account_inputs"] = serde_json::to_value(descriptor).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn tee_binance_cash_artifact_or_cleanup(
+    execution_path: &str,
+    cash_request: &Value,
+    source_identity: &str,
+    connector_id: &str,
+    session_windows: &Value,
+    calendar_rules_version: &str,
+    interval: &str,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    match crate::binance_market_data_ingress::tee_binance_cash_execution_evidence_v2(
+        execution_path,
+        cash_request,
+        source_identity,
+        connector_id,
+        session_windows,
+        calendar_rules_version,
+        interval,
+        canceled,
+    ) {
+        Ok(descriptor) => Ok(descriptor),
+        Err(error) => {
+            // This exact parent artifact was created by this call under the
+            // allocator-issued provider root. If the opt-in tee fails, remove
+            // it so the caller cannot mistake a half-completed request for a
+            // usable execution bundle.
+            let _ = std::fs::remove_file(PathBuf::from(execution_path));
+            Err(error)
+        }
+    }
 }
 
 fn run_coinbase_market_data_ingress_service(
@@ -1060,7 +1254,7 @@ fn run_coinbase_market_data_ingress_service(
         .ingress_path
         .clone()
         .ok_or_else(|| "native Coinbase ingress did not publish an artifact".to_string())?;
-    Ok(serde_json::json!({
+    let mut response = serde_json::json!({
         "schema_version": "coinbase_market_data_ingress_result.v1",
         "contract_id": "lo2cin4bt.coinbase_market_data_ingress_result.v1",
         "trust_state": "rust_validated",
@@ -1083,7 +1277,16 @@ fn run_coinbase_market_data_ingress_service(
             "checkpoint": result.cancellation.checkpoint
         },
         "validation_state": result.validation_state,
-    }))
+    });
+    if let Some(cash) = payload.get("cash_execution_evidence") {
+        let windows = payload.get("session_windows").ok_or("cash session windows missing")?;
+        let rules = required_text(&payload, "calendar_rules_version")?;
+        if granularity_seconds != 86400 { return Err("Coinbase cash currently requires daily declared bars".into()); }
+        response["cash_execution_evidence_artifact"] = crate::binance_market_data_ingress::tee_binance_cash_execution_evidence_v2(
+            &ingress_path, cash, &result.source_identity, "coinbase_rust_v1", windows, &rules, "1d", canceled,
+        )?;
+    }
+    Ok(response)
 }
 
 fn execute_operation_with_cancellation_and_progress(
@@ -1107,6 +1310,14 @@ fn execute_operation_with_cancellation_and_progress(
                 |input| crate::composition_files::run_composition_files(input, canceled, progress),
             )
         }
+        EngineOperation::StrategyCompositionAnalysisFiles
+        | EngineOperation::StrategyCompositionBenchmarkFiles => parse_and_run::<
+            crate::composition_files::CompositionAnalysisRequest,
+            _,
+            _,
+        >(payload, |input| {
+            crate::composition_files::run_composition_analysis_files(input, canceled, progress)
+        }),
         EngineOperation::Accounting => parse_and_run::<AccountingInput, _, _>(payload, |input| {
             run_accounting(input).map_err(|exc| exc.to_string())
         }),
@@ -1155,6 +1366,11 @@ fn execute_operation_with_cancellation_and_progress(
                 run_metrics_parquet(input).map_err(|exc| exc.to_string())
             })
         }
+        EngineOperation::MetricsParquetFiles => {
+            parse_and_run::<MetricsParquetFilesInput, _, _>(payload, |input| {
+                run_metrics_parquet_files(input).map_err(|exc| exc.to_string())
+            })
+        }
         EngineOperation::RankSelection => {
             parse_and_run::<RankSelectionInput, _, _>(payload, |input| {
                 run_rank_selection(input).map_err(|exc| exc.to_string())
@@ -1175,10 +1391,38 @@ fn execute_operation_with_cancellation_and_progress(
                 project_plot_bundle(input).map_err(|exc| exc.to_string())
             })
         }
+        EngineOperation::PerpetualTradeReport => {
+            parse_and_run::<crate::perpetual_trade_report::TradeReportInput, _, _>(
+                payload, crate::perpetual_trade_report::project_perpetual_trade_report,
+            )
+        }
+        EngineOperation::CashAnalysis => {
+            parse_and_run::<crate::cash_analysis::CashAnalysisInput, _, _>(payload, crate::cash_analysis::project)
+        }
+        EngineOperation::PerpetualEquityReport => {
+            parse_and_run::<crate::perpetual_equity_report::EquityReportInput, _, _>(
+                payload, crate::perpetual_equity_report::project_perpetual_equity_report,
+            )
+        }
+        EngineOperation::PerpetualBenchmarkReport => {
+            parse_and_run::<crate::perpetual_benchmark_report::PairInput, _, _>(payload, crate::perpetual_benchmark_report::project)
+        }
+        EngineOperation::MarketPriceReference => {
+            parse_and_run::<crate::market_price_reference::MarketPriceReferenceInput, _, _>(
+                payload, crate::market_price_reference::project_market_price_reference,
+            )
+        }
         EngineOperation::BacktestDetailBundle => {
-            parse_and_run::<BacktestDetailProjectionInput, _, _>(payload, |input| {
-                project_backtest_detail_bundle(input).map_err(|exc| exc.to_string())
-            })
+            if payload.get("columnar_source").is_some() {
+                parse_and_run::<crate::detail::ColumnarDetailInput, _, _>(
+                    payload,
+                    crate::detail::project_columnar_backtest_detail,
+                )
+            } else {
+                parse_and_run::<BacktestDetailProjectionInput, _, _>(payload, |input| {
+                    project_backtest_detail_bundle(input).map_err(|exc| exc.to_string())
+                })
+            }
         }
         EngineOperation::CsvMarketDataIngress => {
             parse_and_run::<CsvMarketDataIngressInput, _, _>(payload, |input| {
@@ -1212,6 +1456,11 @@ fn execute_operation_with_cancellation_and_progress(
         EngineOperation::MarketDataBundleV3Replay => {
             parse_and_run::<MarketDataBundleV3ReplayInput, _, _>(payload, |input| {
                 replay_market_data_bundle_v3(input)
+            })
+        }
+        EngineOperation::MarketDataBundleV3CoverageProbe => {
+            parse_and_run::<MarketDataBundleV3CoverageProbeInput, _, _>(payload, |input| {
+                run_market_data_bundle_v3_coverage_probe(input)
             })
         }
         EngineOperation::MarketDataBundleV3Seal => {
@@ -1293,16 +1542,18 @@ mod tests {
         assert_eq!(
             ingress_bits,
             vec![
-                0x40592d3acc702b6e,
+                // IEEE-754 nearest values of the decimal JSON literals,
+                // independently checked with CPython's correctly rounded parser.
+                0x40592d3acc702b6d,
                 0x405943d832a84123,
-                0x40595a7598e056d9,
-                0x40597112ff186c8f,
+                0x40595a7598e056d8,
+                0x40597112ff186c8e,
                 0x405987b065508243,
-                0x40599e4dcb8897fa,
-                0x4059b4eb31c0adaf,
+                0x40599e4dcb8897f9,
+                0x4059b4eb31c0adb0,
                 0x4059cb8897f8c366,
                 0x4059e225fe30d91d,
-                0x4059f8c36468eed3,
+                0x4059f8c36468eed2,
             ]
         );
 
@@ -1311,7 +1562,7 @@ mod tests {
         let result = response.result.unwrap();
         assert_eq!(
             result["metrics"][0]["Sharpe"].as_f64().unwrap().to_bits(),
-            0x4098f8dc77a7350d
+            0x4098f8dc77a6f9fa
         );
     }
 

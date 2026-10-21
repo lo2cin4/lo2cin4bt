@@ -1,3 +1,7 @@
+mod financial_result;
+mod checkpoint_recipes;
+mod trusted_sources;
+pub(crate) use trusted_sources::TrustedSignalTimeline;
 use crate::artifact_tables::{shared_locator_manifest, SharedResultTableWriter};
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::{
@@ -12,6 +16,7 @@ use crate::timeline::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -94,6 +99,8 @@ pub struct SingleAssetPositionDecisionCandidateInput {
     pub resolved_params: BTreeMap<String, String>,
     pub entry_signal: Vec<bool>,
     pub position_weight_series: Vec<f64>,
+    #[serde(default)]
+    pub hold_same_direction: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,44 +140,29 @@ pub struct SingleAssetSignalCompactResult {
     pub timeline: Option<TimelineAccountingSummary>,
 }
 
+pub(crate) struct CandidateAuditView<'a> {
+    pub events: &'a dyn crate::timeline::event_sources::TimelineEventSource,
+    pub rebalance_audit: &'a dyn crate::result_validator::ResultRowSource,
+    pub rebalance_trades: &'a dyn crate::result_validator::ResultRowSource,
+    pub validation: &'a mut crate::ResultValidationReport,
+}
+
 type CandidateObserver<'a> = dyn FnMut(
         usize,
         &str,
-        &mut TimelineAccountingSummary,
+        CandidateAuditView<'_>,
         &mut SingleAssetSignalCompactResult,
     ) -> Result<Option<Value>, SignalTimelineError>
     + 'a;
 
-#[derive(Debug, Clone)]
-pub(crate) struct TrustedSignalTimeline {
-    pub(crate) events: Vec<TimelineCheckpointEvent>,
-    pub(crate) rebalance_audit: Vec<BTreeMap<String, Value>>,
-    pub(crate) rebalance_trades: Vec<BTreeMap<String, Value>>,
-}
-
 fn trusted_timeline_from_summary(summary: &mut TimelineAccountingSummary) -> TrustedSignalTimeline {
-    TrustedSignalTimeline {
+    TrustedSignalTimeline::Inline {
         events: std::mem::take(&mut summary.events)
             .into_iter()
             .filter(|event| !event.actions.is_empty())
             .collect(),
         rebalance_audit: std::mem::take(&mut summary.result_tables.rebalance_audit),
         rebalance_trades: std::mem::take(&mut summary.result_tables.rebalance_trades),
-    }
-}
-
-pub(crate) fn trusted_timeline_for_audit(
-    summary: &TimelineAccountingSummary,
-) -> TrustedSignalTimeline {
-    TrustedSignalTimeline {
-        events: summary
-            .events
-            .iter()
-            .filter(|event| !event.actions.is_empty())
-            .cloned()
-            .collect(),
-        rebalance_audit: summary.result_tables.rebalance_audit.clone(),
-        rebalance_trades: summary.result_tables.rebalance_trades.clone(),
     }
 }
 
@@ -219,6 +211,13 @@ pub(crate) struct StreamingArtifactWriter {
     candidate_tables: BTreeMap<String, BTreeMap<String, usize>>,
     table_writers: Option<BTreeMap<String, SharedResultTableWriter>>,
     published: bool,
+    failed: bool,
+    export_batch_bytes: usize,
+    max_part_rows: usize,
+    table_parts:BTreeMap<String,Vec<PathBuf>>,
+    candidate_paths:BTreeMap<String,BTreeMap<String,PathBuf>>,
+    metadata_bytes:usize,
+    financial_scratch:Option<tempfile::TempDir>,
 }
 
 impl StreamingArtifactWriter {
@@ -227,18 +226,23 @@ impl StreamingArtifactWriter {
         run_id: &str,
         expected_candidates: usize,
     ) -> Result<Self, SignalTimelineError> {
+        if expected_candidates>65536 {return Err(SignalTimelineError::ArtifactExport("candidate metadata count budget exceeded".into()));}
         let output_dir = PathBuf::from(output_dir);
         fs::create_dir_all(&output_dir)
             .map_err(|exc| SignalTimelineError::ArtifactExport(exc.to_string()))?;
         let safe_run_id = slugify(run_id);
+        // Run identity stays in the manifest. Repeating its readable slug in
+        // both directory and filename exceeds Windows path limits.
+        let directory_id = format!("{:x}", Sha256::digest(safe_run_id.as_bytes()));
         let stage_root =
-            output_dir.join(format!(".{safe_run_id}.parts.tmp.{}", std::process::id()));
-        let final_root = output_dir.join(format!("{safe_run_id}_shared_parts"));
+            output_dir.join(format!(".{directory_id}.parts.tmp.{}", std::process::id()));
+        let final_root = output_dir.join(format!("{directory_id}_shared_parts"));
         if stage_root.exists() || final_root.exists() {
             return Err(SignalTimelineError::ArtifactExport(
                 "streaming artifact run path already exists".to_string(),
             ));
         }
+        let financial_scratch=create_external_financial_scratch()?;
         fs::create_dir_all(&stage_root)
             .map_err(|exc| SignalTimelineError::ArtifactExport(exc.to_string()))?;
         Ok(Self {
@@ -251,7 +255,20 @@ impl StreamingArtifactWriter {
             candidate_tables: BTreeMap::new(),
             table_writers: Some(BTreeMap::new()),
             published: false,
+            failed: false,
+            export_batch_bytes: 32 * 1024 * 1024,
+            max_part_rows: 8_388_608,
+            table_parts:BTreeMap::new(),
+            candidate_paths:BTreeMap::new(),
+            metadata_bytes:0,
+            financial_scratch:Some(financial_scratch),
         })
+    }
+
+    fn candidate_spool_path(&self,index:usize)->Result<PathBuf,SignalTimelineError> {
+        if index>=self.expected_candidates {return Err(SignalTimelineError::ArtifactExport("financial scratch candidate index outside declared batch".into()));}
+        let owner=self.financial_scratch.as_ref().ok_or_else(||SignalTimelineError::ArtifactExport("financial scratch owner already released".into()))?;
+        Ok(owner.path().join(index.to_string()))
     }
 
     #[cfg(test)]
@@ -266,6 +283,62 @@ impl StreamingArtifactWriter {
         summary: &TimelineAccountingSummary,
         audit: Option<&Value>,
     ) -> Result<Option<RustArtifactBundle>, SignalTimelineError> {
+        self.append_candidate_with_control(candidate_index, candidate_id, summary, audit, &|| false, &|_, _| {})
+    }
+
+    fn append_candidate_with_control(
+        &mut self,
+        candidate_index: usize,
+        candidate_id: &str,
+        summary: &TimelineAccountingSummary,
+        audit: Option<&Value>,
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(&str, usize),
+    ) -> Result<Option<RustArtifactBundle>, SignalTimelineError> {
+        let sources=["equity_curve","execution_equity_curve","holdings","rebalance_audit",
+            "rebalance_trades","risk_gate_events","settlements","asset_trade_ledger",
+            "asset_fill_ledger","asset_ledger_summary","asset_pnl_ledger"]
+            .map(|name| (name,crate::result_validator::SliceResultRows(candidate_table_rows(summary,name))));
+        let sources=sources.iter().map(|(name,source)|(*name,source as &dyn crate::result_validator::ResultRowSource)).collect::<Vec<_>>();
+        self.append_candidate_sources(candidate_index,candidate_id,&sources,audit,canceled,progress)
+    }
+
+    pub(crate) fn append_spooled_candidate(
+        &mut self,candidate_index:usize,candidate_id:&str,
+        result:&crate::timeline::streamed_results::StreamedTimelineResult,
+        audit:Option<&Value>,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+    )->Result<Option<RustArtifactBundle>,SignalTimelineError> {
+        if result.validation.status!="valid" {
+            self.failed=true;
+            return Err(SignalTimelineError::ArtifactExport("spooled result validation is not passed".into()));
+        }
+        let crate::trade_ledger::LedgerOutput::Staged(ledger)=&result.kernel.ledger else {
+            return Err(SignalTimelineError::ArtifactExport("staged result requires complete staged ledger".into()));
+        };
+        let summary=crate::result_validator::SliceResultRows(&ledger.summary);
+        let ledger_sources:[(&str,&dyn crate::result_validator::ResultRowSource);4]=[
+            ("asset_trade_ledger",&ledger.cycles),("asset_fill_ledger",&ledger.fills),
+            ("asset_ledger_summary",&summary),("asset_pnl_ledger",&ledger.pnl)];
+        let mut sources=result.tables.iter().map(|(name,source)|(*name,source as &dyn crate::result_validator::ResultRowSource)).collect::<Vec<_>>();
+        sources.extend(ledger_sources);
+        self.append_candidate_sources(candidate_index,candidate_id,&sources,audit,canceled,progress)
+    }
+
+    fn append_candidate_sources(
+        &mut self,candidate_index:usize,candidate_id:&str,
+        sources:&[(&str,&dyn crate::result_validator::ResultRowSource)],audit:Option<&Value>,
+        canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+    )->Result<Option<RustArtifactBundle>,SignalTimelineError> {
+        if self.failed {return Err(SignalTimelineError::ArtifactExport("shared result writer previously failed".into()));}
+        // Until all tables and their counts are recorded, any early return must
+        // poison publication, even when a caller subsequently invokes finish.
+        self.failed=true;
+        if canceled() { return Err(SignalTimelineError::Canceled); }
+        if candidate_id.len()>65536 {return Err(SignalTimelineError::ArtifactExport("candidate identity byte budget exceeded".into()));}
+        self.metadata_bytes=self.metadata_bytes.checked_add(candidate_id.len()+64).ok_or_else(||SignalTimelineError::ArtifactExport("candidate metadata byte budget overflow".into()))?;
+        if self.metadata_bytes>64*1024*1024 {return Err(SignalTimelineError::ArtifactExport("candidate metadata byte budget exceeded".into()));}
+
+        let mut written = 0usize;
         if self
             .candidate_ids
             .insert(candidate_id.to_string(), candidate_index)
@@ -276,65 +349,87 @@ impl StreamingArtifactWriter {
             ));
         }
         let mut tables = BTreeMap::new();
-        for table_key in [
-            "equity_curve",
-            "execution_equity_curve",
-            "holdings",
-            "rebalance_audit",
-            "rebalance_trades",
-            "risk_gate_events",
-            "settlements",
-            "asset_trade_ledger",
-            "asset_fill_ledger",
-            "asset_ledger_summary",
-            "asset_pnl_ledger",
-        ] {
-            let rows = candidate_table_rows(candidate_id, summary, table_key);
-            let writers = self.table_writers.as_mut().ok_or_else(|| {
-                SignalTimelineError::ArtifactExport(
-                    "shared result table writers are already closed".to_string(),
-                )
-            })?;
-            if !writers.contains_key(table_key) {
-                let path = self.stage_root.join(format!("{table_key}.parquet"));
-                let writer = SharedResultTableWriter::create(&path, table_key, &rows)
-                    .map_err(SignalTimelineError::ArtifactExport)?;
-                writers.insert(table_key.to_string(), writer);
-            }
-            writers
-                .get_mut(table_key)
-                .expect("shared result table writer exists")
-                .append(&rows)
-                .map_err(SignalTimelineError::ArtifactExport)?;
-            tables.insert(table_key.to_string(), rows.len());
+        for (table_key,source) in sources {
+            self.append_table_source(table_key,*source,candidate_id,canceled,progress,&mut written)?;
+            tables.insert(table_key.to_string(),source.row_count());
         }
-        if let Some(audit) = audit {
-            let rows = combined_audit_rows(&[(candidate_id.to_string(), audit.clone())]);
-            let writers = self.table_writers.as_mut().ok_or_else(|| {
-                SignalTimelineError::ArtifactExport(
-                    "shared result table writers are already closed".to_string(),
-                )
-            })?;
-            if !writers.contains_key("bar_time_audit") {
-                let path = self.stage_root.join("bar_time_audit.parquet");
-                let writer = SharedResultTableWriter::create(&path, "bar_time_audit", &rows)
-                    .map_err(SignalTimelineError::ArtifactExport)?;
-                writers.insert("bar_time_audit".to_string(), writer);
-            }
-            writers
-                .get_mut("bar_time_audit")
-                .expect("bar-time audit writer exists")
-                .append(&rows)
-                .map_err(SignalTimelineError::ArtifactExport)?;
-            tables.insert("bar_time_audit".to_string(), rows.len());
+        if let Some(audit)=audit {
+            let rows=combined_audit_rows(&[(candidate_id.to_string(),audit.clone())]);
+            self.append_table_source("bar_time_audit",&crate::result_validator::SliceResultRows(&rows),candidate_id,canceled,progress,&mut written)?;
+            tables.insert("bar_time_audit".into(),rows.len());
         }
         self.candidate_tables
             .insert(candidate_id.to_string(), tables);
+        self.failed=false;
         Ok(None)
     }
 
-    fn finish(mut self) -> Result<RustArtifactBundle, SignalTimelineError> {
-        if self.candidate_ids.len() != self.expected_candidates {
+    fn append_table_source(
+        &mut self,table_key:&str,source:&dyn crate::result_validator::ResultRowSource,
+        candidate_id:&str,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),written:&mut usize,
+    )->Result<(),SignalTimelineError> {
+            if canceled() {return Err(SignalTimelineError::Canceled);}
+            let writers=self.table_writers.as_mut().ok_or_else(||SignalTimelineError::ArtifactExport("shared result table writers are already closed".into()))?;
+            if source.row_count()>self.max_part_rows {return Err(SignalTimelineError::ArtifactExport("candidate table exceeds per-part row budget".into()));}
+            if writers.get(table_key).is_some_and(|writer|writer.rows_written()>self.max_part_rows-source.row_count()) {
+                writers.remove(table_key).expect("table writer exists").finish_with_progress(canceled,&|rows|progress("artifact_rows_verified",rows))
+                    .map_err(|error|if error=="canceled" {SignalTimelineError::Canceled} else {SignalTimelineError::ArtifactExport(error)})?;
+            }
+            if !writers.contains_key(table_key) {
+                let part=self.table_parts.get(table_key).map_or(0,Vec::len);
+                let path=self.stage_root.join(if part==0 {format!("{table_key}.parquet")} else {format!("{table_key}.part{part}.parquet")});
+                let writer=SharedResultTableWriter::create_from_source(&path,table_key,source,canceled)
+                    .map_err(|error|if canceled() {SignalTimelineError::Canceled} else {SignalTimelineError::ArtifactExport(error)})?;
+                self.table_parts.entry(table_key.into()).or_default().push(path);
+                writers.insert(table_key.to_string(),writer);
+            }
+            let path=self.table_parts[table_key].last().expect("part exists").clone();
+            let metadata_added=path.to_string_lossy().len()+table_key.len()+64;
+            self.metadata_bytes=self.metadata_bytes.checked_add(metadata_added).ok_or_else(||SignalTimelineError::ArtifactExport("candidate metadata byte budget overflow".into()))?;
+            if self.metadata_bytes>64*1024*1024 {return Err(SignalTimelineError::ArtifactExport("candidate metadata byte budget exceeded".into()));}
+            self.candidate_paths.entry(candidate_id.into()).or_default().insert(table_key.into(),path);
+            let mut batch=Vec::new();
+            let mut batch_bytes=0;
+            source.visit(&mut |row| {
+                if canceled() {return Err(crate::result_validator::ResultValidationError("canceled".into()));}
+                let mut row=row.clone();
+                row.insert("Backtest_id".into(),Value::String(candidate_id.to_string()));
+                let row_bytes=serialized_row_bytes(&row,self.export_batch_bytes)?;
+                if !batch.is_empty() && row_bytes>self.export_batch_bytes-batch_bytes {
+                    writers.get_mut(table_key).expect("shared result table writer exists").append(&batch)
+                        .map_err(crate::result_validator::ResultValidationError)?;
+                    *written+=batch.len();batch.clear();batch_bytes=0;progress("artifact_rows_written",*written);
+                    if canceled() {return Err(crate::result_validator::ResultValidationError("canceled".into()));}
+                }
+                batch_bytes+=row_bytes;
+                batch.push(row);
+                if batch.len()==8192 || batch_bytes==self.export_batch_bytes {
+                    writers.get_mut(table_key).expect("shared result table writer exists").append(&batch)
+                        .map_err(crate::result_validator::ResultValidationError)?;
+                    *written+=batch.len();batch.clear();batch_bytes=0;progress("artifact_rows_written",*written);
+                }
+                if canceled() {return Err(crate::result_validator::ResultValidationError("canceled".into()));}
+                Ok(())
+            }).map_err(|error|if canceled() {SignalTimelineError::Canceled} else {SignalTimelineError::ArtifactExport(error.to_string())})?;
+            if !batch.is_empty() {
+                writers.get_mut(table_key).expect("shared result table writer exists").append(&batch).map_err(SignalTimelineError::ArtifactExport)?;
+                *written+=batch.len();progress("artifact_rows_written",*written);
+            }
+            if canceled() {return Err(SignalTimelineError::Canceled);}
+        Ok(())
+    }
+
+    fn finish(self) -> Result<RustArtifactBundle, SignalTimelineError> {
+        self.finish_with_control(&||false)
+    }
+
+    fn finish_with_control(self,canceled:&dyn Fn()->bool)->Result<RustArtifactBundle,SignalTimelineError> {
+        self.finish_with_progress(canceled,&|_,_|{})
+    }
+    fn finish_with_progress(mut self,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize))->Result<RustArtifactBundle,SignalTimelineError> {
+        if canceled() { return Err(SignalTimelineError::Canceled); }
+        if self.failed || self.candidate_ids.len() != self.expected_candidates
+            || self.candidate_tables.len() != self.expected_candidates {
             return Err(SignalTimelineError::ArtifactExport(
                 "streaming artifact candidate count is incomplete".to_string(),
             ));
@@ -344,22 +439,18 @@ impl StreamingArtifactWriter {
                 "shared result table writers are already closed".to_string(),
             )
         })?;
-        let table_keys = writers.keys().cloned().collect::<Vec<_>>();
         for writer in writers.into_values() {
             writer
-                .finish()
-                .map_err(SignalTimelineError::ArtifactExport)?;
+                .finish_with_progress(canceled,&|rows|progress("artifact_rows_verified",rows))
+                .map_err(|error| if error == "canceled" { SignalTimelineError::Canceled }
+                    else { SignalTimelineError::ArtifactExport(error) })?;
         }
+        if canceled() { return Err(SignalTimelineError::Canceled); }
         let mut bundle_parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for table_key in &table_keys {
-            bundle_parts.insert(
-                table_key.clone(),
-                vec![self
-                    .final_root
-                    .join(format!("{table_key}.parquet"))
-                    .to_string_lossy()
-                    .to_string()],
-            );
+        for (table_key,parts) in &self.table_parts {
+            bundle_parts.insert(table_key.clone(),parts.iter().map(|path| {
+                self.final_root.join(path.file_name().expect("part has filename")).to_string_lossy().to_string()
+            }).collect());
         }
         let bundle_paths = bundle_parts
             .iter()
@@ -368,16 +459,12 @@ impl StreamingArtifactWriter {
         let candidates = self
             .candidate_ids
             .iter()
-            .enumerate()
-            .map(|(candidate_index, (candidate_id, _original_index))| {
+            .map(|(candidate_id, original_index)| {
                 let mut tables = BTreeMap::new();
                 if let Some(candidate_tables) = self.candidate_tables.get(candidate_id) {
                     for (table_key, row_count) in candidate_tables {
-                        let path = self
-                            .final_root
-                            .join(format!("{table_key}.parquet"))
-                            .to_string_lossy()
-                            .to_string();
+                        let staged_path=&self.candidate_paths[candidate_id][table_key];
+                        let path=self.final_root.join(staged_path.file_name().expect("part has filename")).to_string_lossy().to_string();
                         tables.insert(
                             table_key.clone(),
                             serde_json::json!({"path": path, "row_count": row_count}),
@@ -385,16 +472,14 @@ impl StreamingArtifactWriter {
                     }
                 }
                 serde_json::json!({
-                    "candidate_index": candidate_index,
+                    "candidate_index": original_index,
                     "candidate_id": candidate_id,
                     "tables": tables,
                 })
             })
             .collect::<Vec<_>>();
         let manifest = shared_locator_manifest(&self.run_id, &bundle_parts, candidates);
-        let locator_stage_path = self
-            .stage_root
-            .join(format!("{}_candidate_detail_locator.json", self.run_id));
+        let locator_stage_path = self.stage_root.join("candidate_detail_locator.json");
         let bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|exc| SignalTimelineError::ArtifactExport(exc.to_string()))?;
         fs::write(&locator_stage_path, bytes)
@@ -414,12 +499,16 @@ impl StreamingArtifactWriter {
                 }
             }
         }
+        if let Some(owner)=self.financial_scratch.take() {
+            progress("artifact_scratch_cleanup",0);
+            owner.close().map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
+            progress("artifact_scratch_cleanup",1);
+        }
+        if canceled() { return Err(SignalTimelineError::Canceled); }
         fs::rename(&self.stage_root, &self.final_root)
             .map_err(|exc| SignalTimelineError::ArtifactExport(exc.to_string()))?;
         self.published = true;
-        let locator_path = self
-            .final_root
-            .join(format!("{}_candidate_detail_locator.json", self.run_id));
+        let locator_path = self.final_root.join("candidate_detail_locator.json");
         Ok(RustArtifactBundle {
             schema_version: "rust_portfolio_result_bundle.v1".to_string(),
             artifact_type: "rust_single_asset_signal_matrix_bundle".to_string(),
@@ -436,18 +525,98 @@ impl Drop for StreamingArtifactWriter {
     fn drop(&mut self) {
         if !self.published {
             drop(self.table_writers.take());
-            let _ = fs::remove_dir_all(&self.stage_root);
+            match recover_failed_artifact_stage(&self.stage_root,std::path::Path::new("C:/Company")) {
+                Ok(Some(_))=>{},
+                Ok(None)=>{let _=fs::remove_dir_all(&self.stage_root);},
+                // Keep the original stage if recovery cannot be proved safe.
+                Err(_)=>{},
+            }
         }
         let _ = &self.output_dir;
     }
 }
 
-fn candidate_table_rows(
-    candidate_id: &str,
-    summary: &TimelineAccountingSummary,
+fn serialized_row_bytes(row:&BTreeMap<String,Value>,limit:usize)->Result<usize,crate::result_validator::ResultValidationError> {
+    struct Counter {bytes:usize,limit:usize}
+    impl std::io::Write for Counter {
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
+            if bytes.len()>self.limit-self.bytes {return Err(std::io::Error::other("artifact row exceeds serialized byte budget"));}
+            self.bytes+=bytes.len();Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()> {Ok(())}
+    }
+    let mut counter=Counter {bytes:0,limit};
+    serde_json::to_writer(&mut counter,row).map_err(|error|crate::result_validator::ResultValidationError(error.to_string()))?;
+    Ok(counter.bytes)
+}
+
+// None means a verified path outside Company. Any inability to verify a path
+// returns an error, so Drop preserves the original stage instead of deleting it.
+fn recover_failed_artifact_stage(stage:&std::path::Path,company:&std::path::Path)->Result<Option<PathBuf>,String> {
+    let company=company.canonicalize().map_err(|error|error.to_string())?;
+    if !stage.exists() {return Ok(Some(stage.to_path_buf()));}
+    let source=stage.canonicalize().map_err(|error|error.to_string())?;
+    let relative=match source.strip_prefix(&company) {Ok(relative)=>relative,Err(_)=>return Ok(None)};
+    if relative.as_os_str().is_empty() || relative.starts_with(".trash") {return Err("invalid Company recovery source".into());}
+    let trash=company.join(".trash");
+    fs::create_dir_all(&trash).map_err(|error|error.to_string())?;
+    let trash=trash.canonicalize().map_err(|error|error.to_string())?;
+    if !trash.starts_with(&company) {return Err("recovery holding root escaped Company".into());}
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|error|error.to_string())?.as_millis();
+    for offset in 0..1024 {
+        let date=chrono::DateTime::<chrono::Utc>::from_timestamp_millis((now+offset) as i64).ok_or("invalid recovery timestamp")?;
+        let holding=trash.join(date.format("%Y%m%d-%H%M%S%3f").to_string());
+        match fs::create_dir(&holding) {
+            Ok(())=>{},Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+            Err(error)=>return Err(error.to_string()),
+        }
+        let target=holding.join(relative);
+        fs::create_dir_all(target.parent().ok_or("missing recovery parent")?).map_err(|error|error.to_string())?;
+        if target.exists() {return Err("recovery entry already exists".into());}
+        let parent=target.parent().unwrap().canonicalize().map_err(|error|error.to_string())?;
+        if !parent.starts_with(&trash) {return Err("recovery target escaped holding root".into());}
+        fs::rename(&source,&target).map_err(|error|error.to_string())?;
+        let file=std::fs::OpenOptions::new().write(true).create_new(true).open(holding.join("recovery.json")).map_err(|error|error.to_string())?;
+        serde_json::to_writer(file,&serde_json::json!({"source":source,"recovery":target,"reason":"unpublished result artifact stage"})).map_err(|error|error.to_string())?;
+        return Ok(Some(target));
+    }
+    Err("no collision-free recovery timestamp".into())
+}
+
+/// Dispose consumed financial detail in bounded prefixes, after all readers/exporters finish.
+/// Cleanup must finish even when cancellation is requested; progress measures actual dropped rows.
+fn release_result_rows<T>(rows: &mut Vec<T>, total: &mut usize, progress: &dyn Fn(&str, usize)) {
+        while !rows.is_empty() {
+            let count = rows.len().min(8_192);
+            rows.truncate(rows.len() - count);
+            *total += count;
+            progress("result_release_rows", *total);
+        }
+    }
+
+fn release_timeline_summary_with_progress(
+    summary: &mut TimelineAccountingSummary,
+    progress: &dyn Fn(&str, usize),
+) {
+    let mut total = 0;
+    release_result_rows(&mut summary.events, &mut total, progress);
+    release_result_rows(&mut summary.daily_events, &mut total, progress);
+    release_result_rows(&mut summary.risk_gate_events, &mut total, progress);
+    release_result_rows(&mut summary.settlement_events, &mut total, progress);
+    let tables = &mut summary.result_tables;
+    for rows in [&mut tables.equity_curve, &mut tables.execution_equity_curve,
+        &mut tables.holdings, &mut tables.rebalance_audit, &mut tables.rebalance_trades,
+        &mut tables.risk_gate_events, &mut tables.settlements, &mut tables.asset_trade_ledger,
+        &mut tables.asset_fill_ledger, &mut tables.asset_ledger_summary, &mut tables.asset_pnl_ledger] {
+        release_result_rows(rows, &mut total, progress);
+    }
+}
+
+fn candidate_table_rows<'a>(
+    summary: &'a TimelineAccountingSummary,
     table_key: &str,
-) -> Vec<BTreeMap<String, Value>> {
-    let rows = match table_key {
+) -> &'a [BTreeMap<String, Value>] {
+    match table_key {
         "equity_curve" => &summary.result_tables.equity_curve,
         "execution_equity_curve" => &summary.result_tables.execution_equity_curve,
         "holdings" => &summary.result_tables.holdings,
@@ -459,18 +628,8 @@ fn candidate_table_rows(
         "asset_fill_ledger" => &summary.result_tables.asset_fill_ledger,
         "asset_ledger_summary" => &summary.result_tables.asset_ledger_summary,
         "asset_pnl_ledger" => &summary.result_tables.asset_pnl_ledger,
-        _ => return Vec::new(),
-    };
-    rows.iter()
-        .map(|row| {
-            let mut enriched = row.clone();
-            enriched.insert(
-                "Backtest_id".to_string(),
-                Value::String(candidate_id.to_string()),
-            );
-            enriched
-        })
-        .collect()
+        _ => &[],
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -561,57 +720,51 @@ fn default_target_weight() -> f64 {
 pub fn run_single_asset_next_open_signal_timeline(
     input: SingleAssetNextOpenSignalInput,
 ) -> Result<TimelineAccountingSummary, SignalTimelineError> {
-    validate_signal_input(&input)?;
-    let returns = session_return_series(&input.open, &input.close)?;
-    run_single_asset_next_open_signal_timeline_with_returns(input, &returns)
+    validate_signal_input(&input, &input.config)?;
+    let returns = std::sync::Arc::new(session_return_series(&input.open, &input.close)?);
+    run_single_asset_next_open_signal_timeline_with_returns(input, returns)
 }
 
 fn run_single_asset_next_open_signal_timeline_with_returns(
-    input: SingleAssetNextOpenSignalInput,
-    returns: &SessionReturnSeries,
+    mut input: SingleAssetNextOpenSignalInput,
+    returns: std::sync::Arc<SessionReturnSeries>,
 ) -> Result<TimelineAccountingSummary, SignalTimelineError> {
-    let asset = input.asset.trim().to_string();
-    let mut checkpoints = Vec::with_capacity(input.dates.len() * 2);
+    let config=std::sync::Arc::new(std::mem::take(&mut input.config));
+    Ok(crate::timeline::run_timeline_accounting_with_control(build_next_open_signal_input(input,returns,config),&||false,&|_,_|{})?)
+}
 
-    for row_idx in 0..input.dates.len() {
-        let mut open_actions = Vec::new();
-        if row_idx > 0 {
-            if input.entry_signal[row_idx - 1] {
-                open_actions.push(TimelineActionInput {
-                    action: "enter".to_string(),
-                    target_weights: weights(&asset, input.target_weight),
-                    reason: Some("entry +1 open".to_string()),
-                });
+struct NextOpenSignalCheckpointSource {
+    input:SingleAssetNextOpenSignalInput,
+    returns:std::sync::Arc<SessionReturnSeries>,
+    order:Vec<usize>,
+}
+impl crate::timeline::checkpoint_sources::OrderedCheckpointSource for NextOpenSignalCheckpointSource {
+    fn len(&self)->usize {self.order.len()}
+    fn iter(&self)->Box<dyn Iterator<Item=Result<TimelineCheckpointInput,TimelineAccountingError>>+'_> {
+        Box::new(self.order.iter().map(|index| {
+            let row=*index/2;let open=*index%2==0;
+            let asset=self.input.asset.trim();let mut actions=Vec::new();
+            if open && row>0 {
+                if self.input.entry_signal[row-1] {actions.push(TimelineActionInput {
+                    action:"enter".into(),target_weights:weights(asset,self.input.target_weight),reason:Some("entry +1 open".into()),
+                });}
+                if self.input.exit_signal[row-1] {actions.push(TimelineActionInput {
+                    action:"exit".into(),target_weights:BTreeMap::new(),reason:Some("exit +1 open".into()),
+                });}
             }
-            if input.exit_signal[row_idx - 1] {
-                open_actions.push(TimelineActionInput {
-                    action: "exit".to_string(),
-                    target_weights: BTreeMap::new(),
-                    reason: Some("exit +1 open".to_string()),
-                });
-            }
-        }
-
-        checkpoints.push(TimelineCheckpointInput {
-            date: input.dates[row_idx].clone(),
-            phase: "open".to_string(),
-            returns: asset_return(&asset, returns.overnight[row_idx]),
-            actions: open_actions,
-        });
-        checkpoints.push(TimelineCheckpointInput {
-            date: input.dates[row_idx].clone(),
-            phase: "close".to_string(),
-            returns: asset_return(&asset, returns.intraday[row_idx]),
-            actions: Vec::new(),
-        });
+            Ok(TimelineCheckpointInput {date:self.input.dates[row].clone(),phase:if open {"open"} else {"close"}.into(),
+                returns:asset_return(asset,if open {self.returns.overnight[row]} else {self.returns.intraday[row]}),actions})
+        }))
     }
-
-    Ok(run_timeline_accounting(
-        crate::timeline::TimelineAccountingInput {
-            config: input.config,
-            checkpoints,
-        },
-    )?)
+}
+fn build_next_open_signal_input(mut input:SingleAssetNextOpenSignalInput,returns:std::sync::Arc<SessionReturnSeries>,config:std::sync::Arc<TimelineAccountingConfig>)
+    ->crate::timeline::checkpoint_sources::TimelineExecutionInput {
+    let order=checkpoint_recipes::stable_checkpoint_order(&input.dates);
+    // Stable compact indices retain the old ordering even for duplicate dates;
+    // each financial checkpoint is constructed only when its iterator requests it.
+    drop(std::mem::take(&mut input.open));drop(std::mem::take(&mut input.close));
+    crate::timeline::checkpoint_sources::TimelineExecutionInput::Sequential {config,
+        source:Box::new(NextOpenSignalCheckpointSource {input,returns,order})}
 }
 
 pub fn run_single_asset_next_open_signal_batch(
@@ -681,7 +834,8 @@ pub(crate) fn run_single_asset_next_open_signal_batch_with_control_and_observer_
     };
     let effective_chunk_size = chunk_size.max(1);
     let candidate_total = input.candidates.len();
-    let returns = session_return_series(&input.open, &input.close)?;
+    let returns = std::sync::Arc::new(session_return_series(&input.open, &input.close)?);
+    let shared_config=std::sync::Arc::new(input.config);
     let mut candidates = input.candidates.into_iter().enumerate().collect::<Vec<_>>();
     candidates.sort_by(|left, right| left.1.candidate_id.cmp(&right.1.candidate_id));
 
@@ -695,7 +849,7 @@ pub(crate) fn run_single_asset_next_open_signal_batch_with_control_and_observer_
         let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
 
         let timeline_input = SingleAssetNextOpenSignalInput {
-            config: input.config.clone(),
+            config: TimelineAccountingConfig::default(),
             asset: input.asset.clone(),
             dates: input.dates.clone(),
             open: input.open.clone(),
@@ -704,57 +858,27 @@ pub(crate) fn run_single_asset_next_open_signal_batch_with_control_and_observer_
             exit_signal: candidate.exit_signal,
             target_weight: candidate.target_weight,
         };
-        validate_signal_input(&timeline_input)?;
-        let mut summary =
-            run_single_asset_next_open_signal_timeline_with_returns(timeline_input, &returns)?;
-        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
-        let result_timeline = if input.include_full_results && !export_artifacts {
-            Some(summary.clone())
-        } else {
-            None
-        };
-        let mut result = SingleAssetSignalCompactResult {
-            candidate_id,
-            resolved_params: candidate.resolved_params,
-            final_equity: summary.final_equity,
-            total_return: metrics.total_return,
-            cagr: finite_or_zero(metrics.annualized_return),
-            sharpe: finite_or_zero(metrics.sharpe),
-            max_drawdown: metrics.max_drawdown,
-            intraday_max_drawdown: summary.intraday_max_drawdown,
-            days: summary.days,
-            active_rebalances: summary.active_rebalances,
-            average_turnover: summary.average_turnover,
-            average_gross_exposure: summary.average_gross_exposure,
-            exposure_ratio: summary_exposure_ratio(&summary),
-            nonzero_return_days: summary_nonzero_return_days(&summary),
-            result_validation: summary.result_validation.clone(),
-            timeline: result_timeline,
-        };
+        validate_signal_input(&timeline_input, &shared_config)?;
+        let staged=artifact_writer.is_some()
+            && !(input.include_full_results && !export_artifacts);
+        let spool=if staged {Some(artifact_writer.as_ref().unwrap().borrow().candidate_spool_path(candidate_index)?)} else {None};
+        let mut summary=financial_result::CandidateFinancialResult::run(
+            build_next_open_signal_input(timeline_input,returns.clone(),shared_config.clone()),spool.as_deref(),canceled,&|_,_|{})?;
+        let mut result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,
+            input.include_full_results && !export_artifacts)?;
         let audit = if let Some(observer) = candidate_observer.as_deref_mut() {
             let candidate_id_for_observer = result.candidate_id.clone();
-            observer(
-                candidate_index,
-                &candidate_id_for_observer,
-                &mut summary,
-                &mut result,
-            )?
+            summary.observe(observer,candidate_index,&candidate_id_for_observer,&mut result)?
         } else {
-            trusted_timelines[candidate_index] = Some(if artifact_writer.is_some() {
-                trusted_timeline_for_audit(&summary)
-            } else {
-                trusted_timeline_from_summary(&mut summary)
-            });
             None
         };
         if let Some(writer) = artifact_writer.as_ref() {
-            writer.borrow_mut().append_candidate(
-                candidate_index,
-                &result.candidate_id,
-                &summary,
-                audit.as_ref(),
-            )?;
+            summary.append_with_audit(&mut writer.borrow_mut(),candidate_index,&result.candidate_id,
+                audit.as_ref(),canceled,&|_,_|{})?;
         }
+        if candidate_observer.is_none() {
+            trusted_timelines[candidate_index]=Some(summary.release_to_trusted(&|_,_|{})?);
+        } else {summary.release(&|_,_|{})?;}
         results[candidate_index] = Some(result);
         let completed = processed_index + 1;
         if completed % effective_chunk_size == 0 || completed == candidate_total {
@@ -776,7 +900,7 @@ pub(crate) fn run_single_asset_next_open_signal_batch_with_control_and_observer_
                     )
                 })?
                 .into_inner()
-                .finish()?,
+                .finish_with_progress(canceled,&|_,_|on_candidate_completed(candidate_total))?,
         )
     } else {
         None
@@ -807,7 +931,8 @@ pub fn run_single_asset_position_decision_batch(
     let row_count = input.dates.len();
     validate_common_series(&input.asset, &input.dates, &input.open, &input.close)?;
     let asset = input.asset.trim().to_string();
-    let returns = session_return_series(&input.open, &input.close)?;
+    let returns = std::sync::Arc::new(session_return_series(&input.open, &input.close)?);
+    let context=checkpoint_recipes::SingleAssetCheckpointContext::new(asset,input.dates,returns);
     let mut seen_ids = HashSet::new();
     let mut results = Vec::with_capacity(input.candidates.len());
     let mut trusted_timelines = Vec::with_capacity(input.candidates.len());
@@ -828,6 +953,7 @@ pub fn run_single_asset_position_decision_batch(
         None
     };
 
+    let shared_config=std::sync::Arc::new(input.config);
     for candidate in input.candidates {
         if candidate.entry_signal.len() != row_count
             || candidate.position_weight_series.len() != row_count
@@ -840,70 +966,18 @@ pub fn run_single_asset_position_decision_batch(
             }
         }
         let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
-        let mut checkpoints = Vec::with_capacity(row_count * 2);
-        for row in 0..row_count {
-            let target = candidate.position_weight_series[row];
-            let apply = candidate.entry_signal[row] && target.is_finite();
-            checkpoints.push(TimelineCheckpointInput {
-                date: input.dates[row].clone(),
-                phase: "open".to_string(),
-                returns: asset_return(&asset, returns.overnight[row]),
-                actions: apply
-                    .then(|| TimelineActionInput {
-                        action: "apply_position_decision".to_string(),
-                        target_weights: weights(&asset, target),
-                        reason: Some("sealed pre-session dynamic target".to_string()),
-                    })
-                    .into_iter()
-                    .collect(),
-            });
-            checkpoints.push(TimelineCheckpointInput {
-                date: input.dates[row].clone(),
-                phase: "close".to_string(),
-                returns: asset_return(&asset, returns.intraday[row]),
-                actions: apply
-                    .then(|| TimelineActionInput {
-                        action: "flatten".to_string(),
-                        target_weights: BTreeMap::new(),
-                        reason: Some("same-session close".to_string()),
-                    })
-                    .into_iter()
-                    .collect(),
-            });
-        }
-        let mut summary = run_timeline_accounting(crate::timeline::TimelineAccountingInput {
-            config: input.config.clone(),
-            checkpoints,
-        })?;
-        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
-        let result_timeline = if input.include_full_results && !export_artifacts {
-            Some(summary.clone())
+        let financial_input=context.position(shared_config.clone(),candidate.entry_signal,
+            candidate.position_weight_series,candidate.hold_same_direction,false,&||false)?;
+        let spool=artifact_writer.as_ref().map(|writer|writer.candidate_spool_path(results.len())).transpose()?;
+        let mut summary=financial_result::CandidateFinancialResult::run(financial_input,spool.as_deref(),&||false,&|_,_|{})?;
+        let result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,
+            input.include_full_results && !export_artifacts)?;
+        if let Some(writer)=artifact_writer.as_mut() {
+            summary.append(writer,results.len(),&result.candidate_id,&||false,&|_,_|{})?;
         } else {
-            None
-        };
-        let result = SingleAssetSignalCompactResult {
-            candidate_id,
-            resolved_params: candidate.resolved_params,
-            final_equity: summary.final_equity,
-            total_return: metrics.total_return,
-            cagr: finite_or_zero(metrics.annualized_return),
-            sharpe: finite_or_zero(metrics.sharpe),
-            max_drawdown: metrics.max_drawdown,
-            intraday_max_drawdown: summary.intraday_max_drawdown,
-            days: summary.days,
-            active_rebalances: summary.active_rebalances,
-            average_turnover: summary.average_turnover,
-            average_gross_exposure: summary.average_gross_exposure,
-            exposure_ratio: summary_exposure_ratio(&summary),
-            nonzero_return_days: summary_nonzero_return_days(&summary),
-            result_validation: summary.result_validation.clone(),
-            timeline: result_timeline,
-        };
-        if let Some(writer) = artifact_writer.as_mut() {
-            writer.append_candidate(results.len(), &result.candidate_id, &summary, None)?;
-        } else {
-            trusted_timelines.push(trusted_timeline_from_summary(&mut summary));
+            trusted_timelines.push(summary.take_inline_trusted()?);
         }
+        summary.release(&|_,_|{})?;
         results.push(result);
     }
     let artifact_bundle = if export_artifacts {
@@ -915,7 +989,7 @@ pub fn run_single_asset_position_decision_batch(
                         "managed artifact writer is missing".to_string(),
                     )
                 })?
-                .finish()?,
+                .finish_with_control(&||false)?,
         )
     } else {
         None
@@ -954,6 +1028,9 @@ pub(crate) fn run_single_asset_next_open_position_decision_batch_with_control(
     let row_count = input.dates.len();
     validate_common_series(&input.asset, &input.dates, &input.open, &input.close)?;
     let asset = input.asset.trim().to_string();
+    let mut dates=Some(input.dates);
+    let shared_config=std::sync::Arc::new(input.config);
+    let mut context=None;
     let mut seen_ids = HashSet::new();
     let mut results = Vec::with_capacity(input.candidates.len());
     let mut trusted_timelines = Vec::with_capacity(input.candidates.len());
@@ -991,77 +1068,22 @@ pub(crate) fn run_single_asset_next_open_position_decision_batch_with_control(
             }
         }
         let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
-        let returns = session_return_series(&input.open, &input.close)?;
-        let mut checkpoints = Vec::with_capacity(row_count * 2);
-        for row in 0..row_count {
-            let previous_target = row.checked_sub(1).and_then(|previous| {
-                candidate.entry_signal[previous]
-                    .then_some(candidate.position_weight_series[previous])
-            });
-            let apply = previous_target.filter(|target| target.is_finite());
-            let reason = apply.map(|target| {
-                if target > 0.0 {
-                    "signed decision long open"
-                } else if target < 0.0 {
-                    "signed decision short open"
-                } else {
-                    "signed decision flat open"
-                }
-                .to_string()
-            });
-            checkpoints.push(TimelineCheckpointInput {
-                date: input.dates[row].clone(),
-                phase: "open".to_string(),
-                returns: asset_return(&asset, returns.overnight[row]),
-                actions: apply
-                    .map(|target| TimelineActionInput {
-                        action: "apply_position_decision".to_string(),
-                        target_weights: weights(&asset, target),
-                        reason,
-                    })
-                    .into_iter()
-                    .collect(),
-            });
-            checkpoints.push(TimelineCheckpointInput {
-                date: input.dates[row].clone(),
-                phase: "close".to_string(),
-                returns: asset_return(&asset, returns.intraday[row]),
-                actions: Vec::new(),
-            });
+        if context.is_none() {
+            let returns=std::sync::Arc::new(session_return_series(&input.open,&input.close)?);
+            context=Some(checkpoint_recipes::SingleAssetCheckpointContext::new(asset.clone(),dates.take().unwrap(),returns));
         }
-        let mut summary = run_timeline_accounting(crate::timeline::TimelineAccountingInput {
-            config: input.config.clone(),
-            checkpoints,
-        })?;
-        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
-        let result_timeline = if input.include_full_results && !export_artifacts {
-            Some(summary.clone())
+        let financial_input=context.as_ref().unwrap().position(shared_config.clone(),candidate.entry_signal,
+            candidate.position_weight_series,candidate.hold_same_direction,true,canceled)?;
+        let spool=artifact_writer.as_ref().map(|writer|writer.candidate_spool_path(candidate_index)).transpose()?;
+        let mut summary=financial_result::CandidateFinancialResult::run(financial_input,spool.as_deref(),canceled,&|_,_|{})?;
+        let result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,
+            input.include_full_results && !export_artifacts)?;
+        if let Some(writer)=artifact_writer.as_mut() {
+            summary.append(writer,candidate_index,&result.candidate_id,canceled,&|_,_|{})?;
         } else {
-            None
-        };
-        let result = SingleAssetSignalCompactResult {
-            candidate_id,
-            resolved_params: candidate.resolved_params,
-            final_equity: summary.final_equity,
-            total_return: metrics.total_return,
-            cagr: finite_or_zero(metrics.annualized_return),
-            sharpe: finite_or_zero(metrics.sharpe),
-            max_drawdown: metrics.max_drawdown,
-            intraday_max_drawdown: summary.intraday_max_drawdown,
-            days: summary.days,
-            active_rebalances: summary.active_rebalances,
-            average_turnover: summary.average_turnover,
-            average_gross_exposure: summary.average_gross_exposure,
-            exposure_ratio: summary_exposure_ratio(&summary),
-            nonzero_return_days: summary_nonzero_return_days(&summary),
-            result_validation: summary.result_validation.clone(),
-            timeline: result_timeline,
-        };
-        if let Some(writer) = artifact_writer.as_mut() {
-            writer.append_candidate(candidate_index, &result.candidate_id, &summary, None)?;
-        } else {
-            trusted_timelines.push(trusted_timeline_from_summary(&mut summary));
+            trusted_timelines.push(summary.take_inline_trusted()?);
         }
+        summary.release(&|_,_|{})?;
         results.push(result);
         let completed = candidate_index + 1;
         if completed % effective_chunk_size == 0 || completed == candidate_total {
@@ -1077,7 +1099,7 @@ pub(crate) fn run_single_asset_next_open_position_decision_batch_with_control(
                         "managed artifact writer is missing".to_string(),
                     )
                 })?
-                .finish()?,
+                .finish_with_progress(canceled,&|_,_|on_candidate_completed(candidate_total))?,
         )
     } else {
         None
@@ -1150,6 +1172,16 @@ fn slugify(value: &str) -> String {
 pub fn run_single_asset_calendar_same_session_batch(
     input: CalendarSameSessionBatchInput,
 ) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    run_single_asset_calendar_same_session_batch_with_control(input, &||false, &|_, _|{}, &|_|{})
+}
+
+pub(crate) fn run_single_asset_calendar_same_session_batch_with_control(
+    mut input: CalendarSameSessionBatchInput,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
+    completed: &dyn Fn(usize),
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    if canceled() { return Err(SignalTimelineError::Canceled); }
     validate_common_series(&input.asset, &input.dates, &input.open, &input.close)?;
     let parsed_dates = input
         .dates
@@ -1176,7 +1208,10 @@ pub fn run_single_asset_calendar_same_session_batch(
         None
     };
 
+    let shared_config=std::sync::Arc::new(input.config);
+    let mut context=None;
     for candidate in input.candidates {
+        if canceled() { return Err(SignalTimelineError::Canceled); }
         if !candidate.target_weight.is_finite() || candidate.target_weight < 0.0 {
             return Err(SignalTimelineError::InvalidTargetWeight);
         }
@@ -1184,45 +1219,23 @@ pub fn run_single_asset_calendar_same_session_batch(
             parse_weekday(&candidate.weekday).ok_or(SignalTimelineError::InvalidLength)?;
         let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
 
-        let summary = run_calendar_same_session_candidate(
-            &input.config,
-            &input.asset,
-            &input.dates,
-            &parsed_dates,
-            &input.open,
-            &input.close,
-            candidate.ordinal,
-            weekday,
-            &candidate.months,
-            candidate.target_weight,
-        )?;
-        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
-        let result = SingleAssetSignalCompactResult {
-            candidate_id,
-            resolved_params: candidate.resolved_params,
-            final_equity: summary.final_equity,
-            total_return: metrics.total_return,
-            cagr: finite_or_zero(metrics.annualized_return),
-            sharpe: finite_or_zero(metrics.sharpe),
-            max_drawdown: metrics.max_drawdown,
-            intraday_max_drawdown: summary.intraday_max_drawdown,
-            days: summary.days,
-            active_rebalances: summary.active_rebalances,
-            average_turnover: summary.average_turnover,
-            average_gross_exposure: summary.average_gross_exposure,
-            exposure_ratio: summary_exposure_ratio(&summary),
-            nonzero_return_days: summary_nonzero_return_days(&summary),
-            result_validation: summary.result_validation.clone(),
-            timeline: if input.include_full_results && !export_artifacts {
-                Some(summary.clone())
-            } else {
-                None
-            },
-        };
-        if let Some(writer) = artifact_writer.as_mut() {
-            writer.append_candidate(results.len(), &result.candidate_id, &summary, None)?;
+        if context.is_none() {
+            let returns=BTreeMap::from([(input.asset.clone(),session_return_series(&input.open,&input.close)?)]);
+            context=Some(checkpoint_recipes::MultiAssetCheckpointContext::new(vec![input.asset.clone()],std::mem::take(&mut input.dates),returns));
         }
+        let financial_input=context.as_ref().unwrap().calendar(shared_config.clone(),&parsed_dates,
+            candidate.ordinal,weekday,&candidate.months,checkpoint_recipes::CalendarRecipe::SameSession {target_weight:candidate.target_weight},canceled,progress)?;
+        let spool=artifact_writer.as_ref().map(|writer|writer.candidate_spool_path(results.len())).transpose()?;
+        let summary=financial_result::CandidateFinancialResult::run(financial_input,spool.as_deref(),canceled,progress)?;
+        let result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,input.include_full_results && !export_artifacts)?;
+        let export_result=if let Some(writer)=artifact_writer.as_mut() {
+            summary.append(writer,results.len(),&result.candidate_id,canceled,progress)
+        } else {Ok(None)};
+        summary.release(progress)?;
+        export_result?;
         results.push(result);
+        completed(results.len());
+        if canceled() { return Err(SignalTimelineError::Canceled); }
     }
     let artifact_bundle = if export_artifacts {
         Some(
@@ -1233,7 +1246,7 @@ pub fn run_single_asset_calendar_same_session_batch(
                         "managed artifact writer is missing".to_string(),
                     )
                 })?
-                .finish()?,
+                .finish_with_progress(canceled,progress)?,
         )
     } else {
         None
@@ -1250,6 +1263,16 @@ pub fn run_single_asset_calendar_same_session_batch(
 pub fn run_calendar_overlay_batch(
     input: CalendarOverlayBatchInput,
 ) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    run_calendar_overlay_batch_with_control(input, &||false, &|_, _|{}, &|_|{})
+}
+
+pub(crate) fn run_calendar_overlay_batch_with_control(
+    mut input: CalendarOverlayBatchInput,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
+    completed: &dyn Fn(usize),
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    if canceled() { return Err(SignalTimelineError::Canceled); }
     validate_overlay_input(&input)?;
     let parsed_dates = input
         .dates
@@ -1276,51 +1299,33 @@ pub fn run_calendar_overlay_batch(
         None
     };
 
+    let shared_config=std::sync::Arc::new(input.config);
+    let mut context=None;
     for candidate in input.candidates {
+        if canceled() { return Err(SignalTimelineError::Canceled); }
         let weekday =
             parse_weekday(&candidate.weekday).ok_or(SignalTimelineError::InvalidLength)?;
         let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
 
-        let summary = run_calendar_overlay_candidate(
-            &input.config,
-            &input.assets,
-            &input.dates,
-            &parsed_dates,
-            &input.open,
-            &input.close,
-            &input.baseline_weights,
-            &input.event_weights,
-            candidate.ordinal,
-            weekday,
-            &candidate.months,
-        )?;
-        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
-        let result = SingleAssetSignalCompactResult {
-            candidate_id,
-            resolved_params: candidate.resolved_params,
-            final_equity: summary.final_equity,
-            total_return: metrics.total_return,
-            cagr: finite_or_zero(metrics.annualized_return),
-            sharpe: finite_or_zero(metrics.sharpe),
-            max_drawdown: metrics.max_drawdown,
-            intraday_max_drawdown: summary.intraday_max_drawdown,
-            days: summary.days,
-            active_rebalances: summary.active_rebalances,
-            average_turnover: summary.average_turnover,
-            average_gross_exposure: summary.average_gross_exposure,
-            exposure_ratio: summary_exposure_ratio(&summary),
-            nonzero_return_days: summary_nonzero_return_days(&summary),
-            result_validation: summary.result_validation.clone(),
-            timeline: if input.include_full_results && !export_artifacts {
-                Some(summary.clone())
-            } else {
-                None
-            },
-        };
-        if let Some(writer) = artifact_writer.as_mut() {
-            writer.append_candidate(results.len(), &result.candidate_id, &summary, None)?;
+        if context.is_none() {
+            let returns=session_returns_by_asset(&input.assets,&input.open,&input.close)?;
+            context=Some(checkpoint_recipes::MultiAssetCheckpointContext::new(input.assets.clone(),std::mem::take(&mut input.dates),returns));
         }
+        let financial_input=context.as_ref().unwrap().calendar(shared_config.clone(),&parsed_dates,
+            candidate.ordinal,weekday,&candidate.months,checkpoint_recipes::CalendarRecipe::Overlay {
+                baseline:input.baseline_weights.clone(),event:input.event_weights.clone(),
+            },canceled,progress)?;
+        let spool=artifact_writer.as_ref().map(|writer|writer.candidate_spool_path(results.len())).transpose()?;
+        let summary=financial_result::CandidateFinancialResult::run(financial_input,spool.as_deref(),canceled,progress)?;
+        let result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,input.include_full_results && !export_artifacts)?;
+        let export_result=if let Some(writer)=artifact_writer.as_mut() {
+            summary.append(writer,results.len(),&result.candidate_id,canceled,progress)
+        } else {Ok(None)};
+        summary.release(progress)?;
+        export_result?;
         results.push(result);
+        completed(results.len());
+        if canceled() { return Err(SignalTimelineError::Canceled); }
     }
     let artifact_bundle = if export_artifacts {
         Some(
@@ -1331,7 +1336,7 @@ pub fn run_calendar_overlay_batch(
                         "managed artifact writer is missing".to_string(),
                     )
                 })?
-                .finish()?,
+                .finish_with_progress(canceled,progress)?,
         )
     } else {
         None
@@ -1348,9 +1353,38 @@ pub fn run_calendar_overlay_batch(
 pub fn run_reset_timer_batch(
     input: ResetTimerBatchInput,
 ) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    run_reset_timer_batch_with_control(input, &||false, &|_, _|{}, &|_|{})
+}
+
+pub(crate) fn run_reset_timer_batch_with_control(
+    mut input: ResetTimerBatchInput,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
+    completed: &dyn Fn(usize),
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    let candidates = std::mem::take(&mut input.candidates);
+    let candidate_count = candidates.len();
+    run_reset_timer_batch_with_candidates(
+        input, candidate_count, candidates.into_iter().map(Ok), canceled, progress, completed,
+    )
+}
+
+/// Candidate signals are supplied only when the prior candidate's accounting,
+/// validation, output and cleanup have completed. The public eager input uses
+/// the same kernel; CONFIG callers can supply a lazy iterator without retaining
+/// one history-sized signal vector per parameter combination.
+pub(crate) fn run_reset_timer_batch_with_candidates(
+    mut input: ResetTimerBatchInput,
+    candidate_count: usize,
+    candidates: impl IntoIterator<Item = Result<ResetTimerCandidateInput, SignalTimelineError>>,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
+    completed: &dyn Fn(usize),
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    if canceled() { return Err(SignalTimelineError::Canceled); }
     validate_reset_timer_input(&input)?;
     let mut seen_ids = HashSet::new();
-    let mut results = Vec::with_capacity(input.candidates.len());
+    let mut results = Vec::with_capacity(candidate_count);
     let export_artifacts = input
         .artifact_output_dir
         .as_ref()
@@ -1363,7 +1397,7 @@ pub fn run_reset_timer_batch(
                 .artifact_run_id
                 .as_deref()
                 .unwrap_or("reset_timer_matrix"),
-            input.candidates.len(),
+            candidate_count,
         )?)
     } else {
         None
@@ -1372,54 +1406,43 @@ pub fn run_reset_timer_batch(
     let restore_phase = normalize_reset_phase(&input.restore_phase, "close")?;
     let row_count = input.dates.len();
 
-    for candidate in input.candidates {
+    if !input.candidates.is_empty() {
+        return Err(SignalTimelineError::InvalidLength);
+    }
+    let shared_config=std::sync::Arc::new(input.config);
+    let mut context=None;
+    for candidate in candidates {
+        if results.len() >= candidate_count {
+            return Err(SignalTimelineError::InvalidLength);
+        }
+        let candidate = candidate?;
+        if canceled() { return Err(SignalTimelineError::Canceled); }
         if candidate.entry_signal.len() != row_count {
             return Err(SignalTimelineError::InvalidLength);
         }
         let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
 
-        let summary = run_reset_timer_candidate(
-            &input.config,
-            &input.assets,
-            &input.dates,
-            &input.open,
-            &input.close,
-            &input.baseline_weights,
-            &input.event_weights,
-            &input.restore_weights,
-            &candidate.entry_signal,
-            input.entry_offset_bars,
-            &entry_phase,
-            candidate.hold_bars,
-            &restore_phase,
-        )?;
-        let metrics = summary_metrics(&candidate_id, &summary, &input.config)?;
-        let result = SingleAssetSignalCompactResult {
-            candidate_id,
-            resolved_params: candidate.resolved_params,
-            final_equity: summary.final_equity,
-            total_return: metrics.total_return,
-            cagr: finite_or_zero(metrics.annualized_return),
-            sharpe: finite_or_zero(metrics.sharpe),
-            max_drawdown: metrics.max_drawdown,
-            intraday_max_drawdown: summary.intraday_max_drawdown,
-            days: summary.days,
-            active_rebalances: summary.active_rebalances,
-            average_turnover: summary.average_turnover,
-            average_gross_exposure: summary.average_gross_exposure,
-            exposure_ratio: summary_exposure_ratio(&summary),
-            nonzero_return_days: summary_nonzero_return_days(&summary),
-            result_validation: summary.result_validation.clone(),
-            timeline: if input.include_full_results && !export_artifacts {
-                Some(summary.clone())
-            } else {
-                None
-            },
-        };
-        if let Some(writer) = artifact_writer.as_mut() {
-            writer.append_candidate(results.len(), &result.candidate_id, &summary, None)?;
+        if context.is_none() {
+            let returns=session_returns_by_asset(&input.assets,&input.open,&input.close)?;
+            context=Some(checkpoint_recipes::MultiAssetCheckpointContext::new(input.assets.clone(),std::mem::take(&mut input.dates),returns));
         }
+        let financial_input=context.as_ref().unwrap().timer(shared_config.clone(),input.baseline_weights.clone(),
+            input.event_weights.clone(),input.restore_weights.clone(),&candidate.entry_signal,input.entry_offset_bars,
+            &entry_phase,candidate.hold_bars,&restore_phase,canceled,progress)?;
+        let spool=artifact_writer.as_ref().map(|writer|writer.candidate_spool_path(results.len())).transpose()?;
+        let summary=financial_result::CandidateFinancialResult::run(financial_input,spool.as_deref(),canceled,progress)?;
+        let result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,input.include_full_results && !export_artifacts)?;
+        let export_result=if let Some(writer)=artifact_writer.as_mut() {
+            summary.append(writer,results.len(),&result.candidate_id,canceled,progress)
+        } else {Ok(None)};
+        summary.release(progress)?;
+        export_result?;
         results.push(result);
+        completed(results.len());
+        if canceled() { return Err(SignalTimelineError::Canceled); }
+    }
+    if results.len() != candidate_count {
+        return Err(SignalTimelineError::InvalidLength);
     }
     let artifact_bundle = if export_artifacts {
         Some(
@@ -1430,7 +1453,7 @@ pub fn run_reset_timer_batch(
                         "managed artifact writer is missing".to_string(),
                     )
                 })?
-                .finish()?,
+                .finish_with_progress(canceled,progress)?,
         )
     } else {
         None
@@ -1442,243 +1465,6 @@ pub fn run_reset_timer_batch(
         artifact_bundle,
         trusted_timelines: Vec::new(),
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_calendar_same_session_candidate(
-    config: &TimelineAccountingConfig,
-    asset: &str,
-    dates: &[String],
-    parsed_dates: &[(i32, u32, u32)],
-    open: &[f64],
-    close: &[f64],
-    ordinal: i32,
-    weekday: u32,
-    months: &[u32],
-    target_weight: f64,
-) -> Result<TimelineAccountingSummary, SignalTimelineError> {
-    let mut checkpoints = Vec::with_capacity(dates.len() * 2);
-    let returns = session_return_series(open, close)?;
-    for row_idx in 0..dates.len() {
-        let is_entry = month_allowed(parsed_dates[row_idx].1, months)
-            && is_nth_weekday_of_month(parsed_dates[row_idx], ordinal, weekday);
-        let open_actions = if is_entry {
-            vec![TimelineActionInput {
-                action: "enter".to_string(),
-                target_weights: weights(asset, target_weight),
-                reason: Some("calendar same-session open entry".to_string()),
-            }]
-        } else {
-            Vec::new()
-        };
-        let close_actions = if is_entry {
-            vec![TimelineActionInput {
-                action: "exit".to_string(),
-                target_weights: BTreeMap::new(),
-                reason: Some("calendar same-session close exit".to_string()),
-            }]
-        } else {
-            Vec::new()
-        };
-        checkpoints.push(TimelineCheckpointInput {
-            date: dates[row_idx].clone(),
-            phase: "open".to_string(),
-            returns: asset_return(asset, returns.overnight[row_idx]),
-            actions: open_actions,
-        });
-        checkpoints.push(TimelineCheckpointInput {
-            date: dates[row_idx].clone(),
-            phase: "close".to_string(),
-            returns: asset_return(asset, returns.intraday[row_idx]),
-            actions: close_actions,
-        });
-    }
-
-    Ok(run_timeline_accounting(
-        crate::timeline::TimelineAccountingInput {
-            config: config.clone(),
-            checkpoints,
-        },
-    )?)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_calendar_overlay_candidate(
-    config: &TimelineAccountingConfig,
-    assets: &[String],
-    dates: &[String],
-    parsed_dates: &[(i32, u32, u32)],
-    open: &BTreeMap<String, Vec<f64>>,
-    close: &BTreeMap<String, Vec<f64>>,
-    baseline_weights: &BTreeMap<String, f64>,
-    event_weights: &BTreeMap<String, f64>,
-    ordinal: i32,
-    weekday: u32,
-    months: &[u32],
-) -> Result<TimelineAccountingSummary, SignalTimelineError> {
-    let mut checkpoints = Vec::with_capacity(dates.len() * 2);
-    let returns = session_returns_by_asset(assets, open, close)?;
-    for row_idx in 0..dates.len() {
-        let mut open_returns = BTreeMap::new();
-        let mut close_returns = BTreeMap::new();
-        for asset in assets {
-            let series = returns
-                .get(asset)
-                .ok_or(SignalTimelineError::MissingAsset)?;
-            let open_return = series.overnight[row_idx];
-            let close_return = series.intraday[row_idx];
-            open_returns.insert(asset.clone(), open_return);
-            close_returns.insert(asset.clone(), close_return);
-        }
-
-        let is_entry = month_allowed(parsed_dates[row_idx].1, months)
-            && is_nth_weekday_of_month(parsed_dates[row_idx], ordinal, weekday);
-        let mut open_actions = vec![TimelineActionInput {
-            action: "set_target_weights".to_string(),
-            target_weights: baseline_weights.clone(),
-            reason: Some("session open: restore baseline".to_string()),
-        }];
-        if is_entry {
-            open_actions.push(TimelineActionInput {
-                action: "set_target_weights".to_string(),
-                target_weights: event_weights.clone(),
-                reason: Some("event open: enter overlay".to_string()),
-            });
-        }
-        let close_actions = if is_entry {
-            vec![TimelineActionInput {
-                action: "set_target_weights".to_string(),
-                target_weights: baseline_weights.clone(),
-                reason: Some("event close: restore baseline".to_string()),
-            }]
-        } else {
-            Vec::new()
-        };
-
-        checkpoints.push(TimelineCheckpointInput {
-            date: dates[row_idx].clone(),
-            phase: "open".to_string(),
-            returns: open_returns,
-            actions: open_actions,
-        });
-        checkpoints.push(TimelineCheckpointInput {
-            date: dates[row_idx].clone(),
-            phase: "close".to_string(),
-            returns: close_returns,
-            actions: close_actions,
-        });
-    }
-
-    Ok(run_timeline_accounting(
-        crate::timeline::TimelineAccountingInput {
-            config: config.clone(),
-            checkpoints,
-        },
-    )?)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_reset_timer_candidate(
-    config: &TimelineAccountingConfig,
-    assets: &[String],
-    dates: &[String],
-    open: &BTreeMap<String, Vec<f64>>,
-    close: &BTreeMap<String, Vec<f64>>,
-    baseline_weights: &BTreeMap<String, f64>,
-    event_weights: &BTreeMap<String, f64>,
-    restore_weights: &BTreeMap<String, f64>,
-    entry_signal: &[bool],
-    entry_offset_bars: usize,
-    entry_phase: &str,
-    hold_bars: usize,
-    restore_phase: &str,
-) -> Result<TimelineAccountingSummary, SignalTimelineError> {
-    let mut checkpoints = Vec::with_capacity(dates.len() * 2);
-    let mut pending_restore_idx: Option<usize> = None;
-    let returns = session_returns_by_asset(assets, open, close)?;
-    for row_idx in 0..dates.len() {
-        let mut open_returns = BTreeMap::new();
-        let mut close_returns = BTreeMap::new();
-        for asset in assets {
-            let series = returns
-                .get(asset)
-                .ok_or(SignalTimelineError::MissingAsset)?;
-            open_returns.insert(asset.clone(), series.overnight[row_idx]);
-            close_returns.insert(asset.clone(), series.intraday[row_idx]);
-        }
-
-        let mut open_actions = Vec::new();
-        let mut close_actions = Vec::new();
-        if row_idx == 0 && !baseline_weights.is_empty() {
-            let target = if entry_phase == "open" {
-                &mut open_actions
-            } else {
-                &mut close_actions
-            };
-            target.push(TimelineActionInput {
-                action: "set_target_weights".to_string(),
-                target_weights: baseline_weights.clone(),
-                reason: Some("baseline first session".to_string()),
-            });
-        }
-
-        if row_idx >= entry_offset_bars {
-            let signal_idx = row_idx - entry_offset_bars;
-            if entry_signal[signal_idx] {
-                let target = if entry_phase == "open" {
-                    &mut open_actions
-                } else {
-                    &mut close_actions
-                };
-                target.push(TimelineActionInput {
-                    action: "set_target_weights".to_string(),
-                    target_weights: event_weights.clone(),
-                    reason: Some("reset timer entry".to_string()),
-                });
-            }
-        }
-
-        if let Some(restore_idx) = pending_restore_idx {
-            if restore_idx == row_idx {
-                let target = if restore_phase == "open" {
-                    &mut open_actions
-                } else {
-                    &mut close_actions
-                };
-                target.push(TimelineActionInput {
-                    action: "set_target_weights".to_string(),
-                    target_weights: restore_weights.clone(),
-                    reason: Some("reset timer restore".to_string()),
-                });
-                pending_restore_idx = None;
-            }
-        }
-
-        checkpoints.push(TimelineCheckpointInput {
-            date: dates[row_idx].clone(),
-            phase: "open".to_string(),
-            returns: open_returns,
-            actions: open_actions,
-        });
-        checkpoints.push(TimelineCheckpointInput {
-            date: dates[row_idx].clone(),
-            phase: "close".to_string(),
-            returns: close_returns,
-            actions: close_actions,
-        });
-
-        if entry_signal[row_idx] {
-            let restore_idx = row_idx.saturating_add(hold_bars);
-            pending_restore_idx = Some(restore_idx);
-        }
-    }
-
-    Ok(run_timeline_accounting(
-        crate::timeline::TimelineAccountingInput {
-            config: config.clone(),
-            checkpoints,
-        },
-    )?)
 }
 
 fn session_returns_by_asset(
@@ -1701,13 +1487,14 @@ fn session_returns_by_asset(
 
 fn validate_signal_input(
     input: &SingleAssetNextOpenSignalInput,
+    config: &TimelineAccountingConfig,
 ) -> Result<(), SignalTimelineError> {
     validate_common_series(&input.asset, &input.dates, &input.open, &input.close)?;
     if input.entry_signal.len() != input.dates.len() || input.exit_signal.len() != input.dates.len()
     {
         return Err(SignalTimelineError::InvalidLength);
     }
-    if !input.target_weight.is_finite() || (!input.config.allow_short && input.target_weight < 0.0)
+    if !input.target_weight.is_finite() || (!config.allow_short && input.target_weight < 0.0)
     {
         return Err(SignalTimelineError::InvalidTargetWeight);
     }
@@ -1892,7 +1679,7 @@ fn parse_ymd(date: &str) -> Result<(i32, u32, u32), SignalTimelineError> {
     Ok((year, month, day))
 }
 
-fn parse_weekday(value: &str) -> Option<u32> {
+pub(crate) fn parse_weekday(value: &str) -> Option<u32> {
     match value.trim().to_ascii_lowercase().as_str() {
         "0" | "monday" | "mon" => Some(0),
         "1" | "tuesday" | "tue" | "tues" => Some(1),
@@ -1905,7 +1692,7 @@ fn parse_weekday(value: &str) -> Option<u32> {
     }
 }
 
-fn is_nth_weekday_of_month(date: (i32, u32, u32), ordinal: i32, weekday: u32) -> bool {
+pub(crate) fn is_nth_weekday_of_month(date: (i32, u32, u32), ordinal: i32, weekday: u32) -> bool {
     if ordinal == 0 {
         return false;
     }
@@ -1951,18 +1738,12 @@ fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
-fn summary_metrics(
-    candidate_id: &str,
-    summary: &TimelineAccountingSummary,
-    config: &TimelineAccountingConfig,
-) -> Result<EquityMetricRow, SignalTimelineError> {
-    let equity = summary
-        .daily_events
+fn metrics_from_daily_events(candidate_id:&str,daily_events:&[crate::timeline::TimelineDailyEvent],config:&TimelineAccountingConfig)->Result<EquityMetricRow,SignalTimelineError> {
+    let equity = daily_events
         .iter()
         .map(|event| event.equity_after_trade)
         .collect::<Vec<_>>();
-    let session_labels = summary
-        .daily_events
+    let session_labels = daily_events
         .iter()
         .map(|event| {
             event
@@ -1984,7 +1765,7 @@ fn summary_metrics(
         trade_returns: vec![],
         position_size: vec![],
         group_start: vec![0],
-        group_end: vec![summary.daily_events.len()],
+        group_end: vec![daily_events.len()],
     })?;
     summary
         .metrics
@@ -1999,28 +1780,6 @@ fn finite_or_zero(value: f64) -> f64 {
     } else {
         0.0
     }
-}
-
-fn summary_exposure_ratio(summary: &TimelineAccountingSummary) -> f64 {
-    if summary.daily_events.is_empty() {
-        return 0.0;
-    }
-    summary
-        .daily_events
-        .iter()
-        .filter(|event| event.gross_exposure > 1e-12)
-        .count() as f64
-        / summary.daily_events.len() as f64
-}
-
-fn summary_nonzero_return_days(summary: &TimelineAccountingSummary) -> usize {
-    summary
-        .daily_events
-        .windows(2)
-        .filter(|events| {
-            simple_return(events[1].equity_after_trade, events[0].equity_after_trade).abs() > 1e-12
-        })
-        .count()
 }
 
 #[cfg(test)]
@@ -2038,6 +1797,157 @@ mod tests {
             }],
         })
         .expect("minimal summary should run")
+    }
+
+    #[test]
+    fn spooled_kernel_exports_same_full_parquet_and_locator_as_inline_results() {
+        use crate::timeline::streamed_results::{run_timeline_to_spool,ReplayBudget};
+        use polars::prelude::{ParquetReader,SerReader};
+        let directory=tempfile::tempdir().unwrap();
+        let input=crate::timeline::TimelineAccountingInput {
+            config:TimelineAccountingConfig {starting_equity:100.0,cost_rate:0.001,allow_short:true,..Default::default()},
+            checkpoints:vec![
+                TimelineCheckpointInput {date:"2024-01-02".into(),phase:"open".into(),returns:BTreeMap::from([("AAA".into(),0.0)]),
+                    actions:vec![TimelineActionInput {action:"enter".into(),target_weights:BTreeMap::from([("AAA".into(),1.0)]),reason:None}]},
+                TimelineCheckpointInput {date:"2024-01-02".into(),phase:"close".into(),returns:BTreeMap::from([("AAA".into(),0.1)]),actions:Vec::new()},
+                TimelineCheckpointInput {date:"2024-01-03".into(),phase:"open".into(),returns:BTreeMap::from([("AAA".into(),-0.02),("LATE".into(),0.0)]),
+                    actions:vec![TimelineActionInput {action:"set_target_weights".into(),target_weights:BTreeMap::from([("LATE".into(),-1.0)]),reason:None}]},
+                TimelineCheckpointInput {date:"2024-01-03".into(),phase:"close".into(),returns:BTreeMap::from([("AAA".into(),0.01),("LATE".into(),0.03)]),actions:Vec::new()},
+            ]};
+        let old=run_timeline_accounting(input.clone()).unwrap();
+        let spooled=run_timeline_to_spool(input,&directory.path().join("spool"),
+            &ReplayBudget {rows:1,serialized_bytes:65536,row_bytes:65536},&||false,&|_,_|{}).unwrap();
+        let mut inline_writer=StreamingArtifactWriter::new(directory.path().join("inline").to_str().unwrap(),"parity",1).unwrap();
+        inline_writer.append_candidate(0,"probe:single_backtest:fixed",&old,None).unwrap();
+        let old_bundle=inline_writer.finish().unwrap();
+        let mut writer=StreamingArtifactWriter::new(directory.path().join("streamed").to_str().unwrap(),"parity",1).unwrap();
+        writer.append_spooled_candidate(0,"probe:single_backtest:fixed",&spooled,None,&||false,&|_,_|{}).unwrap();
+        let bundle=writer.finish().unwrap();
+        assert_eq!(bundle.bundle_paths.len(),11);
+        for (name,path) in &bundle.bundle_paths {
+            let actual=ParquetReader::new(std::fs::File::open(path).unwrap()).finish().unwrap();
+            let expected=ParquetReader::new(std::fs::File::open(&old_bundle.bundle_paths[name]).unwrap()).finish().unwrap();
+            assert!(actual.equals_missing(&expected),"{name}");
+        }
+        let manifest:Value=serde_json::from_slice(&std::fs::read(bundle.locator_path.unwrap()).unwrap()).unwrap();
+        assert_eq!(manifest["candidates"][0]["candidate_id"],"probe:single_backtest:fixed");
+        assert_eq!(manifest["candidates"][0]["tables"].as_object().unwrap().len(),11);
+    }
+
+    #[test]
+    fn financial_scratch_has_a_separate_owner_and_disappears_on_cancel() {
+        let directory=tempfile::tempdir().unwrap();
+        let writer=StreamingArtifactWriter::new(directory.path().to_str().unwrap(),"owned_scratch_cancel",1).unwrap();
+        let path=writer.candidate_spool_path(0).unwrap();
+        assert!(!path.starts_with(&writer.stage_root),"financial scratch would accumulate as recovered artifacts");
+        let root=path.parent().unwrap().to_path_buf();
+        fs::create_dir(&path).unwrap();fs::write(path.join("events.jsonl"),vec![b'x';65536]).unwrap();
+        drop(writer);
+        assert!(!root.exists(),"canceled job leaked its exclusively owned scratch");
+    }
+    #[test]
+    fn financial_scratch_is_released_before_successful_result_publication() {
+        let directory=tempfile::tempdir().unwrap();
+        let mut writer=StreamingArtifactWriter::new(directory.path().to_str().unwrap(),"owned_scratch_publish",1).unwrap();
+        let path=writer.candidate_spool_path(0).unwrap();let root=path.parent().unwrap().to_path_buf();
+        assert!(!path.starts_with(&writer.stage_root));
+        fs::create_dir(&path).unwrap();fs::write(path.join("events.jsonl"),b"scratch only").unwrap();
+        writer.append_candidate(0,"probe",&minimal_streaming_summary(),None).unwrap();
+        let bundle=writer.finish().unwrap();
+        assert!(!root.exists(),"successful job retained its temporary finance copy");
+        assert!(std::path::Path::new(bundle.locator_path.as_ref().unwrap()).is_file());
+        assert_eq!(bundle.candidate_count,1);assert_eq!(bundle.bundle_paths.len(),11);
+    }
+    #[test]
+    fn cancel_during_artifact_finalization_never_publishes_completed_candidate() {
+        let directory=tempfile::tempdir().unwrap();
+        let mut writer=StreamingArtifactWriter::new(directory.path().to_str().unwrap(),"finalize_cancel",1).unwrap();
+        writer.append_candidate(0,"probe",&minimal_streaming_summary(),None).unwrap();
+        let target=writer.final_root.clone();
+        let calls=std::cell::Cell::new(0);
+        let result=writer.finish_with_control(&||{calls.set(calls.get()+1);calls.get()>=4});
+        assert!(matches!(result,Err(SignalTimelineError::Canceled)),"finalization ignored cancellation");
+        assert!(!target.exists(),"canceled finalization published a completed bundle");
+    }
+
+    #[test]
+    fn bounded_shared_parts_preserve_candidate_rows_and_original_indices() {
+        let directory=tempfile::tempdir().unwrap();
+        let mut writer=StreamingArtifactWriter::new(directory.path().to_str().unwrap(),"parts",2).unwrap();
+        writer.max_part_rows=1;
+        writer.append_candidate(0,"z",&minimal_streaming_summary(),None).unwrap();
+        writer.append_candidate(1,"a",&minimal_streaming_summary(),None).unwrap();
+        let bundle=writer.finish().unwrap();
+        assert_eq!(bundle.bundle_parts.as_ref().unwrap()["equity_curve"].len(),2,"history was combined into an unbounded file");
+        let locator:Value=serde_json::from_slice(&std::fs::read(bundle.locator_path.unwrap()).unwrap()).unwrap();
+        let rows=locator["candidates"].as_array().unwrap();
+        for row in rows {
+            let id=row["candidate_id"].as_str().unwrap();
+            assert_eq!(row["candidate_index"],if id=="z" {0} else {1});
+            assert_eq!(row["tables"]["equity_curve"]["row_count"],1);
+        }
+        assert_ne!(rows[0]["tables"]["equity_curve"]["path"],rows[1]["tables"]["equity_curve"]["path"]);
+    }
+
+    #[test]
+    fn canceled_candidate_cannot_publish_partial_bundle_even_if_finish_is_called() {
+        let directory=tempfile::tempdir().unwrap();
+        let mut summary=minimal_streaming_summary();
+        summary.result_tables.equity_curve=vec![summary.result_tables.equity_curve[0].clone();8193];
+        let mut writer=StreamingArtifactWriter::new(directory.path().to_str().unwrap(),"canceled",1).unwrap();
+        let canceled=std::cell::Cell::new(false);
+        assert!(matches!(writer.append_candidate_with_control(0,"probe:single_backtest:fixed",&summary,None,
+            &||canceled.get(),&|phase,_| {if phase=="artifact_rows_written" {canceled.set(true);}}),Err(SignalTimelineError::Canceled)));
+        let final_root=writer.final_root.clone();
+        assert!(writer.finish().is_err(),"canceled candidate was published as complete");
+        assert!(!final_root.exists());
+    }
+
+    #[test]
+    fn artifact_batches_flush_at_byte_budget_before_row_limit() {
+        use crate::result_validator::SliceResultRows;
+        let directory=tempfile::tempdir().unwrap();
+        let summary=minimal_streaming_summary();
+        let rows=vec![summary.result_tables.equity_curve[0].clone();16];
+        let mut enriched=rows[0].clone();enriched.insert("Backtest_id".into(),Value::from("probe"));
+        let row_bytes=serde_json::to_vec(&enriched).unwrap().len();
+        let mut writer=StreamingArtifactWriter::new(directory.path().to_str().unwrap(),"bytes",1).unwrap();
+        writer.export_batch_bytes=2*row_bytes;
+        let counts=RefCell::new(Vec::new());
+        writer.append_candidate_sources(0,"probe",&[("equity_curve",&SliceResultRows(&rows))],None,&||false,
+            &|phase,n| {if phase=="artifact_rows_written" {counts.borrow_mut().push(n);}}).unwrap();
+        assert_eq!(counts.borrow().as_slice(),&[2,4,6,8,10,12,14,16],"serialized byte budget was ignored");
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn oversized_artifact_row_poison_prevents_publication() {
+        use crate::result_validator::SliceResultRows;
+        let directory=tempfile::tempdir().unwrap();
+        let rows=vec![BTreeMap::from([("Time".into(),Value::from("2024-01-01"))])];
+        let mut writer=StreamingArtifactWriter::new(directory.path().to_str().unwrap(),"oversize",1).unwrap();
+        writer.export_batch_bytes=4;
+        assert!(writer.append_candidate_sources(0,"probe",&[("equity_curve",&SliceResultRows(&rows))],None,&||false,&|_,_|{}).is_err());
+        let target=writer.final_root.clone();
+        assert!(writer.finish().is_err());assert!(!target.exists());
+    }
+
+    #[test]
+    fn failed_artifact_recovery_preserves_relative_path_content_and_each_version() {
+        let directory=tempfile::tempdir().unwrap();
+        let stage=directory.path().join("data/project/partial");
+        fs::create_dir_all(&stage).unwrap();fs::write(stage.join("rows.jsonl"),b"first").unwrap();
+        let first=recover_failed_artifact_stage(&stage,directory.path()).unwrap().unwrap();
+        assert!(!stage.exists());assert!(first.ends_with("data/project/partial"));
+        assert_eq!(fs::read(first.join("rows.jsonl")).unwrap(),b"first");
+        fs::create_dir_all(&stage).unwrap();fs::write(stage.join("rows.jsonl"),b"second").unwrap();
+        let second=recover_failed_artifact_stage(&stage,directory.path()).unwrap().unwrap();
+        assert_ne!(first,second);assert_eq!(fs::read(first.join("rows.jsonl")).unwrap(),b"first");
+        assert_eq!(fs::read(second.join("rows.jsonl")).unwrap(),b"second");
+        assert!(recover_failed_artifact_stage(directory.path(),directory.path()).is_err());
+        assert!(recover_failed_artifact_stage(&first,directory.path()).is_err());
+        assert!(recover_failed_artifact_stage(&second,directory.path().join("missing").as_path()).is_err());
+        assert!(second.exists());
     }
 
     #[test]
@@ -2107,11 +2017,238 @@ mod tests {
         );
         assert_eq!(summary.results[0].active_rebalances, 2);
         assert_eq!(summary.results[1].final_equity, 100.0);
-        assert!(summary
-            .trusted_timelines
-            .iter()
-            .flat_map(|timeline| timeline.events.iter())
-            .all(|event| !event.actions.is_empty()));
+        for timeline in &summary.trusted_timelines {
+            timeline.with_sources(|view|view.events.visit_events(&||false,&mut |event| {
+                assert!(!event.actions.is_empty());Ok(())
+            })).unwrap();
+        }
+    }
+
+    #[test]
+    fn sequential_signal_recipe_keeps_original_stable_sort_and_financial_result() {
+        let input=SingleAssetNextOpenSignalInput {
+            config:Default::default(),asset:"AAA".into(),
+            dates:vec!["2024-01-03".into(),"2024-01-02".into(),"2024-01-03".into()],
+            open:vec![100.0,110.0,120.0],close:vec![105.0,115.0,118.0],
+            entry_signal:vec![true,false,false],exit_signal:vec![false,true,false],target_weight:1.0,
+        };
+        let returns=session_return_series(&input.open,&input.close).unwrap();
+        // Independent original recipe before its stable financial sort.
+        let mut checkpoints=Vec::new();
+        for row in 0..input.dates.len() {
+            let mut actions=Vec::new();
+            if row>0 && input.entry_signal[row-1] {actions.push(TimelineActionInput {
+                action:"enter".into(),target_weights:weights("AAA",1.0),reason:Some("entry +1 open".into()),
+            });}
+            if row>0 && input.exit_signal[row-1] {actions.push(TimelineActionInput {
+                action:"exit".into(),target_weights:BTreeMap::new(),reason:Some("exit +1 open".into()),
+            });}
+            checkpoints.push(TimelineCheckpointInput {date:input.dates[row].clone(),phase:"open".into(),returns:asset_return("AAA",returns.overnight[row]),actions});
+            checkpoints.push(TimelineCheckpointInput {date:input.dates[row].clone(),phase:"close".into(),returns:asset_return("AAA",returns.intraday[row]),actions:Vec::new()});
+        }
+        let expected=run_timeline_accounting(crate::timeline::TimelineAccountingInput {config:input.config.clone(),checkpoints}).unwrap();
+        let actual=run_single_asset_next_open_signal_timeline(input).unwrap();
+        assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(expected).unwrap());
+    }
+
+    #[test]
+    fn deferred_trusted_sources_survive_publication_and_reject_changed_content() {
+        let input=SingleAssetSignalBatchInput {
+            config:TimelineAccountingConfig::default(),asset:"AAA".into(),
+            dates:vec!["2024-01-02".into(),"2024-01-03".into(),"2024-01-04".into()],
+            open:vec![100.0,110.0,120.0],close:vec![105.0,115.0,118.0],
+            include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+            candidates:vec![SingleAssetSignalCandidateInput {
+                candidate_id:"deferred:single_backtest:fixed".into(),resolved_params:BTreeMap::new(),
+                entry_signal:vec![true,false,false],exit_signal:vec![false,true,false],target_weight:1.0,
+            }],
+        };
+        let baseline=run_single_asset_next_open_signal_batch(input.clone()).unwrap();
+        let original=baseline.results[0].timeline.as_ref().unwrap();
+        let output=tempfile::tempdir().unwrap();
+        let mut managed=input;managed.artifact_output_dir=Some(output.path().to_string_lossy().to_string());
+        let actual=run_single_asset_next_open_signal_batch(managed).unwrap();
+        let mut expected=baseline.results.clone();expected[0].timeline=None;
+        assert_eq!(serde_json::to_value(&actual.results).unwrap(),serde_json::to_value(expected).unwrap());
+        let bundle=actual.artifact_bundle.as_ref().unwrap();assert_eq!(bundle.bundle_paths.len(),11);
+        for (name,path) in &bundle.bundle_paths {
+            let mut rows=candidate_table_rows(original,name).to_vec();
+            for row in &mut rows {row.insert("Backtest_id".into(),Value::from(original_candidate_id(&baseline)));}
+            crate::artifact_tables::validate_result_rows_parquet(std::path::Path::new(path),&rows,name).unwrap();
+        }
+        let trusted=actual.trusted_timelines[0].clone();
+        let path=match &trusted {TrustedSignalTimeline::Staged(source)=>source.events.path.clone(),_=>panic!("managed source owner was not selected")};
+        let holding=path.parent().unwrap().parent().unwrap().to_path_buf();
+        assert!(!path.starts_with(output.path()));
+        drop(actual);drop(output);
+        trusted.with_sources(|view| {
+            let mut events=Vec::new();view.events.visit_events(&||false,&mut |event| {events.push(event.clone());Ok(())}).unwrap();
+            assert_eq!(serde_json::to_value(events).unwrap(),serde_json::to_value(&original.events).unwrap());
+            for (source,expected) in [(view.rebalance_audit,&original.result_tables.rebalance_audit),(view.rebalance_trades,&original.result_tables.rebalance_trades)] {
+                let mut rows=Vec::new();source.visit(&mut |row| {rows.push(row.clone());Ok(())}).unwrap();assert_eq!(&rows,expected);
+            }
+            let error=view.events.visit_events(&||true,&mut |_|panic!("canceled reader must not visit"));
+            assert!(matches!(error,Err(TimelineAccountingError::Canceled)));
+        });
+        let clone=trusted.clone();drop(trusted);assert!(path.is_file());
+        let before=fs::read_to_string(&path).unwrap();let changed=before.replacen("AAA","BBB",1);assert_ne!(before,changed);
+        fs::write(&path,changed).unwrap();
+        let error=clone.with_sources(|view|view.events.visit_events(&||false,&mut |_|Ok(()))).unwrap_err();
+        assert!(error.to_string().contains("changed between reads"));
+        drop(clone);assert!(!holding.exists(),"last temporary owner must release its holding directory");
+    }
+
+    fn original_candidate_id(summary:&SingleAssetSignalBatchSummary)->&str {&summary.results[0].candidate_id}
+
+    #[test]
+    fn managed_signal_observer_reads_complete_sources_and_exports_same_rows() {
+        let input=SingleAssetSignalBatchInput {
+            config:TimelineAccountingConfig::default(),asset:"AAA".into(),
+            dates:vec!["2024-01-02".into(),"2024-01-03".into(),"2024-01-04".into()],
+            open:vec![100.0,110.0,120.0],close:vec![105.0,115.0,118.0],
+            include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+            candidates:[true,false].into_iter().map(|active|SingleAssetSignalCandidateInput {
+                candidate_id:format!("observer:parameter_matrix:{active}"),resolved_params:BTreeMap::new(),
+                entry_signal:vec![active,false,false],exit_signal:vec![false,active,false],target_weight:1.0,
+            }).collect(),
+        };
+        let baseline=run_single_asset_next_open_signal_batch(input.clone()).unwrap();
+        let mut audits=Vec::new();
+        let mut observer=|index:usize,id:&str,view:CandidateAuditView<'_>,_:&mut SingleAssetSignalCompactResult| {
+            let original=baseline.results[index].timeline.as_ref().unwrap();
+            let mut events=Vec::new();view.events.visit_events(&||false,&mut |event| {events.push(event.clone());Ok(())})?;
+            assert_eq!(serde_json::to_value(events).unwrap(),serde_json::to_value(&original.events).unwrap());
+            for (source,rows) in [(view.rebalance_audit,&original.result_tables.rebalance_audit),
+                (view.rebalance_trades,&original.result_tables.rebalance_trades)] {
+                let mut actual=Vec::new();source.visit(&mut |row| {actual.push(row.clone());Ok(())})
+                    .map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
+                assert_eq!(&actual,rows);
+            }
+            assert_eq!(serde_json::to_value(&*view.validation).unwrap(),serde_json::to_value(&original.result_validation).unwrap());
+            let audit=serde_json::json!({"mappings":[],"candidate":id});
+            audits.push((id.to_owned(),audit.clone()));Ok(Some(audit))
+        };
+        let directory=tempfile::tempdir().unwrap();
+        let mut managed=input.clone();managed.artifact_output_dir=Some(directory.path().to_string_lossy().to_string());
+        let actual=run_single_asset_next_open_signal_batch_with_control_and_observer(managed,1,&||false,&|_|{},Some(&mut observer)).unwrap();
+        drop(observer);
+        assert!(actual.trusted_timelines.is_empty());
+        let mut expected=baseline.results.clone();for result in &mut expected {result.timeline=None;}
+        assert_eq!(serde_json::to_value(&actual.results).unwrap(),serde_json::to_value(expected).unwrap());
+        let bundle=actual.artifact_bundle.unwrap();assert_eq!(bundle.bundle_paths.len(),12);
+        for (name,path) in &bundle.bundle_paths {
+            let rows=if name=="bar_time_audit" {combined_audit_rows(&audits)} else {
+                let mut rows=Vec::new();
+                for (id,_) in &audits {
+                    let result=baseline.results.iter().find(|result|&result.candidate_id==id).unwrap();
+                    for row in candidate_table_rows(result.timeline.as_ref().unwrap(),name) {
+                        let mut row=row.clone();row.insert("Backtest_id".into(),Value::from(id.as_str()));rows.push(row);
+                    }
+                }rows
+            };
+            crate::artifact_tables::validate_result_rows_parquet(std::path::Path::new(path),&rows,name).unwrap();
+        }
+        let locator=std::path::PathBuf::from(bundle.locator_path.unwrap());
+        assert_eq!(fs::read_dir(locator.parent().unwrap()).unwrap().count(),13);
+        let cancel_dir=tempfile::tempdir().unwrap();
+        let mut canceled_input=input;canceled_input.artifact_output_dir=Some(cancel_dir.path().to_string_lossy().to_string());
+        let mut reject=|_:usize,_:&str,_:CandidateAuditView<'_>,_:&mut SingleAssetSignalCompactResult|Err(SignalTimelineError::Canceled);
+        let completed=std::cell::Cell::new(0);
+        let result=run_single_asset_next_open_signal_batch_with_control_and_observer(canceled_input,1,&||false,&|n|completed.set(n),Some(&mut reject));
+        assert!(matches!(result,Err(SignalTimelineError::Canceled)));
+        assert_eq!(completed.get(),0);assert_eq!(fs::read_dir(cancel_dir.path()).unwrap().count(),0);
+    }
+
+    #[test]
+    fn position_checkpoint_recipes_match_preserved_complete_golden() {
+        let mut config=TimelineAccountingConfig {allow_short:true,cost_rate:0.001,..Default::default()};
+        config.simulated_account.allow_short_borrow=true;
+        for reordered in [false,true] {
+            for next_open in [false,true] {
+                let input=SingleAssetPositionDecisionBatchInput {
+                    config:config.clone(),asset:"AAA".into(),
+                    dates:if reordered {vec!["2024-01-07","2024-01-02","2024-01-06","2024-01-03","2024-01-05","2024-01-04"]}
+                        else {vec!["2024-01-02","2024-01-03","2024-01-04","2024-01-05","2024-01-06","2024-01-07"]}
+                        .into_iter().map(str::to_owned).collect(),
+                    open:vec![100.0,110.0,108.0,106.0,109.0,105.0],close:vec![105.0,107.0,110.0,108.0,106.0,107.0],
+                    include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+                    candidates:[false,true].into_iter().map(|hold_same_direction|SingleAssetPositionDecisionCandidateInput {
+                        candidate_id:format!("checkpoint:parameter_matrix:{hold_same_direction}"),resolved_params:BTreeMap::new(),
+                        entry_signal:vec![true,true,true,true,true,true],position_weight_series:vec![1.0,1.0,f64::NAN,-1.0,-1.0,0.0],hold_same_direction,
+                    }).collect(),
+                };
+                let summary=if next_open {run_single_asset_next_open_position_decision_batch(input)} else {run_single_asset_position_decision_batch(input)}.unwrap();
+                assert_eq!(summary.results.len(),2);assert!(summary.results.iter().all(|result|result.timeline.as_ref().unwrap().checkpoints==12));
+                if let Ok(root)=std::env::var("LO2CIN4BT_POSITION_RECIPE_BASELINE") {
+                    let path=std::path::PathBuf::from(root).join(format!("position-{next_open}-{reordered}.json"));
+                    let actual=serde_json::to_value(summary).unwrap();
+                    if path.exists() {assert_eq!(actual,serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap());}
+                    else {fs::write(path,serde_json::to_vec(&actual).unwrap()).unwrap();}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn managed_position_routes_preserve_complete_results() {
+        let mut config=TimelineAccountingConfig {allow_short:true,..TimelineAccountingConfig::default()};
+        config.simulated_account.allow_short_borrow=true;
+        let input=SingleAssetPositionDecisionBatchInput {
+            config,asset:"AAA".into(),
+            dates:(2..=7).map(|day|format!("2024-01-{day:02}")).collect(),
+            open:vec![100.0,110.0,108.0,106.0,109.0,105.0],
+            close:vec![105.0,107.0,110.0,108.0,106.0,107.0],
+            include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+            candidates:[false,true].into_iter().map(|hold_same_direction|SingleAssetPositionDecisionCandidateInput {
+                candidate_id:format!("position:parameter_matrix:{hold_same_direction}"),
+                resolved_params:BTreeMap::from([("hold_same_direction".into(),hold_same_direction.to_string())]),
+                entry_signal:vec![true,true,true,true,true,true],
+                position_weight_series:vec![1.0,1.0,f64::NAN,-1.0,-1.0,0.0],hold_same_direction,
+            }).collect(),
+        };
+        for route in 0..2 {
+            let baseline=if route==0 {run_single_asset_position_decision_batch(input.clone())} else {
+                run_single_asset_next_open_position_decision_batch(input.clone())
+            }.unwrap();
+            assert_eq!(baseline.trusted_timelines.len(),2);
+            if let Ok(path)=std::env::var("LO2CIN4BT_POSITION_POLICY_BASELINE") {
+                let path=std::path::PathBuf::from(path).join(format!("route-{route}.json"));
+                let value=serde_json::to_value(&baseline).unwrap();
+                if path.exists() {assert_eq!(value,serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap());}
+                else {fs::write(path,serde_json::to_vec(&value).unwrap()).unwrap();}
+            }
+            let directory=tempfile::tempdir().unwrap();
+            let mut managed=input.clone();managed.artifact_output_dir=Some(directory.path().to_string_lossy().to_string());
+            let actual=if route==0 {run_single_asset_position_decision_batch(managed)} else {
+                run_single_asset_next_open_position_decision_batch(managed)
+            }.unwrap();
+            assert!(actual.trusted_timelines.is_empty());
+            let mut expected=baseline.results.clone();
+            let timelines:Vec<_>=expected.iter_mut().map(|result|result.timeline.take().unwrap()).collect();
+            assert_eq!(serde_json::to_value(&actual.results).unwrap(),serde_json::to_value(&expected).unwrap());
+            let bundle=actual.artifact_bundle.unwrap();assert_eq!(bundle.bundle_paths.len(),11);
+            for (name,path) in &bundle.bundle_paths {
+                let mut expected_rows=Vec::new();
+                for (result,timeline) in expected.iter().zip(&timelines) {
+                    for row in candidate_table_rows(timeline,name) {
+                        let mut row=row.clone();row.insert("Backtest_id".into(),Value::from(result.candidate_id.as_str()));
+                        expected_rows.push(row);
+                    }
+                }
+                crate::artifact_tables::validate_result_rows_parquet(std::path::Path::new(path),&expected_rows,name).unwrap();
+            }
+            let locator=std::path::PathBuf::from(bundle.locator_path.unwrap());
+            assert_eq!(fs::read_dir(locator.parent().unwrap()).unwrap().count(),12);
+        }
+        let directory=tempfile::tempdir().unwrap();
+        let mut managed=input;managed.artifact_output_dir=Some(directory.path().to_string_lossy().to_string());
+        let canceled=std::cell::Cell::new(false);let completed=std::cell::Cell::new(0);
+        let result=run_single_asset_next_open_position_decision_batch_with_control(managed,1,&||canceled.get(),&|n| {
+            completed.set(n);canceled.set(true);
+        });
+        assert!(matches!(result,Err(SignalTimelineError::Canceled)));
+        assert_eq!(completed.get(),1);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(),0);
     }
 
     #[test]
@@ -2139,6 +2276,7 @@ mod tests {
                 resolved_params: BTreeMap::new(),
                 entry_signal: vec![true, true, true],
                 position_weight_series: vec![1.0, -1.0, -1.0],
+                hold_same_direction: false,
             }],
         };
 
@@ -2165,6 +2303,39 @@ mod tests {
     }
 
     #[test]
+    fn cross_only_suppresses_repeated_target_across_missing_rows() {
+        let mut config = TimelineAccountingConfig {
+            allow_short: true,
+            ..TimelineAccountingConfig::default()
+        };
+        config.simulated_account.allow_short_borrow = true;
+        let input = SingleAssetPositionDecisionBatchInput {
+            config,
+            asset: "AAA".to_string(),
+            dates: (1..=7).map(|day| format!("2024-01-{day:02}")).collect(),
+            open: vec![100.0; 7],
+            close: vec![100.0; 7],
+            include_full_results: true,
+            artifact_output_dir: None,
+            artifact_run_id: None,
+            candidates: vec![SingleAssetPositionDecisionCandidateInput {
+                candidate_id: "signal_probe:single_backtest:cross_only".to_string(),
+                resolved_params: BTreeMap::new(),
+                entry_signal: vec![true, true, false, true, true, true, false],
+                position_weight_series: vec![1.0, 1.0, f64::NAN, 1.0, -1.0, -1.0, f64::NAN],
+                hold_same_direction: true,
+            }],
+        };
+        let summary = run_single_asset_next_open_position_decision_batch(input)
+            .expect("cross-only position decision should run");
+        let timeline = summary.results[0].timeline.as_ref().unwrap();
+        let opens_with_actions = timeline.events.iter().filter(|event| event.phase == "open" && !event.actions.is_empty()).count();
+        assert_eq!(opens_with_actions, 2);
+        assert_eq!(timeline.events[2].actions[0].target_weights["AAA"], 1.0);
+        assert_eq!(timeline.events[10].actions[0].target_weights["AAA"], -1.0);
+    }
+
+    #[test]
     fn next_open_position_decision_cancels_at_candidate_boundary() {
         use std::cell::Cell;
 
@@ -2183,12 +2354,14 @@ mod tests {
                     resolved_params: BTreeMap::new(),
                     entry_signal: vec![true, true],
                     position_weight_series: vec![1.0, 1.0],
+                    hold_same_direction: false,
                 },
                 SingleAssetPositionDecisionCandidateInput {
                     candidate_id: "signal_probe:parameter_matrix:b".to_string(),
                     resolved_params: BTreeMap::new(),
                     entry_signal: vec![true, true],
                     position_weight_series: vec![1.0, 1.0],
+                    hold_same_direction: false,
                 },
             ],
         };
@@ -2251,6 +2424,79 @@ mod tests {
             2
         );
         let _ = std::fs::remove_dir_all(&output_dir);
+    }
+
+    #[test]
+    fn result_release_reports_actual_bounded_disposal() {
+        let mut summary = minimal_streaming_summary();
+        let event = summary.events[0].clone();
+        summary.events = vec![event; 16_385];
+        let before = summary.final_equity;
+        let expected = summary.events.len() + summary.daily_events.len()
+            + summary.risk_gate_events.len() + summary.settlement_events.len()
+            + ["equity_curve", "execution_equity_curve", "holdings", "rebalance_audit",
+               "rebalance_trades", "risk_gate_events", "settlements", "asset_trade_ledger",
+               "asset_fill_ledger", "asset_ledger_summary", "asset_pnl_ledger"]
+                .iter().map(|key|candidate_table_rows(&summary,key).len()).sum::<usize>();
+        let counts = RefCell::new(Vec::new());
+        release_timeline_summary_with_progress(&mut summary, &|phase, n| {
+            assert_eq!(phase, "result_release_rows"); counts.borrow_mut().push(n);
+        });
+        let counts=counts.borrow();
+        assert_eq!(counts.last(), Some(&expected));
+        assert!(counts.windows(2).all(|pair|pair[1]>pair[0] && pair[1]-pair[0]<=8_192));
+        assert_eq!(counts[0],8_192);
+        assert_eq!(summary.final_equity,before);
+        assert!(summary.events.is_empty());
+        assert!(summary.result_tables.execution_equity_curve.is_empty());
+    }
+
+    #[test]
+    fn bounded_export_preserves_all_rows_and_late_extension_schema() {
+        use polars::prelude::{ParquetReader, SerReader};
+        let directory=tempfile::tempdir().unwrap();
+        let root=directory.path();
+        let mut summary = minimal_streaming_summary();
+        let row = summary.result_tables.equity_curve[0].clone();
+        summary.result_tables.equity_curve = vec![row; 16_385];
+        summary.result_tables.equity_curve[16_384].insert("Late_numeric".into(), Value::from(42.5));
+        let mut expected = summary.result_tables.equity_curve.clone();
+        for row in &mut expected { row.insert("Backtest_id".into(), Value::from("candidate")); }
+        let counts = RefCell::new(Vec::new());
+        let mut writer = StreamingArtifactWriter::new(root.to_str().unwrap(), "parity", 1).unwrap();
+        writer.append_candidate_with_control(0, "candidate", &summary, None, &|| false,
+            &|phase, count| { if phase == "artifact_rows_written" { counts.borrow_mut().push(count); } }).unwrap();
+        let bundle = writer.finish().unwrap();
+        let expected_path = root.join("expected.parquet");
+        crate::artifact_tables::write_result_rows_parquet(&expected_path, &expected, "equity_curve").unwrap();
+        let actual = ParquetReader::new(std::fs::File::open(&bundle.bundle_paths["equity_curve"]).unwrap()).finish().unwrap();
+        let expected = ParquetReader::new(std::fs::File::open(expected_path).unwrap()).finish().unwrap();
+        assert_eq!(actual.height(), 16_385);
+        assert!(actual.equals_missing(&expected));
+        assert_eq!(&counts.borrow()[..3], &[8_192, 16_384, 16_385]);
+        let manifest: Value = serde_json::from_slice(&std::fs::read(bundle.locator_path.unwrap()).unwrap()).unwrap();
+        assert_eq!(manifest["candidates"][0]["tables"]["equity_curve"]["row_count"], 16_385);
+        assert!(bundle.bundle_paths.values().all(|path| std::path::Path::new(path).is_file()));
+    }
+
+    #[test]
+    fn streamed_export_cancels_after_bounded_written_prefix() {
+        let root = std::env::temp_dir().join(format!("bounded-export-{}", std::process::id()));
+        let mut summary = minimal_streaming_summary();
+        let row = summary.result_tables.equity_curve[0].clone();
+        summary.result_tables.equity_curve = vec![row; 16_385];
+        let written = std::cell::Cell::new(0usize);
+        {
+            let mut writer = StreamingArtifactWriter::new(root.to_str().unwrap(), "bounded", 1).unwrap();
+            let result = writer.append_candidate_with_control(0, "candidate", &summary, None,
+                &||written.get() >= 8_192,
+                &|phase, count| { if phase == "artifact_rows_written" { written.set(count); } });
+            assert!(matches!(result, Err(SignalTimelineError::Canceled)));
+            assert_eq!(written.get(), 8_192);
+            assert!(writer.candidate_tables.is_empty());
+            assert!(!writer.final_root.exists());
+        }
+        assert!(!root.join("bounded_shared_parts").exists());
     }
 
     #[test]
@@ -2326,7 +2572,11 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert!(!output_dir.join("streamed-cancel-run_shared_parts").exists());
+        assert!(!std::fs::read_dir(&output_dir).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with("_shared_parts")));
         assert!(!std::fs::read_dir(&output_dir).unwrap().any(|entry| entry
             .unwrap()
             .file_name()
@@ -2366,5 +2616,265 @@ mod tests {
             run_single_asset_next_open_signal_batch(input(vec![candidate.clone(), candidate])),
             Err(SignalTimelineError::DuplicateCandidateId(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod grouped_control_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn timer_recipes_preserve_phase_reentry_and_hold_golden() {
+        for entry_phase in ["open","close"] {for restore_phase in ["open","close"] {
+            for hold_bars in [0,1,3] {for entry_offset_bars in [0,1] {for reordered in [false,true] {
+                let mut days=vec![2,3,4,5,6,7,8];if reordered {days=vec![8,2,7,3,6,4,5];}
+                let input=ResetTimerBatchInput {
+                    config:TimelineAccountingConfig {cost_rate:0.001,..Default::default()},assets:vec!["AAA".into(),"BBB".into()],
+                    dates:days.into_iter().map(|day|format!("2024-01-{day:02}")).collect(),
+                    open:BTreeMap::from([("AAA".into(),vec![100.0,110.0,108.0,106.0,109.0,105.0,107.0]),("BBB".into(),vec![100.0;7])]),
+                    close:BTreeMap::from([("AAA".into(),vec![105.0,107.0,110.0,108.0,106.0,107.0,105.0]),("BBB".into(),vec![101.0;7])]),
+                    baseline_weights:BTreeMap::from([("AAA".into(),0.2),("BBB".into(),0.3)]),
+                    event_weights:BTreeMap::from([("AAA".into(),0.5),("BBB".into(),0.1)]),
+                    restore_weights:BTreeMap::from([("AAA".into(),0.1),("BBB".into(),0.5)]),
+                    entry_offset_bars,entry_phase:entry_phase.into(),restore_phase:restore_phase.into(),
+                    include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+                    candidates:vec![ResetTimerCandidateInput {
+                        candidate_id:"timerrecipe:single_backtest:fixed".into(),resolved_params:BTreeMap::new(),
+                        entry_signal:vec![true,true,false,false,true,false,false],hold_bars,
+                    }],
+                };
+                let actual=run_reset_timer_batch(input).unwrap();assert_eq!(actual.results[0].days,7);
+                if let Ok(root)=std::env::var("LO2CIN4BT_CALENDAR_RECIPE_BASELINE") {
+                    let path=std::path::PathBuf::from(root).join(format!("timer-{entry_phase}-{restore_phase}-{hold_bars}-{entry_offset_bars}-{reordered}.json"));
+                    let value=serde_json::to_value(actual).unwrap();
+                    if path.exists() {assert_eq!(value,serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap());}
+                    else {fs::write(path,serde_json::to_vec(&value).unwrap()).unwrap();}
+                }
+            }}}
+        }}
+    }
+
+    #[test]
+    fn grouped_calendar_overlay_and_timer_callbacks_preserve_results_and_cancel() {
+        let dates = vec!["2024-01-02".into(), "2024-01-03".into()];
+        let config = TimelineAccountingConfig {starting_equity:100.0,cost_rate:0.001,..Default::default()};
+        let calendar = CalendarSameSessionBatchInput {
+            config:config.clone(),asset:"AAA".into(), dates:dates.clone(),
+            open:vec![100.0,110.0],close:vec![105.0,107.0],
+            include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+            candidates:vec![CalendarSameSessionCandidateInput {
+                candidate_id:"controlled:parameter_matrix:calendar".into(),resolved_params:BTreeMap::new(),
+                ordinal:1,weekday:"Tuesday".into(),months:vec![1],target_weight:1.0,
+            }],
+        };
+        let overlay = CalendarOverlayBatchInput {
+            config:config.clone(), assets:vec!["AAA".into()],dates:dates.clone(),
+            open:BTreeMap::from([("AAA".into(),vec![100.0,110.0])]),
+            close:BTreeMap::from([("AAA".into(),vec![105.0,107.0])]),
+            baseline_weights:BTreeMap::from([("AAA".into(),0.5)]),
+            event_weights:BTreeMap::from([("AAA".into(),1.0)]),
+            include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+            candidates:calendar.candidates.clone(),
+        };
+        let timer = ResetTimerBatchInput {
+            config,assets:vec!["AAA".into()],dates,
+            open:overlay.open.clone(),close:overlay.close.clone(),
+            baseline_weights:BTreeMap::new(),event_weights:overlay.event_weights.clone(),restore_weights:BTreeMap::new(),
+            entry_offset_bars:1,entry_phase:"open".into(),restore_phase:"close".into(),
+            include_full_results:true,artifact_output_dir:None,artifact_run_id:None,
+            candidates:vec![ResetTimerCandidateInput {
+                candidate_id:"controlled:parameter_matrix:timer".into(),resolved_params:BTreeMap::new(),
+                entry_signal:vec![true,false],hold_bars:1,
+            }],
+        };
+        let baselines = vec![run_single_asset_calendar_same_session_batch(calendar.clone()).unwrap(),
+            run_calendar_overlay_batch(overlay.clone()).unwrap(),run_reset_timer_batch(timer.clone()).unwrap()];
+        if let Ok(root)=std::env::var("LO2CIN4BT_CALENDAR_RECIPE_BASELINE") {
+            for (route,baseline) in baselines.iter().enumerate() {
+                let path=std::path::PathBuf::from(&root).join(format!("calendar-route-{route}.json"));
+                let value=serde_json::to_value(baseline).unwrap();
+                if path.exists() {assert_eq!(value,serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap());}
+                else {fs::write(path,serde_json::to_vec(&value).unwrap()).unwrap();}
+            }
+        }
+        for route in 0..3 {
+            let completed = RefCell::new(Vec::new());
+            let work = RefCell::new(Vec::new());
+            let actual = match route {
+                0 => run_single_asset_calendar_same_session_batch_with_control(calendar.clone(),&||false,&|phase,rows|work.borrow_mut().push((phase.to_owned(),rows)),&|n|completed.borrow_mut().push(n)),
+                1 => run_calendar_overlay_batch_with_control(overlay.clone(),&||false,&|phase,rows|work.borrow_mut().push((phase.to_owned(),rows)),&|n|completed.borrow_mut().push(n)),
+                _ => run_reset_timer_batch_with_control(timer.clone(),&||false,&|phase,rows|work.borrow_mut().push((phase.to_owned(),rows)),&|n|completed.borrow_mut().push(n)),
+            }.unwrap();
+            assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(&baselines[route]).unwrap());
+            assert_eq!(*completed.borrow(),vec![1]);
+            assert!(work.borrow().iter().any(|(phase,rows)|phase=="checkpoint_execution" && *rows==4));
+            let cancel = Cell::new(false);
+            let financial_completed = Cell::new(0);
+            let on_work = |phase:&str,_:usize| {if phase=="checkpoint_execution" {cancel.set(true);}};
+            let on_complete = |n| financial_completed.set(n);
+            let result = match route {
+                0 => run_single_asset_calendar_same_session_batch_with_control(calendar.clone(),&||cancel.get(),&on_work,&on_complete),
+                1 => run_calendar_overlay_batch_with_control(overlay.clone(),&||cancel.get(),&on_work,&on_complete),
+                _ => run_reset_timer_batch_with_control(timer.clone(),&||cancel.get(),&on_work,&on_complete),
+            };
+            assert!(matches!(result,Err(SignalTimelineError::Accounting(TimelineAccountingError::Canceled))));
+            assert_eq!(financial_completed.get(),0);
+        }
+        // These are the real managed batch entrypoints, using their existing
+        // strategy builders, not a direct spool-only test adapter.
+        for route in 0..3 {
+            let directory=tempfile::tempdir().unwrap();
+            let output=directory.path().to_string_lossy().to_string();
+            let mut managed_calendar=calendar.clone();managed_calendar.artifact_output_dir=Some(output.clone());
+            let mut managed_overlay=overlay.clone();managed_overlay.artifact_output_dir=Some(output.clone());
+            let mut managed_timer=timer.clone();managed_timer.artifact_output_dir=Some(output);
+            let actual=match route {
+                0=>run_single_asset_calendar_same_session_batch(managed_calendar).unwrap(),
+                1=>run_calendar_overlay_batch(managed_overlay).unwrap(),
+                _=>run_reset_timer_batch(managed_timer).unwrap(),
+            };
+            let mut expected=baselines[route].results.clone();
+            let original=expected[0].timeline.take().unwrap();
+            assert_eq!(serde_json::to_value(&actual.results).unwrap(),serde_json::to_value(&expected).unwrap());
+            let bundle=actual.artifact_bundle.unwrap();
+            assert_eq!(bundle.bundle_paths.len(),11);
+            for (name,path) in &bundle.bundle_paths {
+                let mut rows=candidate_table_rows(&original,name).to_vec();
+                for row in &mut rows {row.insert("Backtest_id".into(),Value::from(expected[0].candidate_id.as_str()));}
+                crate::artifact_tables::validate_result_rows_parquet(std::path::Path::new(path),&rows,name).unwrap();
+            }
+            let locator=std::path::PathBuf::from(bundle.locator_path.unwrap());
+            assert_eq!(fs::read_dir(locator.parent().unwrap()).unwrap().count(),12,"internal spool must not appear in published artifacts");
+            let cancel_directory=tempfile::tempdir().unwrap();
+            let output=Some(cancel_directory.path().to_string_lossy().to_string());
+            let mut calendar=calendar.clone();calendar.artifact_output_dir=output.clone();
+            let mut overlay=overlay.clone();overlay.artifact_output_dir=output.clone();
+            let mut timer=timer.clone();timer.artifact_output_dir=output;
+            let canceled=Cell::new(false);let completed=Cell::new(0);
+            let progress=|phase:&str,_:usize| {if phase=="artifact_rows_written" {canceled.set(true);}};
+            let result=match route {
+                0=>run_single_asset_calendar_same_session_batch_with_control(calendar,&||canceled.get(),&progress,&|n|completed.set(n)),
+                1=>run_calendar_overlay_batch_with_control(overlay,&||canceled.get(),&progress,&|n|completed.set(n)),
+                _=>run_reset_timer_batch_with_control(timer,&||canceled.get(),&progress,&|n|completed.set(n)),
+            };
+            assert!(matches!(result,Err(SignalTimelineError::Canceled)));
+            assert_eq!(completed.get(),0);
+            assert_eq!(fs::read_dir(cancel_directory.path()).unwrap().count(),0);
+        }
+    }
+
+    #[test]
+    fn lazy_reset_provider_stops_before_generating_unused_candidates() {
+        use std::cell::Cell;
+        let generated = Cell::new(0usize);
+        let cancel = Cell::new(false);
+        let input = ResetTimerBatchInput {
+            config: TimelineAccountingConfig::default(),
+            assets: vec!["AAA".into()],
+            dates: vec!["2024-01-02".into(), "2024-01-03".into()],
+            open: BTreeMap::from([("AAA".into(), vec![100.0, 101.0])]),
+            close: BTreeMap::from([("AAA".into(), vec![100.0, 102.0])]),
+            baseline_weights: BTreeMap::from([("AAA".into(), 0.0)]),
+            event_weights: BTreeMap::from([("AAA".into(), 1.0)]),
+            restore_weights: BTreeMap::from([("AAA".into(), 0.0)]),
+            entry_offset_bars: 1,
+            entry_phase: "open".into(),
+            restore_phase: "close".into(),
+            include_full_results: false,
+            artifact_output_dir: None,
+            artifact_run_id: None,
+            candidates: Vec::new(),
+        };
+        let candidates = (0..620).map(|index| {
+            generated.set(generated.get() + 1);
+            Ok(ResetTimerCandidateInput {
+                candidate_id: format!("lazy_reset:parameter_matrix:{index}"),
+                resolved_params: BTreeMap::new(),
+                entry_signal: vec![true, false],
+                hold_bars: 1,
+            })
+        });
+        let result = run_reset_timer_batch_with_candidates(
+            input, 620, candidates, &|| cancel.get(), &|_, _| {}, &|count| {
+                assert_eq!(count, 1);
+                cancel.set(true);
+            },
+        );
+        assert!(matches!(result, Err(SignalTimelineError::Canceled)));
+        assert_eq!(generated.get(), 1, "canceled candidates were materialized");
+    }
+
+
+    #[test]
+    fn lazy_reset_candidates_match_eager_full_financial_results() {
+        let candidates = (1..=3).map(|hold| ResetTimerCandidateInput {
+            candidate_id: format!("lazy_reset:parameter_matrix:{hold}"),
+            resolved_params: BTreeMap::from([("hold".into(), hold.to_string())]),
+            entry_signal: if hold == 3 { vec![false; 5] }
+                else { vec![true, true, false, true, false] },
+            hold_bars: hold,
+        }).collect::<Vec<_>>();
+        let input = ResetTimerBatchInput {
+            config: TimelineAccountingConfig {
+                cost_rate: 0.0015,
+                ..TimelineAccountingConfig::default()
+            },
+            assets: vec!["AAA".into(), "BBB".into()],
+            dates: (2..=6).map(|day| format!("2024-01-{day:02}")).collect(),
+            open: BTreeMap::from([
+                ("AAA".into(), vec![100.0, 101.0, 98.0, 99.0, 103.0]),
+                ("BBB".into(), vec![50.0, 49.0, 52.0, 51.0, 53.0]),
+            ]),
+            close: BTreeMap::from([
+                ("AAA".into(), vec![100.0, 102.0, 97.0, 101.0, 104.0]),
+                ("BBB".into(), vec![50.0, 48.0, 53.0, 50.0, 54.0]),
+            ]),
+            baseline_weights: BTreeMap::from([("AAA".into(), 0.0), ("BBB".into(), 0.0)]),
+            event_weights: BTreeMap::from([("AAA".into(), 0.6), ("BBB".into(), 0.4)]),
+            restore_weights: BTreeMap::from([("AAA".into(), 0.0), ("BBB".into(), 0.0)]),
+            entry_offset_bars: 1,
+            entry_phase: "open".into(),
+            restore_phase: "close".into(),
+            include_full_results: true,
+            artifact_output_dir: None,
+            artifact_run_id: None,
+            candidates: candidates.clone(),
+        };
+        let eager = run_reset_timer_batch(input.clone()).unwrap();
+        assert!(!eager.results[0].timeline.as_ref().unwrap().result_tables.asset_fill_ledger.is_empty());
+        assert!(eager.results[2].timeline.as_ref().unwrap().result_tables.asset_fill_ledger.is_empty());
+        let mut lazy_input = input;
+        lazy_input.candidates.clear();
+        let lazy = run_reset_timer_batch_with_candidates(
+            lazy_input, 3, candidates.into_iter().map(Ok), &|| false, &|_, _| {}, &|_| {},
+        ).unwrap();
+        assert_eq!(serde_json::to_value(lazy).unwrap(), serde_json::to_value(eager).unwrap());
+    }
+
+}
+
+// Financial scratch is engine-created and never a user artifact. Keep its
+// exclusive owner outside Company so successful candidates do not accumulate
+// multi-gigabyte recoverable copies. Published and failed result stages retain
+// their original Company recovery policy.
+fn create_external_financial_scratch()->Result<tempfile::TempDir,SignalTimelineError> {
+    let base=std::env::temp_dir().canonicalize().map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
+    match std::path::Path::new("C:/Company").canonicalize() {
+        Ok(company) if base.starts_with(&company)=>return Err(SignalTimelineError::ArtifactExport("financial scratch requires a non-Company temporary root".into())),
+        Ok(_)=>{},
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(error)=>return Err(SignalTimelineError::ArtifactExport(error.to_string())),
+    }
+    tempfile::Builder::new().prefix("lo2cin4bt-financial-").tempdir_in(base)
+        .map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))
+}
+
+fn cleanup_financial_spool(path:&std::path::Path)->Result<(),SignalTimelineError> {
+    if !path.exists() {return Ok(());}
+    match recover_failed_artifact_stage(path,std::path::Path::new("C:/Company")) {
+        Ok(Some(_))=>Ok(()),
+        Ok(None)=>fs::remove_dir_all(path).map_err(|error|SignalTimelineError::ArtifactExport(error.to_string())),
+        Err(error)=>Err(SignalTimelineError::ArtifactExport(error)),
     }
 }

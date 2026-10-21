@@ -1,0 +1,97 @@
+{
+  "candidate_count": 1,
+  "candidates": [
+    {
+      "candidate_id": "qqq_vix_250d_7sigma_mean_reversion:single_backtest:fixed",
+      "candidate_index": 0,
+      "tables": {
+        "asset_fill_ledger": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_fill_ledger.parquet",
+          "row_count": 0
+        },
+        "asset_ledger_summary": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_ledger_summary.parquet",
+          "row_count": 1
+        },
+        "asset_pnl_ledger": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_pnl_ledger.parquet",
+          "row_count": 0
+        },
+        "asset_trade_ledger": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_trade_ledger.parquet",
+          "row_count": 0
+        },
+        "equity_curve": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\equity_curve.parquet",
+          "row_count": 6711
+        },
+        "execution_equity_curve": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\execution_equity_curve.parquet",
+          "row_count": 6711
+        },
+        "holdings": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\holdings.parquet",
+          "row_count": 0
+        },
+        "rebalance_audit": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\rebalance_audit.parquet",
+          "row_count": 0
+        },
+        "rebalance_trades": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\rebalance_trades.parquet",
+          "row_count": 0
+        },
+        "risk_gate_events": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\risk_gate_events.parquet",
+          "row_count": 0
+        },
+        "settlements": {
+          "path": "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\settlements.parquet",
+          "row_count": 0
+        }
+      }
+    }
+  ],
+  "contract_id": "lo2cin4bt.candidate_detail_locator_manifest.v1",
+  "reader": "shared_backtest_detail_reader.v1",
+  "result_table_kernel": "rust_arrow_parquet_bundle.v1",
+  "run_id": "v230_calendar_private_qqq_vix_start_2000_01_03",
+  "schema_version": "candidate_detail_locator_manifest.v1",
+  "source": "managed_rust_result_tables",
+  "status": "source_tables_ready",
+  "table_paths": {
+    "asset_fill_ledger": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_fill_ledger.parquet"
+    ],
+    "asset_ledger_summary": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_ledger_summary.parquet"
+    ],
+    "asset_pnl_ledger": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_pnl_ledger.parquet"
+    ],
+    "asset_trade_ledger": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\asset_trade_ledger.parquet"
+    ],
+    "equity_curve": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\equity_curve.parquet"
+    ],
+    "execution_equity_curve": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\execution_equity_curve.parquet"
+    ],
+    "holdings": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\holdings.parquet"
+    ],
+    "rebalance_audit": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\rebalance_audit.parquet"
+    ],
+    "rebalance_trades": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\rebalance_trades.parquet"
+    ],
+    "risk_gate_events": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\risk_gate_events.parquet"
+    ],
+    "settlements": [
+      "C:\\Company\\data\\trading\\lo2cin4bt\\Repo\\tests\\repo-tracked_evidence\\v230_private_2000_actual_20260922\\result\\2547327f0c56cc75eec9edd2ac8f4ab48b3ed189849962ae80554bd31b38c3a0_shared_parts\\settlements.parquet"
+    ]
+  }
+}

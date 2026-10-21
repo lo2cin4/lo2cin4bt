@@ -9,6 +9,34 @@ import weakref
 from app.api.service import AppAPIService
 
 
+def test_selected_replay_cancel_keeps_source_run_and_closes_attempt(tmp_path, monkeypatch):
+    from tests.test_cash_selected_replay import fixture_registry, request
+    from app.runtime.selected_replay import SelectedReplayService
+    registry, artifact = fixture_registry(tmp_path)
+    service = AppAPIService(tmp_path)
+    service.scheduler.registry = registry
+    plan = SelectedReplayService(registry).prepare(request())
+    monkeypatch.setattr(SelectedReplayService, "prepare_candidate", lambda *_: plan)
+    package_path = registry.result_packages.commit_path("source-run")
+    before = package_path.read_bytes(), artifact.read_bytes()
+    entered, release = threading.Event(), threading.Event()
+    def execute(_plan, emit):
+        entered.set()
+        release.wait(2)
+        emit("replay_inputs", "verified inputs")
+        raise AssertionError("cancel should interrupt emit")
+    monkeypatch.setattr(service.runtime, "run_selected_replay", execute)
+    monkeypatch.setattr(registry, "delete_run_artifacts", lambda *_: (_ for _ in ()).throw(AssertionError("source cleanup forbidden")))
+    batch = service.scheduler.submit_selected_replay("source-run", "candidate-1")
+    assert entered.wait(2)
+    service.scheduler.cancel_batch(batch["batch_id"])
+    release.set()
+    terminal = _wait_for_terminal(service, batch["batch_id"])
+    assert terminal["status"] == "canceled"
+    assert terminal["jobs"][0]["run_id"] == "source-run"
+    assert before == (package_path.read_bytes(), artifact.read_bytes())
+
+
 def _wait_for_terminal(service: AppAPIService, batch_id: str, timeout: float = 5.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

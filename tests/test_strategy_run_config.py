@@ -101,6 +101,28 @@ def test_strategy_run_rejects_nested_risk_gates_compatibility_shape() -> None:
         mod.normalize_strategy_run_config(config)
 
 
+def test_strategy_run_accepts_closed_sealed_bundle_reuse_reference() -> None:
+    mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
+    config = _load(BTCUSDT_1M_SMA_EXAMPLE)
+    config["data"]["sealed_bundle_reuse"] = {
+        "source_run_id": "20260924_488e7a0b8cea",
+        "bundle_id": "mdbv3-sha256-f8c6d44305f75dc133268aac91e78653ea09862b5caf056eb378ad47c8af08d5",
+        "content_hash": "f8c6d44305f75dc133268aac91e78653ea09862b5caf056eb378ad47c8af08d5",
+    }
+
+    normalized = mod.normalize_strategy_run_config(config)
+
+    assert normalized["data"]["sealed_bundle_reuse"] == config["data"]["sealed_bundle_reuse"]
+
+    invalid = _load(BTCUSDT_1M_SMA_EXAMPLE)
+    invalid["data"]["sealed_bundle_reuse"] = {
+        **config["data"]["sealed_bundle_reuse"],
+        "manifest_path": "C:/outside/manifest.json",
+    }
+    with pytest.raises(mod.StrategyRunConfigError):
+        mod.normalize_strategy_run_config(invalid)
+
+
 def test_position_decision_accepts_next_open_signed_target_actions() -> None:
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     config = {
@@ -125,7 +147,7 @@ def test_position_decision_accepts_next_open_signed_target_actions() -> None:
                 "source": "close",
                 "right_source": "sma",
             },
-            {"name": "sma", "op": "indicator.sma", "source": "close", "period": 10},
+            {"name": "sma", "op": "indicator.sma", "source": "close", "period": 50},
         ],
         "signals": {
             "position_decision": {
@@ -135,6 +157,7 @@ def test_position_decision_accepts_next_open_signed_target_actions() -> None:
                 "negative": "short",
                 "zero": "flat",
                 "missing": "no_action",
+                "same_target_policy": "hold_until_change",
             }
         },
         "allocation": {
@@ -172,6 +195,14 @@ def test_position_decision_accepts_next_open_signed_target_actions() -> None:
         "metadata": {"strategy_id": "btc_daily_price_sma_direction_next_open_test"},
     }
 
+    mixed_route_config = json.loads(json.dumps(config))
+    mixed_route_config["signals"]["target_weight"] = 1.0
+    with pytest.raises(
+        mod.StrategyRunConfigError,
+        match="legacy direct-target or entry/exit routes: target_weight",
+    ):
+        mod.normalize_strategy_run_config(mixed_route_config)
+
     normalized = mod.normalize_strategy_run_config(config)
 
     assert normalized["fill_model"]["actions"] == [
@@ -182,6 +213,23 @@ def test_position_decision_accepts_next_open_signed_target_actions() -> None:
             "action": "apply_position_decision",
         }
     ]
+    assert normalized["allocation"]["long_weight"] == 1.0
+    assert normalized["allocation"]["short_weight"] == -1.0
+    assert "target_weight" not in normalized["signals"]
+
+    request_mod = __import__(
+        "backtester.EngineRequest_backtester", fromlist=["dummy"]
+    )
+    request = request_mod.build_engine_request(normalized)
+    assert "target_weight" not in request["strategy"]["decision_plan"]["signals"]
+    assert request["strategy"]["decision_plan"]["signals"]["position_decision"]["same_target_policy"] == "hold_until_change"
+
+    bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
+    if not bridge.rust_core_available():
+        pytest.skip("Rust core is unavailable for formal EngineRequest admission")
+    bridge._ENGINE_SERVICE_CLIENT.request(
+        "validate_engine_request", request, timeout=30
+    )
 
 
 @pytest.mark.parametrize("action", ["pause_trading", "paper_stop_until_recovery"])

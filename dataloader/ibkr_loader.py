@@ -10,7 +10,6 @@ import pandas as pd
 
 from dataloader.provider_bar_time import (
     normalize_native_bar_open_keys,
-    typed_intraday_duration,
 )
 from runtime_contracts.provider_authority import require_explicit_provider_window
 
@@ -159,9 +158,6 @@ class IBKRMarketDataLoader:
             out[col] = pd.to_numeric(out[col], errors="coerce")
         return out[["open", "high", "low", "close", "volume"]]
 
-    @staticmethod
-    def _bar_duration(bar_spec: Dict[str, Any]) -> pd.Timedelta:
-        return typed_intraday_duration(bar_spec)
 
     @staticmethod
     def _symbols(spec: Dict[str, Any]) -> List[str]:

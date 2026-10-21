@@ -267,7 +267,7 @@ fn write_transport(
     let schema_json = physical_schema(batches[0].schema().as_ref());
     let schema_hash = sha256(&serde_jcs::to_vec(&schema_json).expect("schema jcs"));
     let reference = matches!(role, Role::Reference);
-    let request_identity = if reference {
+    let mut request_identity = if reference {
         json!({
             "request_id": "req-123",
             "window": {
@@ -315,6 +315,34 @@ fn write_transport(
             "native_timezone": "America/New_York"
         })
     };
+    request_identity["session_windows"] = if reference {
+        json!([
+            {"session_label": "2024-01-02", "open_timestamp": "2024-01-02T00:00:00Z", "close_timestamp": "2024-01-02T06:30:00Z"},
+            {"session_label": "2024-01-03", "open_timestamp": "2024-01-03T00:00:00Z", "close_timestamp": "2024-01-03T06:30:00Z"},
+            {"session_label": "2024-01-04", "open_timestamp": "2024-01-04T00:00:00Z", "close_timestamp": "2024-01-04T06:30:00Z"}
+        ])
+    } else {
+        if matches!(tamper, Tamper::HolidayGap) {
+            json!([
+                {"session_label": "2025-02-14", "open_timestamp": "2025-02-14T14:30:00Z", "close_timestamp": "2025-02-14T21:00:00Z"},
+                {"session_label": "2025-02-17", "open_timestamp": "2025-02-17T14:30:00Z", "close_timestamp": "2025-02-17T21:00:00Z"},
+                {"session_label": "2025-02-18", "open_timestamp": "2025-02-18T14:30:00Z", "close_timestamp": "2025-02-18T21:00:00Z"}
+            ])
+        } else {
+            json!([
+                {"session_label": "2024-01-02", "open_timestamp": "2024-01-02T14:30:00Z", "close_timestamp": "2024-01-02T21:00:00Z"},
+                {"session_label": "2024-01-03", "open_timestamp": "2024-01-03T14:30:00Z", "close_timestamp": "2024-01-03T21:00:00Z"},
+                {"session_label": "2024-01-04", "open_timestamp": "2024-01-04T14:30:00Z", "close_timestamp": "2024-01-04T21:00:00Z"}
+            ])
+        }
+    };
+    if matches!(tamper, Tamper::HolidayGap) {
+        request_identity["window"] = json!({
+            "start": "2025-02-13T00:00:00Z",
+            "end_exclusive": "2025-02-19T00:00:00Z",
+            "boundary": "left_closed_right_open"
+        });
+    }
     let source_units = if reference {
         json!([
             {"source_unit_id": "KS11:window-1", "source_unit_ordinal": 1},
@@ -839,6 +867,40 @@ fn content_hash_tamper_fails_before_arrow_decode_or_publish() {
         .expect("output listing")
         .next()
         .is_none());
+}
+
+#[test]
+fn missing_and_duplicate_session_metadata_fail_typed_before_arrow_decode() {
+    for duplicate in [false, true] {
+        let scratch = tempdir().expect("scratch");
+        let output = tempdir().expect("output");
+        let mut input = fixture_request(scratch.path(), output.path(), Role::Execution, Tamper::None);
+        let manifest_path = scratch.path().join("owned").join("transport-manifest.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).expect("manifest"))
+            .expect("manifest json");
+        if duplicate {
+            let first = manifest["request_identity"]["session_windows"][0].clone();
+            manifest["request_identity"]["session_windows"]
+                .as_array_mut()
+                .expect("session windows")
+                .push(first);
+        } else {
+            manifest["request_identity"].as_object_mut().expect("identity").remove("session_windows");
+        }
+        let bytes = serde_jcs::to_vec(&manifest).expect("manifest jcs");
+        fs::write(&manifest_path, &bytes).expect("manifest rewrite");
+        input["expected_manifest_content_hash"] = json!(sha256(&bytes));
+        let error = run_python_connector_ingress(input).expect_err("metadata must fail closed");
+        assert_eq!(
+            error.code(),
+            if duplicate {
+                "python_connector_calendar_session_duplicate"
+            } else {
+                "python_connector_calendar_session_metadata_missing"
+            }
+        );
+        assert!(fs::read_dir(output.path()).expect("output listing").next().is_none());
+    }
 }
 
 #[test]

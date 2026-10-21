@@ -70,6 +70,18 @@
       "provider": "binance",
       "symbol": "BTCUSDT",
       "label": "BTCUSDT buy and hold"
+    },
+    "market_type": "usdt_perpetual",
+    "provider_options": {
+      "market_type": "usdt_perpetual",
+      "account_inputs": {
+        "schema_version": "perpetual_account_inputs.v1",
+        "mark_interval": "1h"
+      }
+    },
+    "evaluation_policy": {
+      "contract_version": "evaluation-policy.v1",
+      "start_mode": "cold_start"
     }
   },
   "universe": {
@@ -90,50 +102,94 @@
       "op": "indicator.sma",
       "source": "close",
       "period": 20
+    },
+    {
+      "name": "ma_spread",
+      "op": "math.subtract",
+      "source": "short_ma",
+      "right_source": "long_ma"
+    },
+    {
+      "name": "previous_spread",
+      "op": "transform.lag",
+      "source": "ma_spread",
+      "period": 1
+    },
+    {
+      "name": "up_now",
+      "op": "transform.where",
+      "source": "ma_spread",
+      "condition": "gt",
+      "value": 0,
+      "true_value": 1,
+      "false_value": 0
+    },
+    {
+      "name": "up_cross",
+      "op": "transform.where",
+      "source": "previous_spread",
+      "condition": "le",
+      "value": 0,
+      "true_source": "up_now",
+      "false_value": 0
+    },
+    {
+      "name": "down_now",
+      "op": "transform.where",
+      "source": "ma_spread",
+      "condition": "lt",
+      "value": 0,
+      "true_value": -1,
+      "false_value": 0
+    },
+    {
+      "name": "down_cross",
+      "op": "transform.where",
+      "source": "previous_spread",
+      "condition": "ge",
+      "value": 0,
+      "true_source": "down_now",
+      "false_value": 0
+    },
+    {
+      "name": "cross_decision",
+      "op": "math.add",
+      "source": "up_cross",
+      "right_source": "down_cross"
     }
   ],
   "signals": {
-    "entry": {
-      "field": "short_ma",
-      "op": "crosses_above",
-      "right_field": "long_ma"
-    },
-    "exit": {
-      "field": "short_ma",
-      "op": "crosses_below",
-      "right_field": "long_ma"
+    "position_decision": {
+      "field": "cross_decision",
+      "kind": "long_flat",
+      "positive": "long",
+      "negative": "flat",
+      "zero": "no_action",
+      "missing": "no_action",
+      "same_target_policy": "hold_until_change"
     }
   },
   "selection": {},
   "allocation": {
     "method": "position_state",
     "target_weight": 1.0,
-    "cash_policy": "keep_unallocated_cash"
+    "cash_policy": "keep_unallocated_cash",
+    "long_weight": 1.0,
+    "flat_weight": 0.0
   },
   "rebalance": {},
   "fill_model": {
-    "timing": "timeline",
-    "position_policy": {
-      "on_entry_signal_while_holding": "ignore_new_signal"
-    },
     "actions": [
       {
-        "signal": "entry",
+        "action": "apply_position_decision",
         "offset_bars": 1,
         "price": "open",
-        "action": "enter"
-      },
-      {
-        "signal": "exit",
-        "offset_bars": 1,
-        "price": "open",
-        "action": "exit"
+        "signal": "position_decision"
       }
     ],
-    "cost": {
-      "transaction_cost": 0.001,
-      "slippage": 0.0005
-    }
+    "execution_model": "perpetual_ioc_bar_open.v1",
+    "time_in_force": "ioc_market",
+    "timing": "timeline"
   },
   "risk": {
     "max_positions": 1,
@@ -161,12 +217,63 @@
     "local_research_only": true,
     "strategy_id": "btcusdt_binance_1m_sma_10_20_example",
     "notes": [
-      "Public default example using native Binance BTCUSDT one-minute candles from 2026-06-01 inclusive to 2026-07-01 exclusive.",
-      "The complete UTC month contains 43,200 expected one-minute bars and is rejected if the provider data is incomplete, duplicated, or out of order.",
-      "The 10-bar and 20-bar SMAs are evaluated on completed one-minute bars; cross signals fill at the next eligible one-minute open.",
-      "The matching Golden Test uses a content-hashed local capture of the same provider window and never calls the live API.",
-      "This public example is for local research and contract testing only.",
-      "It is not a profitability claim, WFA pass, live-trading signal, broker instruction, or investment advice."
+      "BTCUSDT USDT perpetual; unchanged SMA10/SMA20 completed-bar crosses, long/flat only, next eligible open.",
+      "Initial simulated wallet1000 USDT; fee10bps/slippage5bps. Explicit fixture scale/margin assumptions are not certified historical exchange filters.",
+      "June spot result is separate; compare original model using identical futures OHLCV."
     ]
+  },
+  "simulation": {
+    "account": {
+      "base_currency": "USDT",
+      "balance_mode": "cash",
+      "starting_balance": 1000.0,
+      "position_mode": "netting",
+      "account_type": "usdt_perpetual",
+      "leverage_limit": 1.0
+    },
+    "venue": {
+      "venue_id": "SIM",
+      "oms_type": "netting",
+      "book_type": "bar",
+      "routing": "simulated",
+      "settlement_days": 0
+    },
+    "clock": {
+      "mode": "historical_event_time",
+      "event_ordering": "event_time_then_sequence",
+      "tie_breaker": "source_then_sequence"
+    },
+    "perpetual_execution_config": {
+      "account": {
+        "initial_margin_bps": 1000,
+        "maintenance_margin_bps": 500,
+        "max_events": 100000,
+        "max_mark_age_ns": "3600000000000",
+        "same_timestamp": "FundingBeforeFill",
+        "scales": {
+          "money_increment": "1",
+          "money_scale": 8,
+          "price_increment": "10000000",
+          "price_scale": 8,
+          "quantity_increment": "1",
+          "quantity_scale": 3
+        },
+        "terms_policy": "explicit-source-gate-assumptions.v1"
+      },
+      "capacity_policy": "known_completed_volume.v1",
+      "cost": {
+        "fee": {
+          "fixed_fee": "0",
+          "notional_bps": 10
+        },
+        "max_fills_per_order": 1,
+        "slippage": {
+          "bps": 5
+        }
+      },
+      "liquidation_policy": "reject_unsupported.v1",
+      "open_eligibility": "first_strictly_later_open",
+      "schema_version": "perpetual_execution_config.v1"
+    }
   }
 }

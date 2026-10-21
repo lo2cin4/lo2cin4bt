@@ -2,16 +2,14 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from app.api.payload_json import (
-    position_side,
-)
 from app.api.time_context import strategy_time_summary
+from app.api.strategy_execution_summary import position_decision_labels, perpetual_execution_labels
+from runtime_contracts.windows_path_io import is_file as io_is_file
 from backtester.StrategyRunConfig_backtester import (
     is_wfa_run_schema_version,
     normalize_strategy_run_config,
@@ -99,108 +97,6 @@ class _StrategyDisplayMixin:
             return "Combo not recorded"
         return " | ".join(f"{key}={combo[key]}" for key in sorted(combo.keys()))
 
-    @staticmethod
-    def _semantic_combo_parts(combo: Dict[str, Any]) -> List[str]:
-        if not isinstance(combo, dict) or not combo:
-            return []
-        preferred_order = [
-            "short_ma",
-            "long_ma",
-            "fast_ma",
-            "slow_ma",
-            "entry_ma",
-            "exit_ma",
-            "lookback",
-            "sma_period",
-            "threshold",
-            "vix_threshold",
-            "vix_max",
-            "target_weight",
-        ]
-        order_rank = {key: index for index, key in enumerate(preferred_order)}
-        original_rank = {str(key): index for index, key in enumerate(combo.keys())}
-        keys = sorted(
-            [str(key) for key in combo.keys()],
-            key=lambda key: (
-                order_rank.get(key, len(preferred_order) + original_rank.get(key, 0)),
-                original_rank.get(key, 0),
-            ),
-        )
-        return [f"{key}={combo[key]}" for key in keys]
-
-    @classmethod
-    def _clean_strategy_id_label(cls, strategy_id: Any, params: Dict[str, Any]) -> str:
-        text = str(strategy_id or "").strip()
-        if not text:
-            return ""
-        return cls._portfolio_strategy_table_label(
-            run_id=text,
-            metadata={},
-            config={},
-            strategy_id=text,
-            params=params if isinstance(params, dict) else {},
-        )
-
-    @staticmethod
-    def _looks_like_internal_strategy_label(label: Any) -> bool:
-        text = str(label or "").strip()
-        if not text or "_" not in text:
-            return False
-        return bool(re.fullmatch(r"[A-Za-z0-9_-]+", text))
-
-    def _build_backtest_label(self, backtest_id: str, combo: Dict[str, Any]) -> str:
-        semantic_combo = (
-            combo.get("semantic_combo", {}) if isinstance(combo, dict) else {}
-        )
-        strategy_display_label = (
-            combo.get("strategy_display_label") if isinstance(combo, dict) else None
-        )
-        if (
-            isinstance(strategy_display_label, str)
-            and strategy_display_label.strip()
-            and not strategy_display_label.startswith("Strategy ")
-        ):
-            if self._looks_like_internal_strategy_label(strategy_display_label):
-                return self._clean_strategy_id_label(
-                    strategy_display_label, semantic_combo
-                )
-            return strategy_display_label
-        semantic_run_label = (
-            combo.get("semantic_run_label") if isinstance(combo, dict) else None
-        )
-        if isinstance(semantic_run_label, str) and semantic_run_label.strip():
-            if self._looks_like_internal_strategy_label(semantic_run_label):
-                return self._clean_strategy_id_label(semantic_run_label, semantic_combo)
-            return semantic_run_label
-        if isinstance(semantic_combo, dict) and semantic_combo:
-            return " | ".join(self._semantic_combo_parts(semantic_combo))
-        strategy_id = combo.get("strategy_id") if isinstance(combo, dict) else None
-        if (
-            isinstance(strategy_id, str)
-            and strategy_id.strip()
-            and not strategy_id.startswith("_")
-        ):
-            if self._looks_like_internal_strategy_label(strategy_id):
-                return self._clean_strategy_id_label(strategy_id, semantic_combo)
-            return str(strategy_id)
-        return f"Strategy {str(backtest_id)[:8]}"
-
-    def _label_source(self, combo: Dict[str, Any]) -> str:
-        if not isinstance(combo, dict) or not combo:
-            return "internal_id_fallback"
-        if combo.get("strategy_display_label") and not str(
-            combo.get("strategy_display_label")
-        ).startswith("Strategy "):
-            return "strategy_display_label"
-        if combo.get("semantic_run_label"):
-            return "semantic_run_label"
-        if combo.get("semantic_combo"):
-            return "semantic_combo"
-        if combo.get("strategy_id") and not str(combo.get("strategy_id")).startswith(
-            "_"
-        ):
-            return "strategy_id"
-        return "internal_id_fallback"
 
     @staticmethod
     def _parse_semantic_combo(raw: Any) -> Dict[str, Any]:
@@ -233,9 +129,12 @@ class _StrategyDisplayMixin:
             else ""
         )
         run_config_path = Path(run_config_ref) if run_config_ref else None
+        saved_config_path = self._snapshot_path(run_id, "strategy_run.json")
+        if io_is_file(saved_config_path):
+            run_config_path = saved_config_path
         source_config = (
             self._load_json(run_config_path, {})
-            if run_config_path is not None and run_config_path.is_file()
+            if run_config_path is not None and io_is_file(run_config_path)
             else {}
         )
         if not isinstance(source_config, dict):
@@ -454,7 +353,7 @@ class _StrategyDisplayMixin:
             source_config,
             source_path=(
                 source_path
-                if source_path is not None and source_path.is_file()
+                if source_path is not None and io_is_file(source_path)
                 else None
             ),
             repo_root=self.repo_root,
@@ -603,6 +502,8 @@ class _StrategyDisplayMixin:
             }
         )
         out["execution_plan"] = plan_strategy_execution(normalized)
+        out.update(position_decision_labels(signals))
+        out.update(perpetual_execution_labels(normalized))
         return out
 
     def _mode_registry_path(self) -> Path:
@@ -698,21 +599,6 @@ class _StrategyDisplayMixin:
             return self._strategy_preset_label(strategy_preset_id)
         return self._strategy_mode_label(strategy_mode_id)
 
-    @classmethod
-    def _render_strategy_identity_label_static(
-        cls,
-        *,
-        strategy_profile_id: str = "",
-        strategy_preset_id: str = "",
-        strategy_mode_id: str = "",
-    ) -> str:
-        if strategy_profile_id:
-            return cls._humanize_strategy_tokens(strategy_profile_id.split("_"))
-        if strategy_preset_id:
-            return cls._humanize_strategy_tokens(strategy_preset_id.split("_"))
-        if strategy_mode_id:
-            return cls._humanize_strategy_tokens(strategy_mode_id.split("_"))
-        return ""
 
     @staticmethod
     def _render_period_label(dataloader_config: Any) -> str:
@@ -927,7 +813,3 @@ class _StrategyDisplayMixin:
                 return str(value.get("feature"))
             return json.dumps(value, ensure_ascii=False, sort_keys=True)
         return str(value)
-
-    @staticmethod
-    def _position_side(position_size: Any) -> str:
-        return position_side(position_size)

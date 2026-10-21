@@ -8,6 +8,7 @@ pub const MAX_SOURCES: usize = 32;
 pub const MAX_SOURCE_POINTS: usize = 2_000_000;
 pub const MAX_ALIGNED_POINTS: usize = 250_000;
 pub const STARTING_INDEX: f64 = 100.0;
+pub const ANALYSIS_CONTRACT: &str = "strategy_composition_analysis.v2";
 
 #[derive(Debug, Error)]
 pub enum CompositionError {
@@ -173,7 +174,26 @@ pub struct AttributedTrade {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PeriodCashAttributionRow {
+    pub time_ms: i64,
+    pub source_index: usize,
+    pub trade_id: String,
+    pub scope: &'static str,
+    pub gross_pnl: f64,
+    pub source_trade_cost: f64,
+    pub source_borrow_cost: f64,
+    pub net_pnl: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct CashAttribution {
+    pub winning_closed_count: MetricValue,
+    pub losing_closed_count: MetricValue,
+    pub flat_closed_count: MetricValue,
+    pub average_net_pnl: MetricValue,
+    pub payoff_ratio: MetricValue,
+    pub source_trade_cost_total: MetricValue,
+    pub source_borrow_cost_total: MetricValue,
     pub basis: &'static str,
     pub missing_sources: Vec<usize>,
     pub closed_count: usize,
@@ -195,6 +215,56 @@ pub struct CashAttribution {
 pub struct CompositionInput {
     pub config: CompositionConfig,
     pub sources: Vec<StrategySource>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AnalysisWindow {
+    pub start_time_ms: i64,
+    pub end_time_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalysisCalculation {
+    pub schema_version: String,
+    pub risk_free_rate_annual: f64,
+    pub minimum_acceptable_return_annual: f64,
+    pub interval_boundary: String,
+    pub initial_allocation_fee_policy: String,
+}
+
+impl AnalysisCalculation {
+    pub fn validate(&self) -> Result<(), CompositionError> {
+        if self.schema_version != ANALYSIS_CONTRACT
+            || !self.risk_free_rate_annual.is_finite()
+            || self.risk_free_rate_annual <= -1.0
+            || !self.minimum_acceptable_return_annual.is_finite()
+            || self.minimum_acceptable_return_annual <= -1.0
+            || self.interval_boundary != "left_open_right_closed"
+            || self.initial_allocation_fee_policy != "no_initial_allocation_fee"
+        {
+            return Err(CompositionError::Preflight(
+                "invalid saved analysis calculation contract".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricDefinition {
+    pub formula_id: String,
+    pub unit: String,
+    pub basis: String,
+    pub definition: String,
+    pub cost_scope: String,
+    pub sample_basis: String,
+    #[serde(default)]
+    pub sample_count: usize,
+    pub producer: String,
+    pub source_roles: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,6 +294,9 @@ impl MetricValue {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CompositionRow {
+    /// Every eligible checkpoint, including zero-turnover events; no seed/terminal event.
+    pub rebalance_scheduled: bool,
+    pub asset_gross_weights: Option<BTreeMap<String, f64>>,
     pub time_ms: i64,
     pub equity: f64,
     pub period_return: f64,
@@ -298,6 +371,8 @@ pub struct CalendarReturnRow {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CompositionOutput {
+    pub metric_contract_version: &'static str,
+    pub metric_definitions: BTreeMap<String, MetricDefinition>,
     pub schema_version: &'static str,
     pub config: CompositionConfig,
     pub identities: Vec<SourceIdentity>,

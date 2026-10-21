@@ -7,7 +7,7 @@
     "created_at": "2026-08-11",
     "run_type": "example",
     "is_default": false,
-    "display_label": "BTCUSDT | 1m Drop 2-5% Hold 1-20 Bars WFA | Binance"
+    "display_label": "BTCUSDT | 1m Drop >2% Hold 1 or 20 Bars WFA | Binance"
   },
   "windowing": {
     "mode": "rolling",
@@ -19,9 +19,12 @@
   },
   "optimizer": {
     "type": "grid",
-    "objectives": ["sharpe", "calmar"],
+    "objectives": [
+      "sharpe",
+      "calmar"
+    ],
     "primary_objective": "sharpe",
-    "candidate_limit": 620,
+    "candidate_limit": 2,
     "random_seed": 42,
     "selection_constraints": {
       "enabled": true,
@@ -49,7 +52,7 @@
     "strategy_id": "btcusdt_binance_1m_drop_hold_wfa_example",
     "notes": [
       "Walk-forward workflow companion for the public BTCUSDT one-minute drop/hold strategy_run Parameter Matrix template.",
-      "Each train window evaluates the same 620 candidates through compact Rust summaries and retains only the selected candidate before OOS execution.",
+      "Each train window evaluates the same 2 candidates (drop threshold 2.0%, hold 1 or 20 bars) through compact Rust summaries and retains only the selected candidate before OOS execution.",
       "This example is for local research and contract testing only, not investment advice or a live-trading instruction."
     ]
   }

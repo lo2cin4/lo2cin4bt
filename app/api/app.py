@@ -18,8 +18,21 @@ from starlette.background import BackgroundTask
 
 from .service import AppAPIService
 from .composition_routes import composition_router
+from .composition_export_routes import composition_export_router
 from .candidate_detail_contract import CandidateDetailContractError
 from .backtest_detail_contract import BacktestDetailUnavailableError
+from .cash_financial_detail_contract import CashFinancialDetailError
+
+
+class _OwnedDownloadResponse(FileResponse):
+    """Release only this response's exclusive scratch file, including send errors."""
+    async def __call__(self, scope, receive, send):
+        cleanup, self.background = self.background, None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if cleanup is not None:
+                await cleanup()
 
 
 class BatchRequest(BaseModel):
@@ -122,14 +135,15 @@ def _typed_error_response(status_code: int, code: str, message: str) -> JSONResp
     )
 
 
-def create_app(repo_root: Path) -> FastAPI:
+def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
     repo_root = Path(repo_root).resolve()
     mimetypes.add_type("font/ttf", ".ttf")
     mimetypes.add_type("font/woff2", ".woff2")
-    service = AppAPIService(repo_root)
+    service = AppAPIService(repo_root, product_root=product_root)
     app = FastAPI(title="lo2cin4bt App API", version="2.3.0")
     app.state.app_service = service
     app.include_router(composition_router(service))
+    app.include_router(composition_export_router(service))
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
     @app.exception_handler(HTTPException)
@@ -251,6 +265,20 @@ def create_app(repo_root: Path) -> FastAPI:
                 status_code=404, detail=f"Unknown batch: {batch_id}"
             ) from exc
 
+    @app.post('/api/app/runs/{run_id}/candidates/{candidate_id:path}/selected-replay')
+    def selected_replay(run_id: str, candidate_id: str) -> Dict[str, Any]:
+        try:
+            return service.scheduler.submit_selected_replay(run_id, candidate_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail={'code':getattr(exc, 'code', 'selected_replay_invalid'), 'message':str(exc)}) from exc
+
+    @app.get('/api/app/runs/{run_id}/candidates/{candidate_id:path}/selected-replay')
+    def selected_replay_status(run_id: str, candidate_id: str) -> Dict[str, Any]:
+        try:
+            return service.scheduler.selected_replay_status(run_id, candidate_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.post("/api/app/batches/{batch_id}/cancel")
     def cancel_batch(batch_id: str) -> Dict[str, Any]:
         try:
@@ -271,8 +299,8 @@ def create_app(repo_root: Path) -> FastAPI:
             await websocket.close(code=1008, reason="same-origin WebSocket required")
             return
         await websocket.accept()
-        cursor = 0
-        try:
+        async def publish_events() -> None:
+            cursor = 0
             while True:
                 events = service.scheduler.get_events_since(batch_id, cursor)
                 if events:
@@ -280,8 +308,24 @@ def create_app(repo_root: Path) -> FastAPI:
                         await websocket.send_json(event)
                     cursor += len(events)
                 await asyncio.sleep(0.35)
+
+        async def receive_disconnect() -> None:
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+
+        tasks = {asyncio.create_task(publish_events()), asyncio.create_task(receive_disconnect())}
+        try:
+            completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in completed:
+                await task
         except WebSocketDisconnect:
             return
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @app.get("/api/app/metrics/runs")
     def metrics_runs() -> List[Dict[str, Any]]:
@@ -496,6 +540,87 @@ def create_app(repo_root: Path) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/perpetual-trade-report')
+    def perpetual_trade_report(run_id: str, backtest_id: str):
+        try:
+            return JSONResponse(service.perpetual_trade_report(run_id, backtest_id))
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.reason_code, 'message': str(exc)}})
+        except (CandidateDetailContractError, CashFinancialDetailError) as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.code, 'message': str(exc)}})
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': getattr(exc, 'code', 'perpetual_trade_report_invalid'), 'message': str(exc)}})
+
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/perpetual-equity-report')
+    def perpetual_equity_report(run_id: str, backtest_id: str):
+        try:
+            return JSONResponse(service.perpetual_equity_report(run_id, backtest_id))
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.reason_code, 'message': str(exc)}})
+        except (CandidateDetailContractError, CashFinancialDetailError) as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.code, 'message': str(exc)}})
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': getattr(exc, 'code', 'perpetual_equity_report_invalid'), 'message': str(exc)}})
+
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/perpetual-benchmark-report')
+    def perpetual_benchmark_report(run_id: str, backtest_id: str):
+        try:
+            return JSONResponse(service.perpetual_benchmark_report(run_id, backtest_id))
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.reason_code, 'message': str(exc)}})
+        except (CandidateDetailContractError, CashFinancialDetailError) as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.code, 'message': str(exc)}})
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': getattr(exc, 'code', 'perpetual_benchmark_report_invalid'), 'message': str(exc)}})
+
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/market-price-reference')
+    def market_price_reference(run_id: str, backtest_id: str):
+        try:
+            return JSONResponse(service.market_price_reference(run_id, backtest_id))
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.reason_code, 'message': str(exc)}})
+        except (CandidateDetailContractError, CashFinancialDetailError) as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.code, 'message': str(exc)}})
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': getattr(exc, 'code', 'market_price_reference_invalid'), 'message': str(exc)}})
+
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/cash-analysis')
+    def cash_analysis(run_id: str, backtest_id: str):
+        try:
+            return JSONResponse(service.cash_analysis(run_id, backtest_id))
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={'error': {
+                'code': getattr(exc, 'code', 'cash_analysis_invalid'), 'message': str(exc)}})
+
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/cash-price-chart')
+    def cash_price_chart(run_id: str, backtest_id: str):
+        try:
+            return JSONResponse(service.cash_price_chart(run_id, backtest_id))
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={'error': {
+                'code': getattr(exc, 'code', 'cash_price_chart_invalid'), 'message': str(exc)}})
+
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/perpetual-price-chart')
+    def perpetual_price_chart(run_id: str, backtest_id: str):
+        try:
+            return JSONResponse(service.perpetual_price_chart(run_id, backtest_id))
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.reason_code, 'message': str(exc)}})
+        except CashFinancialDetailError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.code, 'message': str(exc)}})
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': getattr(exc, 'code', 'perpetual_chart_invalid'), 'message': str(exc)}})
+        except FileNotFoundError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': 'perpetual_chart_invalid', 'message': str(exc)}})
+
     @app.get("/api/app/backtests/{run_id}/{backtest_id}/sections/{section}")
     def backtest_detail_section(
         run_id: str,
@@ -503,15 +628,35 @@ def create_app(repo_root: Path) -> FastAPI:
         section: str,
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=50, ge=1, le=500),
+        cursor: str | None = Query(default=None),
+        order_id: str | None = Query(default=None),
+        cycle_id: str | None = Query(default=None),
+        time_ns: str | None = Query(default=None),
+        fill_id: str | None = Query(default=None),
+        side: str | None = Query(default=None),
+        completed: str | None = Query(default=None),
+        entry_from_ns: str | None = Query(default=None),
+        entry_to_ns: str | None = Query(default=None),
+        min_net_realized_atoms: str | None = Query(default=None),
+        sort_by: str | None = Query(default=None),
     ):
         try:
+            section_kwargs = {"page": page, "page_size": page_size}
+            if cursor is not None:
+                section_kwargs["cursor"] = cursor
+            if fill_id is not None:
+                section_kwargs['fill_id'] = fill_id
+            section_kwargs.update({key:value for key,value in dict(side=side, completed=completed,
+                entry_from_ns=entry_from_ns, entry_to_ns=entry_to_ns,
+                min_net_realized_atoms=min_net_realized_atoms, sort_by=sort_by).items() if value is not None})
+            if section in service.perpetual_detail_contract.SECTIONS:
+                section_kwargs.update(order_id=order_id, cycle_id=cycle_id, time_ns=time_ns)
             return JSONResponse(
                 service.backtest_detail_section(
                     run_id,
                     backtest_id,
                     section,
-                    page=page,
-                    page_size=page_size,
+                    **section_kwargs,
                 )
             )
         except BacktestDetailUnavailableError as exc:
@@ -520,6 +665,11 @@ def create_app(repo_root: Path) -> FastAPI:
                 content={"error": {"code": exc.reason_code, "message": str(exc)}},
             )
         except CandidateDetailContractError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
+        except CashFinancialDetailError as exc:
             return JSONResponse(
                 status_code=409,
                 content={"error": {"code": exc.code, "message": str(exc)}},
@@ -576,9 +726,10 @@ def create_app(repo_root: Path) -> FastAPI:
                 },
             )
         background = BackgroundTask(path.unlink, missing_ok=True) if cleanup else None
-        return FileResponse(
+        response_type = _OwnedDownloadResponse if cleanup else FileResponse
+        return response_type(
             path,
-            media_type="application/zip" if cleanup else "application/json",
+            media_type="application/zip" if filename.endswith(".zip") else "application/json",
             filename=filename,
             background=background,
         )
@@ -597,7 +748,7 @@ def create_app(repo_root: Path) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    dist_dir = repo_root / "plotter" / "web" / "dist"
+    dist_dir = service.product_root / "plotter" / "web" / "dist"
     assets_dir = dist_dir / "assets"
     app.mount(
         "/assets",

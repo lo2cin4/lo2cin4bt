@@ -807,60 +807,31 @@ def test_candidate_detail_public_response_contains_no_absolute_path(tmp_path):
     assert str(tmp_path) not in serialized
 
 
-SEALED_EXACT_400_ROOT = Path(
-    r"D:\Company\reports\trading\lo2cin4bt\_evidence\exact-400-acceptance"
-)
-SEALED_EXACT_400_ROOT = SEALED_EXACT_400_ROOT / "sealed_exact_400_20260818T093809Z"
-SEALED_EXACT_400_PRIMARY = SEALED_EXACT_400_ROOT / "primary_result.json"
-SEALED_EXACT_400_SNAPSHOT = SEALED_EXACT_400_ROOT / "snapshot"
-
-
-@pytest.mark.skipif(
-    not SEALED_EXACT_400_PRIMARY.exists(),
-    reason="sealed exact-400 evidence is not present in this Company workspace",
-)
-def test_candidate_detail_loads_current_rust_artifact_shape_without_shadowing():
-    primary = json.loads(SEALED_EXACT_400_PRIMARY.read_text(encoding="utf-8"))
-    result_rows = primary["result"]["results"]
-    first_row = result_rows[0]
-    candidate_id = first_row["candidate_id"]
-    descriptor = next(
-        item
-        for item in primary["candidate_artifact_index"]
-        if item["candidate_id"] == candidate_id
+def test_candidate_detail_loads_current_rust_artifact_shape_without_shadowing(
+    tmp_path: Path,
+) -> None:
+    from tests.support.bounded_historical_candidate_fixture import (
+        produce_bounded_historical_candidates,
     )
-    matrix = {
-        "run_id": "sealed_exact_400_20260818T093809Z",
-        "rows": [
-            {
-                **first_row,
-                "backtest_id": candidate_id,
-                "candidate_detail_artifact": descriptor,
-            }
-        ]
-    }
-    service = CandidateDetailContractService(FakeRegistry(SEALED_EXACT_400_SNAPSHOT))
+
+    fixture = produce_bounded_historical_candidates(tmp_path, candidate_count=1)
+    first_row = fixture.shared_candidates[0]
+    descriptor = fixture.descriptors[0]
+    candidate_id = first_row["candidate_id"]
+    matrix = fixture.matrix
+    service = CandidateDetailContractService(FakeRegistry(tmp_path))
     service.registry.result_packages.publish(
-        run_id="sealed_exact_400_20260818T093809Z",
+        run_id=fixture.run_id,
         workflow="matrix",
         candidates=[{"candidate_id": candidate_id}],
-        artifacts=[
-            {
-                "path": Path(str(descriptor["path"])),
-                "artifact_type": "backtest_candidate_detail",
-                "schema_version": "candidate_detail_artifact.v1",
-                "row_count": 1,
-                "candidate_id": candidate_id,
-            }
-        ],
+        artifacts=fixture.artifacts,
     )
 
-    payload = service.load(
-        "sealed_exact_400_20260818T093809Z",
-        candidate_id,
-        matrix,
-    )
+    payload = service.load(fixture.run_id, candidate_id, matrix)
 
+    assert fixture.provenance["original_exact_400_available"] is False
+    assert fixture.provenance["replacement_scope"] == "first_candidate_shape_only"
+    assert descriptor["candidate_id"] == candidate_id
     assert payload["status"] == "available"
     assert payload["bar_time_audit"]["mappings"]
     assert payload["result"]["result_validation"]["status"] == "valid"

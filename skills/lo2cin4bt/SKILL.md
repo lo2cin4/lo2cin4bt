@@ -107,7 +107,7 @@ Read `references/strategy-authoring-template.md`, `references/strategy-config-fi
 supported | needs_clarification | unsupported_needs_new_building_block
 ```
 
-Only write a runnable config after provider, typed execution/decision `BarSpec`, session calendar/timezone, universe, benchmark, entry/exit or allocation rules, fill timing, cost/slippage, workflow, and parameter domains are known and supported by current repo contracts. The AI must also write a specific `platform.display_label`, then derive the result-selector and strategy-logic previews from the completed config. For unsupported or undefined strategies, write no runnable config until building block code, tests, and quant safety metadata exist.
+Only write a runnable config after provider, typed execution/decision `BarSpec`, `data.bar_time` session model, universe, benchmark, entry/exit or allocation rules, fill timing, cost/slippage, workflow, and parameter domains are known and supported by current repo contracts. The AI must also write a specific `platform.display_label`, then derive the result-selector and strategy-logic previews from the completed config. For unsupported or undefined strategies, write no runnable config until building block code, tests, and quant safety metadata exist.
 
 ### Result Explanation
 
@@ -124,12 +124,56 @@ Read `references/frontend-pages.md`, `references/metric-dictionary.md`, and `ref
 
 Read `references/troubleshooting.md`. Check setup, `scripts/doctor.py`, frontend build, port `2424`, Run Center config discovery, app registry, current payload JSON, and then source artifacts. Do not judge from screenshots alone.
 
+For external features, check the declared calendar window before provider
+access. With `XNYS`, `source.window.start` and the execution start cannot be
+earlier than `2006-09-11`; the canonical failure is
+`calendar_window_start_before_first_session`. Do not clamp or backfill the
+window, and preserve the feature warm-up, availability, session alignment,
+carry, and fill timing.
+
+Keep requested score bounds, Rust effective bounds, and history/history_start
+separate. For cold_start, retain the requested/effective scoring grid and flat
+NAV waiting rows while an indicator is unavailable; do not move the effective
+start to the first trade. For prehistory, permitted earlier data establishes
+readiness only and creates no pre-score fills, NAV, or financial statistics.
+Shared required raw coverage is not indicator readiness, and comparison-only
+references must not narrow the strategy window. asof_available.v1 with
+carry_policy = bounded_by_max_age may carry only within causal cutoff and max
+age, preserving source time/identity; it is not an execution-price fallback or
+publication proof.
+
+Rust bounded-as-of and explicit evaluation policy are bounded capabilities.
+Python normal/matrix and WFA have not completed effective_scoring_context.v1
+consumer binding; do not present this as full strategy-family or 2.3.0 support.
+Keep projection_admission.strict_coverage_status = unverified_expectations
+unverified when publication expectations are unknown.
+
 When the user wants a result visible in Metrics Overview, Parameter Matrix, Backtests,
 Parameter Matrix, or WFA, the run must be app-managed. Prefer Run Center or the
 app runtime API. Canonical artifacts belong to the run-scoped
 `outputs/app/run_snapshots/<run_id>/managed_artifacts/` tree. Standalone tools
 must use an explicit caller-owned output directory and must not recreate
 module-specific folders under `outputs/`.
+
+For matrix runs, `admission_budget_seconds` and `rust_timeout_seconds` are
+informational estimates only. They must not reject or terminate healthy work.
+Manual cancel, idle-heartbeat/stall fail-closed detection, crash recovery, and
+bounded logs/retention remain mandatory. Run Center shows elapsed time, stage,
+latest progress/heartbeat, and estimate/budget when available.
+
+## Result retention and selected replay
+
+Normal single backtests retain Full detail. Admitted parameter-matrix and WFA
+training candidates retain native Summary metrics and ranking; selected OOS
+results retain Full. Any committed supported Summary candidate can request
+Full replay through the existing shared batch queue. Replay uses the saved
+resolved EngineRequest and sealed inputs, verifies the original financial
+facts, and publishes only after validation. Cancel or input mismatch preserves
+the source result. Summary has no retained NAV curve or journal. An older Full
+without order/cycle projections reports those sections unavailable. Cash
+Summary has no admitted public replay producer and must report unavailable.
+Use explicit CONFIG retention only when the original capability preflight
+admits it; never substitute an unsupported account model or retention mode.
 
 ## Closeout Checklist
 

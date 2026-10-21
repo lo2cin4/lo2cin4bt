@@ -1,3 +1,5 @@
+mod bar_time_sources;
+pub(crate) mod identity_index;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -34,6 +36,505 @@ pub struct ResultValidationReport {
     pub warnings: Vec<String>,
 }
 
+/// Validate actual cash events and NAV against the sealed raw source. This
+/// replays financial state; cancellation/order reservation replay is not claimed.
+pub(crate) fn validate_cash_account_projection(
+    config: crate::cash_quantity::ReducerConfig, context: &crate::cash_quantity::cash_event_sink::CanonicalContext,
+    cost: &crate::cash_execution_matcher::DeterministicExecutionCost, sink_path: &std::path::Path,
+    sources: &BTreeMap<String, SourceBar>, rows: &[crate::cash_financial_artifact_writer::CashValuationSeriesRow],
+    lineage: &[crate::cash_financial_artifact_writer::CashFillLineageRow], terminal: &crate::cash_quantity::ReducerSnapshot,
+    source_hash: &str, request_hash: &str, financial_digest: &str, price_identity: &str,
+    stock: &BTreeMap<String, crate::market_data_kernel::StockBasisRow>, next_open: bool, settlement_policy: Option<&Value>,
+    portfolio: Option<(&BTreeMap<String, crate::cash_quantity::ReducerConfig>, &BTreeMap<String, crate::cash_quantity::ReducerSnapshot>, &[crate::cash_financial_artifact_writer::CashValuationSeriesRow])>,
+    reinvestment_request: Option<&crate::engine_request::EngineRequestV2>,
+    source_context: Option<(&crate::market_data_kernel::MarketDataBundleV3,&str)>,
+) -> Result<ResultValidationReport, ResultValidationError> {
+    use crate::cash_quantity::{CashQuantityReducer, ReducerEvent, EventEnvelope, Side, price_quantity_to_money};
+    use crate::cash_quantity::cash_event_sink::{CashEventSink, RetentionMode, verify_canonical_event_payload};
+    let sink = CashEventSink::open(sink_path, RetentionMode::Full).map_err(cash_validation_error)?;
+    let configs = portfolio.map(|(configs, _, _)| configs.clone()).unwrap_or_else(|| BTreeMap::from([(config.identity.instrument.clone(), config.clone())]));
+    let mut stock_policies=BTreeMap::new();let mut financial_stock=BTreeMap::new();
+    for (symbol,cfg) in &configs {
+        let mut policy=reinvestment_request.and_then(|request|request.simulation.cash_quantity_capability.as_ref())
+            .map(|capability|capability["stock_price_basis_policy"].clone()).unwrap_or(Value::Null);
+        if let Some(override_policy)=reinvestment_request.and_then(|request|request.simulation.cash_quantity_capability.as_ref())
+            .and_then(|capability|capability["instrument_policies"][symbol].get("stock_price_basis_policy")) {policy=override_policy.clone();}
+        let original=stock.iter().filter(|(_,row)|row.symbol==*symbol).map(|(id,row)|(id.clone(),row.clone())).collect::<BTreeMap<_,_>>();
+        financial_stock.extend(crate::market_data_kernel::stock_share_units::financial_rows(&original,&policy,&cfg.scales).map_err(cash_validation_error)?);
+        stock_policies.insert(symbol.clone(),policy);
+    }
+    let restored_symbols=stock_policies.iter().filter(|(_,policy)|crate::market_data_kernel::stock_share_units::restores(policy)).map(|(symbol,_)|symbol.clone()).collect();
+    let stock_factors=crate::market_data_kernel::stock_share_units::FactorIndex::new_for_symbols(stock,&restored_symbols).map_err(cash_validation_error)?;
+    let wallet = crate::cash_wallet::CashWallet::new(config.initial_cash, config.identity.base_currency.clone(), &config.scales).map_err(cash_validation_error)?;
+    let margin=reinvestment_request.and_then(|r|r.simulation.cash_quantity_capability.as_ref()).filter(|c|c["schema_version"]=="cash_quantity_execution.v5");
+    if let Some(cap)=margin {wallet.enable_stock_margin(crate::stock_margin::StockMarginPolicy::parse(&cap["stock_margin_policy"]).map_err(cash_validation_error)?).map_err(cash_validation_error)?;}
+    let mut replays = BTreeMap::new();
+    for (symbol, cfg) in &configs {
+        let mut reducer = CashQuantityReducer::new(cfg.clone()).map_err(cash_validation_error)?;
+        reducer.attach_shared_account(wallet.clone(), None).map_err(cash_validation_error)?;
+        replays.insert(symbol.clone(), reducer);
+    }
+    let reference_directions=if margin.is_some() && reinvestment_request.is_some_and(|r|!r.strategy.decision_plan.signals["position_decision"].is_null()) {
+        let (manifest,root)=source_context.ok_or_else(||ResultValidationError("stock reference raw context missing".into()))?;
+        crate::stock_margin_source::same_session_directions(reinvestment_request.unwrap(),manifest,std::path::Path::new(root)).map_err(cash_validation_error)?
+    }else{BTreeMap::new()};
+    let mut stock_reservations:BTreeMap<String,StockReplayReservation>=BTreeMap::new();
+    let mut last_completed_nav=config.initial_cash;
+    let mut stock_frozen_nav:BTreeMap<i64,i64>=BTreeMap::new();
+    let mut last_global_sequence = None;
+    let mut stock_close_seen=std::collections::BTreeSet::new();
+    let mut stock_mark_sessions=BTreeMap::new();
+    let mut stock_borrow_due=std::collections::BTreeSet::new();
+    let mut last_global_time = None;
+    let global_marks = portfolio.map(|(_, _, rows)| rows.iter().map(|row| (row.stable_mark_event_id.as_str(), row)).collect::<BTreeMap<_,_>>()).unwrap_or_default();
+    let mut global_mark_count = 0;
+    let marks = rows.iter().map(|row| (row.stable_mark_event_id.as_str(), row)).collect::<BTreeMap<_, _>>();
+    let fills = lineage.iter().map(|row| (row.fill_id.as_str(), row)).collect::<BTreeMap<_, _>>();
+    if marks.len() != rows.len() || fills.len() != lineage.len() { return Err(ResultValidationError("duplicate cash projection identities".into())); }
+    let reinvestment_enabled=reinvestment_request.map(|request|crate::cash_quantity_contract::reinvestment_enabled(request.simulation.account.dividend_reinvestment_policy.as_ref())).transpose().map_err(cash_validation_error)?.unwrap_or(false);
+    let mut settled_parents:BTreeMap<String,(String,i64,i64)>=BTreeMap::new();
+    let mut reinvested_parents=BTreeSet::new();
+    let mut order_budgets:BTreeMap<String,(i64,i64)>=BTreeMap::new();
+    let mut accepted_target_clock:BTreeMap<String,(String,i64)>=BTreeMap::new();
+    let mut order_metadata:BTreeMap<String,crate::cash_quantity::cash_event_sink::CashOrderMetadata>=BTreeMap::new();
+    let mut pending_sells:BTreeMap<String,(String,i64)>=BTreeMap::new();
+    let mut desired_active:BTreeMap<String,bool>=BTreeMap::new();
+    let mut cursor = 0;
+    let mut mark_count = 0;
+    let mut fill_count = 0;
+    loop {
+        let page = sink.stream_full(cursor, 1024).map_err(cash_validation_error)?;
+        if page.is_empty() { break; }
+        let projections: BTreeMap<_,_>=sink.stream_display_projection(cursor,1024).map_err(cash_validation_error)?.into_iter().map(|(_,id,value)|(id,value)).collect();
+        for stored in &page {
+            let event = verify_canonical_event_payload(&stored.canonical_payload, context).map_err(cash_validation_error)?.event;
+            let config = configs.get(event.instrument.as_deref().unwrap_or(&config.identity.instrument)).ok_or_else(|| ResultValidationError("cash event unknown instrument".into()))?;
+            let replay = replays.get_mut(event.instrument.as_deref().unwrap_or(&config.identity.instrument)).ok_or_else(|| ResultValidationError("cash replay instrument missing".into()))?;
+            let global_sequence = event.sequence_decimal.parse::<u64>().map_err(cash_validation_error)?;
+            if last_global_sequence.is_some_and(|previous| global_sequence <= previous) { return Err(ResultValidationError("cash global sequence differs".into())); }
+            last_global_sequence = Some(global_sequence);
+            let global_time=event.effective_time_decimal.parse::<i64>().map_err(cash_validation_error)?;
+            if last_global_time.is_some_and(|previous|global_time<previous) {return Err(ResultValidationError("cash global source time reversed".into()));}
+            last_global_time=Some(global_time);
+            let number = |text: &str| text.parse::<i64>().map_err(|e| ResultValidationError(e.to_string()));
+            let envelope = EventEnvelope { event_id: event.event_id.clone(), effective_time: number(&event.effective_time_decimal)?,
+                sequence: event.sequence_decimal.parse().map_err(|e: std::num::ParseIntError| ResultValidationError(e.to_string()))?, identity: config.identity.clone() };
+            let order_id = || event.order_id.clone().ok_or_else(|| ResultValidationError("cash order identity missing".into()));
+            let mut expected_split_resolution=None;
+            let mut new_stock_reserve=None;
+            let action = match event.event_kind.as_str() {
+                "accepted_order" => {
+                    let id=order_id()?;
+                    let side=match event.side.as_str(){"Buy"=>Side::Buy,"Sell"=>Side::Sell,_=>return Err(ResultValidationError("invalid cash side".into()))};
+                    if let Some(budget)=event.cash_budget_limit_atoms {
+                        if side!=Side::Buy || budget<0 || budget%config.scales.money_increment!=0 || order_budgets.insert(id.clone(),(budget,0)).is_some() {return Err(ResultValidationError("cash order budget invalid or duplicate".into()));}
+                    }
+                    if let Some(metadata)=&event.order_metadata {
+                        let parent=settled_parents.get(&metadata.parent_settlement_id).ok_or_else(||ResultValidationError("reinvestment parent not settled".into()))?;
+                        let reference=sources.get(&metadata.reference_source_row_id).ok_or_else(||ResultValidationError("reinvestment reference missing".into()))?;
+                        let fixed_positive=reinvestment_request.and_then(|request|request.strategy.decision_plan.allocation["weights"].get(&config.identity.instrument)).and_then(Value::as_f64).map(|weight|weight>0.0);
+                        let positive=fixed_positive.unwrap_or(*desired_active.get(&config.identity.instrument).unwrap_or(&false));
+                        if !reinvestment_enabled || metadata.order_source!="simulated_dividend_reinvestment" || metadata.symbol!=config.identity.instrument || parent.0!=config.identity.instrument
+                            || metadata.net_credit_atoms!=parent.1 || event.cash_budget_limit_atoms!=Some(metadata.cash_budget_limit_atoms) || metadata.cash_budget_limit_atoms>parent.1
+                            || metadata.submitted_at!=envelope.effective_time || metadata.reference_available_at!=parse_utc_nanos(&reference.available_timestamp).map_err(cash_validation_error)?
+                            || metadata.reference_available_at>metadata.submitted_at || metadata.submitted_at>=metadata.activation_at || parent.2>metadata.submitted_at
+                            || metadata.held_quantity_atoms!=replay.position().quantity || metadata.held_quantity_atoms<=0 || !positive || !metadata.desired_target_positive || metadata.pending_sell
+                            || pending_sells.values().any(|(symbol,quantity)|symbol==&config.identity.instrument && *quantity>0)
+                            || !reinvested_parents.insert(metadata.parent_settlement_id.clone()) {
+                            return Err(ResultValidationError("reinvestment parent/mode/time/eligibility differs".into()));
+                        }
+                        order_metadata.insert(id.clone(),metadata.clone());
+                    } else {
+                        desired_active.insert(config.identity.instrument.clone(),side==Side::Buy);
+                    }
+                    if margin.is_some() {
+                        new_stock_reserve=Some(stock_replay_reservation(replay,&cost,side,number(&event.quantity_decimal)?)?);
+                    }
+                    if side==Side::Sell {pending_sells.insert(id.clone(),(config.identity.instrument.clone(),number(&event.quantity_decimal)?));}
+                    if portfolio.is_some() {accepted_target_clock.insert(id.clone(),(config.identity.instrument.clone(),envelope.effective_time));}
+                    ReducerEvent::AcceptedOrder {envelope,order_id:id,side,requested_quantity:number(&event.quantity_decimal)?,cash_budget_limit_atoms:event.cash_budget_limit_atoms,order_metadata:event.order_metadata.clone()}
+                },
+                "fill" => {
+                    let fill_id = event.fill_id.clone().ok_or_else(|| ResultValidationError("cash fill ID missing".into()))?;
+                    let link = fills.get(fill_id.as_str()).ok_or_else(|| ResultValidationError("cash fill lineage missing".into()))?;
+                    let prior = sources.get(&link.prior_capacity_source_row_id).ok_or_else(|| ResultValidationError("cash prior capacity raw source missing".into()))?;
+                    let source = sources.get(&link.execution_source_row_id).ok_or_else(|| ResultValidationError("cash fill raw source missing".into()))?;
+                    if !stock.is_empty() && (stock.get(&link.execution_source_row_id).is_none_or(|row|row.symbol != config.identity.instrument) || stock.get(&link.prior_capacity_source_row_id).is_none_or(|row|row.symbol != config.identity.instrument)) {return Err(ResultValidationError("cash fill instrument/source differs".into()));}
+                    let side = match event.side.as_str(){"Buy"=>Side::Buy,"Sell"=>Side::Sell,_=>return Err(ResultValidationError("invalid cash side".into()))};
+                    let drip=order_metadata.get(&order_id()?);
+                    if event.order_metadata.as_ref()!=drip {return Err(ResultValidationError("cash order provenance changed".into()));}
+                    let target = link.target_timing.as_ref();
+                    let open_fill = if let Some(target) = target {
+                        if portfolio.is_none() || drip.is_some() { return Err(ResultValidationError("target timing requires strategy portfolio fill".into())); }
+                        let field = target["fill_price_field"].as_str().ok_or_else(||ResultValidationError("target fill price field missing".into()))?;
+                        if !matches!(field,"open"|"close") { return Err(ResultValidationError("target fill price field invalid".into())); }
+                        let activation = target["activation_at"].as_str().ok_or_else(||ResultValidationError("target activation missing".into()))?.parse::<i64>().map_err(cash_validation_error)?;
+                        let prepared = target["prepared_at"].as_str().ok_or_else(||ResultValidationError("target prepared time missing".into()))?.parse::<i64>().map_err(cash_validation_error)?;
+                        let admitted = target["admitted_at"].as_str().ok_or_else(||ResultValidationError("target admission missing".into()))?.parse::<i64>().map_err(cash_validation_error)?;
+                        if accepted_target_clock.get(&order_id()?)!=Some(&(config.identity.instrument.clone(),admitted)) {
+                            return Err(ResultValidationError("target claimed admission differs from accepted native order".into()));
+                        }
+                        let reference = sources.get(target["reference_source_row_id"].as_str().ok_or_else(||ResultValidationError("target reference missing".into()))?).ok_or_else(||ResultValidationError("target reference raw source missing".into()))?;
+                        let available = parse_utc_nanos(&reference.available_timestamp).map_err(cash_validation_error)?;
+                        let claimed_available = target["reference_available_at"].as_str().ok_or_else(||ResultValidationError("target reference clock missing".into()))?.parse::<i64>().map_err(cash_validation_error)?;
+                        if claimed_available != available || available > prepared || prepared > admitted || admitted > activation || activation != envelope.effective_time {
+                            return Err(ResultValidationError("target reference/admission/fill clocks differ".into()));
+                        }
+                        match target["reference_policy"].as_str() {
+                            Some("previous_completed_close") if reference.session_label < source.session_label => {},
+                            Some("decision_completed_close") if field == "close" && reference.session_label == source.session_label && prepared == activation => {},
+                            _ => return Err(ResultValidationError("target reference policy/source differs".into())),
+                        }
+                        if margin.is_some() {
+                            let selection=&target["selection"];
+                            if target["reason"]=="stock_maintenance_reduce_only" {
+                                if field!="close" || target["target_weights"][&config.identity.instrument]!=serde_json::json!(0) || selection["maintenance_trigger"]["maintenance_breached"]!=true {return Err(ResultValidationError("stock maintenance target must be reduce-only published close".into()));}
+                            } else if let Some(expected)=reference_directions.get(&source.session_label) {
+                                crate::stock_margin_source::verify_target(expected,selection,&target["target_weights"][&config.identity.instrument],field=="open").map_err(cash_validation_error)?;
+                            } else if !reference_directions.is_empty() {return Err(ResultValidationError("stock target has no eligible reference direction".into()));}
+                            let claimed_nav=selection["planning_nav_atoms"].as_str().ok_or_else(||ResultValidationError("stock frozen NAV missing".into()))?.parse::<i64>().map_err(cash_validation_error)?;
+                            let observed_nav=if field=="open" {last_completed_nav}else{wallet.equity().map_err(cash_validation_error)?};
+                            let expected_nav=*stock_frozen_nav.entry(prepared).or_insert(observed_nav);
+                            if claimed_nav!=expected_nav {return Err(ResultValidationError("stock frozen reference NAV differs".into()));}
+                            let ratio=crate::engine_runtime::position_decision::exact_allocation_weight(&target["target_weights"][&config.identity.instrument]).map_err(cash_validation_error)?;
+                            let ref_price=replay.position_mark().ok_or_else(||ResultValidationError("stock reference mark missing".into()))?;
+                            let target_q=crate::cash_execution_matcher::derive_quantity((claimed_nav as i128)*(ratio.numerator as i128).abs(),ratio.denominator as i128,ref_price,&config.scales).map_err(cash_validation_error)?.checked_mul(ratio.numerator.signum()).ok_or_else(||ResultValidationError("stock target quantity overflow".into()))?;
+                            let held=replay.position().quantity;
+                            let category=target["stock_segment"].as_u64().ok_or_else(||ResultValidationError("stock order segment missing".into()))?;
+                            let delta=target_q.checked_sub(held).and_then(i64::checked_abs).ok_or_else(||ResultValidationError("stock target delta overflow".into()))?;
+                            let requested=if category<=1 {held.checked_abs().map(|q|q.min(delta))}else{Some(delta)}.ok_or_else(||ResultValidationError("stock requested quantity overflow".into()))?;
+                            let order=replay.order(&order_id()?).ok_or_else(||ResultValidationError("stock accepted order missing".into()))?;
+                            if order.requested!=requested {return Err(ResultValidationError("stock frozen target/order quantity differs".into()));}
+                        }
+                        field == "open"
+                    } else { drip.is_some() || if portfolio.is_some() { false } else { next_open || side == Side::Buy } };
+                    if let Some(metadata)=drip {if metadata.activation_at!=envelope.effective_time {return Err(ResultValidationError("reinvestment activation time differs".into()));}}
+                    let raw = if open_fill { source.open } else { source.close };
+                    let expected_time = if open_fill { &source.bar_open_timestamp } else { &source.event_timestamp };
+                    if parse_utc_nanos(expected_time).map_err(cash_validation_error)? != envelope.effective_time
+                        || link.destination_row_id != link.execution_source_row_id { return Err(ResultValidationError("cash fill source time/identity differs".into())); }
+                    let stock_policy=&stock_policies[&config.identity.instrument];
+                    let restoring=crate::market_data_kernel::stock_share_units::restores(stock_policy);
+                    let raw_atoms = if restoring {
+                        let original=stock.get(&link.execution_source_row_id).ok_or_else(||ResultValidationError("restored fill original source missing".into()))?;
+                        let factor=stock_factors.factor(&original.symbol,&original.session_label,&original.basis_asof).map_err(cash_validation_error)?;
+                        let atoms=crate::market_data_kernel::stock_share_units::price_atoms(if open_fill {original.quote_open} else {original.quote_close},factor,i64::from(config.scales.price_scale),config.scales.price_increment).map_err(cash_validation_error)?;
+                        if raw.to_bits()!=(atoms as f64/10_f64.powi(config.scales.price_scale as i32)).to_bits() {return Err(ResultValidationError("restored fill source projection differs".into()));}
+                        atoms
+                    } else {validated_cash_source_atoms(raw,&config.scales,!stock.is_empty())?};
+                    let price = number(&event.price_decimal)?;
+                    let quantity = number(&event.quantity_decimal)?;
+                    let capacity = if restoring {
+                        let original=stock.get(&link.execution_source_row_id).ok_or_else(||ResultValidationError("restored capacity destination missing".into()))?;
+                        let previous=stock.get(&link.prior_capacity_source_row_id).ok_or_else(||ResultValidationError("restored capacity original source missing".into()))?;
+                        let factor=stock_factors.factor(&original.symbol,&original.session_label,&original.basis_asof).map_err(cash_validation_error)?;
+                        crate::market_data_kernel::stock_share_units::capacity_atoms(previous.quote_volume,factor,i64::from(config.scales.quantity_scale),config.scales.quantity_increment).map_err(cash_validation_error)? as i128
+                    } else {crate::binance_market_data_ingress::derived_cash_capacity_atoms(prior.volume, config.scales.quantity_scale as usize, config.scales.quantity_increment as i128).map_err(cash_validation_error)?.parse::<i128>().map_err(cash_validation_error)?};
+                    if quantity as i128 > capacity
+                        || parse_utc_nanos(&prior.available_timestamp).map_err(cash_validation_error)? > envelope.effective_time {
+                        return Err(ResultValidationError("cash fill exceeds prior completed source volume".into()));
+                    }
+                    let fee = number(&event.fee_decimal)?;
+                    if price != crate::cash_execution_matcher::effective_price(raw_atoms, side, cost.slippage.bps, config.scales.price_increment).map_err(cash_validation_error)?
+                        || fee != crate::cash_execution_matcher::fill_fee(price, quantity, &config.scales, &cost.fee).map_err(cash_validation_error)? {
+                        return Err(ResultValidationError("cash fill price/cost differs from raw source and request".into()));
+                    }
+                    if margin.is_some() {
+                        let reservation=stock_reservations.get(&order_id()?).ok_or_else(||ResultValidationError("stock fill reservation missing".into()))?;
+                        let other_cash=wallet.reserved().map_err(cash_validation_error)?.checked_sub(reservation.cash).ok_or_else(||ResultValidationError("stock other cash reserve overflow".into()))?;
+                        let other_margin=wallet.risk_reserved().map_err(cash_validation_error)?.checked_sub(reservation.margin).ok_or_else(||ResultValidationError("stock other margin reserve overflow".into()))?;
+                        if !crate::stock_margin::StockPlanning::new(replay).map_err(cash_validation_error)?.permits(side,quantity,price,fee,other_cash,other_margin,&config.scales,raw_atoms).map_err(cash_validation_error)? {return Err(ResultValidationError("stock physical cash/restricted proceeds/initial margin rejected fill".into()));}
+                    }
+                    if let Some((budget,spent))=order_budgets.get_mut(&order_id()?) {
+                        let gross=price_quantity_to_money(price,quantity,&config.scales).map_err(cash_validation_error)?;
+                        *spent=spent.checked_add(gross).and_then(|debit|debit.checked_add(fee)).ok_or_else(||ResultValidationError("cash order budget overflow".into()))?;
+                        if *spent>*budget || event.cash_budget_limit_atoms!=Some(*budget) {return Err(ResultValidationError("cash order exceeds lifetime gross plus fee budget".into()));}
+                    }
+                    if let Some((_,remaining))=pending_sells.get_mut(&order_id()?) {*remaining=remaining.checked_sub(quantity).ok_or_else(||ResultValidationError("pending sell quantity overflow".into()))?;}
+                    fill_count += 1;
+                    ReducerEvent::Fill { envelope, fill_id, order_id: order_id()?, quantity, price, fee }
+                },
+                "corporate_action" => {
+
+                    let action=event.corporate_action.clone().ok_or_else(||ResultValidationError("stock action payload missing".into()))?;
+                    if action.corporate_action_knowledge.as_deref()!=Some("assumed_at_effective_open") || action.settlement_policy.as_ref()!=settlement_policy {return Err(ResultValidationError("corporate action knowledge/settlement policy differs".into()));}
+                    let source=financial_stock.get(&action.source_row_id).ok_or_else(||ResultValidationError("stock action source missing".into()))?;
+                    if source.symbol != config.identity.instrument { return Err(ResultValidationError("stock action instrument differs".into())); }
+                    if action.kind!="split" && (!source.dividends.is_some_and(|v|v>0.0) || settlement_policy.is_none()) { return Err(ResultValidationError("stock dividend source/policy missing".into())); }
+                    match action.kind.as_str() {
+                        "split" => {
+                            if (source.source_basis!="raw_tradable" && !crate::market_data_kernel::stock_share_units::restores(&stock_policies[&config.identity.instrument])) || source.dividends.is_some_and(|v|v>0.0) {return Err(ResultValidationError("split basis/order unresolved".into()));}
+                            if action.split_numerator<=0 || action.split_denominator<=0 {return Err(ResultValidationError("split ratio invalid".into()));}
+                            let capability=reinvestment_request.and_then(|request|request.simulation.cash_quantity_capability.as_ref());
+                            let resolution_required=capability.is_some_and(|capability|capability["corporate_actions"]["schema_version"]=="corporate_action_policy.v3");
+                            if resolution_required!=action.simulation_resolution.is_some() {return Err(ResultValidationError("split simulated resolution policy differs".into()));}
+                            if let Some(resolution)=&action.simulation_resolution {
+                                let original=stock.get(&action.source_row_id).ok_or_else(||ResultValidationError("split resolution original missing".into()))?;
+                                let factor=stock_factors.factor(&original.symbol,&original.session_label,&original.basis_asof).map_err(cash_validation_error)?;
+                                let open=crate::market_data_kernel::stock_share_units::price_atoms(original.quote_open,factor,i64::from(config.scales.price_scale),config.scales.price_increment).map_err(cash_validation_error)?;
+                                if resolution.policy!="simulated_cash_in_lieu_at_effective_open" || resolution.price_atoms!=open
+                                    || resolution.price_scale!=config.scales.price_scale || resolution.source_row_id!=action.source_row_id {
+                                    return Err(ResultValidationError("split simulated resolution raw open differs".into()));
+                                }
+                                let before=replay.snapshot();let q=before.position.quantity as i128;
+                                if q<0 {return Err(ResultValidationError("split resolution is long-only".into()));}
+                                let total=q.checked_mul(action.split_numerator as i128).ok_or_else(||ResultValidationError("split verification overflow".into()))?;
+                                let denominator=action.split_denominator as i128;
+                                let retained=total/denominator/config.scales.quantity_increment as i128*config.scales.quantity_increment as i128;
+                                let remainder=total-retained*denominator;
+                                let scale=config.scales.money_scale.checked_sub(config.scales.price_scale+config.scales.quantity_scale).ok_or_else(||ResultValidationError("split resolution scale invalid".into()))?;
+                                let amount=(open as i128).checked_mul(remainder).and_then(|v|v.checked_mul(10i128.checked_pow(scale)?)).ok_or_else(||ResultValidationError("split verification cash overflow".into()))?;
+                                let divisor=denominator*config.scales.money_increment as i128;
+                                let credit=(amount/divisor+i128::from((amount%divisor)*2>=divisor))*config.scales.money_increment as i128;
+                                let basis=if total==0 {0} else {(before.position.gross_basis as i128)*remainder/total};
+                                let fee=if total==0 {0} else {(before.position.entry_fee_pool as i128)*remainder/total};
+                                expected_split_resolution=Some((retained,credit,basis,fee,before.position.gross_basis as i128,before.position.entry_fee_pool as i128,before.position.realized as i128));
+                            }
+                            let ratio=crate::engine_runtime::cash_corporate_actions::split_ratio(source.stock_splits.ok_or_else(||ResultValidationError("split source missing".into()))?).map_err(cash_validation_error)?;
+                            let bar=sources.get(&action.source_row_id).ok_or_else(||ResultValidationError("split clock missing".into()))?;
+                            if ratio!=(action.split_numerator,action.split_denominator) || action.source_action_id!=format!("{}::split",source.source_row_id) || parse_utc_nanos(&bar.bar_open_timestamp).map_err(cash_validation_error)?!=envelope.effective_time {return Err(ResultValidationError("split ratio/time/source differs".into()));}
+                        },
+                        "dividend_receivable" => {
+                            let bar=sources.get(&action.source_row_id).ok_or_else(||ResultValidationError("stock action clock missing".into()))?;
+                            let expected=crate::perpetual_account_data::decimal_to_atoms(&source.dividends.ok_or_else(||ResultValidationError("dividend coverage missing".into()))?.to_string(),config.scales.money_scale,true).map_err(cash_validation_error)?;
+                            if action.eligible_quantity_atoms!=replay.snapshot().position.quantity.to_string() || action.source_action_id!=format!("{}::dividend_exdate",source.source_row_id) || action.per_share_money_atoms.as_deref()!=Some(expected.to_string().as_str()) || action.per_share_money_scale!=config.scales.money_scale || parse_utc_nanos(&bar.bar_open_timestamp).map_err(cash_validation_error)?!=envelope.effective_time || action.simulated_settlement.is_some() {
+                                return Err(ResultValidationError("stock dividend/source/policy differs".into()));
+                            }
+                        },
+                        "dividend_simulated_settlement" => {
+                            let policy=settlement_policy.ok_or_else(||ResultValidationError("settlement policy missing".into()))?;
+                            let days=crate::cash_quantity_contract::validate_dividend_settlement_policy(policy).map_err(cash_validation_error)?;
+                            let sessions=sources.values().map(|bar|bar.session_label.clone()).collect::<BTreeSet<_>>();
+                            let (due,label)=crate::market_data_kernel::first_dividend_settlement_session(&source.session_label,days,&sessions).map_err(cash_validation_error)?.ok_or_else(||ResultValidationError("settlement has no later execution session".into()))?;
+                            let bar=sources.values().find(|bar|bar.session_label==label).ok_or_else(||ResultValidationError("settlement session missing".into()))?;
+                            let meta=action.simulated_settlement.as_ref().ok_or_else(||ResultValidationError("settlement metadata missing".into()))?;
+                            let parent=format!("{}::dividend_exdate",source.source_row_id);
+                            if action.source_action_id!=format!("{}::dividend_simulated_settlement",source.source_row_id) || action.parent_action_id.as_deref()!=Some(parent.as_str()) || meta.schema_version!="simulated_dividend_settlement.v1" || meta.delay_calendar_days!=days || meta.due_calendar_date!=due || meta.effective_session_label!=label || meta.settlement_source!="simulation_policy_not_provider_payment" || meta.effective_time_ns!=envelope.effective_time || parse_utc_nanos(&bar.bar_open_timestamp).map_err(cash_validation_error)?!=envelope.effective_time || action.settlement_money_atoms.is_none() {
+                                return Err(ResultValidationError("simulated settlement source/policy/time differs".into()));
+                            }
+                        },
+                        _=>return Err(ResultValidationError("unsupported stock action".into())),
+                    }
+                    ReducerEvent::CorporateAction{envelope,action}
+                },
+                "stock_borrow_fee" => {
+                    let policy=wallet.stock_policy().map_err(cash_validation_error)?.ok_or_else(||ResultValidationError("borrow requires stock margin".into()))?;
+                    let source=event.stock_borrow.clone().ok_or_else(||ResultValidationError("borrow source missing".into()))?;
+                    let raw=sources.get(&source.source_row_id).ok_or_else(||ResultValidationError("borrow sealed source missing".into()))?;
+                    let key=(config.identity.instrument.clone(),source.session_label.clone());
+                    let price=replay.position_mark().ok_or_else(||ResultValidationError("borrow published close missing".into()))?;
+                    if policy.borrow_bps==0 || source.schema_version!="stock_borrow_source.v1" || financial_stock.get(&source.source_row_id).is_none_or(|s|s.symbol!=config.identity.instrument) || raw.session_label!=source.session_label || parse_utc_nanos(&raw.event_timestamp).map_err(cash_validation_error)?!=envelope.effective_time || parse_utc_nanos(&raw.available_timestamp).map_err(cash_validation_error)?>envelope.effective_time
+                        || event.event_id!=format!("{}::stock-borrow::{}::{}",config.identity.account_id,config.identity.instrument,source.session_label) || !stock_borrow_due.remove(&key) || !event.side.is_empty() || event.fill_id.is_some() || event.order_id.is_some() || number(&event.price_decimal)?!=price
+                        || configs.keys().any(|s|stock_mark_sessions.get(s)!=Some(&source.session_label)) {return Err(ResultValidationError("borrow source/session/published marks/identity differs".into()));}
+                    let q=number(&event.quantity_decimal)?;let notional=price_quantity_to_money(price,q,&config.scales).map_err(cash_validation_error)?;
+                    let fee=policy.borrow_fee(notional,config.scales.money_increment).map_err(cash_validation_error)?;
+                    if q!=replay.position().quantity.checked_abs().ok_or_else(||ResultValidationError("borrow quantity overflow".into()))? || number(&event.fee_decimal)?!=fee {return Err(ResultValidationError("borrow quantity/cost differs".into()));}
+                    ReducerEvent::StockBorrowFee{envelope,source,quantity:q,price,fee}
+                },
+                "mark" => ReducerEvent::Mark { envelope, price: Some(number(&event.price_decimal)?) },
+                "cancel_requested" | "cancel_acknowledged" => cash_cancel_replay_event(&event, envelope, replay)?,
+                _ => return Err(ResultValidationError("unsupported cash financial event".into())),
+            };
+            let cash_before=wallet.cash();
+            let settlement=event.corporate_action.as_ref().filter(|action|action.kind=="dividend_simulated_settlement");
+            let before_cycle=replay.position().cycle_id;
+            let before_cycle_count=replay.retention_memory_counts().4;
+            replay.apply(action).map_err(cash_validation_error)?;
+            let after_cycle_count=replay.retention_memory_counts().4;
+            if margin.is_some() {
+                let projection=projections.get(&event.event_id).and_then(|v|v.as_ref()).ok_or_else(||ResultValidationError("stock event projection missing".into()))?;
+                if projection.get("stock_margin")!=wallet.stock_margin_snapshot().map_err(cash_validation_error)?.as_ref() {return Err(ResultValidationError("stock shared margin snapshot differs from independent replay".into()));}
+                if let Some(reserve)=new_stock_reserve {stock_reservations.insert(order_id()?,reserve);}
+                if event.event_kind=="fill" || event.event_kind=="cancel_acknowledged" {
+                    let reserve=stock_reservations.get_mut(&order_id()?).ok_or_else(||ResultValidationError("stock terminal reservation missing".into()))?;
+                    let order=replay.order(&order_id()?).ok_or_else(||ResultValidationError("stock replay order missing".into()))?;
+                    if order.remaining==0 {reserve.cash=0;reserve.margin=0;}
+                    else if event.event_kind=="fill" {
+                        let q=number(&event.quantity_decimal)? as i128;let requested=order.requested as i128;
+                        reserve.cash-=i64::try_from(reserve.cash as i128*q/requested).map_err(cash_validation_error)?;
+                        reserve.margin-=i64::try_from(reserve.margin as i128*q/requested).map_err(cash_validation_error)?;
+                    }
+                }
+                let mut cash_reserve=0i64;let mut risk_reserve=0i64;
+                for reserve in stock_reservations.values().filter(|v|v.symbol==config.identity.instrument) {cash_reserve=cash_reserve.checked_add(reserve.cash).ok_or_else(||ResultValidationError("stock cash reserve sum overflow".into()))?;risk_reserve=risk_reserve.checked_add(reserve.margin).ok_or_else(||ResultValidationError("stock risk reserve sum overflow".into()))?;}
+                wallet.reserve(&config.identity.instrument,cash_reserve).map_err(cash_validation_error)?;wallet.reserve_stock_risk(&config.identity.instrument,risk_reserve).map_err(cash_validation_error)?;
+            }
+            if portfolio.is_some() {
+                let projection=projections.get(&event.event_id).and_then(|value|value.as_ref());
+                if after_cycle_count!=before_cycle_count {
+                    let projection=projection.ok_or_else(||ResultValidationError("cash closed cycle projection missing".into()))?;
+                    if after_cycle_count!=before_cycle_count+1 || projection["completed"]!=true || projection["instrument"].as_str()!=Some(config.identity.instrument.as_str())
+                        || projection["closed_cycle_id"].as_str()!=before_cycle.map(|id|id.to_string()).as_deref() {
+                        return Err(ResultValidationError("cash visible closed cycle identity/count differs".into()));
+                    }
+                } else if projection.is_some_and(|projection|!projection["closed_cycle_id"].is_null()) {
+                    return Err(ResultValidationError("cash unexpected closed cycle projection".into()));
+                }
+            }
+            if let Some((quantity,credit,basis,fee,old_basis,old_fee,old_realized))=expected_split_resolution {
+                let after=replay.snapshot();
+                if after.position.quantity as i128!=quantity || wallet.cash() as i128-cash_before as i128!=credit
+                    || after.position.gross_basis as i128!=old_basis-basis || after.position.entry_fee_pool as i128!=old_fee-fee
+                    || after.position.realized as i128!=old_realized+credit-basis-fee {
+                    return Err(ResultValidationError("split quantity/cash/basis/fee resolution differs".into()));
+                }
+            }
+            if let Some(action)=settlement {
+                let credit=wallet.cash().checked_sub(cash_before).ok_or_else(||ResultValidationError("settlement credit overflow".into()))?;
+                if settled_parents.insert(action.source_action_id.clone(),(config.identity.instrument.clone(),credit,global_time)).is_some() {return Err(ResultValidationError("duplicate settled reinvestment parent".into()));}
+            }
+            if event.event_kind=="cancel_acknowledged" {pending_sells.remove(&order_id()?);}
+            if event.event_kind == "mark" {
+                let row = marks.get(event.event_id.as_str()).ok_or_else(|| ResultValidationError("cash mark projection missing".into()))?;
+                let source = sources.get(&row.source_row_id).ok_or_else(|| ResultValidationError("cash mark raw source missing".into()))?;
+                let mark = number(&row.mark_price_atoms)?;
+                let raw = if crate::market_data_kernel::stock_share_units::restores(&stock_policies[&config.identity.instrument]) {
+                    let original=stock.get(&row.source_row_id).ok_or_else(||ResultValidationError("restored mark original missing".into()))?;
+                    let factor=stock_factors.factor(&original.symbol,&original.session_label,&original.basis_asof).map_err(cash_validation_error)?;
+                    crate::market_data_kernel::stock_share_units::price_atoms(original.quote_close,factor,i64::from(config.scales.price_scale),config.scales.price_increment).map_err(cash_validation_error)?
+                } else {validated_cash_source_atoms(source.close,&config.scales,!stock.is_empty())?};
+                let state = replay.snapshot();
+                let value = if state.position.quantity == 0 { 0 } else {
+                    if margin.is_some() {crate::stock_margin::signed_value(mark, state.position.quantity, &config.scales).map_err(cash_validation_error)?} else {price_quantity_to_money(mark, state.position.quantity, &config.scales).map_err(cash_validation_error)?}
+                };
+                if row.source_identity != price_identity || mark != raw || row.price_basis != "raw_tradable" || row.currency != config.identity.base_currency
+                    || number(&row.event_time_ns)? != parse_utc_nanos(&source.event_timestamp).map_err(cash_validation_error)?
+                    || number(&row.available_time_ns)? != parse_utc_nanos(&source.available_timestamp).map_err(cash_validation_error)?
+                    || number(&row.cash_atoms)? != state.cash || number(&row.position_quantity_atoms)? != state.position.quantity
+                    || number(&row.position_basis_atoms)? != state.position.gross_basis
+                    || number(&row.entry_fee_pool_atoms)? != state.position.entry_fee_pool
+                    || number(&row.unrealized_atoms)? != (if state.position.quantity<0 && margin.is_some() {state.position.gross_basis-value.checked_abs().ok_or_else(||ResultValidationError("short value overflow".into()))?-state.position.entry_fee_pool}else{value-state.position.gross_basis-state.position.entry_fee_pool})
+                    || number(&row.market_value_atoms)? != value
+                    || number(&row.receivable_atoms)? != state.corporate_action_receivable_atoms
+                    || number(&row.nav_atoms)? != wallet.equity().map_err(cash_validation_error)? {
+                    return Err(ResultValidationError("cash NAV/source/position differs from independent reducer replay".into()));
+                }
+                stock_mark_sessions.insert(config.identity.instrument.clone(),source.session_label.clone());
+                if wallet.stock_policy().map_err(cash_validation_error)?.is_some_and(|p|p.borrow_bps>0) && stock_close_seen.insert((config.identity.instrument.clone(),source.session_label.clone())) && state.position.quantity<0 {stock_borrow_due.insert((config.identity.instrument.clone(),source.session_label.clone()));}
+                mark_count += 1;
+                if let Some(global) = global_marks.get(event.event_id.as_str()) {
+                    let positions = global.positions.as_ref().and_then(Value::as_object).ok_or_else(||ResultValidationError("portfolio positions projection missing".into()))?;
+                    if positions.len() != replays.len() || number(&global.cash_atoms)? != wallet.cash() || number(&global.nav_atoms)? != wallet.equity().map_err(cash_validation_error)? || number(&global.receivable_atoms)? != wallet.receivable().map_err(cash_validation_error)? {
+                        return Err(ResultValidationError("portfolio global cash/NAV/coverage differs from independent replay".into()));
+                    }
+                    for (symbol, reducer) in &replays {
+                        let position=positions.get(symbol).ok_or_else(||ResultValidationError("portfolio instrument projection missing".into()))?;
+                        let state=reducer.snapshot();
+                        let crate::cash_quantity::ValuationSnapshot::Available {market_value,unrealized,..}=state.valuation else{return Err(ResultValidationError("portfolio replay valuation unavailable".into()));};
+                        for (key, expected) in [("quantity_atoms",state.position.quantity),("basis_atoms",state.position.gross_basis),("entry_fee_pool_atoms",state.position.entry_fee_pool),("realized_pnl_atoms",state.position.realized),("market_value_atoms",market_value),("unrealized_atoms",unrealized),("receivable_atoms",state.corporate_action_receivable_atoms)] {
+                            if position[key].as_str()!=Some(expected.to_string().as_str()) {return Err(ResultValidationError("portfolio instrument state differs from independent replay".into()));}
+                        }
+                    }
+                    if !reference_directions.is_empty() {
+                        let expected=reference_directions.get(&source.session_label);
+                        if expected.is_none_or(|d|d.weight.is_none()) && positions.values().any(|p|p["quantity_atoms"].as_str()!=Some("0")) {return Err(ResultValidationError("stock missing reference/NoAction session retains position".into()));}
+                    }
+                    if !stock_borrow_due.is_empty() {return Err(ResultValidationError("held short session borrow event missing".into()));}
+                    last_completed_nav=wallet.equity().map_err(cash_validation_error)?;
+                    global_mark_count += 1;
+                }
+            }
+        }
+        cursor = page.last().unwrap().cursor;
+    }
+    if global_mark_count != global_marks.len() {return Err(ResultValidationError("portfolio common session coverage differs".into()));}
+    let state = replays.get(&config.identity.instrument).ok_or_else(|| ResultValidationError("cash terminal instrument missing".into()))?.snapshot();
+    if let Some((_, terminals, _)) = portfolio {
+        for (symbol, expected) in terminals {
+            let actual = replays.get(symbol).ok_or_else(|| ResultValidationError("cash terminal position missing".into()))?.snapshot();
+            if !cash_terminals_match(&actual, expected) {
+                return Err(ResultValidationError("cash portfolio terminal differs".into()));
+            }
+        }
+    }
+    if state.cash != terminal.cash || state.position.quantity != terminal.position.quantity
+        || state.position.gross_basis != terminal.position.gross_basis || state.position.entry_fee_pool != terminal.position.entry_fee_pool
+        || state.corporate_action_receivable_atoms != terminal.corporate_action_receivable_atoms
+        || state.position.realized != terminal.position.realized || mark_count != rows.len() || fill_count != lineage.len()
+        || rows.is_empty() { return Err(ResultValidationError("cash terminal/source coverage differs".into())); }
+    let mut identity = serde_json::json!({"request_hash":request_hash,"source_hash":source_hash,"financial_digest":financial_digest,
+        "identity":config.identity,"terminal_cash":state.cash,"terminal_quantity":state.position.quantity,
+        "nav":rows.iter().map(|r|serde_json::json!([r.source_row_id,r.nav_atoms,r.cash_atoms,r.position_quantity_atoms])).collect::<Vec<_>>()});
+    if let Some((_, terminals, _)) = portfolio {
+        identity["positions"] = serde_json::json!(terminals.iter().map(|(symbol, state)| (symbol, serde_json::json!({"quantity":state.position.quantity,"basis":state.position.gross_basis,"fees":state.position.entry_fee_pool,"receivable":state.corporate_action_receivable_atoms,"realized":state.position.realized}))).collect::<BTreeMap<_,_>>());
+    }
+    Ok(ResultValidationReport { schema_version:RESULT_VALIDATION_SCHEMA_VERSION.into(),status:"valid".into(),result_schema_version:"cash_account_result.v1".into(),
+        result_hash:format!("{:x}",Sha256::digest(serde_jcs::to_vec(&identity).map_err(cash_validation_error)?)),
+        table_row_counts:BTreeMap::from([("valuation_series".into(),mark_count),("fill_lineage".into(),fill_count)]),
+        checks:["canonical_financial_events","independent_cash_position_replay","raw_source_fill_time_price_cost","raw_source_nav_marks","terminal_account_and_projection"].into_iter()
+            .map(|s|ResultValidationCheck{check_id:s.into(),status:ResultCheckStatus::Passed,message:"Checked against exact events and sealed raw source".into()}).collect(),
+        errors:vec![],warnings:if margin.is_some() {vec![]}else{vec!["Order reservation/cancellation replay is not included; financial position and cash replay are included".into()]} })
+}
+
+
+#[derive(Clone)]
+struct StockReplayReservation {symbol:String,cash:i64,margin:i64}
+fn stock_replay_reservation(replay:&crate::cash_quantity::CashQuantityReducer,cost:&crate::cash_execution_matcher::DeterministicExecutionCost,side:crate::cash_quantity::Side,q:i64)->Result<StockReplayReservation,ResultValidationError> {
+ use crate::cash_quantity::{price_quantity_to_money,Side};
+ let w=replay.wallet();let p=w.stock_policy().map_err(cash_validation_error)?.ok_or_else(||ResultValidationError("stock policy missing".into()))?;let scales=replay.config_scales();let pos=replay.position();
+ let price=crate::cash_execution_matcher::effective_price(replay.position_mark().ok_or_else(||ResultValidationError("stock order reference missing".into()))?,side,cost.slippage.bps,scales.price_increment).map_err(cash_validation_error)?;
+ let gross=price_quantity_to_money(price,q,&scales).map_err(cash_validation_error)?;let fee=crate::cash_execution_matcher::fill_fee(price,q,&scales,&cost.fee).map_err(cash_validation_error)?;
+ let reducing=pos.quantity!=0 && pos.quantity.signum()!=if side==Side::Buy {1}else{-1};
+ if reducing && q>pos.quantity.checked_abs().ok_or_else(||ResultValidationError("stock order sign overflow".into()))? {return Err(ResultValidationError("stock order crosses cycle zero".into()));}
+ let release=if reducing && pos.quantity<0 {if q==-pos.quantity {pos.gross_basis}else{i64::try_from(pos.gross_basis as i128*q as i128/(-pos.quantity) as i128).map_err(cash_validation_error)?}}else{0};
+ let cash=if side==Side::Buy {gross.checked_add(fee).and_then(|v|v.checked_sub(release)).ok_or_else(||ResultValidationError("stock cash reserve overflow".into()))?.max(0)}else{if reducing {0}else{fee}};
+ let risk=if reducing {0}else{p.requirement(gross,false).map_err(cash_validation_error)?.checked_add(fee).ok_or_else(||ResultValidationError("stock risk reserve overflow".into()))?};
+ let available=w.equity().map_err(cash_validation_error)?.checked_sub(p.requirement(w.gross_exposure().map_err(cash_validation_error)?,false).map_err(cash_validation_error)?).and_then(|v|v.checked_sub(w.risk_reserved().ok()?)).ok_or_else(||ResultValidationError("stock available margin overflow".into()))?.max(0);
+ Ok(StockReplayReservation{symbol:pos.symbol,cash:cash.min(w.free_cash().map_err(cash_validation_error)?),margin:risk.min(available)})
+}
+
+pub(crate) fn cash_terminals_match(actual: &crate::cash_quantity::ReducerSnapshot, expected: &crate::cash_quantity::ReducerSnapshot) -> bool {
+    let mut actual_position=actual.position.clone();let mut expected_position=expected.position.clone();
+    actual_position.closed_cycles.clear();expected_position.closed_cycles.clear();
+    actual.cash==expected.cash && actual_position==expected_position && actual.closed_cycle_count==expected.closed_cycle_count
+        && actual.corporate_action_receivable_atoms==expected.corporate_action_receivable_atoms && actual.stock_margin==expected.stock_margin
+}
+
+pub(crate) fn cash_cancel_replay_event(event: &crate::cash_quantity::cash_event_sink::CashFinancialEventV1, envelope: crate::cash_quantity::EventEnvelope, replay: &crate::cash_quantity::CashQuantityReducer) -> Result<crate::cash_quantity::ReducerEvent, ResultValidationError> {
+    let id=event.order_id.clone().ok_or_else(||ResultValidationError("cash cancel order identity missing".into()))?;
+    let state=replay.snapshot();let order=state.orders.iter().find(|order|order.order_id==id).ok_or_else(||ResultValidationError("cash cancel order missing".into()))?;
+    let quantity=event.quantity_decimal.parse::<i64>().map_err(cash_validation_error)?;
+    if quantity!=order.remaining || event.side!=format!("{:?}",order.side) {return Err(ResultValidationError("cash cancel original quantity/side differs".into()));}
+    match event.event_kind.as_str() {
+        "cancel_requested"=>Ok(crate::cash_quantity::ReducerEvent::CancelRequested{envelope,order_id:id}),
+        "cancel_acknowledged"=>Ok(crate::cash_quantity::ReducerEvent::CancelAcknowledged{envelope,order_id:id}),
+        _=>Err(ResultValidationError("cash cancel event kind invalid".into())),
+    }
+}
+
+fn cash_validation_error(error: impl std::fmt::Debug) -> ResultValidationError { ResultValidationError(format!("cash account projection: {error:?}")) }
+
+#[cfg(test)]
+mod cash_projection_tests {
+    use super::*;
+    #[test]
+    fn cash_projection_rejects_wrong_nav() {
+        use crate::cash_quantity::*;
+        use crate::cash_quantity::cash_event_sink::*;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("events.sqlite3");
+        let config = ReducerConfig { initial_cash:10000, scales:ScaleSpec{money_scale:2,price_scale:2,quantity_scale:0,money_increment:1,price_increment:1,quantity_increment:1},
+            identity:ReducerIdentity{execution_id:"test".into(),candidate_id:"test".into(),account_id:"test".into(),strategy_id:"test".into(),base_currency:"USD".into(),instrument:"TEST".into()} };
+        let context = CanonicalContext{model_key:"cash_quantity.v230".into(),source_key:"cash_quantity.reducer".into(),currency_key:"USD".into(),
+            cost_policy_key:"reducer.fee.input".into(),reservation_policy_key:"reducer.none".into(),account_state_key:"test:10000".into(),scales_key:"2:2:0:1:1:1".into()};
+        let time = parse_utc_nanos("2024-01-02T20:00:00Z").unwrap();
+        let mut reducer = CashQuantityReducer::new_with_sink(config.clone(),CashEventSink::open(&path,RetentionMode::Full).unwrap()).unwrap();
+        reducer.apply(ReducerEvent::Mark{envelope:EventEnvelope{event_id:"mark".into(),effective_time:time,sequence:0,identity:config.identity.clone()},price:Some(10000)}).unwrap();
+        let terminal = reducer.snapshot(); drop(reducer);
+        let sources = BTreeMap::from([("source".into(),SourceBar{stream_id:"daily".into(),external_execution_sequence:0,
+            bar_open_timestamp:"2024-01-02T13:30:00Z".into(),event_timestamp:"2024-01-02T20:00:00Z".into(),available_timestamp:"2024-01-02T20:00:00Z".into(),
+            session_label:"2024-01-02".into(),open:100.0,high:100.0,low:100.0,close:100.0,volume:100.0})]);
+        let mut row = crate::cash_financial_artifact_writer::CashValuationSeriesRow{positions:None,stable_mark_event_id:"mark".into(),source_row_id:"source".into(),source_identity:"raw".into(),
+            event_time_ns:time.to_string(),available_time_ns:time.to_string(),sequence_decimal:"0".into(),mark_price_atoms:"10000".into(),cash_atoms:"10000".into(),
+            position_quantity_atoms:"0".into(),position_basis_atoms:"0".into(),entry_fee_pool_atoms:"0".into(),market_value_atoms:"0".into(),receivable_atoms:"0".into(),unrealized_atoms:"0".into(),nav_atoms:"10000".into(),
+            currency:"USD".into(),currency_source_identity:"currency".into(),price_scale:"2".into(),price_basis:"raw_tradable".into(),corporate_action_status:"none".into()};
+        let cost=crate::cash_execution_matcher::DeterministicExecutionCost::zero();
+        assert!(validate_cash_account_projection(config.clone(),&context,&cost,&path,&sources,&[row.clone()],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None).is_ok());
+        row.nav_atoms="10001".into();
+        assert!(validate_cash_account_projection(config,&context,&cost,&path,&sources,&[row],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None).unwrap_err().0.contains("NAV/source/position"));
+    }
+}
+
 #[derive(Debug, Error, PartialEq)]
 #[error("result validation failed: {0}")]
 pub struct ResultValidationError(pub String);
@@ -61,6 +562,19 @@ pub struct BarTimeValidationContext<'a> {
     pub trusted_actions: &'a [BarTimeTrustedActionEvidence],
     pub rebalance_audit: &'a [BTreeMap<String, Value>],
     pub rebalance_trades: &'a [BTreeMap<String, Value>],
+}
+
+pub struct BarTimeSourceValidationContext<'a> {
+    pub expected_bar_time_contract_id: &'a str,
+    pub expected_bar_time_contract_hash: &'a str,
+    pub expected_stream_graph_hash: &'a str,
+    pub expected_execution_stream_id: &'a str,
+    pub expected_decision_stream_id: &'a str,
+    pub execution_bars: &'a [SourceBar],
+    pub expected_decisions: &'a [BarTimeExpectedDecisionEvidence],
+    pub trusted_actions: &'a [BarTimeTrustedActionEvidence],
+    pub rebalance_audit: &'a dyn ResultRowSource,
+    pub rebalance_trades: &'a dyn ResultRowSource,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -102,9 +616,25 @@ pub struct BarTimeTrustedActionEvidence {
 }
 
 pub fn validate_bar_time_audit(
-    audit: &Value,
-    context: BarTimeValidationContext<'_>,
-) -> Result<ResultValidationCheck, ResultValidationError> {
+    audit:&Value,context:BarTimeValidationContext<'_>,
+)->Result<ResultValidationCheck,ResultValidationError> {
+    let rebalance=SliceResultRows(context.rebalance_audit);
+    let trades=SliceResultRows(context.rebalance_trades);
+    validate_bar_time_audit_sources(audit,BarTimeSourceValidationContext {
+        expected_bar_time_contract_id:context.expected_bar_time_contract_id,
+        expected_bar_time_contract_hash:context.expected_bar_time_contract_hash,
+        expected_stream_graph_hash:context.expected_stream_graph_hash,
+        expected_execution_stream_id:context.expected_execution_stream_id,
+        expected_decision_stream_id:context.expected_decision_stream_id,
+        execution_bars:context.execution_bars,expected_decisions:context.expected_decisions,
+        trusted_actions:context.trusted_actions,rebalance_audit:&rebalance,rebalance_trades:&trades,
+    },&||false)
+}
+
+pub fn validate_bar_time_audit_sources(
+    audit:&Value,context:BarTimeSourceValidationContext<'_>,canceled:&dyn Fn()->bool,
+)->Result<ResultValidationCheck,ResultValidationError> {
+    if canceled() {return Err(audit_error("canceled"));}
     require_text(audit, "schema_version", "bar_time_audit.v1")?;
     require_text(audit, "contract_id", "lo2cin4bt.bar_time_audit.v1")?;
     require_text(
@@ -154,17 +684,13 @@ pub fn validate_bar_time_audit(
             "external_source_bar_count does not match execution evidence",
         ));
     }
-    let expected_mapped_decisions = context
-        .expected_decisions
-        .iter()
-        .filter(|decision| decision.next_execution_index.is_some())
-        .collect::<Vec<_>>();
+    let expected_mapped_count = context.expected_decisions.iter().filter(|decision|decision.next_execution_index.is_some()).count();
     let expected_terminal_count = context
         .expected_decisions
         .iter()
         .filter(|decision| decision.next_execution_index.is_none())
         .count();
-    if mapping_count != expected_mapped_decisions.len()
+    if mapping_count != expected_mapped_count
         || usize_field(audit, "terminal_decision_count")? != expected_terminal_count
         || terminal_decisions.len() != expected_terminal_count
     {
@@ -183,33 +709,34 @@ pub fn validate_bar_time_audit(
             "derived_decision_bar_count does not reconcile with prepared decision evidence",
         ));
     }
-    let expected_by_id = expected_mapped_decisions
-        .iter()
-        .map(|decision| (decision.decision_id.as_str(), *decision))
-        .collect::<BTreeMap<_, _>>();
-    if expected_by_id.len() != expected_mapped_decisions.len() {
-        return Err(audit_error(
-            "prepared decision evidence contains duplicate decision IDs",
-        ));
-    }
     let mut prior_key: Option<&str> = None;
-    let mut seen_decisions = BTreeSet::new();
-    let mut referenced_actions = BTreeSet::new();
-    let mut referenced_fills = BTreeSet::new();
     let mut eligibility_rows_checked = 0usize;
     let mut action_rows_checked = 0usize;
     let mut aggregation_rows_checked = 0usize;
-    let mut seen_terminal_decisions = BTreeSet::new();
     let execution_lookup = ExecutionBarIndex::new(context.execution_bars)
         .map_err(|error| audit_error(&error.to_string()))?;
+    let result_evidence=bar_time_sources::BarTimeResultEvidence::read(context.rebalance_audit,context.rebalance_trades,canceled)?;
+    let index=&result_evidence.index;
+    for (position,decision) in context.expected_decisions.iter().enumerate() {
+        if canceled() {return Err(audit_error("canceled"));}
+        let domain=if decision.next_execution_index.is_some() {"expected_decisions"} else {"expected_terminal"};
+        if !index.insert(domain,&decision.decision_id,position)? {return Err(audit_error("prepared decision evidence contains duplicate decision IDs"));}
+    }
+    for (position,action) in context.trusted_actions.iter().enumerate() {
+        if canceled() {return Err(audit_error("canceled"));}
+        index.insert("expected_actions",&action.action_id,position)?;
+        for fill in &action.fill_ids {index.insert("expected_fills",fill,1)?;}
+        if action.status=="filled" {index.increment("expected_times",&action.execution_bar_close_time)?;}
+    }
+
     for (row_index, mapping) in mappings.iter().enumerate() {
+        if canceled() {return Err(audit_error("canceled"));}
         let decision_id = text_field(mapping, "decision_id")?;
-        if !seen_decisions.insert(decision_id) {
+        if !index.insert("seen_decisions",decision_id,1)? {
             return Err(audit_row_error(row_index, "duplicate decision_id"));
         }
-        let expected_decision = expected_by_id
-            .get(decision_id)
-            .ok_or_else(|| audit_row_error(row_index, "decision_id is not prepared evidence"))?;
+        let expected_decision = &context.expected_decisions[index.position("expected_decisions",decision_id)?
+            .ok_or_else(||audit_row_error(row_index,"decision_id is not prepared evidence"))?];
         if text_field(mapping, "symbol")? != expected_decision.symbol
             || usize_field(mapping, "decision_index")? != expected_decision.decision_index
             || text_field(mapping, "decision_bar_open_time")?
@@ -356,12 +883,9 @@ pub fn validate_bar_time_audit(
         match (action_id, signal_action, action_status) {
             (None, None, None) if fill_id.is_none() && action_reason.is_none() => {}
             (Some(action_id), Some(signal_action), Some(action_status)) => {
-                let trusted = context
-                    .trusted_actions
-                    .iter()
-                    .find(|action| action.action_id == action_id)
-                    .ok_or_else(|| audit_row_error(row_index, "action_id is orphaned"))?;
-                if !referenced_actions.insert(action_id) {
+                let trusted = &context.trusted_actions[index.position("expected_actions",action_id)?
+                    .ok_or_else(||audit_row_error(row_index,"action_id is orphaned"))?];
+                if !index.insert("referenced_actions",action_id,1)? {
                     return Err(audit_row_error(row_index, "duplicate action_id reference"));
                 }
                 if trusted.action != signal_action
@@ -382,21 +906,20 @@ pub fn validate_bar_time_audit(
                         if action_reason.is_some()
                             || trusted.fill_ids.len() != 1
                             || trusted.fill_ids[0] != fill_id
-                            || !referenced_fills.insert(fill_id)
+                            || !index.insert("referenced_fills",fill_id,1)?
                         {
                             return Err(audit_row_error(
                                 row_index,
                                 "filled action evidence does not reconcile uniquely",
                             ));
                         }
-                        if !table_has_time(context.rebalance_audit, execution_close)
-                            || !trade_table_reconciles(
-                                context.rebalance_trades,
+                        if !result_evidence.has_time(execution_close)?
+                            || !result_evidence.reconciles(
                                 execution_close,
                                 &trusted.asset,
                                 signal_action,
                                 fill_id,
-                            )
+                            )?
                         {
                             return Err(audit_row_error(
                                 row_index,
@@ -433,20 +956,14 @@ pub fn validate_bar_time_audit(
             }
         }
     }
-    let expected_terminal_by_id = context
-        .expected_decisions
-        .iter()
-        .filter(|decision| decision.next_execution_index.is_none())
-        .map(|decision| (decision.decision_id.as_str(), decision))
-        .collect::<BTreeMap<_, _>>();
     for (row_index, terminal) in terminal_decisions.iter().enumerate() {
+        if canceled() {return Err(audit_error("canceled"));}
         let decision_id = text_field(terminal, "decision_id")?;
-        if !seen_terminal_decisions.insert(decision_id) {
+        if !index.insert("seen_terminal",decision_id,1)? {
             return Err(audit_row_error(row_index, "duplicate terminal decision_id"));
         }
-        let expected = expected_terminal_by_id.get(decision_id).ok_or_else(|| {
-            audit_row_error(row_index, "terminal decision is not prepared evidence")
-        })?;
+        let expected = &context.expected_decisions[index.position("expected_terminal",decision_id)?
+            .ok_or_else(||audit_row_error(row_index,"terminal decision is not prepared evidence"))?];
         if text_field(terminal, "symbol")? != expected.symbol
             || usize_field(terminal, "decision_index")? != expected.decision_index
             || text_field(terminal, "decision_stream_id")? != context.expected_decision_stream_id
@@ -497,80 +1014,25 @@ pub fn validate_bar_time_audit(
             ));
         }
     }
-    let expected_terminal_ids = expected_terminal_by_id
-        .keys()
-        .copied()
-        .collect::<BTreeSet<_>>();
-    if seen_terminal_decisions != expected_terminal_ids {
-        return Err(audit_error(
-            "prepared terminal decision evidence is orphaned or duplicated",
-        ));
+    if !index.same_keys("seen_terminal","expected_terminal")? {
+        return Err(audit_error("prepared terminal decision evidence is orphaned or duplicated"));
     }
-    let expected_decision_ids = expected_by_id.keys().copied().collect::<BTreeSet<_>>();
-    if seen_decisions != expected_decision_ids {
-        return Err(audit_error(
-            "prepared decision evidence is orphaned or not referenced exactly once",
-        ));
+    if !index.same_keys("seen_decisions","expected_decisions")? {
+        return Err(audit_error("prepared decision evidence is orphaned or not referenced exactly once"));
     }
-    let expected_actions = context
-        .trusted_actions
-        .iter()
-        .map(|action| action.action_id.as_str())
-        .collect::<BTreeSet<_>>();
-    let expected_fills = context
-        .trusted_actions
-        .iter()
-        .flat_map(|action| action.fill_ids.iter().map(String::as_str))
-        .collect::<BTreeSet<_>>();
-    if referenced_actions != expected_actions {
-        return Err(audit_error(
-            "trusted action evidence is orphaned or not referenced exactly once",
-        ));
+    if !index.same_keys("referenced_actions","expected_actions")? {
+        return Err(audit_error("trusted action evidence is orphaned or not referenced exactly once"));
     }
-    if referenced_fills != expected_fills {
-        return Err(audit_error(
-            "trusted fill evidence is orphaned or not referenced exactly once",
-        ));
+    if !index.same_keys("referenced_fills","expected_fills")? {
+        return Err(audit_error("trusted fill evidence is orphaned or not referenced exactly once"));
     }
-    let mut expected_rebalance_times = BTreeMap::new();
-    for action in context
-        .trusted_actions
-        .iter()
-        .filter(|action| action.status == "filled")
-    {
-        *expected_rebalance_times
-            .entry(action.execution_bar_close_time.as_str())
-            .or_insert(0usize) += 1;
+    if result_evidence.missing_time {return Err(audit_error("rebalance_audit row is missing Time"));}
+    if !index.same_counts("actual_times","expected_times")? {
+        return Err(audit_error("rebalance_audit Time rows are not an exact filled-action bijection"));
     }
-    let mut actual_rebalance_times = BTreeMap::new();
-    for row in context.rebalance_audit {
-        let time = row
-            .get("Time")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| audit_error("rebalance_audit row is missing Time"))?;
-        *actual_rebalance_times.entry(time).or_insert(0usize) += 1;
-    }
-    if actual_rebalance_times != expected_rebalance_times {
-        return Err(audit_error(
-            "rebalance_audit Time rows are not an exact filled-action bijection",
-        ));
-    }
-    let mut table_fill_counts = BTreeMap::new();
-    for row in context.rebalance_trades {
-        let order_id = row
-            .get("Order_id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| audit_error("rebalance_trades row is missing Order_id"))?;
-        *table_fill_counts.entry(order_id).or_insert(0usize) += 1;
-    }
-    if table_fill_counts.keys().copied().collect::<BTreeSet<_>>() != expected_fills
-        || table_fill_counts.values().any(|count| *count != 1)
-    {
-        return Err(audit_error(
-            "rebalance_trades Order_id rows are not an exact fill bijection",
-        ));
+    if result_evidence.missing_order {return Err(audit_error("rebalance_trades row is missing Order_id"));}
+    if !index.same_keys("actual_fills","expected_fills")? || !index.all_one("actual_fills")? {
+        return Err(audit_error("rebalance_trades Order_id rows are not an exact fill bijection"));
     }
     Ok(ResultValidationCheck {
         check_id: "bar_time_no_look_ahead".to_string(),
@@ -641,11 +1103,13 @@ fn f64_field(value: &Value, field: &str) -> Result<f64, ResultValidationError> {
         .ok_or_else(|| audit_error(&format!("{field} must be finite")))
 }
 
+#[cfg(test)]
 fn table_has_time(rows: &[BTreeMap<String, Value>], expected: &str) -> bool {
     rows.iter()
         .any(|row| row.get("Time").and_then(Value::as_str) == Some(expected))
 }
 
+#[cfg(test)]
 fn trade_table_reconciles(
     rows: &[BTreeMap<String, Value>],
     expected_time: &str,
@@ -770,6 +1234,61 @@ fn validate_lifecycle_rows(
 pub fn validate_result_tables(
     view: ResultTableView<'_>,
 ) -> Result<ResultValidationReport, ResultValidationError> {
+    validate_result_tables_with_progress(view, &|_| {})
+}
+
+pub struct ResultTableSourceView<'a> {
+    pub result_schema_version: &'a str,
+    pub equity_curve: &'a dyn ResultRowSource,
+    pub execution_equity_curve: &'a dyn ResultRowSource,
+    pub holdings: &'a dyn ResultRowSource,
+    pub rebalance_audit: &'a dyn ResultRowSource,
+    pub rebalance_trades: &'a dyn ResultRowSource,
+    pub risk_gate_events: &'a dyn ResultRowSource,
+    pub settlements: &'a dyn ResultRowSource,
+    pub asset_ledger: Option<crate::trade_ledger::LedgerTableView<'a>>,
+}
+
+pub fn validate_result_tables_with_progress(
+    view: ResultTableView<'_>, progress: &dyn Fn(usize),
+) -> Result<ResultValidationReport, ResultValidationError> {
+    let equity_curve = SliceResultRows(view.equity_curve);
+    let execution_equity_curve = SliceResultRows(view.execution_equity_curve);
+    let holdings = SliceResultRows(view.holdings);
+    let rebalance_audit = SliceResultRows(view.rebalance_audit);
+    let rebalance_trades = SliceResultRows(view.rebalance_trades);
+    let risk_gate_events = SliceResultRows(view.risk_gate_events);
+    let settlements = SliceResultRows(view.settlements);
+    validate_result_table_sources_with_progress(ResultTableSourceView {
+        result_schema_version: view.result_schema_version,
+        equity_curve: &equity_curve,
+        execution_equity_curve: &execution_equity_curve,
+        holdings: &holdings,
+        rebalance_audit: &rebalance_audit,
+        rebalance_trades: &rebalance_trades,
+        risk_gate_events: &risk_gate_events,
+        settlements: &settlements,
+        asset_ledger: view.asset_ledger,
+    }, progress)
+}
+
+pub fn validate_result_table_sources_with_progress(
+    view: ResultTableSourceView<'_>, progress: &dyn Fn(usize),
+) -> Result<ResultValidationReport, ResultValidationError> {
+    let sources = view.asset_ledger.map(|ledger|ledger.sources());
+    let mut view = view;
+    view.asset_ledger = None;
+    validate_result_table_sources_with_ledger(view,sources.as_ref().map(|sources|sources.view()),progress)
+}
+
+/// Canonical staged ledgers share every check and hash with inline results.
+pub fn validate_result_table_sources_with_ledger(
+    view: ResultTableSourceView<'_>, ledger_view: Option<crate::trade_ledger::LedgerSourceView<'_>>,
+    progress: &dyn Fn(usize),
+) -> Result<ResultValidationReport, ResultValidationError> {
+    if view.asset_ledger.is_some() {
+        return Err(ResultValidationError("ledger source must not shadow a declared inline ledger".into()));
+    }
     let mut tables = BTreeMap::from([
         ("equity_curve", view.equity_curve),
         ("holdings", view.holdings),
@@ -778,71 +1297,58 @@ pub fn validate_result_tables(
         ("risk_gate_events", view.risk_gate_events),
         ("settlements", view.settlements),
     ]);
-    if !view.execution_equity_curve.is_empty() {
+    if view.execution_equity_curve.row_count() > 0 {
         tables.insert("execution_equity_curve", view.execution_equity_curve);
     }
-    if let Some(ledger) = view.asset_ledger {
-        crate::trade_ledger::validate_ledger_tables(ledger)
+    let empty_ledger = SliceResultRows(&[]);
+    let ledger_cycles = ledger_view.map(|l|l.cycles).unwrap_or(&empty_ledger);
+    let ledger_fills = ledger_view.map(|l|l.fills).unwrap_or(&empty_ledger);
+    let ledger_summary = SliceResultRows(ledger_view.map(|l|l.summary).unwrap_or(&[]));
+    let ledger_pnl = ledger_view.and_then(|l|l.pnl).unwrap_or(&empty_ledger);
+    if let Some(ledger) = ledger_view {
+        crate::trade_ledger::validate_ledger_sources(ledger)
             .map_err(|e| ResultValidationError(e.to_string()))?;
-        let end = view
-            .equity_curve
-            .last()
-            .and_then(|r| r.get("Equity_value"))
-            .and_then(Value::as_f64);
-        let ledger_end = ledger.summary[0].get("End_equity").and_then(Value::as_f64);
-        if end
-            .zip(ledger_end)
-            .is_none_or(|(a, b)| (a - b).abs() > 1e-9 * a.abs().max(1.0))
-        {
-            return Err(ResultValidationError("ledger final equity mismatch".into()));
-        }
-        tables.insert("asset_trade_ledger", ledger.cycles);
-        for column in ["Trade_cost", "Borrow_cost"] {
-            let mut total = 0.0;
-            for row in view.equity_curve {
-                total += row
-                    .get(column)
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| {
-                        ResultValidationError(format!("ledger requires equity {column}"))
-                    })?;
-            }
-            let actual = ledger.summary[0]
-                .get(column)
-                .and_then(Value::as_f64)
-                .unwrap_or(f64::NAN);
-            if !actual.is_finite() || (total - actual).abs() > 1e-9 * total.abs().max(1.0) {
-                return Err(ResultValidationError(format!(
-                    "ledger {column} does not match equity"
-                )));
-            }
-        }
-        tables.insert("asset_fill_ledger", ledger.fills);
-        tables.insert("asset_ledger_summary", ledger.summary);
-        if let Some(pnl) = ledger.pnl {
-            if ledger.summary[0]
-                .get("Pnl_contract")
-                .is_some_and(|v| !v.is_null())
-            {
-                let curve = if view.execution_equity_curve.is_empty() {
-                    view.equity_curve
-                } else {
-                    view.execution_equity_curve
-                };
-                crate::trade_ledger::validate_valuation_pnl(ledger, curve)
-                    .map_err(|e| ResultValidationError(e.to_string()))?;
-                tables.insert("asset_pnl_ledger", pnl);
-            }
+        tables.insert("asset_trade_ledger", ledger_cycles);
+        tables.insert("asset_fill_ledger", ledger_fills);
+        tables.insert("asset_ledger_summary", &ledger_summary);
+        if ledger.pnl.is_some() && ledger.summary[0].get("Pnl_contract").is_some_and(|v| !v.is_null()) {
+            tables.insert("asset_pnl_ledger", ledger_pnl);
         }
     }
-    let table_row_counts = tables
-        .iter()
-        .map(|(name, rows)| ((*name).to_string(), rows.len()))
-        .collect::<BTreeMap<_, _>>();
+    let mut statistics = BTreeMap::new();
+    for (name, rows) in &tables {
+        statistics.insert(*name, scan_result_rows(*rows, name)?);
+    }
+    // Empty execution sources are still subject to completeness/order checks.
+    if !statistics.contains_key("execution_equity_curve") {
+        statistics.insert("execution_equity_curve", scan_result_rows(view.execution_equity_curve, "execution_equity_curve")?);
+    }
+    if let Some(ledger) = ledger_view {
+        let equity = &statistics["equity_curve"];
+        let ledger_end = ledger.summary[0].get("End_equity").and_then(Value::as_f64);
+        if equity.last_equity.zip(ledger_end).is_none_or(|(a,b)| (a-b).abs() > 1e-9*a.abs().max(1.0)) {
+            return Err(ResultValidationError("ledger final equity mismatch".into()));
+        }
+        for (column, total) in [("Trade_cost", equity.trade_cost), ("Borrow_cost", equity.borrow_cost)] {
+            let total = total.ok_or_else(|| ResultValidationError(format!("ledger requires equity {column}")))?;
+            let actual = ledger.summary[0].get(column).and_then(Value::as_f64).unwrap_or(f64::NAN);
+            if !actual.is_finite() || (total-actual).abs() > 1e-9*total.abs().max(1.0) {
+                return Err(ResultValidationError(format!("ledger {column} does not match equity")));
+            }
+        }
+        if tables.contains_key("asset_pnl_ledger") {
+            let curve = if view.execution_equity_curve.row_count() == 0 { view.equity_curve } else { view.execution_equity_curve };
+            crate::trade_ledger::validate_valuation_pnl_sources_with_visitor(ledger, curve.row_count(), |visitor| {
+                curve.visit(&mut |row| visitor(row).map_err(|e| ResultValidationError(e.0)))
+                    .map_err(|e| crate::trade_ledger::LedgerError(e.0))
+            }).map_err(|e| ResultValidationError(e.to_string()))?;
+        }
+    }
+    let table_row_counts = tables.iter().map(|(name, rows)|
+        ((*name).to_string(), rows.row_count())).collect::<BTreeMap<_,_>>();
     let mut checks = Vec::new();
     let mut errors = Vec::new();
-    if view.asset_ledger.is_some() {
+    if ledger_view.is_some() {
         record_check(
             &mut checks,
             &mut errors,
@@ -864,7 +1370,7 @@ pub fn validate_result_tables(
         &mut checks,
         &mut errors,
         "artifact_completeness",
-        !view.equity_curve.is_empty(),
+        view.equity_curve.row_count() > 0,
         "equity_curve is present and non-empty".to_string(),
     );
     record_check(
@@ -872,74 +1378,74 @@ pub fn validate_result_tables(
         &mut errors,
         "execution_equity_completeness",
         !view.result_schema_version.starts_with("rust_timeline")
-            || !view.execution_equity_curve.is_empty(),
+            || view.execution_equity_curve.row_count() > 0,
         "execution_equity_curve is present and non-empty".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "finite_values",
-        tables.values().all(|rows| rows_are_finite(rows)),
+        tables.keys().all(|name| statistics[name].finite),
         "all numeric result values are finite".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "event_ordering",
-        rows_are_time_ordered(view.equity_curve),
+        statistics["equity_curve"].ordered,
         "equity timestamps are monotonic".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "execution_equity_ordering",
-        rows_are_time_ordered(view.execution_equity_curve),
+        statistics["execution_equity_curve"].ordered,
         "execution equity timestamps are monotonic".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "equity_identity",
-        equity_values_are_positive(view.equity_curve),
+        statistics["equity_curve"].positive,
         "equity values are positive and finite".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "execution_equity_identity",
-        equity_values_are_positive(view.execution_equity_curve),
+        statistics["execution_equity_curve"].positive,
         "execution equity values are positive and finite".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "cash_position_reconciliation",
-        holdings_reconcile_with_cash(view.equity_curve, view.holdings),
+        statistics["equity_curve"].cash_reconciles,
         "cash plus holdings weights reconcile to one when both are available".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "cost_and_turnover",
-        cost_and_turnover_are_valid(view.equity_curve, view.rebalance_audit),
+        statistics["equity_curve"].costs_valid && statistics["rebalance_audit"].costs_valid,
         "turnover and costs are non-negative".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "risk_transitions",
-        risk_actions_are_valid(view.risk_gate_events),
+        statistics["risk_gate_events"].risk_valid,
         "risk actions use the canonical state-machine vocabulary".to_string(),
     );
     record_check(
         &mut checks,
         &mut errors,
         "settlement_transitions",
-        settlements_are_valid(view.settlements),
+        statistics["settlements"].settlement_valid,
         "settlement rows use pending/settled states and non-negative sessions".to_string(),
     );
 
-    let result_hash = hash_tables(view.result_schema_version, &tables)?;
+    let result_hash = hash_row_sources_with_progress(view.result_schema_version, &tables, progress)?;
     if !errors.is_empty() {
         return Err(ResultValidationError(errors.join("; ")));
     }
@@ -994,13 +1500,6 @@ fn value_is_finite(value: &Value) -> bool {
     }
 }
 
-fn rows_are_time_ordered(rows: &[BTreeMap<String, Value>]) -> bool {
-    let timestamps = rows
-        .iter()
-        .filter_map(|row| string_field(row, &["Time", "Date"]))
-        .collect::<Vec<_>>();
-    timestamps.len() == rows.len() && timestamps.windows(2).all(|pair| pair[0] <= pair[1])
-}
 
 fn equity_values_are_positive(rows: &[BTreeMap<String, Value>]) -> bool {
     rows.iter().all(|row| {
@@ -1039,20 +1538,11 @@ fn cost_and_turnover_are_valid(
 }
 
 fn risk_actions_are_valid(rows: &[BTreeMap<String, Value>]) -> bool {
-    let allowed = BTreeSet::from([
-        "flatten",
-        "permanent_stop",
-        "shadow_until_recovery",
-        "shadow_recovery_armed",
-        "shadow_recovery_resumed",
-        "block_new_orders",
-        "reduce_exposure",
-        "reduce_selected_positions",
-        "clamp_order_delta",
-        "margin_liquidation",
-    ]);
-    rows.iter()
-        .all(|row| string_field(row, &["Action"]).is_some_and(|action| allowed.contains(action)))
+    rows.iter().all(|row| string_field(row, &["Action"]).is_some_and(|action|
+        matches!(action, "flatten" | "permanent_stop" | "shadow_until_recovery"
+            | "shadow_recovery_armed" | "shadow_recovery_resumed" | "block_new_orders"
+            | "reduce_exposure" | "reduce_selected_positions" | "clamp_order_delta"
+            | "margin_liquidation")))
 }
 
 fn settlements_are_valid(rows: &[BTreeMap<String, Value>]) -> bool {
@@ -1077,19 +1567,87 @@ fn string_field<'a>(row: &'a BTreeMap<String, Value>, names: &[&str]) -> Option<
         .find_map(|name| row.get(*name).and_then(Value::as_str))
 }
 
-fn hash_tables(
+fn hash_row_sources_with_progress(
     result_schema_version: &str,
-    tables: &BTreeMap<&str, &[BTreeMap<String, Value>]>,
+    tables: &BTreeMap<&str, &dyn ResultRowSource>,
+    progress: &dyn Fn(usize),
 ) -> Result<String, ResultValidationError> {
-    let payload = serde_json::to_vec(&(result_schema_version, tables))
-        .map_err(|error| ResultValidationError(error.to_string()))?;
-    Ok(format!("{:x}", Sha256::digest(payload)))
+    use std::io::Write;
+    struct HashWriter<'a> {
+        digest: Sha256,
+        bytes: usize,
+        reported: usize,
+        progress: &'a dyn Fn(usize),
+    }
+    impl Write for HashWriter<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.digest.update(bytes);
+            self.bytes += bytes.len();
+            if self.bytes - self.reported >= 1024 * 1024 {
+                (self.progress)(self.bytes);
+                self.reported = self.bytes;
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut writer = HashWriter {
+        digest: Sha256::new(), bytes: 0, reported: 0, progress,
+    };
+    {
+        let mut buffer = std::io::BufWriter::with_capacity(64 * 1024, &mut writer);
+        let io_error = |error: std::io::Error| ResultValidationError(error.to_string());
+        buffer.write_all(b"[").map_err(io_error)?;
+        serde_json::to_writer(&mut buffer, result_schema_version)
+            .map_err(|error| ResultValidationError(error.to_string()))?;
+        buffer.write_all(b",{").map_err(io_error)?;
+        for (index, (name, rows)) in tables.iter().enumerate() {
+            if index != 0 { buffer.write_all(b",").map_err(io_error)?; }
+            serde_json::to_writer(&mut buffer, name)
+                .map_err(|error| ResultValidationError(error.to_string()))?;
+            buffer.write_all(b":[").map_err(io_error)?;
+            let mut count = 0;
+            rows.visit_hash_rows(&mut |bytes| {
+                if count != 0 { buffer.write_all(b",").map_err(io_error)?; }
+                buffer.write_all(bytes).map_err(io_error)?;
+                count += 1;
+                Ok(())
+            })?;
+            if count != rows.row_count() {
+                return Err(ResultValidationError("result row count changed while hashing".into()));
+            }
+            buffer.write_all(b"]").map_err(io_error)?;
+        }
+        buffer.write_all(b"}]").map_err(io_error)?;
+        buffer.flush().map_err(|error| ResultValidationError(error.to_string()))?;
+    }
+    if writer.reported != writer.bytes { progress(writer.bytes); }
+    Ok(format!("{:x}", writer.digest.finalize()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn result_hash_streams_progress_and_preserves_exact_serialization() {
+        let rows = vec![BTreeMap::from([
+            ("Unicode".to_string(), json!("交易\\\"\n".repeat(300_000))),
+            ("Number".to_string(), json!(1.25)),
+        ])];
+        let empty: Vec<BTreeMap<String, Value>> = vec![];
+        let tables = BTreeMap::from([("a", rows.as_slice()), ("z", empty.as_slice())]);
+        let expected_bytes = serde_json::to_vec(&("schema.v1", &tables)).unwrap();
+        let observations = std::cell::RefCell::new(Vec::new());
+        let actual = hash_tables_with_progress("schema.v1", &tables, &|n| observations.borrow_mut().push(n)).unwrap();
+        assert_eq!(actual, format!("{:x}", Sha256::digest(&expected_bytes)));
+        let observations = observations.into_inner();
+        assert!(observations.len() >= 2, "large results must report incremental work");
+        assert_eq!(observations.last(), Some(&expected_bytes.len()));
+        assert!(observations.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(observations[0] < expected_bytes.len());
+    }
 
     type BarTimeFixture = (
         Value,
@@ -1306,13 +1864,7 @@ mod tests {
         (audit, execution, actions, rebalance, trades)
     }
 
-    fn validate_bar_time_fixture(
-        audit: &Value,
-        execution: &[SourceBar],
-        actions: &[BarTimeTrustedActionEvidence],
-        rebalance: &[BTreeMap<String, Value>],
-        trades: &[BTreeMap<String, Value>],
-    ) -> Result<ResultValidationCheck, ResultValidationError> {
+    fn fixture_expected_decisions()->Vec<BarTimeExpectedDecisionEvidence> {
         let expected_decisions = vec![
             BarTimeExpectedDecisionEvidence {
                 symbol: "QQQ".to_string(),
@@ -1359,6 +1911,17 @@ mod tests {
                 expected_signal_action: Some("enter".to_string()),
             },
         ];
+        expected_decisions
+    }
+
+    fn validate_bar_time_fixture(
+        audit: &Value,
+        execution: &[SourceBar],
+        actions: &[BarTimeTrustedActionEvidence],
+        rebalance: &[BTreeMap<String, Value>],
+        trades: &[BTreeMap<String, Value>],
+    ) -> Result<ResultValidationCheck, ResultValidationError> {
+        let expected_decisions=fixture_expected_decisions();
         validate_bar_time_audit(
             audit,
             BarTimeValidationContext {
@@ -1374,6 +1937,37 @@ mod tests {
                 rebalance_trades: trades,
             },
         )
+    }
+
+    #[test]
+    fn bar_time_source_validation_matches_inline_check_and_rejects_result_tampering() {
+        let (audit,execution,actions,rebalance,trades)=bar_time_fixture();
+        let directory=tempfile::tempdir().unwrap();
+        let mut wrong_time=trades.clone();wrong_time[0].insert("Time".into(),json!("2024-07-03T13:35:00Z"));
+        let mut duplicate=trades.clone();duplicate.push(trades[0].clone());
+        let mut missing_order=trades.clone();missing_order[0].remove("Order_id");
+        for (index,rows) in [trades,wrong_time,duplicate,missing_order].into_iter().enumerate() {
+            let mut rebalance_writer=JsonLinesResultWriter::create(directory.path().join(format!("rebalance-{index}.jsonl")),65536).unwrap();
+            for row in &rebalance {rebalance_writer.append(row).unwrap();}
+            let rebalance_source=rebalance_writer.finish().unwrap();
+            let mut trade_writer=JsonLinesResultWriter::create(directory.path().join(format!("trades-{index}.jsonl")),65536).unwrap();
+            for row in &rows {trade_writer.append(row).unwrap();}
+            let trade_source=trade_writer.finish().unwrap();
+            let expected=validate_bar_time_fixture(&audit,&execution,&actions,&rebalance,&rows);
+            let decisions=fixture_expected_decisions();
+            let actual=validate_bar_time_audit_sources(&audit,BarTimeSourceValidationContext {
+                expected_bar_time_contract_id:"lo2cin4bt.bar_time_contract.v1",
+                expected_bar_time_contract_hash:"contract-hash",expected_stream_graph_hash:"graph-hash",
+                expected_execution_stream_id:"execution_1m",expected_decision_stream_id:"decision_5m",
+                execution_bars:&execution,expected_decisions:&decisions,trusted_actions:&actions,
+                rebalance_audit:&rebalance_source,rebalance_trades:&trade_source,
+            },&||false);
+            match (actual,expected) {
+                (Ok(actual),Ok(expected))=>assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(expected).unwrap()),
+                (Err(actual),Err(expected))=>assert_eq!(actual,expected),
+                _=>panic!("source and inline validation disagree for case {index}"),
+            }
+        }
     }
 
     #[test]
@@ -1589,4 +2183,66 @@ mod tests {
         assert!(error.0.contains("event_ordering"));
         assert!(error.0.contains("equity_identity"));
     }
+}
+
+mod row_sources;
+pub use row_sources::{ResultRowSource, SliceResultRows, JsonLinesResultRows, JsonLinesResultWriter};
+
+struct ResultRowStatistics {
+    finite: bool, ordered: bool, positive: bool, cash_reconciles: bool,
+    costs_valid: bool, risk_valid: bool, settlement_valid: bool,
+    last_equity: Option<f64>, trade_cost: Option<f64>, borrow_cost: Option<f64>,
+}
+fn scan_result_rows(source: &dyn ResultRowSource, table: &str) -> Result<ResultRowStatistics, ResultValidationError> {
+    let mut stats = ResultRowStatistics {
+        finite:true, ordered:true, positive:true, cash_reconciles:true,
+        costs_valid:true, risk_valid:true, settlement_valid:true,
+        last_equity:None, trade_cost:Some(0.0), borrow_cost:Some(0.0),
+    };
+    let mut previous_time: Option<String> = None;
+    let mut count = 0;
+    source.visit(&mut |row| {
+        let one = std::slice::from_ref(row);
+        stats.finite &= rows_are_finite(one);
+        if matches!(table, "equity_curve" | "execution_equity_curve") {
+            let time = string_field(row, &["Time", "Date"]);
+            stats.ordered &= time.is_some() && previous_time.as_deref().zip(time).is_none_or(|(a,b)| a<=b);
+            previous_time = time.map(str::to_owned);
+            stats.positive &= equity_values_are_positive(one);
+        }
+        if table == "equity_curve" {
+            stats.cash_reconciles &= holdings_reconcile_with_cash(one, &[]);
+            stats.last_equity = row.get("Equity_value").and_then(Value::as_f64);
+            stats.trade_cost = stats.trade_cost.zip(row.get("Trade_cost").and_then(Value::as_f64).filter(|v| v.is_finite())).map(|(a,b)| a+b);
+            stats.borrow_cost = stats.borrow_cost.zip(row.get("Borrow_cost").and_then(Value::as_f64).filter(|v| v.is_finite())).map(|(a,b)| a+b);
+        }
+        if matches!(table, "equity_curve" | "rebalance_audit") {
+            stats.costs_valid &= cost_and_turnover_are_valid(one, &[]);
+        }
+        if table == "risk_gate_events" { stats.risk_valid &= risk_actions_are_valid(one); }
+        if table == "settlements" { stats.settlement_valid &= settlements_are_valid(one); }
+        count += 1;
+        Ok(())
+    })?;
+    if count != source.row_count() {
+        return Err(ResultValidationError("result source row count mismatch".into()));
+    }
+    Ok(stats)
+}
+
+#[cfg(test)]
+fn hash_tables_with_progress(schema: &str, tables: &BTreeMap<&str, &[BTreeMap<String,Value>]>, progress: &dyn Fn(usize)) -> Result<String, ResultValidationError> {
+    let slices = tables.iter().map(|(name, rows)| (*name, SliceResultRows(rows))).collect::<BTreeMap<_,_>>();
+    let sources = slices.iter().map(|(name, rows)| (*name, rows as &dyn ResultRowSource)).collect::<BTreeMap<_,_>>();
+    hash_row_sources_with_progress(schema, &sources, progress)
+}
+
+fn validated_cash_source_atoms(raw:f64, scales:&crate::cash_quantity::ScaleSpec, stock:bool)->Result<i64,ResultValidationError> {
+    if !stock {return crate::perpetual_account_data::decimal_to_atoms(&raw.to_string(),scales.price_scale,true).map_err(cash_validation_error);}
+    let factor=10_f64.powi(scales.price_scale as i32);
+    let atoms=((raw*factor/scales.price_increment as f64).round() as i64).checked_mul(scales.price_increment).ok_or_else(||ResultValidationError("stock source price overflow".into()))?;
+    let bits=format!("{:016x}",raw.to_bits());
+    let precision=if (raw as f32 as f64).to_bits()==raw.to_bits(){"binary32_widened_float64"}else{"float64_exact_tick"};
+    if !["exact_tick","nearest_tick_within_half_binary32_ulp"].iter().any(|mode|crate::market_data_kernel::cash_v3_price_matches_parent(atoms as i128,&bits,precision,mode,scales.price_scale as i64,scales.price_increment,raw)) {return Err(ResultValidationError("stock raw price precision rejected".into()));}
+    Ok(atoms)
 }

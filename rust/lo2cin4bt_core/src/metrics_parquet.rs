@@ -79,6 +79,10 @@ pub fn run_metrics_parquet(
 ) -> Result<MetricsBatchSummary, MetricsParquetError> {
     let time_contract = require_time_contract(&input)?;
     let df = read_metrics_parquet(&input.parquet_path)?;
+    metrics_from_dataframe(&input, &df, time_contract)
+}
+
+fn metrics_from_dataframe(input: &MetricsParquetInput, df: &DataFrame, time_contract: &MetricsTimeContract) -> Result<MetricsBatchSummary, MetricsParquetError> {
     let benchmark = match input.benchmark_parquet_path.as_deref() {
         Some(path) => Some(read_benchmark_parquet(
             path,
@@ -86,18 +90,219 @@ pub fn run_metrics_parquet(
         )?),
         None => None,
     };
+    metrics_from_dataframe_with_benchmark(input, df, time_contract, benchmark.as_ref())
+}
+
+fn metrics_from_dataframe_with_benchmark(input: &MetricsParquetInput, df: &DataFrame, time_contract: &MetricsTimeContract, benchmark: Option<&DataFrame>) -> Result<MetricsBatchSummary, MetricsParquetError> {
     let benchmark_symbol = input.benchmark_symbol.as_deref().unwrap_or("");
     let periods_per_year =
-        validate_time_contract(&df, benchmark.as_ref(), time_contract, input.time_unit)?;
+        validate_time_contract(&df, benchmark, time_contract, input.time_unit)?;
     let batch = metrics_batch_from_dataframe(
         &df,
-        benchmark.as_ref(),
+        benchmark,
         benchmark_symbol,
         time_contract,
         periods_per_year,
         input.risk_free_rate,
     )?;
     run_metrics_batch(batch).map_err(|exc| MetricsParquetError::Metrics(exc.to_string()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsParquetFilesInput {
+    pub metrics: MetricsParquetInput,
+    pub parquet_filename: String,
+    pub metadata_filename: String,
+}
+
+fn metrics_file_hash(path: &Path) -> Result<String, MetricsParquetError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = File::open(path).map_err(|error| MetricsParquetError::Read(error.to_string()))?;
+    let mut buffer = [0_u8; 65536];
+    let mut hash = Sha256::new();
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| MetricsParquetError::Read(error.to_string()))?;
+        if count == 0 { break; }
+        hash.update(&buffer[..count]);
+    }
+    Ok(format!("sha256:{:x}", hash.finalize()))
+}
+
+// Preserve every source column and row while bounding decoded financial input
+// to one contiguous candidate. Footer statistics never establish identity.
+fn visit_candidate_frames(
+    path: &Path,
+    mut visit: impl FnMut(&str, &DataFrame) -> Result<(), MetricsParquetError>,
+) -> Result<usize, MetricsParquetError> {
+    use arrow_array::{Array, LargeStringArray, StringArray, StringViewArray};
+    use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
+    use parquet::file::properties::WriterProperties;
+    let fail = |error: String| MetricsParquetError::Read(error);
+    let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(path).map_err(|error| fail(error.to_string()))?)
+        .map_err(|error| fail(error.to_string()))?;
+    let schema = builder.schema().clone();
+    let id_column = schema.index_of("Backtest_id").map_err(|_| MetricsParquetError::MissingBacktestId)?;
+    let expected_rows = usize::try_from(builder.metadata().file_metadata().num_rows())
+        .map_err(|_| fail("metrics source row count is invalid".into()))?;
+    let reader = builder.with_batch_size(8192).build().map_err(|error| fail(error.to_string()))?;
+    let mut seen = HashSet::new();
+    let mut current: Option<(String, tempfile::NamedTempFile, ArrowWriter<File>)> = None;
+    let finish = |candidate: (String, tempfile::NamedTempFile, ArrowWriter<File>), visit: &mut dyn FnMut(&str, &DataFrame) -> Result<(), MetricsParquetError>| {
+        let (id, shard, writer) = candidate;
+        writer.close().map_err(|error| fail(error.to_string()))?;
+        shard.as_file().sync_all().map_err(|error| fail(error.to_string()))?;
+        let frame = read_metrics_parquet(&shard.path().to_string_lossy())?;
+        visit(&id, &frame)
+    };
+    let mut rows = 0usize;
+    for batch in reader {
+        let batch = batch.map_err(|error| fail(error.to_string()))?;
+        let array = batch.column(id_column);
+        let identity = |index: usize| -> Result<&str, MetricsParquetError> {
+            if array.is_null(index) {
+                return Err(MetricsParquetError::InvalidColumn("Backtest_id".into()));
+            }
+            let value = if let Some(values) = array.as_any().downcast_ref::<StringArray>() {
+                values.value(index)
+            } else if let Some(values) = array.as_any().downcast_ref::<LargeStringArray>() {
+                values.value(index)
+            } else if let Some(values) = array.as_any().downcast_ref::<StringViewArray>() {
+                values.value(index)
+            } else {
+                return Err(fail("Backtest_id must be a string column".into()));
+            };
+            if value.trim().is_empty() {
+                return Err(MetricsParquetError::InvalidColumn("Backtest_id".into()));
+            }
+            Ok(value)
+        };
+        let mut offset = 0;
+        while offset < batch.num_rows() {
+            let id = identity(offset)?;
+            let mut end = offset + 1;
+            while end < batch.num_rows() && identity(end)? == id { end += 1; }
+            if current.as_ref().map(|candidate| candidate.0.as_str()) != Some(id) {
+                if let Some(candidate) = current.take() { finish(candidate, &mut visit)?; }
+                if !seen.insert(id.to_string()) {
+                    return Err(MetricsParquetError::Metrics(format!("duplicate Backtest_id group: {id}")));
+                }
+                let shard = tempfile::NamedTempFile::new().map_err(|error| fail(error.to_string()))?;
+                let properties = WriterProperties::builder().set_max_row_group_size(8192).build();
+                let writer = ArrowWriter::try_new(shard.reopen().map_err(|error| fail(error.to_string()))?, schema.clone(), Some(properties))
+                    .map_err(|error| fail(error.to_string()))?;
+                current = Some((id.to_string(), shard, writer));
+            }
+            current.as_mut().unwrap().2.write(&batch.slice(offset, end - offset))
+                .map_err(|error| fail(error.to_string()))?;
+            offset = end;
+        }
+        rows = rows.checked_add(batch.num_rows()).ok_or_else(|| fail("metrics row count overflow".into()))?;
+    }
+    if let Some(candidate) = current.take() { finish(candidate, &mut visit)?; }
+    if rows == 0 { return Err(MetricsParquetError::Empty); }
+    if rows != expected_rows { return Err(fail("metrics source row count differs".into())); }
+    Ok(rows)
+}
+
+fn metrics_output_dataframe(df: &DataFrame, summary: &mut MetricsBatchSummary) -> Result<DataFrame, MetricsParquetError> {
+    let fail = |error: String| MetricsParquetError::Read(error);
+    summary.enriched_rows.sort_by_key(|row| row.row_index);
+    if summary.enriched_rows.len() != df.height() || summary.enriched_rows.iter().enumerate().any(|(index, row)| index != row.row_index) {
+        return Err(fail("metrics enrichment row identity differs".into()));
+    }
+    let columns = ["Time", "Session_label", "Equity_value", "Backtest_id"].iter().filter_map(|name| df.column(name).ok().cloned()).collect::<Vec<_>>();
+    let mut output = DataFrame::new(df.height(), columns).map_err(|error| fail(error.to_string()))?;
+    output.with_column(Series::new("Drawdown".into(), summary.enriched_rows.iter().map(|row| row.drawdown).collect::<Vec<_>>()).into()).map_err(|error| fail(error.to_string()))?;
+    for (name, values) in [
+        ("BAH_Equity", summary.enriched_rows.iter().map(|row| row.bah_equity).collect::<Vec<_>>()),
+        ("BAH_Return", summary.enriched_rows.iter().map(|row| row.bah_return).collect::<Vec<_>>()),
+        ("BAH_Drawdown", summary.enriched_rows.iter().map(|row| row.bah_drawdown).collect::<Vec<_>>()),
+    ] { output.with_column(Series::new(name.into(), values).into()).map_err(|error| fail(error.to_string()))?; }
+    output.rechunk_mut();
+    Ok(output)
+}
+
+fn metrics_metadata_rows(summary: &MetricsBatchSummary) -> Result<Vec<serde_json::Value>, MetricsParquetError> {
+    summary.metrics.iter().map(|row| {
+        let mut value = serde_json::to_value(row).map_err(|error| MetricsParquetError::Read(error.to_string()))?;
+        value["Annualization"] = serde_json::to_value(&summary.annualization).map_err(|error| MetricsParquetError::Read(error.to_string()))?;
+        value["Metrics_kernel"] = serde_json::json!("rust_metrics_parquet_v1");
+        Ok(value)
+    }).collect()
+}
+
+/// Publish the exact existing metrics kernel output without a row-sized JSON reply.
+pub fn run_metrics_parquet_files(input: MetricsParquetFilesInput) -> Result<serde_json::Value, MetricsParquetError> {
+    use std::io::Write;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use polars::io::parquet::write::KeyValueMetadata;
+    use serde_json::json;
+    let fail = |message: String| MetricsParquetError::Read(message);
+    for (filename, extension) in [(&input.parquet_filename, ".parquet"), (&input.metadata_filename, ".json")] {
+        if filename.is_empty() || filename.contains(['/', '\\', ':', '\0']) || !filename.ends_with(extension) || Path::new(filename).components().count() != 1 {
+            return Err(fail("metrics output requires a contained filename".into()));
+        }
+    }
+    let source = Path::new(&input.metrics.parquet_path).canonicalize().map_err(|error| fail(error.to_string()))?;
+    let root = source.parent().and_then(Path::parent).ok_or_else(|| fail("metrics source has no managed root".into()))?;
+    let output_dir = root.join("metricstracker");
+    std::fs::create_dir_all(&output_dir).map_err(|error| fail(error.to_string()))?;
+    let canonical_output = output_dir.canonicalize().map_err(|error| fail(error.to_string()))?;
+    if canonical_output.parent() != Some(root) { return Err(fail("metrics output escaped its managed root".into())); }
+    let parquet_path = output_dir.join(&input.parquet_filename);
+    let metadata_path = output_dir.join(&input.metadata_filename);
+    if parquet_path.exists() || metadata_path.exists() { return Err(fail("metrics output already exists".into())); }
+    let source_hash = metrics_file_hash(&source)?;
+    let time_contract = require_time_contract(&input.metrics)?;
+    let benchmark = match input.metrics.benchmark_parquet_path.as_deref() {
+        Some(path) => Some(read_benchmark_parquet(path, input.metrics.benchmark_symbol.as_deref().unwrap_or(""))?),
+        None => None,
+    };
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(&source).map_err(|error| fail(error.to_string()))?).map_err(|error| fail(error.to_string()))?;
+    let metadata = KeyValueMetadata::from_static(reader.schema().metadata().iter().filter(|(key, _)| key.as_str() != "batch_metadata" && key.as_str() != "ARROW:schema").map(|(key, value)| (key.clone(), value.clone())).collect());
+    drop(reader);
+    let parquet_file = tempfile::NamedTempFile::new_in(&output_dir).map_err(|error| fail(error.to_string()))?;
+    let mut parquet_writer = None;
+    let mut metadata_rows = Vec::new();
+    let source_rows = visit_candidate_frames(&source, |id, df| {
+        let mut summary = metrics_from_dataframe_with_benchmark(&input.metrics, df, time_contract, benchmark.as_ref())?;
+        if summary.metrics.len() != 1 || summary.metrics[0].backtest_id != id {
+            return Err(fail("metrics candidate identity differs".into()));
+        }
+        let output = metrics_output_dataframe(df, &mut summary)?;
+        if parquet_writer.is_none() {
+            parquet_writer = Some(ParquetWriter::new(parquet_file.reopen().map_err(|error| fail(error.to_string()))?)
+                .with_key_value_metadata(Some(metadata.clone())).batched(output.schema())
+                .map_err(|error| fail(error.to_string()))?);
+        }
+        for offset in (0..output.height()).step_by(8192) {
+            parquet_writer.as_mut().unwrap().write_batch(&output.slice(offset as i64, 8192))
+                .map_err(|error| fail(error.to_string()))?;
+        }
+        metadata_rows.extend(metrics_metadata_rows(&summary)?);
+        Ok(())
+    })?;
+    let parquet_writer = parquet_writer.ok_or(MetricsParquetError::Empty)?;
+    parquet_writer.finish().map_err(|error| fail(error.to_string()))?;
+    drop(parquet_writer);
+    parquet_file.as_file().sync_all().map_err(|error| fail(error.to_string()))?;
+    let written = ParquetRecordBatchReaderBuilder::try_new(parquet_file.reopen().map_err(|error| fail(error.to_string()))?)
+        .map_err(|error| fail(error.to_string()))?;
+    if written.metadata().file_metadata().num_rows() != source_rows as i64 {
+        return Err(fail("metrics output row count differs".into()));
+    }
+    drop(written);
+    let mut metadata_file = tempfile::NamedTempFile::new_in(&output_dir).map_err(|error| fail(error.to_string()))?;
+    metadata_file.write_all(&serde_json::to_vec_pretty(&metadata_rows).map_err(|error| fail(error.to_string()))?).map_err(|error| fail(error.to_string()))?;
+    metadata_file.as_file().sync_all().map_err(|error| fail(error.to_string()))?;
+    if metrics_file_hash(&source)? != source_hash { return Err(fail("metrics source changed during publication".into())); }
+    let parquet_hash = metrics_file_hash(parquet_file.path())?;
+    let metadata_hash = metrics_file_hash(metadata_file.path())?;
+    parquet_file.persist_noclobber(&parquet_path).map_err(|error| fail(error.to_string()))?;
+    metadata_file.persist_noclobber(&metadata_path).map_err(|error| fail(error.to_string()))?;
+    Ok(json!({"schema_version":"metrics_files.v1", "parquet_path":parquet_path, "metadata_path":metadata_path, "source_path":source, "source_hash":source_hash, "parquet_hash":parquet_hash, "metadata_hash":metadata_hash, "source_rows":source_rows, "candidate_count":metadata_rows.len()}))
 }
 
 /// Validate the canonical metrics handoff without entering the heavy metrics
@@ -136,7 +341,8 @@ fn preflight_metrics_parquet_checked(
     let contract = require_time_contract(input)
         .map_err(|error| (preflight_error_code(&error), error.to_string()))?
         .clone();
-    let source = read_metrics_parquet(&input.parquet_path)
+    let source_path = Path::new(&input.parquet_path);
+    let source_hash = metrics_file_hash(source_path)
         .map_err(|error| ("metrics_preflight.source_invalid", error.to_string()))?;
     let benchmark = match input.benchmark_parquet_path.as_deref() {
         Some(path) => Some(
@@ -151,19 +357,19 @@ fn preflight_metrics_parquet_checked(
         ),
         None => None,
     };
-    validate_time_contract(&source, benchmark.as_ref(), &contract, input.time_unit)
-        .map_err(|error| (preflight_error_code(&error), error.to_string()))?;
-    if let Some(benchmark) = benchmark.as_ref() {
-        validate_benchmark_coverage(
-            &source,
-            benchmark,
-            input.benchmark_symbol.as_deref().unwrap_or(""),
-            &contract,
-        )
-        .map_err(|error| (preflight_error_code(&error), error.to_string()))?;
+    let source_rows = visit_candidate_frames(source_path, |_, source| {
+        validate_time_contract(source, benchmark.as_ref(), &contract, input.time_unit)?;
+        if let Some(benchmark) = benchmark.as_ref() {
+            validate_benchmark_coverage(source, benchmark,
+                input.benchmark_symbol.as_deref().unwrap_or(""), &contract)?;
+        }
+        Ok(())
+    }).map_err(|error| (preflight_error_code(&error), error.to_string()))?;
+    if metrics_file_hash(source_path).map_err(|error| ("metrics_preflight.source_invalid", error.to_string()))? != source_hash {
+        return Err(("metrics_preflight.source_invalid", "metrics source changed during preflight".into()));
     }
     Ok((
-        source.height(),
+        source_rows,
         benchmark.map_or(0, |frame| frame.height()),
         contract,
     ))
@@ -230,11 +436,19 @@ fn validate_benchmark_coverage(
         }
     }
     if contract.grain == "event" {
+        let candidate_ids = source
+            .column("Backtest_id")
+            .map_err(|_| MetricsParquetError::MissingBacktestId)?
+            .str()
+            .map_err(|error| MetricsParquetError::Read(error.to_string()))?;
         let mut source_set = HashSet::with_capacity(source_keys.len());
-        for key in &source_keys {
-            if !source_set.insert(key.clone()) {
+        for (candidate_id, key) in candidate_ids.iter().zip(&source_keys) {
+            let candidate_id = candidate_id
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| MetricsParquetError::InvalidColumn("Backtest_id".to_string()))?;
+            if !source_set.insert((candidate_id, key)) {
                 return Err(MetricsParquetError::InvalidTimeContract(
-                    "event grain contains duplicate event_time keys".to_string(),
+                    "event grain contains duplicate event_time keys within a candidate".to_string(),
                 ));
             }
         }
@@ -318,7 +532,7 @@ fn canonical_benchmark_frame(
         .map_err(|error| MetricsParquetError::InvalidBenchmark(error.to_string()))
 }
 
-fn read_benchmark_parquet(path: &str, symbol: &str) -> Result<DataFrame, MetricsParquetError> {
+pub(crate) fn read_benchmark_parquet(path: &str, symbol: &str) -> Result<DataFrame, MetricsParquetError> {
     let df = read_metrics_parquet(path)?;
     if df.column("event_timestamp").is_ok()
         && df.column("symbol").is_ok()
@@ -391,11 +605,13 @@ fn metrics_batch_from_dataframe(
             "Equity_value must be positive".to_string(),
         ));
     }
-    let backtest_id_values =
-        string_column(df, "Backtest_id")?.ok_or(MetricsParquetError::MissingBacktestId)?;
+    let backtest_id_values = df.column("Backtest_id")
+        .map_err(|_| MetricsParquetError::MissingBacktestId)?
+        .str()
+        .map_err(|exc| MetricsParquetError::Read(format!("Backtest_id: {exc}")))?;
     let session_labels =
         string_column(df, "Session_label")?.ok_or(MetricsParquetError::MissingSessionLabel)?;
-    let (backtest_ids, group_start, group_end) = group_boundaries(&backtest_id_values, row_count);
+    let (backtest_ids, group_start, group_end) = group_boundaries(backtest_id_values)?;
 
     let close = required_complete_numeric_column(df, "Close")?;
     if close
@@ -462,7 +678,7 @@ fn metrics_batch_from_dataframe(
     })
 }
 
-fn build_external_bah_equity(
+pub(crate) fn build_external_bah_equity(
     source: &DataFrame,
     benchmark: &DataFrame,
     benchmark_symbol: &str,
@@ -601,11 +817,30 @@ fn validate_time_contract(
     Ok(contract.periods_per_year)
 }
 
+// Keep full RFC3339 range (including leap seconds) without a per-row formatted
+// allocation. Typed Datetime inputs still retain their checked nanosecond guard.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ContractTimeKey {
+    Session(String),
+    Event(DateTime<Utc>),
+}
+
+impl std::fmt::Display for ContractTimeKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Session(label) => formatter.write_str(label),
+            Self::Event(time) => formatter.write_str(
+                &time.to_rfc3339_opts(SecondsFormat::Nanos, true),
+            ),
+        }
+    }
+}
+
 fn contract_time_keys(
     df: &DataFrame,
     contract: &MetricsTimeContract,
     benchmark: bool,
-) -> Result<Vec<String>, MetricsParquetError> {
+) -> Result<Vec<ContractTimeKey>, MetricsParquetError> {
     match contract.join_key.as_str() {
         "session_label" => {
             let column = if benchmark {
@@ -613,7 +848,9 @@ fn contract_time_keys(
             } else {
                 contract.session_label.as_str()
             };
-            session_label_keys(df, column)
+            session_label_keys(df, column).map(|keys| {
+                keys.into_iter().map(ContractTimeKey::Session).collect()
+            })
         }
         "event_time" => {
             let column = if benchmark {
@@ -701,7 +938,7 @@ fn valid_session_label(label: &str) -> bool {
     (1..=max_day).contains(&day)
 }
 
-fn event_time_keys(df: &DataFrame, column_name: &str) -> Result<Vec<String>, MetricsParquetError> {
+fn event_time_keys(df: &DataFrame, column_name: &str) -> Result<Vec<ContractTimeKey>, MetricsParquetError> {
     let column = df.column(column_name).map_err(|_| {
         MetricsParquetError::InvalidTimeContract(format!(
             "event time column {column_name} is missing"
@@ -743,8 +980,7 @@ fn event_time_keys(df: &DataFrame, column_name: &str) -> Result<Vec<String>, Met
                         "event time timestamp overflows nanoseconds".to_string(),
                     )
                 })?;
-                Ok(DateTime::<Utc>::from_timestamp_nanos(nanos)
-                    .to_rfc3339_opts(SecondsFormat::Nanos, true))
+                Ok(ContractTimeKey::Event(DateTime::<Utc>::from_timestamp_nanos(nanos)))
             })
             .collect();
     }
@@ -770,9 +1006,7 @@ fn event_time_keys(df: &DataFrame, column_name: &str) -> Result<Vec<String>, Met
                     "event time is not timezone-aware RFC3339: {raw}"
                 ))
             })?;
-            Ok(parsed
-                .with_timezone(&Utc)
-                .to_rfc3339_opts(SecondsFormat::Nanos, true))
+            Ok(ContractTimeKey::Event(parsed.with_timezone(&Utc)))
         })
         .collect()
 }
@@ -800,12 +1034,17 @@ fn required_complete_numeric_column(
     df: &DataFrame,
     name: &str,
 ) -> Result<Option<Vec<f64>>, MetricsParquetError> {
-    let Some(values) = numeric_column(df, name)? else {
+    let Ok(column) = df.column(name) else {
         return Ok(None);
     };
+    let casted = column.cast(&DataType::Float64)
+        .map_err(|exc| MetricsParquetError::Read(format!("{name}: {exc}")))?;
+    let values = casted.f64()
+        .map_err(|exc| MetricsParquetError::Read(format!("{name}: {exc}")))?;
     values
-        .into_iter()
-        .map(|value| value.ok_or_else(|| MetricsParquetError::InvalidColumn(name.to_string())))
+        .iter()
+        .map(|value| value.filter(|item| item.is_finite())
+            .ok_or_else(|| MetricsParquetError::InvalidColumn(name.to_string())))
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
 }
@@ -831,30 +1070,24 @@ fn string_column(df: &DataFrame, name: &str) -> Result<Option<Vec<String>>, Metr
 }
 
 fn group_boundaries(
-    backtest_id_values: &[String],
-    row_count: usize,
-) -> (Vec<String>, Vec<usize>, Vec<usize>) {
+    backtest_id_values: &StringChunked,
+) -> Result<(Vec<String>, Vec<usize>, Vec<usize>), MetricsParquetError> {
     let mut ids = Vec::new();
     let mut starts = Vec::new();
     let mut ends = Vec::new();
-    let mut current_id = backtest_id_values[0].clone();
-    ids.push(current_id.clone());
-    starts.push(0);
-    for (idx, next_id) in backtest_id_values
-        .iter()
-        .enumerate()
-        .take(row_count)
-        .skip(1)
-    {
-        if next_id != &current_id {
-            ends.push(idx);
+    let mut current_id = None;
+    for (idx, value) in backtest_id_values.iter().enumerate() {
+        let next_id = value.filter(|item| !item.trim().is_empty())
+            .ok_or_else(|| MetricsParquetError::InvalidColumn("Backtest_id".to_string()))?;
+        if current_id != Some(next_id) {
+            if current_id.is_some() { ends.push(idx); }
             starts.push(idx);
-            ids.push(next_id.clone());
-            current_id = next_id.clone();
+            ids.push(next_id.to_string());
+            current_id = Some(next_id);
         }
     }
-    ends.push(row_count);
-    (ids, starts, ends)
+    if current_id.is_some() { ends.push(backtest_id_values.len()); }
+    Ok((ids, starts, ends))
 }
 
 fn build_bah_equity(equity: &[f64], close: &[f64], starts: &[usize], ends: &[usize]) -> Vec<f64> {
@@ -867,4 +1100,288 @@ fn build_bah_equity(equity: &[f64], close: &[f64], starts: &[usize], ends: &[usi
         }
     }
     out
+}
+
+#[cfg(test)]
+mod candidate_event_coverage_tests {
+    use super::*;
+
+    fn saved_input(root: &Path, frame: &mut DataFrame, benchmark_frame: Option<&DataFrame>) -> MetricsParquetInput {
+        let directory = root.join("portfolio");
+        std::fs::create_dir(&directory).unwrap();
+        let source_path = directory.join("source.parquet");
+        ParquetWriter::new(File::create(&source_path).unwrap()).finish(frame).unwrap();
+        let benchmark_path = benchmark_frame.map(|data| {
+            let path = root.join("benchmark.parquet");
+            ParquetWriter::new(File::create(&path).unwrap()).finish(&mut data.clone()).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        MetricsParquetInput { parquet_path: source_path.to_string_lossy().into_owned(),
+            benchmark_parquet_path: benchmark_path, benchmark_symbol: Some("BTCUSDT".into()),
+            time_unit: 525600, risk_free_rate: 0.04, time_contract: Some(contract()) }
+    }
+
+    fn files_request(input: MetricsParquetInput) -> MetricsParquetFilesInput {
+        MetricsParquetFilesInput { metrics: input,
+            parquet_filename: "metrics.parquet".into(), metadata_filename: "metrics.json".into() }
+    }
+
+    fn assert_streamed_parity(mut frame: DataFrame, benchmark_frame: Option<&DataFrame>) {
+        let root = tempfile::tempdir().unwrap();
+        let input = saved_input(root.path(), &mut frame, benchmark_frame);
+        let original_hash = metrics_file_hash(Path::new(&input.parquet_path)).unwrap();
+        let mut eager = run_metrics_parquet(input.clone()).unwrap();
+        let expected_metadata = metrics_metadata_rows(&eager).unwrap();
+        let expected = metrics_output_dataframe(&frame, &mut eager).unwrap();
+        let preflight = preflight_metrics_parquet(input.clone());
+        assert_eq!(preflight.status, "compatible");
+        assert_eq!(preflight.source_rows, frame.height());
+        let published = run_metrics_parquet_files(files_request(input.clone())).unwrap();
+        let output = read_metrics_parquet(published["parquet_path"].as_str().unwrap()).unwrap();
+        assert!(output.equals_missing(&expected));
+        let metadata: serde_json::Value = serde_json::from_slice(&std::fs::read(published["metadata_path"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(metadata, serde_json::to_value(expected_metadata).unwrap());
+        assert_eq!(published["source_rows"], frame.height());
+        assert_eq!(published["source_hash"], original_hash);
+        assert_eq!(published["source_path"], Path::new(&input.parquet_path).canonicalize().unwrap().to_string_lossy().as_ref());
+        assert_eq!(metrics_file_hash(Path::new(&input.parquet_path)).unwrap(), original_hash);
+    }
+
+    #[test]
+    fn bounded_files_equal_eager_candidate_metrics_and_every_output_value() {
+        let mut frame = source(&["a:parameter_matrix:fixed", "a:parameter_matrix:fixed", "b:parameter_matrix:fixed", "b:parameter_matrix:fixed"]);
+        frame.with_column(Column::new("Session_label".into(), ["2024-01-01"; 4])).unwrap();
+        frame.with_column(Column::new("Equity_value".into(), [100.0, 110.0, 100.0, 95.0])).unwrap();
+        assert_streamed_parity(frame, Some(&benchmark()));
+    }
+
+    #[test]
+    fn bounded_group_crosses_reader_batch_without_resetting_financial_series() {
+        let count = 8201;
+        let ids = std::iter::repeat("a:parameter_matrix:fixed").take(count)
+            .chain(std::iter::repeat("b:parameter_matrix:fixed").take(7)).collect::<Vec<_>>();
+        let frame = df!("Backtest_id" => ids, "Time" => (0..count+7).map(|i| i as i64).collect::<Vec<_>>(),
+            "Session_label" => vec!["2024-01-01"; count+7],
+            "Equity_value" => (0..count+7).map(|i| 100.0+i as f64/100.0).collect::<Vec<_>>()).unwrap();
+        assert_streamed_parity(frame, None);
+    }
+
+    #[test]
+    fn bounded_preflight_and_files_reject_recurring_candidate_without_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let mut frame = source(&["a:parameter_matrix:fixed", "a:parameter_matrix:fixed", "b:parameter_matrix:fixed", "a:parameter_matrix:fixed"]);
+        frame.with_column(Column::new("Session_label".into(), ["2024-01-01"; 4])).unwrap();
+        frame.with_column(Column::new("Equity_value".into(), [100.0; 4])).unwrap();
+        let input = saved_input(root.path(), &mut frame, None);
+        let preflight = preflight_metrics_parquet(input.clone());
+        assert_eq!(preflight.status, "rejected");
+        assert!(preflight.cause.unwrap().contains("duplicate Backtest_id group"));
+        assert!(matches!(run_metrics_parquet_files(files_request(input)),
+            Err(MetricsParquetError::Metrics(message)) if message.contains("duplicate Backtest_id group")));
+        assert!(!root.path().join("metricstracker/metrics.parquet").exists());
+        assert!(!root.path().join("metricstracker/metrics.json").exists());
+    }
+
+    #[test]
+    fn bounded_reader_rejects_null_and_empty_candidate_identity() {
+        for bad in [None, Some(""), Some(" \t ")] {
+            let root = tempfile::tempdir().unwrap();
+            let mut frame = df!("Backtest_id" => [Some("a:parameter_matrix:fixed"), bad],
+                "Time" => [0_i64, 1], "Session_label" => ["2024-01-01"; 2], "Equity_value" => [100.0; 2]).unwrap();
+            let input = saved_input(root.path(), &mut frame, None);
+            let preflight = preflight_metrics_parquet(input.clone());
+            assert_eq!(preflight.status, "rejected");
+            assert!(preflight.cause.unwrap().contains("Backtest_id"));
+            assert!(matches!(run_metrics_parquet_files(files_request(input)),
+                Err(MetricsParquetError::InvalidColumn(name)) if name == "Backtest_id"));
+            assert!(!root.path().join("metricstracker/metrics.parquet").exists());
+        }
+    }
+
+    #[test]
+    fn later_candidate_missing_benchmark_fails_closed_after_first_candidate() {
+        let root = tempfile::tempdir().unwrap();
+        let mut frame = source(&["a:parameter_matrix:fixed", "a:parameter_matrix:fixed", "b:parameter_matrix:fixed", "b:parameter_matrix:fixed"]);
+        frame.with_column(Column::new("Time".into(), ["2024-01-01T00:00:00Z", "2024-01-01T00:01:00Z", "2024-01-02T00:00:00Z", "2024-01-02T00:01:00Z"])).unwrap();
+        frame.with_column(Column::new("Session_label".into(), ["2024-01-01"; 4])).unwrap();
+        frame.with_column(Column::new("Equity_value".into(), [100.0; 4])).unwrap();
+        let input = saved_input(root.path(), &mut frame, Some(&benchmark()));
+        let source_hash = metrics_file_hash(Path::new(&input.parquet_path)).unwrap();
+        let preflight = preflight_metrics_parquet(input.clone());
+        assert_eq!(preflight.status, "rejected");
+        assert_eq!(preflight.error_code, Some("metrics_preflight.benchmark_coverage_mismatch"));
+        assert!(preflight.cause.unwrap().contains("do not cover every strategy timestamp"));
+        assert!(matches!(run_metrics_parquet_files(files_request(input.clone())),
+            Err(MetricsParquetError::InvalidBenchmark(message)) if message.contains("do not cover every strategy timestamp")));
+        assert!(!root.path().join("metricstracker/metrics.parquet").exists());
+        assert!(!root.path().join("metricstracker/metrics.json").exists());
+        assert_eq!(metrics_file_hash(Path::new(&input.parquet_path)).unwrap(), source_hash);
+    }
+
+    #[test]
+    fn long_repeated_identity_is_owned_only_at_group_boundaries() {
+        let id = format!("{}:parameter_matrix:fixed", "strategy".repeat(40));
+        let values = StringChunked::from_iter_values("Backtest_id".into(),
+            std::iter::repeat(id.as_str()).take(100_000)
+                .chain(std::iter::repeat("other:parameter_matrix:fixed").take(3)));
+        let (ids, starts, ends) = group_boundaries(&values).unwrap();
+        assert_eq!(ids, vec![id, "other:parameter_matrix:fixed".to_string()]);
+        assert_eq!(starts, vec![0, 100_000]);
+        assert_eq!(ends, vec![100_000, 100_003]);
+    }
+
+    #[test]
+    fn borrowed_group_identity_rejects_null_and_trim_empty() {
+        for bad in [None, Some(""), Some(" \t ")] {
+            let values = StringChunked::from_iter_options("Backtest_id".into(),
+                [Some("a:parameter_matrix:fixed"), bad].into_iter());
+            assert!(matches!(group_boundaries(&values), Err(MetricsParquetError::InvalidColumn(_))));
+        }
+    }
+
+    #[test]
+    fn recurring_noncontiguous_candidate_remains_rejected_by_metrics() {
+        let frame = df!("Backtest_id" => ["a:parameter_matrix:fixed", "b:parameter_matrix:fixed", "a:parameter_matrix:fixed"],
+            "Session_label" => ["2024-01-01"; 3], "Equity_value" => [100.0; 3]).unwrap();
+        let batch = metrics_batch_from_dataframe(&frame, None, "", &contract(), 365, 0.0).unwrap();
+        assert_eq!(batch.group_start, vec![0, 1, 2]);
+        assert!(matches!(run_metrics_batch(batch), Err(crate::metrics::MetricsError::DuplicateBacktestId(_))));
+    }
+
+    #[test]
+    fn complete_numeric_direct_cast_preserves_missing_and_invalid_contract() {
+        let valid = df!("value" => [1_i64, 2, 3]).unwrap();
+        assert_eq!(required_complete_numeric_column(&valid, "value").unwrap(), Some(vec![1.0, 2.0, 3.0]));
+        assert_eq!(required_complete_numeric_column(&valid, "missing").unwrap(), None);
+        for bad in [None, Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY)] {
+            let frame = df!("value" => [Some(1.0), bad]).unwrap();
+            assert!(matches!(required_complete_numeric_column(&frame, "value"), Err(MetricsParquetError::InvalidColumn(_))));
+        }
+    }
+
+    fn contract() -> MetricsTimeContract {
+        MetricsTimeContract {
+            schema_version: "metrics_time_contract.v1".into(),
+            event_time: "Time".into(),
+            session_label: "Session_label".into(),
+            available_at: "bar_close".into(),
+            timezone: "UTC".into(),
+            calendar: "24/7".into(),
+            grain: "event".into(),
+            join_key: "event_time".into(),
+            projection: "exact_event".into(),
+            periods_per_year: 525600,
+        }
+    }
+
+    fn source(ids: &[&str]) -> DataFrame {
+        df!(
+            "Backtest_id" => ids,
+            "Time" => ["2024-01-01T00:00:00Z", "2024-01-01T00:01:00Z",
+                       "2024-01-01T00:00:00Z", "2024-01-01T00:01:00Z"]
+        ).unwrap()
+    }
+
+    fn benchmark() -> DataFrame {
+        df!("Time" => ["2024-01-01T00:00:00Z", "2024-01-01T00:01:00Z"],
+            "BTCUSDT" => [100.0, 101.0]).unwrap()
+    }
+
+    #[test]
+    fn accepts_shared_timestamps_across_candidates() {
+        validate_benchmark_coverage(&source(&["a", "a", "b", "b"]),
+            &benchmark(), "BTCUSDT", &contract()).unwrap();
+    }
+
+    #[test]
+    fn rejects_duplicate_timestamp_within_candidate() {
+        assert!(matches!(validate_benchmark_coverage(&source(&["a", "a", "a", "a"]),
+            &benchmark(), "BTCUSDT", &contract()), Err(MetricsParquetError::InvalidTimeContract(_))));
+    }
+
+    #[test]
+    fn rejects_duplicate_benchmark_timestamp() {
+        let duplicate = df!("Time" => ["2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z"],
+            "BTCUSDT" => [100.0, 101.0]).unwrap();
+        assert!(matches!(validate_benchmark_coverage(&source(&["a", "a", "b", "b"]),
+            &duplicate, "BTCUSDT", &contract()), Err(MetricsParquetError::InvalidBenchmark(_))));
+    }
+
+    #[test]
+    fn rejects_uncovered_timestamp() {
+        let incomplete = benchmark().slice(0, 1);
+        assert!(matches!(validate_benchmark_coverage(&source(&["a", "a", "b", "b"]),
+            &incomplete, "BTCUSDT", &contract()), Err(MetricsParquetError::InvalidBenchmark(_))));
+    }
+
+    #[test]
+    fn rejects_empty_candidate_identity() {
+        assert!(matches!(validate_benchmark_coverage(&source(&["a", "a", "", ""]),
+            &benchmark(), "BTCUSDT", &contract()), Err(MetricsParquetError::InvalidColumn(_))));
+    }
+
+    #[test]
+    fn rejects_missing_candidate_identity() {
+        let mut frame = source(&["a", "a", "b", "b"]);
+        frame.drop_in_place("Backtest_id").unwrap();
+        assert!(matches!(validate_benchmark_coverage(&frame,
+            &benchmark(), "BTCUSDT", &contract()), Err(MetricsParquetError::MissingBacktestId)));
+    }
+
+    #[test]
+    fn compact_event_keys_preserve_canonical_range_precision_and_leap_seconds() {
+        let values = [
+            "1600-01-01T00:00:00.123456789Z",
+            "2500-01-01T00:00:00Z",
+            "2024-01-01T01:00:00.000000001+01:00",
+            "2016-12-31T23:59:60Z",
+        ];
+        let frame = df!("Time" => values).unwrap();
+        let keys = event_time_keys(&frame, "Time").unwrap();
+        for (key, raw) in keys.iter().zip(values) {
+            let old = DateTime::parse_from_rfc3339(raw).unwrap().with_timezone(&Utc)
+                .to_rfc3339_opts(SecondsFormat::Nanos, true);
+            assert_eq!(key.to_string(), old);
+            assert!(matches!(key, ContractTimeKey::Event(_)));
+        }
+        let equivalent = df!("Time" => ["2024-01-01T00:00:00.000000001Z"]).unwrap();
+        assert_eq!(keys[2], event_time_keys(&equivalent, "Time").unwrap()[0]);
+        let non_leap = df!("Time" => ["2017-01-01T00:00:00Z"]).unwrap();
+        assert_ne!(keys[3], event_time_keys(&non_leap, "Time").unwrap()[0]);
+    }
+
+    #[test]
+    fn compact_event_keys_keep_null_malformed_timezone_and_typed_overflow_guards() {
+        for values in [vec![None], vec![Some("")], vec![Some("2024-01-01T00:00:00")], vec![Some("bad")]] {
+            let frame = df!("Time" => values).unwrap();
+            assert!(matches!(event_time_keys(&frame, "Time"), Err(MetricsParquetError::InvalidTimeContract(_))));
+        }
+        for (timezone, expected) in [
+            (None, "has no timezone"),
+            (Some(TimeZone::UTC), "overflows nanoseconds"),
+        ] {
+            let values = Int64Chunked::from_slice("Time".into(), &[i64::MAX])
+                .into_datetime(TimeUnit::Milliseconds, timezone).into_series();
+            let frame = DataFrame::new(1, vec![values.into()]).unwrap();
+            let error = event_time_keys(&frame, "Time").unwrap_err().to_string();
+            assert!(error.contains(expected), "expected {expected}: {error}; dtype={:?}", frame.column("Time").unwrap().dtype());
+        }
+    }
+
+    #[test]
+    fn combined_metrics_equal_individual_candidate_metrics() {
+        let mut frame = source(&["a", "a", "b", "b"]);
+        frame.with_column(Column::new("Session_label".into(), ["2024-01-01"; 4])).unwrap();
+        frame.with_column(Column::new("Backtest_id".into(), ["a:parameter_matrix:fixed", "a:parameter_matrix:fixed", "b:parameter_matrix:fixed", "b:parameter_matrix:fixed"])).unwrap();
+        frame.with_column(Column::new("Equity_value".into(), [100.0, 110.0, 100.0, 95.0])).unwrap();
+        let calculate = |data: &DataFrame| {
+            let batch = metrics_batch_from_dataframe(data, Some(&benchmark()), "BTCUSDT", &contract(), 525600, 0.0).unwrap();
+            serde_json::to_value(run_metrics_batch(batch).unwrap()).unwrap()
+        };
+        let combined = calculate(&frame);
+        for index in 0..2 {
+            let individual = calculate(&frame.slice(index * 2, 2));
+            assert_eq!(combined["metrics"][index as usize], individual["metrics"][0]);
+        }
+    }
 }

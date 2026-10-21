@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import copy
+import math
+import hashlib
+import tempfile
 import json
 import logging
 import os
@@ -10,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List
 from uuid import uuid4
@@ -33,11 +36,19 @@ from .backtest_detail_contract import (
     BacktestDetailContractService,
     BacktestDetailUnavailableError,
 )
+from .cash_financial_detail_contract import (
+    CashFinancialDetailContractService,
+    CashFinancialDetailError,
+)
+from .cash_valuation_detail_contract import CashValuationDetailContractService
+from .perpetual_detail_contract import PerpetualDetailContractService
 from .candidate_detail_contract import (
     CandidateDetailContractError,
     CandidateDetailContractService,
 )
 from .metrics_contract_payload import MetricsContractPayloadService
+from .shared_chart_series import SharedChartSeriesStore
+from app.runtime.artifact_coordination import registry_scope, serialized_projection
 from .static_result_projections import (
     build_benchmark_projection,
     project_candidate_artifact_detail,
@@ -50,8 +61,9 @@ LOGGER = logging.getLogger(__name__)
 
 
 class AppAPIService:
-    def __init__(self, repo_root: Path):
+    def __init__(self, repo_root: Path, *, product_root: Path | None = None):
         self.repo_root = Path(repo_root).resolve()
+        self.product_root = Path(product_root).resolve() if product_root is not None else self.repo_root
         self.server_session_id = f"app-{uuid4().hex[:12]}"
         self.server_started_at = (
             datetime.now().astimezone().isoformat(timespec="seconds")
@@ -65,6 +77,13 @@ class AppAPIService:
         self.payloads = AppPayloadService(self.repo_root, self.registry)
         self.metrics_contract_payload = MetricsContractPayloadService(self.registry)
         self.backtest_detail_contract = BacktestDetailContractService(self.registry)
+        self.cash_financial_detail_contract = CashFinancialDetailContractService(
+            self.registry
+        )
+        self.cash_valuation_detail_contract = CashValuationDetailContractService(
+            self.registry
+        )
+        self.perpetual_detail_contract = PerpetualDetailContractService(self.registry)
         self.candidate_detail_contract = CandidateDetailContractService(self.registry)
         self.scheduler = AppBatchScheduler(
             self.runtime,
@@ -182,22 +201,36 @@ class AppAPIService:
         }:
             raise ValueError("base_url must target the local app server")
         self.registry.load_registry_entry(run_id)
-
+        backtest_id = self._canonical_backtest_id(run_id, backtest_id)
+        detail = self.backtest_detail(run_id, backtest_id)
+        result_type = detail.get('result_type')
+        if (detail.get('run_id', run_id) != run_id
+            or detail.get('backtest_id', detail.get('candidate_id', backtest_id)) != backtest_id):
+            raise ValueError('Screenshot detail identity differs from selected candidate')
+        native = result_type == 'usdt_perpetual'
+        materialization = detail.get('result_materialization', 'full')
+        if native and materialization not in {'full', 'summary_only'}:
+            raise ValueError('Screenshot materialization is unsupported')
         contract_path = (
-            self.repo_root / "app" / "contracts" / "screenshot-bundle-v1.contract.json"
+            self.product_root / "app" / "contracts" / (
+                'perpetual-screenshot-bundle-v1.contract.json' if native else 'screenshot-bundle-v1.contract.json')
         )
-        runner_path = self.repo_root / "scripts" / "capture_screenshot_bundle.mjs"
+        runner_path = self.product_root / "scripts" / "capture_screenshot_bundle.mjs"
         if not contract_path.exists() or not runner_path.exists():
             raise FileNotFoundError("Screenshot bundle contract or runner is missing")
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        captures = [item for item in contract.get('captures', [])
+                    if not native or materialization in item.get('materializations', [])]
         expected_filenames = [
             str(item.get("filename", ""))
-            for item in contract.get("captures", [])
+            for item in captures
             if isinstance(item, dict) and item.get("filename")
         ]
-        if len(expected_filenames) != 10 or len(set(expected_filenames)) != 10:
+        if (not expected_filenames or len(set(expected_filenames)) != len(expected_filenames)
+            or any(not re.fullmatch(r'[A-Za-z0-9_-]+\.png', name) for name in expected_filenames)
+            or not native and len(expected_filenames) != 10):
             raise ValueError(
-                "Screenshot bundle contract must define exactly 10 unique PNG files"
+                "Screenshot bundle contract has invalid or duplicate PNG files"
             )
 
         node_executable = shutil.which("node")
@@ -224,7 +257,18 @@ class AppAPIService:
             "--mosaic",
             "true" if mosaic else "false",
         ]
+        if final_dir.exists() or staging_dir.exists():
+            raise FileExistsError('Screenshot destination already exists')
         try:
+            if native:
+                staging_dir.mkdir()
+                plan = {key: value for key, value in contract.items() if key != 'captures'}
+                plan.update(schema_version=contract['plan_schema_version'], contract_schema_version=contract['schema_version'],
+                    run_id=run_id, backtest_id=backtest_id, result_type=result_type,
+                    result_materialization=materialization, captures=captures)
+                plan_path = staging_dir / 'capture-plan.json'
+                plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')
+                command.extend(['--capture-plan', str(plan_path)])
             completed = subprocess.run(
                 command,
                 cwd=self.repo_root,
@@ -240,15 +284,37 @@ class AppAPIService:
                     or "unknown screenshot runner failure"
                 ).strip()
                 raise RuntimeError(f"Screenshot bundle capture failed: {detail}")
+            captured = expected_filenames
+            skipped = []
+            if native:
+                outcome = json.loads(completed.stdout)
+                identity = dict(schema_version=contract['runner_result_schema_version'], run_id=run_id,
+                    backtest_id=backtest_id, contract_schema_version=contract['schema_version'])
+                if not isinstance(outcome, dict) or any(outcome.get(key) != value for key, value in identity.items()):
+                    raise RuntimeError('Screenshot runner plan/identity echo differs')
+                captured, skipped = outcome.get('captured'), outcome.get('skipped')
+                if (not isinstance(captured, list) or any(not isinstance(name, str) for name in captured)
+                    or not isinstance(skipped, list) or any(not isinstance(item, dict) or item.get('state') != 'unavailable'
+                        or not isinstance(item.get('reason'), str) or not item['reason'].strip()
+                        or not isinstance(item.get('filename'), str) for item in skipped)):
+                    raise RuntimeError('Screenshot runner captured/skipped result is malformed')
+                accounted = captured + [item['filename'] for item in skipped]
+                required = {item['filename'] for item in captures if item['required']}
+                if (len(accounted) != len(set(accounted)) or set(accounted) != set(expected_filenames)
+                    or not required.issubset(captured)):
+                    raise RuntimeError('Screenshot runner result does not account for the selected plan')
             missing = [
                 name
-                for name in expected_filenames
-                if not (staging_dir / name).is_file()
+                for name in captured
+                if not (staging_dir / name).is_file() or (staging_dir / name).is_symlink() or (staging_dir / name).stat().st_size == 0
             ]
             if missing:
                 raise RuntimeError(
                     f"Screenshot bundle is incomplete: {', '.join(missing)}"
                 )
+            actual_pngs = {path.name for path in staging_dir.glob('*.png') if path.is_file()}
+            if actual_pngs != set(captured):
+                raise RuntimeError('Screenshot files differ from runner captured result')
             manifest = {
                 "schema_version": str(
                     contract.get("schema_version", "screenshot_bundle.v1")
@@ -258,22 +324,59 @@ class AppAPIService:
                 "backtest_id": backtest_id,
                 "mosaic": bool(mosaic),
                 "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                "files": expected_filenames,
+                "files": captured,
             }
+            if native:
+                manifest.update(result_type=result_type, result_materialization=materialization,
+                    plan_schema_version=contract['plan_schema_version'], skipped=skipped,
+                    captures=[dict(filename=item['filename'], sections=item['sections'],
+                        status='captured' if item['filename'] in captured else 'skipped',
+                        reason=next((row['reason'] for row in skipped if row['filename'] == item['filename']), None)) for item in captures])
+            if (staging_dir / 'manifest.json').exists() or final_dir.exists():
+                raise FileExistsError('Screenshot manifest or destination already exists')
             (staging_dir / "manifest.json").write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
             staging_dir.rename(final_dir)
-        except Exception:
+        except Exception as exc:
             if staging_dir.exists():
-                shutil.rmtree(staging_dir, ignore_errors=True)
+                recovery = self._preserve_screenshot_staging(staging_dir, run_root)
+                exc.add_note(f'Screenshot staging recovery: {recovery}')
             raise
         return {
             **manifest,
             "output_dir": str(final_dir),
-            "files": [str(final_dir / name) for name in expected_filenames],
+            "files": [str(final_dir / name) for name in captured],
         }
+
+    @staticmethod
+    def _preserve_screenshot_staging(staging_dir: Path, run_root: Path) -> Path:
+        source, expected_root = staging_dir.resolve(), run_root.resolve()
+        if staging_dir.is_symlink() or source.parent != expected_root or not source.name.startswith('.') or not source.name.endswith('.tmp'):
+            raise ValueError('Screenshot staging recovery path is outside the expected root')
+        company = Path('C:/Company').resolve()
+        if staging_dir.absolute().is_relative_to(company) and not source.is_relative_to(company):
+            raise ValueError('Screenshot staging resolves outside Company')
+        if source.is_relative_to(company):
+            timestamp = datetime.now()
+            timestamp = timestamp.replace(microsecond=timestamp.microsecond // 1000 * 1000)
+            while True:
+                slot = company / '.trash' / timestamp.strftime('%Y%m%d-%H%M%S%f')[:-3]
+                try:
+                    slot.mkdir(parents=True, exist_ok=False)
+                    break
+                except FileExistsError:
+                    timestamp += timedelta(milliseconds=1)
+            destination = slot / source.relative_to(company)
+        else:
+            # Portable tests/non-Company installations still preserve failures.
+            destination = expected_root / ('.failed-' + source.name[1:])
+        if destination.exists():
+            raise FileExistsError('Screenshot recovery destination already exists')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(destination)
+        return destination
 
     def local_folder_target_path(self, target: str) -> Path:
         workspace_targets = {
@@ -463,6 +566,10 @@ class AppAPIService:
                 or self._is_hidden_sample_run(row)
             ):
                 continue
+            cash_projection = self._cash_ledger_run_projection(row)
+            if cash_projection is not None:
+                autorunner_runs.append(cash_projection)
+                continue
             current = self._current_metrics_run_projection(row)
             if current is not None:
                 autorunner_runs.append(current)
@@ -486,6 +593,53 @@ class AppAPIService:
             )
         return self._dedupe_preferred_runs(autorunner_runs)
 
+    def _cash_ledger_run_projection(
+        self, row: Dict[str, Any]
+    ) -> Dict[str, Any] | None:
+        run_id = str(row.get("run_id") or "")
+        snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+        validation_path = snapshot / "cash_ledger_validation.json"
+        index_path = snapshot / "backtest_result_index.json"
+        if not validation_path.is_file() or not index_path.is_file():
+            return None
+        validation = AppPayloadService._load_json(validation_path, {})
+        index = AppPayloadService._load_json(index_path, {})
+        if not (
+            isinstance(validation, dict)
+            and validation.get("schema_version") == "cash_ledger_validation.v1"
+            and validation.get("status") == "valid"
+            and validation.get("performance_claims") is False
+            and isinstance(index, dict)
+        ):
+            return None
+        candidate_id = str(validation.get("candidate_id") or "")
+        candidate = next(
+            (
+                item
+                for item in index.get("backtests", [])
+                if isinstance(item, dict)
+                and item.get("result_type") == "cash_ledger_only"
+                and item.get("performance_claims") is False
+                and str(item.get("backtest_id") or "") == candidate_id
+            ),
+            None,
+        )
+        if not candidate_id or candidate is None:
+            return None
+        payload = self._decorate_run(row)
+        payload.update(
+            {
+                "result_type": "cash_ledger_only",
+                "candidate_id": candidate_id,
+                "performance_claims": False,
+                "metrics_status": validation.get("metrics_status")
+                or {"status": "unavailable", "reason": "cash_ledger_only_no_performance"},
+                "strategy_display_label": candidate.get("strategy_display_label")
+                or candidate_id,
+            }
+        )
+        return payload
+
     def _current_metrics_run_projection(
         self, row: Dict[str, Any]
     ) -> Dict[str, Any] | None:
@@ -494,18 +648,19 @@ class AppAPIService:
         run_id = str(row.get("run_id", ""))
         if not run_id:
             return None
-        manifest = self._artifact_manifest_if_published(run_id)
-        if manifest is None:
-            return None
-        path = self._verified_artifact_named_from_manifest(
-            run_id, manifest, "metrics_overview_payload.json"
-        )
-        if path is None:
-            return None
-        index = AppPayloadService._load_json(path, {})
-        header = self.metrics_contract_payload.shared_series.materialize_metrics_overview_header(
-            run_id, index
-        )
+        with registry_scope(self.registry, run_id, "metrics"):
+            manifest = self._artifact_manifest_if_published(run_id)
+            if manifest is None:
+                return None
+            path = self._verified_artifact_named_from_manifest(
+                run_id, manifest, "metrics_overview_payload.json"
+            )
+            if path is None:
+                return None
+            index = AppPayloadService._load_json(path, {})
+            header = self.metrics_contract_payload.shared_series.materialize_metrics_overview_header(
+                run_id, index
+            )
         strategy_summary = header.get("strategy_summary")
         annualization = header.get("annualization")
         if not self._metrics_header_is_current(strategy_summary, annualization):
@@ -576,16 +731,6 @@ class AppAPIService:
             and isinstance(context.get("decision"), dict)
         )
 
-    def _has_current_metrics_annualization(self, run_id: str) -> bool:
-        path = self._artifact_existing_path(run_id, "metricstracker_metadata")
-        if path is None:
-            return False
-        try:
-            rows = json.loads(path.read_text(encoding="utf-8-sig"))
-            MetricsContractPayloadService._annualization_contract(rows)
-        except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
-            return False
-        return True
 
     def stat_runs(self) -> List[Dict[str, Any]]:
         return [
@@ -605,9 +750,287 @@ class AppAPIService:
         ]
 
     def metrics_overview(self, run_id: str) -> Dict[str, Any]:
+        snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+        canonical_path = snapshot / "canonical_result_bundle.json"
+        canonical = AppPayloadService._load_json(canonical_path, {})
+        if canonical.get("artifact_type") == "cash_spot_bundle":
+            package = self.registry.result_packages
+            package.verify_artifact_path(run_id, canonical_path)
+            candidates = canonical.get("candidates") or []
+            if not candidates or canonical.get("validation", {}).get("status") != "valid":
+                raise ValueError("cash performance canonical authority is invalid")
+            payload = self._metrics_overview_api_projection(
+                self.metrics_contract_payload.load(run_id)
+            )
+            projections = {}
+            for native in candidates:
+                cash = self._cash_ledger_projection(run_id, native["strategy_id"])
+                if cash is None:
+                    raise ValueError("cash native candidate validation is missing")
+                candidate = cash["candidate"]
+                metadata = {}
+                curve = Path(native["table_paths"]["equity_curve"])
+                performance_path = curve.parent / "cash_performance.v1.json"
+                package.verify_artifact_path(run_id, performance_path)
+                package.verify_artifact_path(run_id, curve)
+                performance = AppPayloadService._load_json(performance_path, {})
+                report = native["run_validation"]["result_validation"]
+                if (
+                    performance.get("schema_version") != "cash_performance.v1"
+                    or native.get("strategy_id") != candidate.get("backtest_id")
+                    or performance.get("candidate_id") != native.get("strategy_id")
+                    or performance.get("request_hash") != native.get("request_hash")
+                    or performance.get("source_bundle_id") != native.get("source_bundle_id")
+                    or performance.get("source_content_hash")
+                    != native.get("source_content_hash")
+                    or performance.get("source_content_hash")
+                    != cash["validation"].get("source_content_hash")
+                    or report.get("status") != "valid"
+                    or performance.get("result_hash") != report.get("result_hash")
+                    or report.get("result_hash") not in canonical.get("result_hashes", [])
+                    or package.require_artifact_path(run_id, curve)["content_hash"]
+                    != "sha256:" + performance["equity_curve"]["sha256"]
+                ):
+                    raise ValueError(
+                        "cash performance native/source/result identity differs"
+                    )
+                metadata.update(
+                    currency=performance['currency'], money_scale=performance['money_scale'],
+                    performance_source_hash=package.require_artifact_path(run_id, performance_path)['content_hash'],
+                    curve_source_hash=package.require_artifact_path(run_id, curve)['content_hash'],
+                    curve_row_count=performance['equity_curve']['row_count'],
+                    account_scope=performance.get("account_scope", "single_instrument"),
+                    instrument_policies=performance.get("instrument_policies"),
+                    holdings=performance.get("holdings"),
+                    stock_margin=performance.get("stock_margin"),
+                    stock_margin_policy=performance.get("stock_margin_policy"),
+                    account_model=performance.get("account_model"),
+                    asset_contribution_rows=performance.get("asset_contribution_rows"),
+                    asset_contribution_summary=performance.get("asset_contribution_summary"),
+                    attribution_source=performance.get("attribution_source"),
+                    rebalance_audit=performance.get("rebalance_audit"),
+                    execution_timing=performance.get("execution_timing"),
+                    timing_assumption=performance.get("timing_assumption"),
+                    dividend_reinvestment=performance.get("dividend_reinvestment"),
+                    result_type="cash_spot",
+                    native_result_hash=performance["result_hash"],
+                    request_hash=performance["request_hash"],
+                    source_bundle_id=performance["source_bundle_id"],
+                    source_content_hash=performance["source_content_hash"],
+                    corporate_actions=performance.get(
+                        "corporate_actions", {"status": "unspecified_legacy_result"}
+                    ),
+                    decision_price_basis=performance.get("decision_price_basis"),
+                    execution_price_basis=performance.get("execution_price_basis"),
+                    dividends=performance.get("dividends"),
+                    splits=performance.get("splits"),
+                    settlement_policy=performance.get("settlement_policy"),
+                    settlement_provenance=performance.get("settlement_provenance"),
+                    corporate_action_knowledge=performance.get(
+                        "corporate_action_knowledge"
+                    ),
+                    dividend_withholding_tax=performance.get("dividend_withholding_tax"),
+                    metrics_status={
+                        "status": "available",
+                        "source": "rust_cash_nav_performance.v1",
+                    },
+                )
+                projections[native["strategy_id"]] = metadata
+            payload.update(result_type="cash_spot", candidate_metadata=projections)
+            if len(projections) == 1:
+                payload.update(next(iter(projections.values())))
+            if canonical.get("execution_counts"):
+                payload["execution_counts"] = canonical["execution_counts"]
+            return payload
         return self._metrics_overview_api_projection(
             self.metrics_contract_payload.load(run_id)
         )
+
+    def _cash_policy_detail_metadata(
+        self, run_id: str, candidate_id: str | None = None, *, overview=None
+    ) -> Dict[str, Any]:
+        """Reuse the verified native performance reader for bounded cash metadata."""
+        overview = self.metrics_overview(run_id) if overview is None else overview
+        if candidate_id is not None:
+            overview = overview.get("candidate_metadata", {}).get(candidate_id, overview)
+        if not overview.get("native_result_hash"):
+            return {}
+        keys = (
+            "native_result_hash",
+            "request_hash",
+            "source_content_hash",
+            "source_bundle_id",
+            "decision_price_basis",
+            "execution_price_basis",
+            "dividends",
+            "splits",
+            "settlement_policy",
+            "settlement_provenance",
+            "corporate_action_knowledge",
+            "dividend_withholding_tax",
+            "corporate_actions",
+        )
+        metadata = {key: overview[key] for key in keys}
+        for key in ("account_scope", "instrument_policies", "holdings", "rebalance_audit", "execution_timing", "timing_assumption", "asset_contribution_rows", "asset_contribution_summary", "attribution_source", "dividend_reinvestment", "stock_margin", "stock_margin_policy", "account_model"):
+            if key in overview:
+                metadata[key] = overview[key]
+        return metadata
+
+    def _cash_ledger_projection(
+        self, run_id: str, candidate_id: str | None = None
+    ) -> Dict[str, Any] | None:
+        snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+        index_path = snapshot / "backtest_result_index.json"
+        if not index_path.is_file():
+            return None
+        index = AppPayloadService._load_json(index_path, {})
+        matrix = AppPayloadService._load_json(snapshot / "cash_matrix_validation.json", {})
+        if matrix.get("schema_version") == "cash_matrix_validation.v1":
+            entries = matrix.get("candidates") or {}
+            if candidate_id is None:
+                if len(entries) != 1:
+                    return None
+                candidate_id = next(iter(entries))
+            validation = entries.get(candidate_id, {}).get("ledger", {})
+            if matrix.get("status") != "valid":
+                return None
+        else:
+            validation = AppPayloadService._load_json(
+                snapshot / "cash_ledger_validation.json", {}
+            )
+        if not (
+            validation.get("schema_version") == "cash_ledger_validation.v1"
+            and validation.get("status") == "valid"
+            and validation.get("performance_claims") is False
+        ):
+            return None
+        validated_id = str(validation.get("candidate_id") or "")
+        if candidate_id is not None and validated_id != candidate_id:
+            return None
+        candidate_id = validated_id
+        candidate = next(
+            (
+                item
+                for item in index.get("backtests", [])
+                if isinstance(item, dict)
+                and item.get("result_type") == "cash_ledger_only"
+                and item.get("performance_claims") is False
+                and str(item.get("backtest_id") or "") == candidate_id
+            ),
+            None,
+        )
+        if candidate is None:
+            return None
+        return {"validation": validation, "candidate": candidate}
+
+    def _cash_verified_performance_link(self, run_id, candidate_id, cash):
+        """Link a separately verified report; never promote ledger performance claims."""
+        def unavailable(reason, status='unavailable'):
+            return {}, dict(schema_version='cash_performance_link.v1', available=False,
+                run_id=run_id, candidate_id=candidate_id, status=status, reason=reason)
+        snapshot=self.registry.resolve_run_paths(run_id)['snapshot_dir']
+        canonical=AppPayloadService._load_json(snapshot/'canonical_result_bundle.json', {})
+        if canonical.get('artifact_type')!='cash_spot_bundle':
+            return unavailable('formal_cash_performance_not_generated')
+        try:
+            overview=self.metrics_overview(run_id)  # existing mandatory/package/hash reader
+            metadata=overview['candidate_metadata'][candidate_id]
+            selected=[r for r in overview['rows'] if r.get('backtest_id')==candidate_id]
+            valuation=cash['candidate']['cash_valuation']
+            fields=('request_hash','source_bundle_id','source_content_hash','currency')
+            if (overview.get('run_id')!=run_id or overview.get('result_type')!='cash_spot'
+                or len(selected)!=1 or metadata.get('result_type')!='cash_spot'
+                or cash['validation'].get('run_id')!=run_id or cash['validation'].get('candidate_id')!=candidate_id
+                or valuation.get('candidate_id')!=candidate_id
+                or any(metadata.get(k)!=valuation.get(k) for k in fields)
+                or any(metadata.get(k)!=cash['validation'].get(k) for k in ('source_bundle_id','source_content_hash'))
+                or metadata.get('native_result_hash') not in overview.get('source_hashes', [])
+                or any(not re.fullmatch('[a-f0-9]{64}',str(metadata.get(k,''))) for k in ('native_result_hash','request_hash','source_content_hash'))
+                or any(not re.fullmatch('sha256:[a-f0-9]{64}',str(metadata.get(k,''))) for k in ('performance_source_hash','curve_source_hash'))
+                or type(metadata.get('money_scale')) is not int or not 0<=metadata['money_scale']<=18
+                or type(metadata.get('curve_row_count')) is not int or metadata['curve_row_count']<1):
+                raise ValueError('cash formal report/ledger identity differs')
+            keys=('total_return','cagr','sharpe','sortino','max_drawdown','calmar','annualized_std','std')
+            if any(k not in selected[0] or selected[0][k] is not None and
+                   (type(selected[0][k]) not in (int,float) or not math.isfinite(selected[0][k])) for k in keys):
+                raise ValueError('cash formal metric shape differs')
+            link=dict(schema_version='cash_performance_link.v1',available=True,status='verified',reason=None,
+                run_id=run_id,candidate_id=candidate_id,result_type='cash_spot',metric_keys=list(keys),
+                **{k:metadata[k] for k in ('native_result_hash','request_hash','source_bundle_id','source_content_hash',
+                    'currency','money_scale','performance_source_hash','curve_source_hash','curve_row_count')})
+            return self._cash_policy_detail_metadata(run_id,candidate_id,overview=overview),link
+        except (ValueError, KeyError, TypeError, OSError, ResultPackageError):
+            return unavailable('formal_cash_performance_contract_invalid','error')
+
+    def _cash_ledger_initial_detail_projection(
+        self, run_id: str, backtest_id: str
+    ) -> Dict[str, Any] | None:
+        cash = self._cash_ledger_projection(run_id, backtest_id)
+        if cash is None:
+            return None
+        candidate = cash["candidate"]
+        candidate_id = str(candidate.get("backtest_id") or "")
+        if not candidate_id or candidate_id != backtest_id:
+            return None
+
+        package = self.registry.result_packages
+        required_artifacts = (
+            (
+                CashFinancialDetailContractService.ARTIFACT_TYPE,
+                CashFinancialDetailContractService.SCHEMA_VERSION,
+            ),
+            (
+                CashValuationDetailContractService.SERIES_ARTIFACT,
+                CashValuationDetailContractService.SERIES_SCHEMA,
+            ),
+        )
+        if cash["validation"].get("cash_ledger_status") == "no_trade":
+            try:
+                detail = self.cash_financial_detail_contract.load_page(run_id, candidate_id)
+                if detail.get("status") != "no_trade":
+                    raise CashFinancialDetailError("artifact_identity", "no-trade proof differs")
+            except CashFinancialDetailError as exc:
+                raise BacktestDetailUnavailableError.for_contract(
+                    "detail_unavailable", str(exc)
+                ) from exc
+            required_artifacts = required_artifacts[1:]
+        try:
+            for artifact_type, schema_version in required_artifacts:
+                record, path = package.require_candidate_artifact(
+                    run_id, candidate_id, (artifact_type,)
+                )
+                if record.get("schema_version") != schema_version:
+                    raise ResultPackageError(
+                        "artifact_schema",
+                        f"cash candidate artifact schema differs: {artifact_type}",
+                    )
+                package.verify_artifact_path(run_id, path)
+        except ResultPackageError as exc:
+            raise BacktestDetailUnavailableError.for_contract(
+                "detail_unavailable",
+                f"cash-ledger detail package is unavailable for {candidate_id}: {exc}",
+            ) from exc
+
+        policy_metadata, performance_link = self._cash_verified_performance_link(run_id,candidate_id,cash)
+        label = candidate.get("strategy_display_label") or candidate_id
+        performance_status = cash["validation"].get("metrics_status") or {
+            "status": "unavailable",
+            "reason": "cash_ledger_only_no_performance",
+        }
+        return {
+            **policy_metadata,
+            "cash_performance_link": performance_link,
+            "schema_version": "cash_ledger_detail.v1",
+            "contract_id": "lo2cin4bt.cash-ledger-only-detail.v1",
+            "result_type": "cash_ledger_only",
+            "run_id": run_id,
+            "backtest_id": candidate_id,
+            "candidate_id": candidate_id,
+            "label": label,
+            "strategy_summary": {"display_label": label},
+            "performance_claims": False,
+            "performance_status": performance_status,
+        }
 
     def metrics_portfolio_run(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
         payload = self.metrics_contract_payload.load(run_id)
@@ -697,12 +1120,15 @@ class AppAPIService:
         include_benchmark: bool = True,
         point_limit: int = 2000,
     ) -> Dict[str, Any]:
-        return self.metrics_contract_payload.load_series(
-            run_id,
-            candidate_ids=candidate_ids,
-            include_benchmark=include_benchmark,
-            point_limit=point_limit,
+        payload = self.metrics_contract_payload.load_series(
+            run_id, candidate_ids=candidate_ids, include_benchmark=include_benchmark, point_limit=point_limit,
         )
+        canonical = AppPayloadService._load_json(self.registry.resolve_run_paths(run_id)['snapshot_dir']/'canonical_result_bundle.json', {})
+        if canonical.get('artifact_type') == 'cash_spot_bundle':
+            overview = self.metrics_overview(run_id)
+            payload['candidate_metadata'] = {item['backtest_id']: overview['candidate_metadata'][item['backtest_id']]
+                for item in payload.get('series', [])}
+        return payload
 
     def parameter_matrix(self, run_id: str) -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()
@@ -716,6 +1142,15 @@ class AppAPIService:
     def parameter_matrix_candidate_detail(
         self, run_id: str, candidate_id: str
     ) -> Dict[str, Any]:
+        cash = self._cash_ledger_projection(run_id, candidate_id)
+        if cash is not None:
+            # Read retained native cash artifacts through their existing verified readers.
+            detail = self.backtest_detail_initial(run_id, candidate_id)
+            detail.update(result_type="cash_spot", result_materialization="full", candidate_id=candidate_id,
+                          **self._cash_policy_detail_metadata(run_id, candidate_id))
+            detail["cash_financial_events"] = self.cash_financial_detail_contract.load_page(run_id, candidate_id)
+            detail["cash_valuation"] = self.cash_valuation_detail_contract.load_page(run_id, candidate_id)
+            return detail
         matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
         locator = next(
             (
@@ -890,7 +1325,7 @@ class AppAPIService:
     ) -> Dict[str, Any]:
         matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
         candidate_payload = self.candidate_detail_contract.load(
-            run_id, backtest_id, matrix
+            run_id, backtest_id, matrix, columnar_projection=True
         )
         return self._project_candidate_detail_payload(
             run_id, backtest_id, matrix, candidate_payload
@@ -933,6 +1368,7 @@ class AppAPIService:
                 "rebalance_trades": None,
                 "risk_gate_events": None,
             },
+            columnar_projection=True,
         )
         return self._project_candidate_detail_payload(
             run_id, backtest_id, matrix, candidate_payload, section_page=section_page
@@ -1059,6 +1495,7 @@ class AppAPIService:
                 generated_at=str(
                     overview.get("generated_at") or self.server_started_at
                 ),
+                section_page=section_page,
             )
         return project_candidate_artifact_detail(
             run_id=run_id,
@@ -1127,9 +1564,10 @@ class AppAPIService:
             snapshot_dir / "backtester_config.json"
         )
         run_config = self._read_identity_object(snapshot_dir / "run_config.json")
-        metrics_payload = self._read_identity_object(
-            paths["chart_payload_dir"] / "metrics_overview_payload.json"
-        )
+        with registry_scope(self.registry, run_id, "metrics"):
+            metrics_payload = self._read_identity_object(
+                paths["chart_payload_dir"] / "metrics_overview_payload.json"
+            )
 
         canonical_values = self._identity_values(
             result_index, keys=frozenset({"backtest_id", "strategy_id"})
@@ -1197,6 +1635,9 @@ class AppAPIService:
 
     def _matrix_detail_state(self, run_id: str, backtest_id: str) -> tuple[bool, bool]:
         """Return (is_matrix_candidate, has_persisted_candidate_descriptor)."""
+        canonical_id = validate_canonical_candidate_id(backtest_id)
+        if canonical_id.split(":")[1] == "single_backtest":
+            return False, False
         try:
             matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
         except ResultPackageError:
@@ -1237,8 +1678,86 @@ class AppAPIService:
                 f"detail_unavailable: Backtest detail is unavailable for {backtest_id}: {exc}",
             ) from exc
 
+    def _perpetual_detail_projection(self, run_id: str, candidate_id: str) -> Dict[str, Any] | None:
+        snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+        index = AppPayloadService._load_json(snapshot / "backtest_result_index.json", {})
+        rows = index.get("backtests", []) if isinstance(index, dict) else []
+        if not isinstance(rows, list):
+            raise BacktestDetailUnavailableError.for_contract("artifact_schema", "invalid result index")
+        if not any(isinstance(row, dict) and row.get("backtest_id") == candidate_id
+                   and row.get("result_type") == "usdt_perpetual" for row in rows):
+            return None
+        try:
+            metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
+            payload = self.perpetual_detail_contract.load_summary(run_id, candidate_id, metadata=metadata)
+            config = self.payloads._load_json(snapshot / "strategy_run.json", {})
+            payload["strategy_summary"] = (
+                self.payloads._strategy_summary(run_id)
+                if isinstance(config, dict) and config.get("schema_version") == "strategy_run"
+                else {}
+            )
+            entry = self.registry.load_registry_entry(run_id)
+            if entry.get('replay_request_collection'):
+                from runtime_contracts.windows_path_io import read_text
+                from backtester.EngineRequest_backtester import strategy_run_from_engine_request, validate_engine_request
+                collection = self.registry.app_paths['root'] / entry['replay_request_collection']
+                self.registry.result_packages.verify_artifact_path(run_id, collection)
+                requests = json.loads(read_text(collection, encoding='utf-8'))
+                matches = [request for request in requests if request['strategy']['strategy_id'] == candidate_id]
+                if len(matches) != 1:
+                    raise CashFinancialDetailError('immutable_request_invalid', 'candidate request is not unique')
+                validate_engine_request(matches[0])
+                candidate_config = strategy_run_from_engine_request(matches[0])
+                resolved_parameters = matches[0]['workflow'].get('resolved_parameters') or {}
+                candidate_config['parameter_domains'] = {name: [value] for name, value in resolved_parameters.items()}
+                candidate_limits = candidate_config.get('combo_limits')
+                if isinstance(candidate_limits, dict) and 'execution_selection' in candidate_limits:
+                    candidate_limits['execution_selection'] = [dict(resolved_parameters)]
+                payload['strategy_summary'] = self.payloads._apply_normalized_strategy_summary(payload['strategy_summary'], candidate_config)
+            # Read the published same-run source only; do not materialize metrics
+            # or replace this candidate's normalized strategy summary.
+            payload['annualization'] = None
+            overview_path = self.registry.resolve_run_paths(run_id)['chart_payload_dir'] / 'metrics_overview_payload.json'
+            overview = self.metrics_contract_payload._cached_summary(run_id, overview_path)
+            if isinstance(overview, dict) and overview.get('run_id') == run_id:
+                matches = [row for row in overview.get('rows', [])
+                           if isinstance(row, dict) and row.get('backtest_id') == candidate_id
+                           and row.get('result_type') == 'usdt_perpetual']
+                annualization = overview.get('annualization')
+                if len(matches) == 1 and matches[0].get('annualization') == annualization:
+                    try:
+                        payload['annualization'] = MetricsContractPayloadService._annualization_contract(
+                            [{'Annualization': annualization}]
+                        )
+                    except ValueError:
+                        pass  # Preserve the explicit missing value for invalid saved metadata.
+            return payload
+        except (CashFinancialDetailError, ResultPackageError) as exc:
+            raise BacktestDetailUnavailableError.for_contract(exc.code, str(exc)) from exc
+
     def backtest_detail(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
         backtest_id = self._canonical_backtest_id(run_id, backtest_id)
+        perpetual = self._perpetual_detail_projection(run_id, backtest_id)
+        if perpetual is not None:
+            return perpetual
+        cash = self._cash_ledger_projection(run_id, backtest_id)
+        if cash is not None and str(cash["candidate"].get("backtest_id")) == backtest_id:
+            candidate = cash["candidate"]
+            return {
+                **self._cash_policy_detail_metadata(run_id, backtest_id),
+                "schema_version": "cash_ledger_detail.v1",
+                "contract_id": "lo2cin4bt.cash-ledger-only-detail.v1",
+                "result_type": "cash_ledger_only",
+                "run_id": run_id,
+                "backtest_id": backtest_id,
+                "label": candidate.get("strategy_display_label") or backtest_id,
+                "strategy_summary": {
+                    "display_label": candidate.get("strategy_display_label") or backtest_id
+                },
+                "performance_claims": False,
+                "performance_status": cash["validation"].get("metrics_status")
+                or {"status": "unavailable", "reason": "cash_ledger_only_no_performance"},
+            }
         try:
             payload = self.backtest_detail_contract.load(run_id, backtest_id)
         except ResultPackageError:
@@ -1312,6 +1831,14 @@ class AppAPIService:
         """Serve a bounded selected-candidate view without loading all sections."""
 
         canonical_id = self._canonical_backtest_id(run_id, backtest_id)
+        perpetual = self._perpetual_detail_projection(run_id, canonical_id)
+        if perpetual is not None:
+            return perpetual
+        cash_payload = self._cash_ledger_initial_detail_projection(
+            run_id, canonical_id
+        )
+        if cash_payload is not None:
+            return cash_payload
         try:
             payload = self.backtest_detail_contract.load_initial(run_id, canonical_id)
         except ResultPackageError:
@@ -1344,6 +1871,70 @@ class AppAPIService:
                 payload = self._candidate_backtest_detail_initial(run_id, canonical_id)
         return self._decorate_backtest_detail(run_id, canonical_id, payload)
 
+    def perpetual_trade_report(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        candidate_id = self._canonical_backtest_id(run_id, backtest_id)
+        snapshot = self.registry.resolve_run_paths(run_id)['snapshot_dir']
+        index = AppPayloadService._load_json(snapshot / 'backtest_result_index.json', {})
+        rows = index.get('backtests', []) if isinstance(index, dict) else []
+        matches = [row for row in rows if isinstance(row, dict) and row.get('backtest_id') == candidate_id]
+        if len(matches) != 1 or matches[0].get('result_type') != 'usdt_perpetual':
+            raise CashFinancialDetailError('perpetual_trade_report_type', 'trade report requires one formal perpetual candidate')
+        metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
+        return self.perpetual_detail_contract.load_trade_report(run_id, candidate_id, metadata=metadata)
+
+    def perpetual_equity_report(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        candidate_id = self._canonical_backtest_id(run_id, backtest_id)
+        snapshot = self.registry.resolve_run_paths(run_id)['snapshot_dir']
+        index = AppPayloadService._load_json(snapshot / 'backtest_result_index.json', {})
+        rows = index.get('backtests', []) if isinstance(index, dict) else []
+        matches = [row for row in rows if isinstance(row, dict) and row.get('backtest_id') == candidate_id]
+        if len(matches) != 1 or matches[0].get('result_type') != 'usdt_perpetual':
+            raise CashFinancialDetailError('perpetual_equity_report_type', 'equity report requires one formal perpetual candidate')
+        metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
+        return self.perpetual_detail_contract.load_equity_report(run_id, candidate_id, metadata=metadata)
+
+    def perpetual_benchmark_report(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        candidate_id = self._canonical_backtest_id(run_id, backtest_id)
+        snapshot = self.registry.resolve_run_paths(run_id)['snapshot_dir']
+        index = AppPayloadService._load_json(snapshot / 'backtest_result_index.json', {})
+        rows = index.get('backtests', []) if isinstance(index, dict) else []
+        matches = [row for row in rows if isinstance(row, dict) and row.get('backtest_id') == candidate_id]
+        if len(matches) != 1 or matches[0].get('result_type') != 'usdt_perpetual':
+            raise CashFinancialDetailError('perpetual_benchmark_report_type', 'benchmark report requires one formal perpetual candidate')
+        metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
+        return self.perpetual_detail_contract.load_benchmark_report(run_id, candidate_id, metadata=metadata)
+
+    def market_price_reference(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        candidate_id = self._canonical_backtest_id(run_id, backtest_id)
+        snapshot = self.registry.resolve_run_paths(run_id)['snapshot_dir']
+        index = AppPayloadService._load_json(snapshot / 'backtest_result_index.json', {})
+        rows = index.get('backtests', []) if isinstance(index, dict) else []
+        matches = [row for row in rows if isinstance(row, dict) and row.get('backtest_id') == candidate_id]
+        if len(matches) != 1 or matches[0].get('result_type') != 'usdt_perpetual':
+            raise CashFinancialDetailError('market_price_reference_type', 'market reference requires one formal perpetual candidate')
+        metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
+        return self.perpetual_detail_contract.load_market_price_reference(run_id, candidate_id, metadata=metadata)
+
+    def perpetual_price_chart(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        candidate_id = self._canonical_backtest_id(run_id, backtest_id)
+        snapshot = self.registry.resolve_run_paths(run_id)['snapshot_dir']
+        index = AppPayloadService._load_json(snapshot / 'backtest_result_index.json', {})
+        rows = index.get('backtests', []) if isinstance(index, dict) else []
+        matches = [row for row in rows if isinstance(row, dict) and row.get('backtest_id') == candidate_id]
+        if len(matches) != 1 or matches[0].get('result_type') != 'usdt_perpetual':
+            raise CashFinancialDetailError('perpetual_chart_type', 'price chart requires a formal perpetual candidate')
+        metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
+        return self.perpetual_detail_contract.load_price_chart(run_id, candidate_id, metadata=metadata)
+
+    def cash_price_chart(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        from .cash_price_chart_contract import CashPriceChartContract
+        candidate_id = self._canonical_backtest_id(run_id, backtest_id)
+        return CashPriceChartContract(self).load(run_id, candidate_id)
+
+    def cash_analysis(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+        from .cash_analysis_contract import CashAnalysisContract
+        return CashAnalysisContract(self).load(run_id, self._canonical_backtest_id(run_id, backtest_id))
+
     def backtest_detail_section(
         self,
         run_id: str,
@@ -1352,9 +1943,71 @@ class AppAPIService:
         *,
         page: int = 1,
         page_size: int = 50,
+        cursor: str | None = None,
+        order_id: str | None = None,
+        cycle_id: str | None = None,
+        time_ns: str | None = None,
+        fill_id: str | None = None,
+        side: str | None = None,
+        completed: bool | str | None = None,
+        entry_from_ns: str | None = None,
+        entry_to_ns: str | None = None,
+        min_net_realized_atoms: str | None = None,
+        sort_by: str | None = None,
     ) -> Dict[str, Any]:
         """Read one heavy section explicitly, with stable page metadata."""
 
+        cycle_query = dict(side=side, completed=completed, entry_from_ns=entry_from_ns,
+            entry_to_ns=entry_to_ns, min_net_realized_atoms=min_net_realized_atoms, sort_by=sort_by)
+        if fill_id is not None and section != 'perpetual_fills':
+            raise CashFinancialDetailError('perpetual_filter_section', 'fill_id requires perpetual_fills')
+        if section != 'perpetual_trade_cycles' and any(value is not None for value in cycle_query.values()):
+            raise CashFinancialDetailError('perpetual_filter_section', 'cycle query parameters require perpetual_trade_cycles')
+        if section in PerpetualDetailContractService.SECTIONS:
+            if page != 1:
+                raise CashFinancialDetailError(
+                    "perpetual_page_unsupported", "perpetual detail uses cursor pagination"
+                )
+            metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
+            return self.perpetual_detail_contract.load_page(
+                run_id, backtest_id, section,
+                metadata=metadata,
+                cursor=cursor, page_size=page_size,
+                **{key:value for key,value in {'order_id':order_id,'cycle_id':cycle_id,'time_ns':time_ns,'fill_id':fill_id}.items() if value is not None},
+                **{key:value for key,value in cycle_query.items() if value is not None},
+            )
+        if section in {'cash_orders', 'cash_trade_cycles', 'cash_fills'}:
+            if cursor is not None:
+                raise CashFinancialDetailError('cash_page_unsupported', 'native projection uses stable page offsets')
+            return self.cash_financial_detail_contract.load_projection_page(
+                run_id, backtest_id, family=section.removeprefix('cash_'),
+                offset=(page - 1) * page_size, page_size=page_size)
+        if section == CashFinancialDetailContractService.SECTION:
+            if page != 1:
+                raise CashFinancialDetailError(
+                    "cash_page_unsupported",
+                    "cash financial detail uses cursor pagination; page must remain 1"
+                )
+            return self.cash_financial_detail_contract.load_page(
+                run_id,
+                backtest_id,
+                cursor=cursor,
+                page_size=page_size,
+            )
+        if section == CashValuationDetailContractService.SECTION:
+            if page != 1:
+                raise CashFinancialDetailError(
+                    "cash_page_unsupported",
+                    "cash valuation detail uses cursor pagination; page must remain 1",
+                )
+            payload = self.cash_valuation_detail_contract.load_page(
+                run_id,
+                backtest_id,
+                cursor=cursor,
+                page_size=page_size,
+            )
+            payload.update(self._cash_policy_detail_metadata(run_id, backtest_id))
+            return payload
         if page < 1 or page_size < 1 or page_size > 500:
             raise ValueError(
                 "detail section page must be positive and page_size <= 500"
@@ -1404,65 +2057,112 @@ class AppAPIService:
             },
         }
 
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
     def backtest_detail_raw_download(
         self, run_id: str, backtest_id: str
     ) -> tuple[Path, str, bool]:
-        """Return a file bundle for download without parsing it in the browser."""
-
+        """Snapshot verified committed bytes into a response-owned exclusive file."""
         canonical_id = self._canonical_backtest_id(run_id, backtest_id)
-        detail_path = self.backtest_detail_contract.artifact_path(run_id, canonical_id)
-        if detail_path.is_file():
-            index = self.backtest_detail_contract._read_json(detail_path)
-            if index.get("schema_version") != "backtest_detail_index.v2":
-                return detail_path, f"{canonical_id}.detail.json", False
-            download_dir = (
-                self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "downloads"
+        package = self.registry.result_packages
+        shared = SharedChartSeriesStore(self.registry)
+
+        def verified_bytes(path):
+            record = package.verify_artifact_path(run_id, path)
+            content = shared._io_path(path).read_bytes()
+            # Verify the exact bytes that enter the response, not an earlier open.
+            if len(content) != record["size_bytes"]:
+                raise ResultPackageError("artifact_size", str(path))
+            if "sha256:" + hashlib.sha256(content).hexdigest() != record["content_hash"]:
+                raise ResultPackageError("artifact_hash", str(path))
+            return content
+
+        def response_file(suffix, emit):
+            directory = self.registry.app_paths["root"] / ".runtime-downloads"
+            directory.mkdir(exist_ok=True)
+            if directory.is_symlink() or directory.is_junction():
+                raise ValueError("download staging directory cannot be redirected")
+            fd, name = tempfile.mkstemp(prefix="detail-", suffix=suffix, dir=shared._io_path(directory))
+            path = Path(name)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    emit(handle)
+                return path, f"{canonical_id}.detail" + (".bundle.zip" if suffix == ".zip" else ".json"), True
+            except BaseException:
+                # Only this request's exclusive scratch file is disposable.
+                path.unlink(missing_ok=True)
+                raise
+
+        try:
+            _, detail_path = package.require_candidate_artifact(
+                run_id, canonical_id, ("backtest_detail_bundle_json", "backtest_detail_index")
             )
-            download_dir.mkdir(parents=True, exist_ok=True)
-            bundle_path = download_dir / f"{canonical_id}.detail.bundle.zip"
-            with zipfile.ZipFile(
-                bundle_path, "w", compression=zipfile.ZIP_DEFLATED
-            ) as bundle:
-                bundle.write(detail_path, "backtest_detail.index.json")
-                refs: list[tuple[str, dict[str, Any]]] = []
-
-                def collect(value: Any, label: str) -> None:
-                    if isinstance(value, dict) and value.get("series_id"):
-                        refs.append((label, value))
-                        return
-                    if isinstance(value, dict):
-                        for child_label, child in value.items():
-                            collect(child, f"{label}-{child_label}")
-
-                collect(index.get("shared_series_refs", {}), "shared")
-                collect(index.get("section_refs", {}), "sections")
-                for field, descriptor in refs:
-                    series_id = str(descriptor.get("series_id") or "")
-                    if not re.fullmatch(r"[0-9a-f]{64}", series_id):
-                        raise ValueError(
-                            f"detail download reference is invalid: {field}"
-                        )
-                    source = (
-                        self.registry.resolve_run_paths(run_id)["shared_series_dir"]
-                        / f"{series_id}.json"
-                    )
-                    if not source.is_file():
-                        raise FileNotFoundError(
-                            f"detail download section is missing: {field}"
-                        )
-                    bundle.write(source, f"sections/{field}-{series_id}.json")
-            return bundle_path, f"{canonical_id}.detail.bundle.zip", True
-
-        is_matrix_candidate, has_descriptor = self._matrix_detail_state(
-            run_id, canonical_id
-        )
-        if is_matrix_candidate and has_descriptor:
+        except ResultPackageError as exc:
+            if exc.is_preverification_absence:
+                raise FileNotFoundError(str(exc)) from exc
+            if exc.code != "artifact_locator":
+                raise
+            is_matrix_candidate, has_descriptor = self._matrix_detail_state(run_id, canonical_id)
+            if not (is_matrix_candidate and has_descriptor):
+                raise FileNotFoundError(f"backtest detail artifact not found: {canonical_id}") from exc
             matrix = self.payloads.load_persisted_parameter_matrix_payload(run_id)
-            path, _descriptor = self.candidate_detail_contract.resolve_download(
-                run_id, canonical_id, matrix
-            )
-            return path, f"{canonical_id}.detail.json", False
-        raise FileNotFoundError(f"backtest detail artifact not found: {canonical_id}")
+            row = self.candidate_detail_contract._find_candidate_row(matrix, canonical_id)
+            descriptor = row.get("candidate_detail_artifact", {}) if isinstance(row, dict) else {}
+            if descriptor.get("storage_mode") == "shared_columnar":
+                # Never trust the mutable uncommitted candidate_artifacts_cache.
+                # This reader validates committed index/table sources and identity.
+                payload = self.candidate_detail_contract.load(run_id, canonical_id, matrix)
+                content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            else:
+                path, descriptor = self.candidate_detail_contract.resolve_download(run_id, canonical_id, matrix)
+                content = verified_bytes(path)
+                if (len(content) != descriptor["byte_count"]
+                        or "sha256:" + hashlib.sha256(content).hexdigest() != descriptor["content_hash"]):
+                    raise ValueError("candidate download snapshot does not match its descriptor")
+            return response_file(".json", lambda handle: handle.write(content))
+
+        content = verified_bytes(detail_path)
+        index = json.loads(content)
+        schema = index.get("schema_version") if isinstance(index, dict) else None
+        if schema in {"backtest_detail_index.v1", "backtest_detail_index.v2"}:
+            shared._validate_index(run_id, index, schema_version=schema,
+                                   contract_id="lo2cin4bt." + schema)
+            if index.get("backtest_id") != canonical_id:
+                raise ValueError("detail download candidate identity mismatch")
+            self.backtest_detail_contract._require_current_projection(index)
+        else:
+            self.backtest_detail_contract._validate(index, run_id=run_id, backtest_id=canonical_id)
+        if schema != "backtest_detail_index.v2":
+            return response_file(".json", lambda handle: handle.write(content))
+
+        if (not isinstance(index.get("shared_series_refs"), dict)
+                or not isinstance(index.get("section_refs"), dict)):
+            raise ValueError("detail download reference containers are invalid")
+        refs = []
+        def collect(value, label):
+            if isinstance(value, dict) and value.get("series_id"):
+                refs.append((label, value))
+            elif isinstance(value, dict):
+                for key, child in value.items():
+                    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+                        raise ValueError("detail download section label is invalid")
+                    collect(child, f"{label}-{key}")
+        collect(index.get("shared_series_refs", {}), "shared")
+        collect(index.get("section_refs", {}), "sections")
+
+        def write_bundle(handle):
+            with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                bundle.writestr("backtest_detail.index.json", content)
+                for label, ref in refs:
+                    sid, kind = ref.get("series_id"), ref.get("kind")
+                    if (ref.get("schema_version") != "chart_shared_series_ref.v1"
+                            or not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{64}", sid)):
+                        raise ValueError("detail download reference is invalid")
+                    source = shared._path(run_id, sid)
+                    snapshot = verified_bytes(source)
+                    shared._validate_envelope(json.loads(snapshot), run_id=run_id, series_id=sid, kind=kind)
+                    bundle.writestr(f"sections/{label}-{sid}.json", snapshot)
+        return response_file(".zip", write_bundle)
 
     def backtest_detail_path(self, run_id: str, backtest_id: str) -> Path:
         backtest_id = self._canonical_backtest_id(run_id, backtest_id)
@@ -1503,14 +2203,35 @@ class AppAPIService:
                 run_id, "portfolio_equity_curve_parquet"
             )
         if artifact_path is None:
-            raise FileNotFoundError(
-                f"Backtest result parquet not found for run {run_id}"
-            )
+            from io import BytesIO
+            from runtime_contracts.windows_path_io import read_bytes
 
-        records = pd.read_parquet(
-            artifact_path,
-            filters=[("Backtest_id", "==", str(backtest_id))],
-        )
+            package = self.registry.result_packages
+            try:
+                record, native_path = package.require_candidate_artifact(
+                    run_id, str(backtest_id), ("perpetual_execution_equity_curve.v1",)
+                )
+            except ResultPackageError as exc:
+                if exc.is_preverification_absence or exc.code in {
+                    "candidate_not_published", "artifact_locator", "artifact_missing"
+                }:
+                    raise FileNotFoundError(
+                        f"Backtest execution equity curve not found for {backtest_id} in run {run_id}"
+                    ) from exc
+                raise
+            if record.get("schema_version") != "perpetual_execution_equity_curve.v1":
+                raise ResultPackageError("artifact_schema", "native CSV curve schema differs")
+            package.verify_artifact_path(run_id, native_path)
+            records = pd.read_parquet(BytesIO(read_bytes(native_path)))
+            if not {"Time", "Equity_value", "Backtest_id"}.issubset(records.columns):
+                raise ResultPackageError("artifact_schema", "native CSV curve columns are missing")
+            if not records["Backtest_id"].eq(str(backtest_id)).all():
+                raise ResultPackageError("candidate_identity", "native CSV curve contains another candidate")
+        else:
+            records = pd.read_parquet(
+                artifact_path,
+                filters=[("Backtest_id", "==", str(backtest_id))],
+            )
 
         if records.empty:
             raise FileNotFoundError(f"Backtest {backtest_id} not found in run {run_id}")
@@ -1708,6 +2429,8 @@ class AppAPIService:
                 continue
         return False
 
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
     def _has_metrics_renderable_output(self, run_id: str) -> bool:
         if not run_id:
             return False
@@ -1806,13 +2529,6 @@ class AppAPIService:
                 return None
             raise
 
-    @staticmethod
-    def _sanitize_generated_config_block(payload: Dict[str, Any]) -> Dict[str, Any]:
-        if not isinstance(payload, dict):
-            return {}
-        sanitized = copy.deepcopy(payload)
-        sanitized.pop("__config_file_path", None)
-        return sanitized
 
     def _has_renderable_wfa(self, run_id: str) -> bool:
         return self._has_artifact_type(run_id, "wfa_parquet")

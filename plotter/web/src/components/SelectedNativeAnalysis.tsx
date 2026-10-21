@@ -1,0 +1,81 @@
+import { InfoHint } from './InfoHint'
+import { useQuery } from '@tanstack/react-query'
+import { api,type PerpetualDetail } from '../api'
+import {percentageAnalysis,percentageReason} from './perpetualPercentage'
+
+export function useSelectedCandidateDetail(runId:string,candidateId:string,enabled:boolean) {
+  return useQuery({queryKey:['backtest-detail',runId,candidateId],
+    queryFn:({signal})=>api.backtestDetail(runId,candidateId,signal),enabled,staleTime:60000,gcTime:0})
+}
+
+/** Five display values from the same formal report queries used by the detail cards. */
+export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
+  detail:PerpetualDetail & {run_id?:string;backtest_id?:string};runId:string;candidateId:string;language:'en'|'zh-Hant'
+}) {
+  const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
+  const account=detail.execution_spec?.account
+  const identity=detail.run_id===runId && detail.backtest_id===candidateId && Boolean(account?.identity?.base_currency && account?.scales)
+  const summaryOnly=detail.result_materialization==='summary_only'
+  const enabled=identity && !summaryOnly
+  const equity=useQuery({queryKey:['perpetual-equity-report',runId,candidateId],queryFn:({signal})=>api.perpetualEquityReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
+  const trade=useQuery({queryKey:['perpetual-trade-report',runId,candidateId],queryFn:({signal})=>api.perpetualTradeReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
+  const reasonText=(reason?:string|null)=>({
+    no_positive_running_peak:text('沒有正數歷史高點。','No positive running peak.'),
+    non_positive_opening_equity:text('期初淨值不是正數。','Opening equity is not positive.'),
+    no_negative_drawdown:text('沒有負回撤可作分母。','No negative drawdown supplies a denominator.'),
+    no_positive_pnl:text('沒有已平倉正盈利週期。','No completed positive-profit cycles.'),
+    no_completed_cycles:text('沒有已平倉週期。','No completed cycles.'),
+    no_losing_pnl:text('沒有虧損金額可作分母。','No losing amount supplies a denominator.'),
+  } as Record<string,string>)[reason??''] ?? text('正式來源沒有提供此值，不能以零代替。','The formal source does not provide this value; zero is not substituted.')
+  const reportIssue=(kind:'equity'|'trade')=>{
+    if(!identity)return text('未提供：所選候選身份不一致。','Not provided: selected candidate identity differs.')
+    if(summaryOnly)return text('未提供：僅保存摘要，需完整候選資料。','Not provided: summary only; full candidate data is required.')
+    const query=kind==='equity'?equity:trade,report=query.data
+    if(query.isFetching)return text('載入所選候選…','Loading selected candidate…')
+    if(query.error)return text('未提供：報告讀取或來源驗證失敗。','Not provided: report read or source verification failed.')
+    if(!report || report.run_id!==runId || report.candidate_id!==candidateId || report.schema_version!==`perpetual_${kind}_report.v1`
+      || report.scope!=='candidate' || report.currency!==account.identity.base_currency || report.money_scale!==account.scales.money_scale
+      || report.available && (typeof report.source_hash!=='string' || !/^(?:sha256:)?[a-fA-F0-9]{64}$/.test(report.source_hash)))
+      return text('未提供：報告身份或來源不一致。','Not provided: report identity or source differs.')
+    if(!report.available)return text('未提供：','Not provided: ')+reasonText(report.reason)
+    return undefined
+  }
+  const value=(kind:'equity'|'trade',field:string,reason?:string|null,percent=false)=>{
+    const issue=reportIssue(kind)
+    if(issue)return issue
+    const report=(kind==='equity'?equity:trade).data!
+    const statistics=report.statistics as Record<string,unknown>|null
+    const n=field==='positive_gini'?trade.data?.positive_gini:statistics?.[field]
+    if(typeof n!=='number' || !Number.isFinite(n) || field==='completed_count' && (!Number.isSafeInteger(n)||n<0)
+      || field==='average_drawdown' && n>0 || field==='profit_factor' && n<0 || field==='positive_gini' && (n<0||n>1))
+      return text('未提供：','Not provided: ')+reasonText(reason)
+    return new Intl.NumberFormat(language,{minimumFractionDigits:field==='completed_count'?0:2,maximumFractionDigits:field==='completed_count'?0:2,...(percent?{style:'percent' as const}:{})}).format(n)
+  }
+  const fields=[
+    ['average_drawdown',text('平均回撤','Average drawdown'),value('equity','average_drawdown',equity.data?.statistics?.average_drawdown_reason,true)],
+    ['recovery_factor',text('恢復因子','Recovery factor'),value('equity','recovery_factor',equity.data?.statistics?.recovery_factor_reason)],
+    ['completed_count',text('已平倉週期','Completed cycles'),value('trade','completed_count')],
+    ['profit_factor',text('獲利因子','Profit factor'),value('trade','profit_factor',trade.data?.statistics?.profit_factor_reason)],
+    ['positive_gini',text('盈利吉尼係數（Gini）','Profit Gini'),value('trade','positive_gini',trade.data?.positive_lorenz_reason)],
+  ]
+  const help:Record<string,string>={
+    average_drawdown:text('每個回撤區間的最深跌幅取平均；使用完整保存估值。','Mean of the deepest drawdown in each episode, using all saved valuations.'),
+    recovery_factor:text('保存區間報酬與最大回撤的比值；缺少有效分母時不提供。','Saved-period return relative to maximum drawdown; unavailable without a valid denominator.'),
+    completed_count:text('已完成開倉至平倉的交易週期數，不含未平倉部位。','Count of completed entry-to-exit cycles, excluding open positions.'),
+    profit_factor:text('盈利合計除以虧損合計的絕對值，以倍數表示。','Total profits divided by absolute total losses, shown as a multiple.'),
+    positive_gini:text('衡量盈利交易之間的盈利集中程度，值越高越集中；範圍為 0 至 1。','Profit concentration among winning trades, from 0 to 1; higher means more concentrated.'),
+  }
+  const percentage=percentageAnalysis(trade.data)
+  const acfIssue=reportIssue('trade')
+  const acfText=acfIssue ?? (!percentage.available ? text('未提供：','Not provided: ')+percentageReason(percentage.reason,language)
+    : !percentage.acf.available ? text('未提供：','Not provided: ')+percentageReason(percentage.acf.reason,language)
+    : `lag 1: ${new Intl.NumberFormat(language,{minimumFractionDigits:2,maximumFractionDigits:2}).format(percentage.acf.points[0].correlation)} · ${text('全量已平倉週期','All completed cycles')}: ${percentage.completed_count}`)
+  return <div className="kpi-panel" data-testid="selected-native-analysis" data-run-id={runId} data-candidate-id={candidateId}>
+    <div className="kpi-panel-title">{text('所選候選分析','Selected candidate analysis')}</div>
+    <div className="kpi-compact-list">{fields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
+      <span className="kpi-compact-label">{label} <InfoHint label={label} body={help[key]} /></span><span className="kpi-compact-value" title={String(key==='positive_gini'?trade.data?.positive_gini:((key==='average_drawdown'||key==='recovery_factor'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key])} data-testid={'selected-native-'+key}>{display}</span>
+    </div>)}</div>
+    <details data-testid="selected-native-method"><summary>{text('分析口徑與自相關','Analysis basis and autocorrelation')} <InfoHint label={text('候選自相關摘要','Candidate autocorrelation summary')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text('分析來自完整估值與交易週期；主績效維持交易日結口徑，已平倉週期不等同舊版交易次數。','Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>
+    <p className="muted" data-testid="native-acf-summary">{text('交易淨報酬 ACF','Net trade-return ACF')}: {acfText}</p></details>
+  </div>
+}

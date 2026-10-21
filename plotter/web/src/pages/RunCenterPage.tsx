@@ -278,6 +278,7 @@ function jobTiming(job: Record<string, any>, nowMs: number, language: Language) 
       : formatDuration(elapsedEnd - startedAt, language)
   const ageMs = updatedAt === null ? 0 : nowMs - updatedAt
   const stale = status === 'running' && ageMs > 180000
+  const healthyLongRunning = status === 'running' && !stale && startedAt !== null && (elapsedEnd - startedAt) >= 180000
   return {
     elapsed,
     updated: cancelRequested
@@ -286,6 +287,7 @@ function jobTiming(job: Record<string, any>, nowMs: number, language: Language) 
         : 'stop requested'
       : formatAge(updatedAt, nowMs, language),
     stale,
+    healthyLongRunning,
   }
 }
 
@@ -1134,6 +1136,11 @@ export function RunCenterPage() {
                           </span>
                           {timing.stale ? (
                             <span>{language === 'zh-Hant' ? '超過 3 分鐘無更新，可能卡住或仍在長算' : 'no update for 3m; may be stuck or still computing'}</span>
+                          ) : null}
+                          {timing.healthyLongRunning ? (
+                            <span className="job-timing-healthy">
+                              {language === 'zh-Hant' ? '運行較久但仍正常：最近有進度或 heartbeat' : 'running longer than estimated but healthy: recent progress or heartbeat'}
+                            </span>
                           ) : null}
                         </div>
                         <pre className="log-view job-log-view">

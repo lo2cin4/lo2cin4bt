@@ -351,3 +351,73 @@ finite profit factor) remain unavailable; never manufacture a zero to remove N/A
 | `artifact_table_profiles` | Column/type/sample profiles for manifest artifacts. | Samples are for inspection, not full data replacement. |
 | `metric_field_catalog` | Auto-discovered numeric fields. | Future metrics appear here before docs catch up. |
 | `payload_index` | Map of included JSON payloads. | Missing payload means not generated or not ready. |
+
+
+## Composition Metric Contract v2
+
+New compositions carry `metric_contract_version = composition_metrics.v2`.
+Every generated MetricValue in `metrics`, `cash_attribution` and
+`trade_statistics` has an exact namespaced `metric_definitions` entry.
+The authoritative registry is
+[metric_catalog.rs](../../../rust/lo2cin4bt_core/src/composition/metric_catalog.rs);
+the composer rejects an unknown generated metric before publication.
+
+Each definition declares formula_id, unit, basis, definition, cost_scope,
+sample_basis, sample_count, producer and source_roles. A ratio can be a return
+fraction or a dimensionless statistic: Sharpe, Sortino and profit factor are
+never formatted as percentages. This registry documents 75 MetricValue fields;
+it does not claim that every field has completed independent financial review.
+
+The existing aligned UTC grid, 365-day year, request v1, 100-based unconverted
+research index and nine Parquet roles remain unchanged. MAR is fixed at zero
+for the explicitly named new downside fields. Existing Sharpe, Sortino,
+annualized_downside_risk and average_drawdown values remain available under
+their legacy keys, labeled separately in the UI. New effective-rf Sharpe uses
+actual elapsed intervals; all-sample Sortino excludes the seed and includes
+zero and positive returns in the denominator's sample count.
+
+Funded cycle statistics use actual source funding, include allocated source
+trade/borrow costs, and exclude outer transfer fees from cycle win/loss
+classification. Closed, boundary and open P&L plus separately recorded outer
+fees reconcile portfolio P&L. Missing ledger evidence is unavailable, not zero.
+
+New fields:
+
+| Namespaced field | Unit | Definition | Cost scope |
+| --- | --- | --- | --- |
+| `metrics.return_sample_count` | count | Number of true interval returns = valuation count minus one; no seed zero. | source_costs_in_nav_plus_outer_fees |
+| `metrics.profitable_period_ratio` | ratio | Count(r>0)/n over true interval returns; flat intervals stay in denominator. | source_costs_in_nav_plus_outer_fees |
+| `metrics.downside_risk_mar_zero` | ratio | sqrt(sum(min(r,0)^2)/n); MAR is explicitly fixed at zero; denominator includes all returns. | source_costs_in_nav_plus_outer_fees |
+| `metrics.annualized_downside_risk_mar_zero` | ratio | Full-sample MAR=0 downside deviation times sqrt(A), a historical scaling convention. | source_costs_in_nav_plus_outer_fees |
+| `metrics.sortino_mar_zero` | ratio | mean(r)/sqrt(sum(min(r,0)^2)/n) times sqrt(A); numerator and denominator both use MAR=0. | source_costs_in_nav_plus_outer_fees |
+| `metrics.sharpe_effective_rf` | ratio | mean(r-f_t)/sample_std(r-f_t) times sqrt(A), f_t=expm1(log1p(annual_rf)*actual_interval_years). | source_costs_in_nav_plus_outer_fees |
+| `metrics.average_underwater_drawdown` | ratio | Mean of all strictly negative underwater valuation drawdowns; no underwater observations is unavailable. | source_costs_in_nav_plus_outer_fees |
+| `metrics.average_episode_drawdown` | ratio | Explicit alias of the legacy mean of drawdown episode minima, including an unresolved episode. | source_costs_in_nav_plus_outer_fees |
+| `metrics.scheduled_rebalances` | count | Eligible scheduled checkpoints, including zero-turnover checks; seed and terminal excluded. | not_applicable |
+| `metrics.rebalance_count` | count | Count of events with positive gross transfer notional; not transfer-table row count. | not_applicable |
+| `metrics.total_turnover` | ratio | Sum over events: purchases plus redemptions / equity before outer transfer fees. | not_applicable |
+| `metrics.avg_turnover` | ratio | Total two-sided turnover / active event count; no active events is unavailable. | not_applicable |
+| `metrics.avg_scheduled_turnover` | ratio | Total two-sided turnover / scheduled event count, including zero-turnover checkpoints. | not_applicable |
+| `metrics.time_weighted_long_exposure` | ratio | Left-endpoint time average of source long exposures weighted by actual sleeve NAV; valuation-grid estimate; terminal snapshot has zero duration. | not_applicable |
+| `metrics.time_weighted_short_exposure` | ratio | Left-endpoint time average of source short exposures weighted by actual sleeve NAV; valuation-grid estimate; terminal snapshot has zero duration. | not_applicable |
+| `metrics.time_weighted_cash_weight` | ratio | Left-endpoint time average of source cash weights weighted by actual sleeve NAV; valuation-grid estimate; terminal snapshot has zero duration. | not_applicable |
+| `metrics.time_weighted_gross_exposure` | ratio | Left-endpoint time average of long plus short exposure; valuation-grid estimate; terminal snapshot has zero duration. | not_applicable |
+| `metrics.time_weighted_net_exposure` | ratio | Left-endpoint time average of long minus short exposure; valuation-grid estimate; terminal snapshot has zero duration. | not_applicable |
+| `metrics.time_weighted_gross_holdings` | count | Left-endpoint time average of count of assets with sum(source absolute weights * actual sleeve weight) > 1e-12; valuation-grid estimate; terminal snapshot has zero duration. | not_applicable |
+| `cash_attribution.winning_closed_count` | count | Number of complete attributed closed cycles with net P&L > 0; missing ledger is unavailable. | source_costs_in_attributed_pnl_outer_fees_separate |
+| `cash_attribution.losing_closed_count` | count | Number of complete attributed closed cycles with net P&L < 0; missing ledger is unavailable. | source_costs_in_attributed_pnl_outer_fees_separate |
+| `cash_attribution.flat_closed_count` | count | Number of complete attributed closed cycles with net P&L exactly zero before display rounding. | source_costs_in_attributed_pnl_outer_fees_separate |
+| `cash_attribution.average_net_pnl` | index_units | Sum attributed complete closed net P&L / complete closed count, including flat cycles. | source_costs_in_attributed_pnl_outer_fees_separate |
+| `cash_attribution.payoff_ratio` | ratio | Mean winning attributed closed P&L / abs(mean losing attributed closed P&L); both groups required. | source_costs_in_attributed_pnl_outer_fees_separate |
+| `cash_attribution.source_trade_cost_total` | index_units | Sum attributed source trade costs across closed, boundary and open cycles; already deducted in NAV. | source_costs_in_attributed_pnl_outer_fees_separate |
+| `cash_attribution.source_borrow_cost_total` | index_units | Sum attributed source borrow costs across all cycle scopes; already deducted in NAV. | source_costs_in_attributed_pnl_outer_fees_separate |
+
+Table additions: `composition_equity.rebalance_scheduled` is a boolean
+checkpoint flag (excluding seed and terminal valuation), while
+`composition_assets.gross_weight` sums absolute sleeve-funded asset
+weights before opposing positions cancel. Missing holdings remain null.
+Time-weighted exposures/counts weight the left endpoint by the elapsed interval;
+they are valuation-grid estimates, not intraperiod execution reconstructions.
+
+Older saved manifests do not receive invented v2 metadata or recalculated
+values. Create a new composition from verified saved sources for this contract.

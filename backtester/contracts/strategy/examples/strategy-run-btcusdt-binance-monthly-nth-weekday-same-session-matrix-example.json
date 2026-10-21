@@ -150,7 +150,8 @@
     "cost": {
       "transaction_cost": 0.001,
       "slippage": 0.0005
-    }
+    },
+    "rust_timeout_seconds": 600
   },
   "risk": {
     "max_positions": 1,
@@ -180,7 +181,13 @@
   },
   "combo_limits": {
     "warn_combos": 28,
-    "hard_cap_combos": 40
+    "hard_cap_combos": 40,
+    "execution_selection": [
+      {
+        "month_week": 1,
+        "weekday": "monday"
+      }
+    ]
   },
   "metricstracker": {
     "enable_metrics_analysis": true,
@@ -204,6 +211,79 @@
       "Daily crypto candles approximate same-session open/close under exchange UTC candle conventions and are not executable fill guarantees.",
       "This public example is for local research and contract testing only.",
       "It is not a profitability claim, WFA pass, live-trading signal, broker instruction, or investment advice."
+    ]
+  },
+  "simulation": {
+    "account": {
+      "starting_balance": 1000.0,
+      "account_type": "cash",
+      "leverage_limit": 1.0
+    },
+    "cash_quantity_capability": {
+      "schema_version": "cash_quantity_execution.v4",
+      "model": "cash_spot_quantity",
+      "account_scope": "cash",
+      "position_scope": "long_only_netting",
+      "settlement_scope": "single_currency",
+      "base_currency": "USD",
+      "order_type": "market",
+      "time_in_force": "ioc",
+      "price_basis": "raw_tradable",
+      "price_scale": 2,
+      "quantity_scale": 8,
+      "money_scale": 8,
+      "price_increment": 1,
+      "quantity_increment": 100,
+      "money_increment": 1,
+      "rounding": "round_half_even",
+      "sizing_rounding": "floor_to_quantity_increment",
+      "fee_model": {
+        "kind": "fixed_plus_notional_bps",
+        "fixed_fee_atoms": "0",
+        "notional_bps": 10,
+        "fee_currency": "USD"
+      },
+      "slippage_model": {
+        "kind": "basis_points",
+        "bps": 5
+      },
+      "settlement_currency_source": {
+        "provider": "coinbase",
+        "connector": "coinbase_rust_v1",
+        "canonical_source_id": "settlement_currency",
+        "instrument": "BTC-USD",
+        "currency_field": "currency",
+        "source_identity": "simulation:coinbase-product:BTC-USD:quote-USD"
+      },
+      "raw_price_source": {
+        "basis": "raw_tradable",
+        "instrument_price_field": "close",
+        "execution_price_field": "open",
+        "provider": "coinbase",
+        "connector": "coinbase_rust_v1",
+        "canonical_source_id": "execution_daily",
+        "source_identity": "coinbase_rust_v1:BTC-USD:raw_daily",
+        "corporate_action_policy": "reject_if_unresolved"
+      },
+      "capacity_policy": {
+        "kind": "prior_completed_bar",
+        "quantity_field": "volume",
+        "completed_at_field": "close_timestamp",
+        "source_id_field": "source_id",
+        "identity_field": "source_identity",
+        "max_fills_per_order": 1
+      },
+      "execution_timing": {
+        "mode": "scheduled_bar_proxy"
+      }
+    },
+    "instrument_terms": [
+      {
+        "symbol": "BTC-USD",
+        "instrument_id": "BTC-USD",
+        "settlement_currency": "USD",
+        "corporate_action_status": "none"
+      }
     ]
   }
 }

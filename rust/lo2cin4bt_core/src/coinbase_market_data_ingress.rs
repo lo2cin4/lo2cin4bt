@@ -412,12 +412,17 @@ where
         .tempdir_in(parent)
         .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
     let staged = scratch.path().join("coinbase-reference.parquet");
+    validate_ingress_request(&input)?;
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staged)
         .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
-    let mut writer = ArrowWriter::try_new(file, reference_schema(), None)
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(input.batch_rows))
+        .set_max_row_group_bytes(Some(COINBASE_MAX_LIVE_BYTES))
+        .build();
+    let mut writer = ArrowWriter::try_new(file, reference_schema(), Some(properties))
         .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
     let canonical_input = input.clone();
     let mut result =

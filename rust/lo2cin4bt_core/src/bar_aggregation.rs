@@ -112,18 +112,63 @@ pub struct ExecutionBarIndex {
     execution_sequences: Vec<u64>,
 }
 
+/// Immutable source fields shared by column consumers and materialized bars.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SourceBarView<'a> {
+    pub stream_id: &'a str,
+    pub external_execution_sequence: u64,
+    pub bar_open_timestamp: &'a str,
+    pub event_timestamp: &'a str,
+    pub available_timestamp: &'a str,
+    pub session_label: &'a str,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
+impl SourceBar {
+    pub(crate) fn as_view(&self) -> SourceBarView<'_> {
+        SourceBarView { stream_id: &self.stream_id,
+            external_execution_sequence: self.external_execution_sequence,
+            bar_open_timestamp: &self.bar_open_timestamp, event_timestamp: &self.event_timestamp,
+            available_timestamp: &self.available_timestamp, session_label: &self.session_label,
+            open: self.open, high: self.high, low: self.low, close: self.close, volume: self.volume }
+    }
+}
+
+impl SourceBarView<'_> {
+    pub(crate) fn to_owned(self) -> SourceBar {
+        SourceBar { stream_id: self.stream_id.to_string(),
+            external_execution_sequence: self.external_execution_sequence,
+            bar_open_timestamp: self.bar_open_timestamp.to_string(),
+            event_timestamp: self.event_timestamp.to_string(),
+            available_timestamp: self.available_timestamp.to_string(),
+            session_label: self.session_label.to_string(),
+            open: self.open, high: self.high, low: self.low, close: self.close, volume: self.volume }
+    }
+}
+
 impl ExecutionBarIndex {
     pub fn new(execution_bars: &[SourceBar]) -> Result<Self, BarAggregationError> {
-        let expected_stream_id = execution_bars.first().map(|bar| bar.stream_id.as_str());
-        let mut open_nanos = Vec::with_capacity(execution_bars.len());
-        let mut execution_sequences = Vec::with_capacity(execution_bars.len());
+        Self::from_rows(execution_bars.len(), execution_bars.iter().map(SourceBar::as_view))
+    }
+
+    pub(crate) fn from_rows<'a>(row_count: usize,
+        rows: impl Iterator<Item = SourceBarView<'a>>,
+    ) -> Result<Self, BarAggregationError> {
+        let mut rows = rows.peekable();
+        let expected_stream_id = rows.peek().map(|bar| bar.stream_id);
+        let mut open_nanos = Vec::with_capacity(row_count);
+        let mut execution_sequences = Vec::with_capacity(row_count);
         let mut previous_close = None;
         let mut previous_sequence = None;
-        for bar in execution_bars {
+        for bar in rows {
             if expected_stream_id.is_some_and(|expected| bar.stream_id != expected) {
                 return Err(BarAggregationError::SourceStreamMismatch {
                     expected: expected_stream_id.unwrap_or_default().to_string(),
-                    actual: bar.stream_id.clone(),
+                    actual: bar.stream_id.to_string(),
                 });
             }
             let open = parse_utc_nanos(&bar.bar_open_timestamp)?;
@@ -131,27 +176,27 @@ impl ExecutionBarIndex {
             let available = parse_utc_nanos(&bar.available_timestamp)?;
             if open >= close {
                 return Err(BarAggregationError::InvalidBar {
-                    timestamp: bar.event_timestamp.clone(),
+                    timestamp: bar.event_timestamp.to_string(),
                     reason: "bar open must be earlier than bar close".to_string(),
                 });
             }
             if available < close {
                 return Err(BarAggregationError::InvalidBar {
-                    timestamp: bar.event_timestamp.clone(),
+                    timestamp: bar.event_timestamp.to_string(),
                     reason: "available timestamp cannot precede the execution bar close"
                         .to_string(),
                 });
             }
             if previous_close.is_some_and(|previous| open < previous || close <= previous) {
                 return Err(BarAggregationError::NonContiguousSource {
-                    timestamp: bar.event_timestamp.clone(),
+                    timestamp: bar.event_timestamp.to_string(),
                     reason: "execution bars overlap, duplicate or move backwards".to_string(),
                 });
             }
             if previous_sequence.is_some_and(|previous| bar.external_execution_sequence <= previous)
             {
                 return Err(BarAggregationError::NonContiguousSource {
-                    timestamp: bar.event_timestamp.clone(),
+                    timestamp: bar.event_timestamp.to_string(),
                     reason: "execution sequence is not strictly increasing".to_string(),
                 });
             }

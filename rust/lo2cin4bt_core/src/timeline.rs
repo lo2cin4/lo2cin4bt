@@ -1,6 +1,6 @@
 use crate::computed_fields::returns::simple_return;
 use crate::result_validator::{
-    validate_result_tables, ResultTableView, ResultValidationError, ResultValidationReport,
+    validate_result_tables_with_progress, ResultTableView, ResultValidationError, ResultValidationReport,
 };
 use crate::risk::{
     RiskControlError, RiskControlState, RiskRunMode, PERMANENT_STOP_ACTION, SHADOW_ACTION,
@@ -18,8 +18,14 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+pub(crate) mod streamed_results;
+pub(crate) mod event_sources;
+pub(crate) mod checkpoint_sources;
+
 #[derive(Debug, Error, PartialEq)]
 pub enum TimelineAccountingError {
+    #[error("timeline execution canceled")]
+    Canceled,
     #[error(transparent)]
     TradeLedger(#[from] LedgerError),
     #[error("starting equity must be positive")]
@@ -34,6 +40,8 @@ pub enum TimelineAccountingError {
     InvalidMaxGrossExposure,
     #[error("timeline input requires at least one checkpoint")]
     EmptyCheckpoints,
+    #[error("invalid checkpoint source: {0}")]
+    InvalidCheckpointSource(String),
     #[error("checkpoint phase must be open or close: {0}")]
     InvalidPhase(String),
     #[error("timeline action must be apply_position_decision, enter, exit, flatten, or set_target_weights: {0}")]
@@ -81,7 +89,7 @@ pub struct TimelineAccountingConfig {
     #[serde(default)]
     pub metric_risk_free_rate: f64,
     #[serde(default)]
-    pub session_label_by_event_time: BTreeMap<String, String>,
+    pub session_label_by_event_time: crate::session_labels::SessionLabelMap,
     #[serde(default)]
     pub position_policy: TimelinePositionPolicy,
     #[serde(default)]
@@ -103,7 +111,7 @@ impl Default for TimelineAccountingConfig {
             borrow_day_count: default_borrow_day_count(),
             metric_time_unit: default_metric_time_unit(),
             metric_risk_free_rate: 0.0,
-            session_label_by_event_time: BTreeMap::new(),
+            session_label_by_event_time: Default::default(),
             position_policy: TimelinePositionPolicy::default(),
             risk_gates: TimelineRiskGateConfig::default(),
             simulated_venue: SimulatedVenueConfig::default(),
@@ -299,356 +307,44 @@ struct DrawdownRecoveryState {
 pub fn run_timeline_accounting(
     input: TimelineAccountingInput,
 ) -> Result<TimelineAccountingSummary, TimelineAccountingError> {
-    validate_config(&input.config)?;
-    if input.checkpoints.is_empty() {
-        return Err(TimelineAccountingError::EmptyCheckpoints);
-    }
+    run_timeline_accounting_with_control(input, &||false, &|_, _|{})
+}
 
-    let mut checkpoints = input.checkpoints;
-    for checkpoint in &checkpoints {
-        validate_checkpoint(checkpoint, &input.config)?;
-    }
-    checkpoints.sort_by_key(|checkpoint| {
-        (
-            checkpoint.date.clone(),
-            phase_rank(&checkpoint.phase).unwrap_or(99),
-        )
-    });
-
-    let mut equity = input.config.starting_equity;
-    let start_equity = equity;
-    let mut trade_ledger = AssetTradeLedger::new(start_equity)?;
-    let mut previous_weights: BTreeMap<String, f64> = BTreeMap::new();
-    let mut previous_cash_weight = 1.0;
-    let mut events = Vec::with_capacity(checkpoints.len());
-    let mut daily_events = Vec::new();
-    let mut current_daily: Option<DailyAccumulator> = None;
-    let mut active_rebalances = 0usize;
-    let mut turnover_sum = 0.0;
-    let mut gross_sum = 0.0;
-    let mut equity_peak = equity;
-    let mut risk_gate_events: Vec<TimelineRiskGateEvent> = Vec::new();
-    let mut drawdown_recovery = DrawdownRecoveryState::default();
-    let mut settlement_ledger = SettlementLedger::default();
-    let mut session_progress = SessionProgress::default();
-
-    for mut checkpoint in checkpoints {
-        let session = session_progress
-            .observe(&checkpoint.date, &input.config.session_label_by_event_time)
-            .map_err(TimelineAccountingError::InvalidSessionProgress)?;
-        if session.advanced {
-            settlement_ledger.advance_session();
-            if let Some(daily) = current_daily.take() {
-                daily_events.push(daily.finish(&previous_weights, previous_cash_weight, equity));
-            }
-        }
-        let charge_borrow = current_daily.is_none();
-        if current_daily.is_none() {
-            current_daily = Some(DailyAccumulator::new(session.label));
-        }
-        validate_held_asset_returns(&checkpoint.returns, &previous_weights)?;
-
-        let equity_before_borrow = equity;
-        let short_gross = previous_weights
-            .values()
-            .filter(|weight| **weight < 0.0)
-            .map(|weight| weight.abs())
-            .sum::<f64>();
-        let borrow_cost =
-            if charge_borrow && short_gross > 0.0 && input.config.short_borrow_rate_annual > 0.0 {
-                equity * short_gross * input.config.short_borrow_rate_annual
-                    / input.config.borrow_day_count as f64
-            } else {
-                0.0
-            };
-        equity = (equity - borrow_cost).max(0.0);
-        let equity_before_return = equity;
-        let assets = asset_union(&previous_weights, &checkpoint.returns, &checkpoint.actions);
-        let mut asset_values: BTreeMap<String, f64> = BTreeMap::new();
-        let mut contribution = BTreeMap::new();
-        let mut pre_trade_equity = equity_before_return * previous_cash_weight;
-        for asset in &assets {
-            let previous_weight = *previous_weights.get(asset).unwrap_or(&0.0);
-            let asset_return = *checkpoint.returns.get(asset).unwrap_or(&0.0);
-            let value_before = equity_before_return * previous_weight;
-            let value_after = value_before * (1.0 + asset_return);
-            asset_values.insert(asset.clone(), value_after);
-            contribution.insert(asset.clone(), previous_weight * asset_return);
-            pre_trade_equity += value_after;
-        }
-
-        let portfolio_return = if equity_before_return > 0.0 {
-            simple_return(pre_trade_equity, equity_before_return)
-        } else {
-            0.0
-        };
-        let drift_weights = if pre_trade_equity > 0.0 {
-            asset_values
-                .iter()
-                .filter_map(|(asset, value)| {
-                    if value.abs() > 1e-12 {
-                        Some((asset.clone(), value / pre_trade_equity))
-                    } else {
-                        None
-                    }
-                })
-                .collect::<BTreeMap<_, _>>()
-        } else {
-            BTreeMap::new()
-        };
-
-        let mut current_weights = drift_weights.clone();
-        let pnl = contribution
-            .iter()
-            .map(|(asset, value)| (asset.clone(), equity_before_return * value))
-            .collect();
-        trade_ledger.accrue(
-            &pnl,
-            &short_costs(&previous_weights, borrow_cost)?,
-            None,
-            pre_trade_equity,
-        )?;
-        let mut checkpoint_turnover = 0.0;
-        let mut checkpoint_trade_cost = 0.0;
-        let mut action_events = Vec::with_capacity(checkpoint.actions.len());
-        equity = pre_trade_equity;
-        equity_peak = equity_peak.max(equity);
-        if maintenance_margin_breached(&current_weights, &input.config.simulated_account) {
-            let observed = gross_exposure(&current_weights)
-                * input.config.simulated_account.maintenance_margin_ratio;
-            risk_gate_events.push(risk_gate_event(
-                &checkpoint.date,
-                &checkpoint.phase,
-                "maintenance_margin",
-                1.0,
-                observed,
-                "margin_liquidation".to_string(),
-                current_weights.keys().cloned().collect(),
-                &BTreeMap::new(),
-            ));
-            checkpoint.actions.insert(
-                0,
-                TimelineActionInput {
-                    action: "flatten".to_string(),
-                    target_weights: BTreeMap::new(),
-                    reason: Some("maintenance_margin_liquidation".to_string()),
-                },
-            );
-        }
-
-        if drawdown_recovery.control.is_shadow() {
-            let newly_armed = update_timeline_shadow_recovery_state(
-                &mut drawdown_recovery,
-                &checkpoint,
-                &input.config,
-            )?;
-            if newly_armed {
-                risk_gate_events.push(risk_gate_event(
-                    &checkpoint.date,
-                    &checkpoint.phase,
-                    "max_drawdown",
-                    drawdown_recovery.control.recovery_target(),
-                    drawdown_recovery.shadow_equity,
-                    SHADOW_RECOVERY_ARMED_ACTION.to_string(),
-                    drawdown_recovery.shadow_weights.keys().cloned().collect(),
-                    &drawdown_recovery.shadow_weights,
-                ));
-            }
-        }
-
-        for (action_index, action) in checkpoint.actions.into_iter().enumerate() {
-            let action_name = normalize_action(&action.action)?;
-            let before_weights = current_weights.clone();
-            let (policy_target_weights, skipped, skip_reason) = apply_action_policy(
-                &input.config,
-                &action_name,
-                &before_weights,
-                &action.target_weights,
-            )?;
-            if !drawdown_recovery.control.live_orders_allowed()
-                && !drawdown_recovery.control.recovery_armed()
-            {
-                let target_weights = BTreeMap::new();
-                current_weights = target_weights.clone();
-                action_events.push(TimelineActionEvent {
-                    action: action_name,
-                    reason: action.reason,
-                    skipped: true,
-                    skip_reason: Some(match drawdown_recovery.control.mode() {
-                        RiskRunMode::PermanentStopped => "permanent_stop_active".to_string(),
-                        RiskRunMode::Shadow => "shadow_recovery_active".to_string(),
-                        RiskRunMode::Live => unreachable!(),
-                    }),
-                    turnover: 0.0,
-                    trade_cost: 0.0,
-                    before_weights: trim_weights(&before_weights),
-                    target_weights,
-                    orders: Vec::new(),
-                    settlements: Vec::new(),
-                    risk_gate_events: Vec::new(),
-                });
-                continue;
-            }
-            if drawdown_recovery.control.is_shadow() && drawdown_recovery.control.recovery_armed() {
-                risk_gate_events.push(risk_gate_event(
-                    &checkpoint.date,
-                    &checkpoint.phase,
-                    "max_drawdown",
-                    drawdown_recovery.control.recovery_target(),
-                    equity,
-                    SHADOW_RECOVERY_RESUMED_ACTION.to_string(),
-                    policy_target_weights.keys().cloned().collect(),
-                    &policy_target_weights,
-                ));
-                drawdown_recovery.control.resume_on_next_action();
-                drawdown_recovery.shadow_equity = 0.0;
-                drawdown_recovery.shadow_weights.clear();
-                drawdown_recovery.shadow_cash_weight = 0.0;
-                equity_peak = equity;
-            }
-            let daily_return_so_far = current_daily
-                .as_ref()
-                .map(|daily| daily.portfolio_return)
-                .unwrap_or(0.0)
-                + portfolio_return;
-            let (target_weights, action_risk_events) = apply_risk_gates(
-                &input.config.risk_gates,
-                &assets,
-                &before_weights,
-                &policy_target_weights,
-                equity,
-                equity_peak,
-                daily_return_so_far,
-                &checkpoint.date,
-                &checkpoint.phase,
-            );
-            if let Some(event) = action_risk_events.iter().find(|event| {
-                event.action == SHADOW_ACTION || event.action == PERMANENT_STOP_ACTION
-            }) {
-                if event.action == SHADOW_ACTION {
-                    drawdown_recovery = initialize_timeline_shadow_recovery_state(
-                        equity,
-                        equity_peak,
-                        &before_weights,
-                        &policy_target_weights,
-                        &input.config,
-                    )?;
-                } else {
-                    drawdown_recovery
-                        .control
-                        .activate(PERMANENT_STOP_ACTION, equity_peak)?;
-                }
-            }
-            let execution = execute_target_weight_orders(
-                &format!("{}:{}:{action_index}", checkpoint.date, checkpoint.phase),
-                &before_weights,
-                &target_weights,
-                &input.config.simulated_venue,
-                &input.config.simulated_account,
-            )?;
-            for settlement in &execution.settlements {
-                settlement_ledger.submit(settlement.clone());
-            }
-            let turnover = execution.turnover;
-            let ledger_equity_before = equity;
-            let trade_cost = if turnover > 0.0 && input.config.cost_rate > 0.0 {
-                let cost = equity * turnover * input.config.cost_rate;
-                equity *= (1.0 - turnover * input.config.cost_rate).max(0.0);
-                cost
-            } else {
-                0.0
-            };
-            if turnover > 1e-12 {
-                active_rebalances += 1;
-            }
-            checkpoint_turnover += turnover;
-            checkpoint_trade_cost += trade_cost;
-            trade_ledger.execute(
-                &checkpoint.date,
-                &checkpoint.phase,
-                ledger_equity_before,
-                equity,
-                &before_weights,
-                &execution.resulting_weights,
-                &execution.orders,
-            )?;
-            current_weights = execution.resulting_weights.clone();
-            action_events.push(TimelineActionEvent {
-                action: action_name,
-                reason: action.reason,
-                skipped,
-                skip_reason,
-                turnover,
-                trade_cost,
-                before_weights: trim_weights(&before_weights),
-                target_weights: trim_weights(&execution.resulting_weights),
-                orders: execution.orders,
-                settlements: execution.settlements,
-                risk_gate_events: action_risk_events.clone(),
-            });
-            risk_gate_events.extend(action_risk_events);
-        }
-
-        previous_weights = trim_weights(&current_weights);
-        previous_cash_weight = cash_weight_for(&previous_weights);
-        let gross_exposure = gross_exposure(&previous_weights);
-        let cost_drag = if equity_before_borrow > 0.0 {
-            (checkpoint_trade_cost + borrow_cost) / equity_before_borrow
-        } else {
-            0.0
-        };
-        turnover_sum += checkpoint_turnover;
-        gross_sum += gross_exposure;
-        if let Some(daily) = current_daily.as_mut() {
-            daily.portfolio_return += portfolio_return;
-            daily.turnover += checkpoint_turnover;
-            daily.trade_cost += checkpoint_trade_cost;
-            daily.borrow_cost += borrow_cost;
-            daily.cost_drag += cost_drag;
-            add_contribution(&mut daily.contribution, &contribution);
-        }
-
-        trade_ledger.checkpoint(&checkpoint.date, equity)?;
-        events.push(TimelineCheckpointEvent {
-            date: checkpoint.date,
-            phase: normalize_phase(&checkpoint.phase)?,
-            equity_before_return,
-            equity_before_trade: pre_trade_equity,
-            equity_after_trade: equity,
-            portfolio_return,
-            turnover: checkpoint_turnover,
-            trade_cost: checkpoint_trade_cost,
-            borrow_cost,
-            cost_drag,
-            cash_weight: previous_cash_weight,
-            gross_exposure,
-            active_positions: active_positions(&previous_weights),
-            target_weights: previous_weights.clone(),
-            drift_weights: trim_weights(&drift_weights),
-            contribution,
-            actions: action_events,
-        });
-    }
-
-    if let Some(daily) = current_daily.take() {
-        daily_events.push(daily.finish(&previous_weights, previous_cash_weight, equity));
-    }
-
-    let checkpoints = events.len();
-    let settlement_events = settlement_ledger.events().to_vec();
+pub(crate) fn run_timeline_accounting_with_control(
+    input: impl Into<checkpoint_sources::TimelineExecutionInput>,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
+) -> Result<TimelineAccountingSummary, TimelineAccountingError> {
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
+    let input=input.into();
+    validate_config(input.config())?;
+    let mut events = Vec::with_capacity(input.len());
+    let TimelineKernelSummary {
+        start_equity,final_equity:equity,checkpoints,active_rebalances,
+        average_turnover,average_gross_exposure,intraday_max_drawdown,
+        daily_events,risk_gate_events,settlement_events,ledger,config,
+    } = input.run(canceled,progress,&mut |event| {
+        events.push(event); Ok(())
+    })?;
+    progress("result_materialization_started", 0);
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
     let mut result_tables = build_result_tables(
         &events,
         &daily_events,
         &risk_gate_events,
         &settlement_events,
-        &input.config.session_label_by_event_time,
-    );
-    let ledger = trade_ledger.finish(equity)?;
+        &config.session_label_by_event_time,
+        canceled,
+        progress,
+    )?;
+    progress("result_materialization_completed", checkpoints);
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
+    let ledger=ledger.into_inline()?;
     result_tables.asset_trade_ledger = ledger.cycles;
     result_tables.asset_fill_ledger = ledger.fills;
     result_tables.asset_ledger_summary = ledger.summary;
     result_tables.asset_pnl_ledger = ledger.pnl;
-    let result_validation = validate_result_tables(ResultTableView {
+    let result_validation = validate_result_tables_with_progress(ResultTableView {
         result_schema_version: &result_tables.schema_version,
         equity_curve: &result_tables.equity_curve,
         execution_equity_curve: &result_tables.execution_equity_curve,
@@ -663,7 +359,9 @@ pub fn run_timeline_accounting(
             summary: &result_tables.asset_ledger_summary,
             pnl: Some(&result_tables.asset_pnl_ledger),
         }),
-    })?;
+    }, &|bytes| progress("result_hash_bytes", bytes))?;
+    progress("result_validation_completed", checkpoints);
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
     Ok(TimelineAccountingSummary {
         start_equity,
         final_equity: equity,
@@ -671,9 +369,9 @@ pub fn run_timeline_accounting(
         checkpoints,
         days: daily_events.len(),
         active_rebalances,
-        average_turnover: turnover_sum / checkpoints as f64,
-        average_gross_exposure: gross_sum / checkpoints as f64,
-        intraday_max_drawdown: intraday_max_drawdown(&events, daily_events.len(), start_equity),
+        average_turnover: average_turnover,
+        average_gross_exposure: average_gross_exposure,
+        intraday_max_drawdown: intraday_max_drawdown,
         events,
         daily_events,
         risk_gate_events,
@@ -683,40 +381,67 @@ pub fn run_timeline_accounting(
     })
 }
 
+fn materialize_rows_with_control<T>(
+    events: &[T],
+    operation: &str,
+    collapse_same_time: bool,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
+    build: impl Fn(&[T]) -> Vec<BTreeMap<String, Value>>,
+) -> Result<Vec<BTreeMap<String, Value>>, TimelineAccountingError> {
+    let mut rows = Vec::new();
+    visit_materialized_rows_with_control(events, operation, collapse_same_time, canceled, progress,
+        build, &mut |row| { rows.push(row); Ok(()) })?;
+    Ok(rows)
+}
+
 fn build_result_tables(
     events: &[TimelineCheckpointEvent],
     daily_events: &[TimelineDailyEvent],
     risk_gate_events: &[TimelineRiskGateEvent],
     settlement_events: &[SettlementEvent],
-    session_label_by_event_time: &BTreeMap<String, String>,
-) -> TimelineResultTables {
-    TimelineResultTables {
-        schema_version: "rust_timeline_result_tables.v1".to_string(),
-        equity_curve: build_equity_rows(daily_events),
-        execution_equity_curve: build_execution_equity_rows(events, session_label_by_event_time),
-        holdings: build_holding_rows(events),
-        rebalance_audit: build_rebalance_rows(events),
-        rebalance_trades: build_trade_rows(events),
-        risk_gate_events: build_risk_gate_rows(risk_gate_events),
-        settlements: build_settlement_rows(settlement_events),
-        ..TimelineResultTables::default()
+    session_label_by_event_time: &crate::session_labels::SessionLabelMap,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
+) -> Result<TimelineResultTables, TimelineAccountingError> {
+    let mut execution_assets = BTreeSet::new();
+    let mut daily_assets = BTreeSet::new();
+    let mut consumed = 0;
+    for chunk in events.chunks(8192) {
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+        execution_assets.extend(chunk.iter().flat_map(|event|
+            event.target_weights.keys().chain(event.contribution.keys()).cloned()));
+        consumed += chunk.len();
+        progress("result_execution_assets_scanned", consumed);
     }
+    consumed = 0;
+    for chunk in daily_events.chunks(8192) {
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+        daily_assets.extend(chunk.iter().flat_map(|event|
+            event.target_weights.keys().chain(event.contribution.keys()).cloned()));
+        consumed += chunk.len();
+        progress("result_daily_assets_scanned", consumed);
+    }
+    Ok(TimelineResultTables {
+        schema_version: "rust_timeline_result_tables.v1".to_string(),
+        equity_curve: materialize_rows_with_control(daily_events,"result_equity_inputs",false,canceled,progress,
+            |chunk|build_equity_rows(chunk,&daily_assets))?,
+        execution_equity_curve: materialize_rows_with_control(events,"result_execution_equity_inputs",true,canceled,progress,
+            |chunk|build_execution_equity_rows(chunk,session_label_by_event_time,&execution_assets))?,
+        holdings: materialize_rows_with_control(events,"result_holdings_inputs",false,canceled,progress,build_holding_rows)?,
+        rebalance_audit: materialize_rows_with_control(events,"result_rebalance_inputs",false,canceled,progress,build_rebalance_rows)?,
+        rebalance_trades: materialize_rows_with_control(events,"result_trade_inputs",false,canceled,progress,build_trade_rows)?,
+        risk_gate_events: materialize_rows_with_control(risk_gate_events,"result_risk_inputs",false,canceled,progress,build_risk_gate_rows)?,
+        settlements: materialize_rows_with_control(settlement_events,"result_settlement_inputs",false,canceled,progress,build_settlement_rows)?,
+        ..TimelineResultTables::default()
+    })
 }
 
 fn build_execution_equity_rows(
     events: &[TimelineCheckpointEvent],
-    session_label_by_event_time: &BTreeMap<String, String>,
+    session_label_by_event_time: &crate::session_labels::SessionLabelMap,
+    assets: &BTreeSet<String>,
 ) -> Vec<BTreeMap<String, Value>> {
-    let assets = events
-        .iter()
-        .flat_map(|event| {
-            event
-                .target_weights
-                .keys()
-                .chain(event.contribution.keys())
-                .cloned()
-        })
-        .collect::<BTreeSet<_>>();
     let mut rows: Vec<BTreeMap<String, Value>> = Vec::new();
     for event in events {
         let mut row = BTreeMap::new();
@@ -725,7 +450,7 @@ fn build_execution_equity_rows(
             "Session_label".to_string(),
             json!(session_label_by_event_time
                 .get(&event.date)
-                .cloned()
+                .map(str::to_string)
                 .unwrap_or_else(|| event.date.clone())),
         );
         row.insert("Equity_value".to_string(), json!(event.equity_after_trade));
@@ -749,6 +474,7 @@ fn build_execution_equity_rows(
     rows
 }
 
+#[cfg(test)]
 fn intraday_max_drawdown(
     events: &[TimelineCheckpointEvent],
     session_count: usize,
@@ -788,17 +514,7 @@ fn build_settlement_rows(events: &[SettlementEvent]) -> Vec<BTreeMap<String, Val
         .collect()
 }
 
-fn build_equity_rows(daily_events: &[TimelineDailyEvent]) -> Vec<BTreeMap<String, Value>> {
-    let assets = daily_events
-        .iter()
-        .flat_map(|event| {
-            event
-                .target_weights
-                .keys()
-                .chain(event.contribution.keys())
-                .cloned()
-        })
-        .collect::<BTreeSet<_>>();
+fn build_equity_rows(daily_events: &[TimelineDailyEvent], assets: &BTreeSet<String>) -> Vec<BTreeMap<String, Value>> {
     daily_events
         .iter()
         .map(|event| {
@@ -817,7 +533,7 @@ fn build_equity_rows(daily_events: &[TimelineDailyEvent]) -> Vec<BTreeMap<String
             row.insert("Selected_count".to_string(), json!(event.active_positions));
             row.insert("Gross_exposure".to_string(), json!(event.gross_exposure));
             row.insert("Cash_weight".to_string(), json!(event.cash_weight));
-            for asset in &assets {
+            for asset in assets {
                 row.insert(
                     format!("Weight_{asset}"),
                     json!(*event.target_weights.get(asset).unwrap_or(&0.0)),
@@ -872,6 +588,10 @@ fn build_rebalance_rows(events: &[TimelineCheckpointEvent]) -> Vec<BTreeMap<Stri
             row.insert("Ranked_candidates".to_string(), json!(ranked_assets));
             row.insert("Turnover".to_string(), json!(action.turnover));
             row.insert("Cost_rate".to_string(), Value::Null);
+            // Borrowing is charged at checkpoint level, not allocated to actions.
+            // Keep the canonical nullable field; null is neither zero nor a copy
+            // of event.borrow_cost, which would duplicate cost across actions.
+            row.insert("Borrow_cost".to_string(), Value::Null);
             row.insert("Trade_cost".to_string(), json!(action.trade_cost));
             row.insert("Equity_value".to_string(), json!(event.equity_after_trade));
             rows.push(row);
@@ -2284,6 +2004,57 @@ mod tests {
     }
 
     #[test]
+    fn rebalance_audit_borrow_cost_is_unallocated_with_zero_or_positive_borrow() {
+        for annual_rate in [0.0, 0.252] {
+            let summary = run_timeline_accounting(TimelineAccountingInput {
+                config: TimelineAccountingConfig {
+                    allow_short: true,
+                    short_borrow_rate_annual: annual_rate,
+                    borrow_day_count: 252,
+                    simulated_account: SimulatedAccountConfig {
+                        account_type: crate::simulation::SimulatedAccountType::Margin,
+                        allow_short_borrow: true,
+                        ..SimulatedAccountConfig::default()
+                    },
+                    ..TimelineAccountingConfig::default()
+                },
+                checkpoints: vec![
+                    TimelineCheckpointInput {
+                        date: "2024-01-02".to_string(),
+                        phase: "open".to_string(),
+                        returns: BTreeMap::new(),
+                        actions: vec![action(
+                            "set_target_weights",
+                            &[("LONG", 0.5), ("SHORT", -0.5)],
+                        )],
+                    },
+                    TimelineCheckpointInput {
+                        date: "2024-01-03".to_string(),
+                        phase: "open".to_string(),
+                        returns: weights(&[("LONG", 0.0), ("SHORT", 0.0)]),
+                        actions: vec![action("flatten", &[])],
+                    },
+                ],
+            })
+            .unwrap();
+            let expected_borrow = if annual_rate == 0.0 { 0.0 } else { 0.05 };
+            assert_abs_diff_eq!(summary.events[0].borrow_cost, 0.0, epsilon = 1e-12);
+            assert_abs_diff_eq!(
+                summary.events[1].borrow_cost,
+                expected_borrow,
+                epsilon = 1e-12
+            );
+            let rows = &summary.result_tables.rebalance_audit;
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                // Presence matters: a missing field is not canonical JSON null.
+                assert_eq!(row.get("Borrow_cost"), Some(&Value::Null));
+                assert_eq!(row.get("Cost_rate"), Some(&Value::Null));
+            }
+        }
+    }
+
+    #[test]
     fn timeline_advances_t_plus_two_settlements_across_sessions() {
         let mut config = TimelineAccountingConfig::default();
         config.simulated_account.settlement_days = 2;
@@ -2329,4 +2100,745 @@ mod tests {
             Some("settled")
         );
     }
+}
+
+#[cfg(test)]
+mod controlled_execution_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn materialization_cancels_after_bounded_actual_prefix() {
+        let events: Vec<_> = (0..16385).collect();
+        let cancel = Cell::new(false);
+        let consumed = Cell::new(0);
+        let result = materialize_rows_with_control(&events, "test_rows", false,
+            &||cancel.get(), &|_, n| {consumed.set(n);cancel.set(true);},
+            |chunk| chunk.iter().map(|n| BTreeMap::from([("n".into(),json!(n))])).collect());
+        assert!(matches!(result, Err(TimelineAccountingError::Canceled)));
+        assert_eq!(consumed.get(),8192);
+    }
+
+    #[test]
+    fn materialization_keeps_order_and_same_time_replacement_across_chunks() {
+        let events: Vec<_> = (0..16385).collect();
+        let build = |chunk: &[i32]| {
+            let mut rows: Vec<BTreeMap<String, Value>> = Vec::new();
+            for n in chunk {
+                let row=BTreeMap::from([("Time".into(),json!(n/3)),("n".into(),json!(n))]);
+                if rows.last().and_then(|prior|prior.get("Time"))==row.get("Time") {rows.pop();}
+                rows.push(row);
+            }
+            rows
+        };
+        let expected=build(&events);
+        let observations=RefCell::new(Vec::new());
+        let actual=materialize_rows_with_control(&events,"test_rows",true,&||false,
+            &|_,n|observations.borrow_mut().push(n),build).unwrap();
+        assert_eq!(actual,expected);
+        assert_eq!(observations.into_inner(),vec![8192,16384,16385]);
+    }
+
+    #[test]
+    fn materialization_keeps_late_asset_columns_in_earlier_chunks() {
+        let summary=run_timeline_accounting(TimelineAccountingInput {
+            config:TimelineAccountingConfig::default(),
+            checkpoints:vec![TimelineCheckpointInput {
+                date:"2024-01-02".into(),phase:"open".into(),
+                returns:BTreeMap::new(),actions:Vec::new(),
+            }],
+        }).unwrap();
+        let mut events=vec![summary.events[0].clone();8193];
+        for (index,event) in events.iter_mut().enumerate() {event.date=format!("event-{index}");}
+        events.last_mut().unwrap().target_weights.insert("LATE".into(),1.0);
+        let tables=build_result_tables(&events,&[],&[],&[],&Default::default(),&||false,&|_,_|{}).unwrap();
+        assert_eq!(tables.execution_equity_curve.len(),8193);
+        assert_eq!(tables.execution_equity_curve[0].get("Actual_weight_LATE"),Some(&json!(0.0)));
+        assert_eq!(tables.execution_equity_curve[8192].get("Actual_weight_LATE"),Some(&json!(1.0)));
+        let expected=build_execution_equity_rows(&events,&Default::default(),&BTreeSet::from(["LATE".into()]));
+        assert_eq!(tables.execution_equity_curve,expected);
+    }
+
+    #[test]
+    fn timeline_cancels_after_real_execution_prefix_without_returning_summary() {
+        let cancel = Cell::new(false);
+        let processed = Cell::new(0);
+        let input = TimelineAccountingInput {
+            config: TimelineAccountingConfig::default(),
+            checkpoints: (0..4097).map(|_| TimelineCheckpointInput {
+                date: "2024-01-02".into(), phase: "open".into(),
+                returns: BTreeMap::new(), actions: Vec::new(),
+            }).collect(),
+        };
+        let result = run_timeline_accounting_with_control(input, &|| cancel.get(), &|phase, rows| {
+            if phase == "checkpoint_execution" { processed.set(rows); cancel.set(true); }
+        });
+        assert!(matches!(result, Err(TimelineAccountingError::Canceled)));
+        assert_eq!(processed.get(), 4096);
+    }
+
+    #[test]
+    fn timeline_control_preserves_trades_costs_ledger_and_reports_real_rows() {
+        let input = TimelineAccountingInput {
+            config: TimelineAccountingConfig { starting_equity:100.0, cost_rate:0.001, ..Default::default() },
+            checkpoints: vec![
+                TimelineCheckpointInput {date:"2024-01-02".into(), phase:"open".into(),
+                    returns:BTreeMap::from([("AAA".into(),0.0)]),
+                    actions:vec![TimelineActionInput {action:"enter".into(),target_weights:BTreeMap::from([("AAA".into(),1.0)]),reason:None}]},
+                TimelineCheckpointInput {date:"2024-01-02".into(), phase:"close".into(),
+                    returns:BTreeMap::from([("AAA".into(),0.1)]),actions:Vec::new()},
+                TimelineCheckpointInput {date:"2024-01-03".into(), phase:"open".into(),
+                    returns:BTreeMap::from([("AAA".into(),-0.02)]),
+                    actions:vec![TimelineActionInput {action:"exit".into(),target_weights:BTreeMap::new(),reason:None}]},
+            ],
+        };
+        let baseline = run_timeline_accounting(input.clone()).unwrap();
+        let events = RefCell::new(Vec::new());
+        let actual = run_timeline_accounting_with_control(input, &||false, &|phase, rows|events.borrow_mut().push((phase.to_string(),rows))).unwrap();
+        assert_eq!(serde_json::to_value(actual).unwrap(), serde_json::to_value(baseline).unwrap());
+        assert!(events.borrow().contains(&("checkpoint_execution".into(),3)));
+    }
+}
+
+pub(crate) fn visit_materialized_rows_with_control<T>(
+    events: &[T], operation: &str, collapse_same_time: bool,
+    canceled: &dyn Fn() -> bool, progress: &dyn Fn(&str, usize),
+    build: impl Fn(&[T]) -> Vec<BTreeMap<String, Value>>,
+    visitor: &mut dyn FnMut(BTreeMap<String, Value>) -> Result<(), TimelineAccountingError>,
+) -> Result<(), TimelineAccountingError> {
+    let mut pending = None;
+    let mut consumed=0;
+    for chunk in events.chunks(8192) {
+        if canceled() {return Err(TimelineAccountingError::Canceled);}
+        emit_materialized_batch(build(chunk),chunk.len(),operation,collapse_same_time,
+            canceled,progress,visitor,&mut pending,&mut consumed)?;
+    }
+    finish_materialized_batch(canceled,visitor,pending)
+
+}
+
+#[cfg(test)]
+mod streaming_materializer_tests {
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn materializer_emits_before_building_future_chunks() {
+        let events: Vec<_> = (0..16385).collect();
+        let built = Cell::new(0);
+        let seen = Cell::new(0);
+        visit_materialized_rows_with_control(&events,"stream",false,&||false,&|_,_|{},
+            |chunk| { built.set(built.get()+1);chunk.iter().map(|n| BTreeMap::from([("n".into(),json!(n))])).collect() },
+            &mut |_| { if seen.get()==0 { assert_eq!(built.get(),1,"materializer retains all history before saving first row"); } seen.set(seen.get()+1);Ok(()) }).unwrap();
+        assert_eq!(seen.get(),16385);
+    }
+}
+
+#[cfg(test)]
+mod persisted_materializer_tests {
+    use super::*;
+    use crate::result_validator::{JsonLinesResultWriter,ResultRowSource};
+    use std::cell::Cell;
+    #[test]
+    fn actual_execution_row_builder_spools_all_rows_with_late_assets_and_collapsed_boundaries() {
+        let seed=run_timeline_accounting(TimelineAccountingInput {
+            config:TimelineAccountingConfig::default(),
+            checkpoints:vec![TimelineCheckpointInput {date:"2024-01-01".into(),phase:"open".into(),returns:BTreeMap::new(),actions:Vec::new()}],
+        }).unwrap().events.remove(0);
+        let mut events=vec![seed;16385];
+        for (i,event) in events.iter_mut().enumerate() {
+            event.date=format!("2024-{:08}",i/3);
+        }
+        events.last_mut().unwrap().target_weights.insert("LATE".into(),1.0);
+        let assets=BTreeSet::from(["LATE".into()]);
+        let expected=build_execution_equity_rows(&events,&Default::default(),&assets);
+        let directory=tempfile::tempdir().unwrap();
+        let path=directory.path().join("execution.jsonl");
+        let mut writer=JsonLinesResultWriter::create(path.clone(),8192).unwrap();
+        let chunks=Cell::new(0);
+        let emitted=Cell::new(0);
+        visit_materialized_rows_with_control(&events,"execution",true,&||false,&|_,_|{},
+            |chunk| {chunks.set(chunks.get()+1);build_execution_equity_rows(chunk,&Default::default(),&assets)},
+            &mut |row| {
+                if emitted.get()==0 {assert_eq!(chunks.get(),1);}
+                writer.append(&row)?;
+                emitted.set(emitted.get()+1);Ok(())
+            }).unwrap();
+        let source=writer.finish().unwrap();
+        assert_eq!(source.row_count(),expected.len());
+        let mut index=0;
+        source.visit(&mut |row| {assert_eq!(row,&expected[index]);index+=1;Ok(())}).unwrap();
+        assert_eq!(index,expected.len());
+        assert_eq!(expected[0]["Actual_weight_LATE"],json!(0.0));
+        assert_eq!(expected.last().unwrap()["Actual_weight_LATE"],json!(1.0));
+        assert!(JsonLinesResultWriter::create(path,8192).is_err());
+    }
+    #[test]
+    fn sink_failure_and_cancel_stop_before_future_chunks() {
+        let events:Vec<_>=(0..16385).collect();
+        let built=Cell::new(0);
+        let result=visit_materialized_rows_with_control(&events,"test",false,&||false,&|_,_|{},
+            |chunk| {built.set(built.get()+1);chunk.iter().map(|n| BTreeMap::from([("n".into(),json!(n))])).collect()},
+            &mut |_| Err(TimelineAccountingError::ResultValidation(ResultValidationError("sink failed".into()))));
+        assert!(result.is_err());assert_eq!(built.get(),1);
+        let cancel=Cell::new(false);
+        let emitted=Cell::new(0);
+        let result=visit_materialized_rows_with_control(&events,"test",true,&||cancel.get(),&|_,_|{},
+            |chunk| chunk.iter().map(|n| BTreeMap::from([("Time".into(),json!(n))])).collect(),
+            &mut |_| {emitted.set(emitted.get()+1);cancel.set(true);Ok(())});
+        assert!(matches!(result,Err(TimelineAccountingError::Canceled)));
+        assert_eq!(emitted.get(),1);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct TimelineKernelSummary {
+    pub start_equity:f64, pub final_equity:f64, pub checkpoints:usize,
+    pub active_rebalances:usize, pub average_turnover:f64, pub average_gross_exposure:f64,
+    pub intraday_max_drawdown:Option<f64>, pub daily_events:Vec<TimelineDailyEvent>,
+    pub risk_gate_events:Vec<TimelineRiskGateEvent>, pub settlement_events:Vec<SettlementEvent>,
+    pub ledger:crate::trade_ledger::LedgerOutput,
+    pub config:std::sync::Arc<TimelineAccountingConfig>,
+}
+pub(crate) fn run_timeline_kernel_with_sink(
+    input:TimelineAccountingInput, canceled:&dyn Fn()->bool, progress:&dyn Fn(&str,usize),
+    sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,
+)->Result<TimelineKernelSummary,TimelineAccountingError> {
+    run_timeline_kernel_with_sink_mode(input,canceled,progress,sink,false)
+}
+fn run_timeline_kernel_with_sink_mode(
+    input:TimelineAccountingInput,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+    sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,staged_ledger:bool,
+)->Result<TimelineKernelSummary,TimelineAccountingError> {
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
+    validate_config(&input.config)?;
+    if input.checkpoints.is_empty() {
+        return Err(TimelineAccountingError::EmptyCheckpoints);
+    }
+
+    let mut checkpoints = input.checkpoints;
+    for (index, checkpoint) in checkpoints.iter().enumerate() {
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+        validate_checkpoint(checkpoint, &input.config)?;
+        if (index + 1) % 4096 == 0 || index + 1 == checkpoints.len() {
+            progress("checkpoint_validation", index + 1);
+            if canceled() { return Err(TimelineAccountingError::Canceled); }
+        }
+    }
+    checkpoints.sort_by_key(|checkpoint| {
+        (
+            checkpoint.date.clone(),
+            phase_rank(&checkpoint.phase).unwrap_or(99),
+        )
+    });
+
+    let checkpoint_total=checkpoints.len();
+    execute_validated_checkpoints(std::sync::Arc::new(input.config),checkpoint_total,checkpoints.into_iter().map(Ok),canceled,progress,sink,staged_ledger)
+}
+
+fn execute_validated_checkpoints(
+    config:std::sync::Arc<TimelineAccountingConfig>,checkpoint_total:usize,
+    checkpoints:impl IntoIterator<Item=Result<TimelineCheckpointInput,TimelineAccountingError>>,
+    canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+    sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,staged_ledger:bool,
+)->Result<TimelineKernelSummary,TimelineAccountingError> {
+    let mut equity = config.starting_equity;
+    let start_equity = equity;
+    let mut trade_ledger = if staged_ledger {AssetTradeLedger::new_staged(start_equity)?} else {AssetTradeLedger::new(start_equity)?};
+    let mut previous_weights: BTreeMap<String, f64> = BTreeMap::new();
+    let mut previous_cash_weight = 1.0;
+    let mut event_metric = IntradayDrawdownState::new(start_equity);
+    let mut processed_checkpoints = 0;
+    let mut daily_events = Vec::new();
+    let mut current_daily: Option<DailyAccumulator> = None;
+    let mut active_rebalances = 0usize;
+    let mut turnover_sum = 0.0;
+    let mut gross_sum = 0.0;
+    let mut equity_peak = equity;
+    let mut risk_gate_events: Vec<TimelineRiskGateEvent> = Vec::new();
+    let mut drawdown_recovery = DrawdownRecoveryState::default();
+    let mut settlement_ledger = SettlementLedger::default();
+    let mut session_progress = SessionProgress::default();
+
+    for (checkpoint_index, checkpoint) in checkpoints.into_iter().enumerate() {
+        if checkpoint_index>=checkpoint_total {return Err(TimelineAccountingError::InvalidCheckpointSource("execution count differs".into()));}
+        let mut checkpoint=checkpoint?;
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+        let session = session_progress
+            .observe(&checkpoint.date, &config.session_label_by_event_time)
+            .map_err(TimelineAccountingError::InvalidSessionProgress)?;
+        if session.advanced {
+            settlement_ledger.advance_session();
+            if let Some(daily) = current_daily.take() {
+                daily_events.push(daily.finish(&previous_weights, previous_cash_weight, equity));
+            }
+        }
+        let charge_borrow = current_daily.is_none();
+        if current_daily.is_none() {
+            current_daily = Some(DailyAccumulator::new(session.label));
+        }
+        validate_held_asset_returns(&checkpoint.returns, &previous_weights)?;
+
+        let equity_before_borrow = equity;
+        let short_gross = previous_weights
+            .values()
+            .filter(|weight| **weight < 0.0)
+            .map(|weight| weight.abs())
+            .sum::<f64>();
+        let borrow_cost =
+            if charge_borrow && short_gross > 0.0 && config.short_borrow_rate_annual > 0.0 {
+                equity * short_gross * config.short_borrow_rate_annual
+                    / config.borrow_day_count as f64
+            } else {
+                0.0
+            };
+        equity = (equity - borrow_cost).max(0.0);
+        let equity_before_return = equity;
+        let assets = asset_union(&previous_weights, &checkpoint.returns, &checkpoint.actions);
+        let mut asset_values: BTreeMap<String, f64> = BTreeMap::new();
+        let mut contribution = BTreeMap::new();
+        let mut pre_trade_equity = equity_before_return * previous_cash_weight;
+        for asset in &assets {
+            let previous_weight = *previous_weights.get(asset).unwrap_or(&0.0);
+            let asset_return = *checkpoint.returns.get(asset).unwrap_or(&0.0);
+            let value_before = equity_before_return * previous_weight;
+            let value_after = value_before * (1.0 + asset_return);
+            asset_values.insert(asset.clone(), value_after);
+            contribution.insert(asset.clone(), previous_weight * asset_return);
+            pre_trade_equity += value_after;
+        }
+
+        let portfolio_return = if equity_before_return > 0.0 {
+            simple_return(pre_trade_equity, equity_before_return)
+        } else {
+            0.0
+        };
+        let drift_weights = if pre_trade_equity > 0.0 {
+            asset_values
+                .iter()
+                .filter_map(|(asset, value)| {
+                    if value.abs() > 1e-12 {
+                        Some((asset.clone(), value / pre_trade_equity))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
+
+        let mut current_weights = drift_weights.clone();
+        let pnl = contribution
+            .iter()
+            .map(|(asset, value)| (asset.clone(), equity_before_return * value))
+            .collect();
+        trade_ledger.accrue(
+            &pnl,
+            &short_costs(&previous_weights, borrow_cost)?,
+            None,
+            pre_trade_equity,
+        )?;
+        let mut checkpoint_turnover = 0.0;
+        let mut checkpoint_trade_cost = 0.0;
+        let mut action_events = Vec::with_capacity(checkpoint.actions.len());
+        equity = pre_trade_equity;
+        equity_peak = equity_peak.max(equity);
+        if maintenance_margin_breached(&current_weights, &config.simulated_account) {
+            let observed = gross_exposure(&current_weights)
+                * config.simulated_account.maintenance_margin_ratio;
+            risk_gate_events.push(risk_gate_event(
+                &checkpoint.date,
+                &checkpoint.phase,
+                "maintenance_margin",
+                1.0,
+                observed,
+                "margin_liquidation".to_string(),
+                current_weights.keys().cloned().collect(),
+                &BTreeMap::new(),
+            ));
+            checkpoint.actions.insert(
+                0,
+                TimelineActionInput {
+                    action: "flatten".to_string(),
+                    target_weights: BTreeMap::new(),
+                    reason: Some("maintenance_margin_liquidation".to_string()),
+                },
+            );
+        }
+
+        if drawdown_recovery.control.is_shadow() {
+            let newly_armed = update_timeline_shadow_recovery_state(
+                &mut drawdown_recovery,
+                &checkpoint,
+                &config,
+            )?;
+            if newly_armed {
+                risk_gate_events.push(risk_gate_event(
+                    &checkpoint.date,
+                    &checkpoint.phase,
+                    "max_drawdown",
+                    drawdown_recovery.control.recovery_target(),
+                    drawdown_recovery.shadow_equity,
+                    SHADOW_RECOVERY_ARMED_ACTION.to_string(),
+                    drawdown_recovery.shadow_weights.keys().cloned().collect(),
+                    &drawdown_recovery.shadow_weights,
+                ));
+            }
+        }
+
+        for (action_index, action) in checkpoint.actions.into_iter().enumerate() {
+            let action_name = normalize_action(&action.action)?;
+            let before_weights = current_weights.clone();
+            let (policy_target_weights, skipped, skip_reason) = apply_action_policy(
+                &config,
+                &action_name,
+                &before_weights,
+                &action.target_weights,
+            )?;
+            if !drawdown_recovery.control.live_orders_allowed()
+                && !drawdown_recovery.control.recovery_armed()
+            {
+                let target_weights = BTreeMap::new();
+                current_weights = target_weights.clone();
+                action_events.push(TimelineActionEvent {
+                    action: action_name,
+                    reason: action.reason,
+                    skipped: true,
+                    skip_reason: Some(match drawdown_recovery.control.mode() {
+                        RiskRunMode::PermanentStopped => "permanent_stop_active".to_string(),
+                        RiskRunMode::Shadow => "shadow_recovery_active".to_string(),
+                        RiskRunMode::Live => unreachable!(),
+                    }),
+                    turnover: 0.0,
+                    trade_cost: 0.0,
+                    before_weights: trim_weights(&before_weights),
+                    target_weights,
+                    orders: Vec::new(),
+                    settlements: Vec::new(),
+                    risk_gate_events: Vec::new(),
+                });
+                continue;
+            }
+            if drawdown_recovery.control.is_shadow() && drawdown_recovery.control.recovery_armed() {
+                risk_gate_events.push(risk_gate_event(
+                    &checkpoint.date,
+                    &checkpoint.phase,
+                    "max_drawdown",
+                    drawdown_recovery.control.recovery_target(),
+                    equity,
+                    SHADOW_RECOVERY_RESUMED_ACTION.to_string(),
+                    policy_target_weights.keys().cloned().collect(),
+                    &policy_target_weights,
+                ));
+                drawdown_recovery.control.resume_on_next_action();
+                drawdown_recovery.shadow_equity = 0.0;
+                drawdown_recovery.shadow_weights.clear();
+                drawdown_recovery.shadow_cash_weight = 0.0;
+                equity_peak = equity;
+            }
+            let daily_return_so_far = current_daily
+                .as_ref()
+                .map(|daily| daily.portfolio_return)
+                .unwrap_or(0.0)
+                + portfolio_return;
+            let (target_weights, action_risk_events) = apply_risk_gates(
+                &config.risk_gates,
+                &assets,
+                &before_weights,
+                &policy_target_weights,
+                equity,
+                equity_peak,
+                daily_return_so_far,
+                &checkpoint.date,
+                &checkpoint.phase,
+            );
+            if let Some(event) = action_risk_events.iter().find(|event| {
+                event.action == SHADOW_ACTION || event.action == PERMANENT_STOP_ACTION
+            }) {
+                if event.action == SHADOW_ACTION {
+                    drawdown_recovery = initialize_timeline_shadow_recovery_state(
+                        equity,
+                        equity_peak,
+                        &before_weights,
+                        &policy_target_weights,
+                        &config,
+                    )?;
+                } else {
+                    drawdown_recovery
+                        .control
+                        .activate(PERMANENT_STOP_ACTION, equity_peak)?;
+                }
+            }
+            let execution = execute_target_weight_orders(
+                &format!("{}:{}:{action_index}", checkpoint.date, checkpoint.phase),
+                &before_weights,
+                &target_weights,
+                &config.simulated_venue,
+                &config.simulated_account,
+            )?;
+            for settlement in &execution.settlements {
+                settlement_ledger.submit(settlement.clone());
+            }
+            let turnover = execution.turnover;
+            let ledger_equity_before = equity;
+            let trade_cost = if turnover > 0.0 && config.cost_rate > 0.0 {
+                let cost = equity * turnover * config.cost_rate;
+                equity *= (1.0 - turnover * config.cost_rate).max(0.0);
+                cost
+            } else {
+                0.0
+            };
+            if turnover > 1e-12 {
+                active_rebalances += 1;
+            }
+            checkpoint_turnover += turnover;
+            checkpoint_trade_cost += trade_cost;
+            trade_ledger.execute(
+                &checkpoint.date,
+                &checkpoint.phase,
+                ledger_equity_before,
+                equity,
+                &before_weights,
+                &execution.resulting_weights,
+                &execution.orders,
+            )?;
+            current_weights = execution.resulting_weights.clone();
+            action_events.push(TimelineActionEvent {
+                action: action_name,
+                reason: action.reason,
+                skipped,
+                skip_reason,
+                turnover,
+                trade_cost,
+                before_weights: trim_weights(&before_weights),
+                target_weights: trim_weights(&execution.resulting_weights),
+                orders: execution.orders,
+                settlements: execution.settlements,
+                risk_gate_events: action_risk_events.clone(),
+            });
+            risk_gate_events.extend(action_risk_events);
+        }
+
+        previous_weights = trim_weights(&current_weights);
+        previous_cash_weight = cash_weight_for(&previous_weights);
+        let gross_exposure = gross_exposure(&previous_weights);
+        let cost_drag = if equity_before_borrow > 0.0 {
+            (checkpoint_trade_cost + borrow_cost) / equity_before_borrow
+        } else {
+            0.0
+        };
+        turnover_sum += checkpoint_turnover;
+        gross_sum += gross_exposure;
+        if let Some(daily) = current_daily.as_mut() {
+            daily.portfolio_return += portfolio_return;
+            daily.turnover += checkpoint_turnover;
+            daily.trade_cost += checkpoint_trade_cost;
+            daily.borrow_cost += borrow_cost;
+            daily.cost_drag += cost_drag;
+            add_contribution(&mut daily.contribution, &contribution);
+        }
+
+        trade_ledger.checkpoint(&checkpoint.date, equity)?;
+        let event = TimelineCheckpointEvent {
+            date: checkpoint.date,
+            phase: normalize_phase(&checkpoint.phase)?,
+            equity_before_return,
+            equity_before_trade: pre_trade_equity,
+            equity_after_trade: equity,
+            portfolio_return,
+            turnover: checkpoint_turnover,
+            trade_cost: checkpoint_trade_cost,
+            borrow_cost,
+            cost_drag,
+            cash_weight: previous_cash_weight,
+            gross_exposure,
+            active_positions: active_positions(&previous_weights),
+            target_weights: previous_weights.clone(),
+            drift_weights: trim_weights(&drift_weights),
+            contribution,
+            actions: action_events,
+        };
+        event_metric.observe(&event);
+        processed_checkpoints += 1;
+        sink(event)?;
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+        if (checkpoint_index + 1) % 4096 == 0 {
+            progress("checkpoint_execution", checkpoint_index + 1);
+            if canceled() { return Err(TimelineAccountingError::Canceled); }
+        }
+    }
+
+    if processed_checkpoints!=checkpoint_total {return Err(TimelineAccountingError::InvalidCheckpointSource("execution count differs".into()));}
+    progress("checkpoint_execution", checkpoint_total);
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
+    if let Some(daily) = current_daily.take() {
+        daily_events.push(daily.finish(&previous_weights, previous_cash_weight, equity));
+    }
+
+    let settlement_events = settlement_ledger.events().to_vec();
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
+    progress("trade_ledger_materialization_started", processed_checkpoints);
+    let ledger = trade_ledger.finish_output(equity,canceled,&|count|progress("trade_ledger_rows",count))
+        .map_err(|error|if canceled() {TimelineAccountingError::Canceled} else {error.into()})?;
+    progress("trade_ledger_materialization_completed", processed_checkpoints);
+    if canceled() { return Err(TimelineAccountingError::Canceled); }
+    Ok(TimelineKernelSummary {
+        start_equity, final_equity:equity, checkpoints:processed_checkpoints, active_rebalances,
+        average_turnover:turnover_sum/processed_checkpoints as f64,
+        average_gross_exposure:gross_sum/processed_checkpoints as f64,
+        intraday_max_drawdown:event_metric.finish(daily_events.len()),
+        daily_events,risk_gate_events,settlement_events,ledger,
+        config,
+    })
+
+}
+#[cfg(test)]
+mod kernel_sink_tests {
+    use super::*;
+    use std::cell::Cell;
+    fn input()->TimelineAccountingInput {
+        TimelineAccountingInput {config:TimelineAccountingConfig {starting_equity:100.0,cost_rate:0.001,..Default::default()},
+            checkpoints:vec![
+                TimelineCheckpointInput {date:"2024-01-02".into(),phase:"open".into(),returns:BTreeMap::from([("AAA".into(),0.0)]),
+                    actions:vec![TimelineActionInput {action:"enter".into(),target_weights:BTreeMap::from([("AAA".into(),1.0)]),reason:None}]},
+                TimelineCheckpointInput {date:"2024-01-02".into(),phase:"close".into(),returns:BTreeMap::from([("AAA".into(),0.1)]),actions:Vec::new()},
+                TimelineCheckpointInput {date:"2024-01-03".into(),phase:"open".into(),returns:BTreeMap::from([("AAA".into(),-0.02)]),
+                    actions:vec![TimelineActionInput {action:"exit".into(),target_weights:BTreeMap::new(),reason:None}]},
+            ]}
+    }
+    #[test]
+    fn kernel_delivers_event_before_computing_future_checkpoints() {
+        let completed=Cell::new(0);
+        let seen=Cell::new(0);
+        run_timeline_kernel_with_sink(input(),&||false,&|phase,n| {
+            if phase=="checkpoint_execution" {completed.set(n);}
+        },&mut |_| {
+            if seen.get()==0 {assert_eq!(completed.get(),0,"kernel collected future history before delivering first event");}
+            seen.set(seen.get()+1);Ok(())
+        }).unwrap();
+        assert_eq!(seen.get(),3);
+    }
+}
+
+struct IntradayDrawdownState { close_count:usize, peak:f64, maximum:f64 }
+impl IntradayDrawdownState {
+    fn new(start_equity:f64)->Self {Self {close_count:0,peak:start_equity,maximum:0.0}}
+    fn observe(&mut self,event:&TimelineCheckpointEvent) {
+        if event.phase=="close" {self.close_count+=1;}
+        self.peak=self.peak.max(event.equity_after_trade);
+        if self.peak>0.0 {self.maximum=self.maximum.min(simple_return(event.equity_after_trade,self.peak));}
+    }
+    fn finish(&self,session_count:usize)->Option<f64> {
+        if self.close_count<=session_count {None} else {Some(self.maximum)}
+    }
+}
+
+#[cfg(test)]
+mod kernel_spool_tests {
+    use super::*;
+    use crate::result_validator::{JsonLinesResultWriter,ResultRowSource};
+    use std::cell::Cell;
+    fn sample()->TimelineAccountingInput {
+        TimelineAccountingInput {config:TimelineAccountingConfig {starting_equity:100.0,cost_rate:0.001,..Default::default()},
+            checkpoints:vec![
+                TimelineCheckpointInput {date:"2024-01-02".into(),phase:"open".into(),returns:BTreeMap::from([("AAA".into(),0.0)]),
+                    actions:vec![TimelineActionInput {action:"enter".into(),target_weights:BTreeMap::from([("AAA".into(),1.0)]),reason:None}]},
+                TimelineCheckpointInput {date:"2024-01-02".into(),phase:"close".into(),returns:BTreeMap::from([("AAA".into(),0.1)]),actions:Vec::new()},
+                TimelineCheckpointInput {date:"2024-01-03".into(),phase:"open".into(),returns:BTreeMap::from([("AAA".into(),-0.02)]),
+                    actions:vec![TimelineActionInput {action:"exit".into(),target_weights:BTreeMap::new(),reason:None}]},
+            ]}
+    }
+    #[test]
+    fn real_kernel_spool_preserves_events_cash_costs_and_full_ledger() {
+        let baseline=run_timeline_accounting(sample()).unwrap();
+        let directory=tempfile::tempdir().unwrap();
+        let mut writer=JsonLinesResultWriter::create(directory.path().join("kernel-events.jsonl"),65536).unwrap();
+        let result=run_timeline_kernel_with_sink(sample(),&||false,&|_,_|{},&mut |event| {
+            let value=serde_json::to_value(event).map_err(|e| ResultValidationError(e.to_string()))?;
+            let row=value.as_object().unwrap().iter().map(|(k,v)|(k.clone(),v.clone())).collect();
+            writer.append(&row)?;Ok(())
+        }).unwrap();
+        let source=writer.finish().unwrap();
+        assert_eq!(source.row_count(),baseline.events.len());
+        let mut index=0;
+        source.visit(&mut |row| {
+            assert_eq!(serde_json::to_value(row).unwrap(),serde_json::to_value(&baseline.events[index]).unwrap());
+            index+=1;Ok(())
+        }).unwrap();
+        assert_eq!(result.final_equity.to_bits(),baseline.final_equity.to_bits());
+        assert_eq!(result.active_rebalances,baseline.active_rebalances);
+        assert_eq!(result.average_turnover.to_bits(),baseline.average_turnover.to_bits());
+        assert_eq!(result.average_gross_exposure.to_bits(),baseline.average_gross_exposure.to_bits());
+        assert_eq!(serde_json::to_value(result.daily_events).unwrap(),serde_json::to_value(baseline.daily_events).unwrap());
+        let ledger=result.ledger.into_inline().unwrap();
+        assert_eq!(ledger.cycles,baseline.result_tables.asset_trade_ledger);
+        assert_eq!(ledger.fills,baseline.result_tables.asset_fill_ledger);
+        assert_eq!(ledger.summary,baseline.result_tables.asset_ledger_summary);
+        assert_eq!(ledger.pnl,baseline.result_tables.asset_pnl_ledger);
+    }
+    #[test]
+    fn kernel_sink_error_and_cancel_do_not_execute_future_events_or_return_success() {
+        let seen=Cell::new(0);
+        let result=run_timeline_kernel_with_sink(sample(),&||false,&|_,_|{},&mut |_| {
+            seen.set(seen.get()+1);Err(TimelineAccountingError::ResultValidation(ResultValidationError("disk write failed".into())))
+        });
+        assert!(result.is_err());assert_eq!(seen.get(),1);
+        let cancel=Cell::new(false);
+        seen.set(0);
+        let result=run_timeline_kernel_with_sink(sample(),&||cancel.get(),&|_,_|{},&mut |_| {
+            seen.set(seen.get()+1);cancel.set(true);Ok(())
+        });
+        assert!(matches!(result,Err(TimelineAccountingError::Canceled)));assert_eq!(seen.get(),1);
+        let before=run_timeline_kernel_with_sink(sample(),&||true,&|_,_|panic!("no progress before cancellation"),&mut |_|panic!("no events before cancellation"));
+        assert!(matches!(before,Err(TimelineAccountingError::Canceled)));
+    }
+    #[test]
+    fn incremental_intraday_drawdown_matches_original_event_scan() {
+        let mut input=sample();
+        let close=input.checkpoints[1].clone();
+        input.checkpoints.insert(2,close.clone());
+        input.checkpoints.insert(3,close);
+        let baseline=run_timeline_accounting(input.clone()).unwrap();
+        let mut events=Vec::new();
+        let result=run_timeline_kernel_with_sink(input,&||false,&|_,_|{},&mut |event| {events.push(event);Ok(())}).unwrap();
+        assert_eq!(result.intraday_max_drawdown,intraday_max_drawdown(&events,result.daily_events.len(),result.start_equity));
+        assert_eq!(result.intraday_max_drawdown,baseline.intraday_max_drawdown);
+        assert!(result.intraday_max_drawdown.is_some());
+    }
+}
+
+fn emit_materialized_batch(
+    rows:Vec<BTreeMap<String,Value>>, source_rows:usize, operation:&str,
+    collapse_same_time:bool, canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+    visitor:&mut dyn FnMut(BTreeMap<String,Value>)->Result<(),TimelineAccountingError>,
+    pending:&mut Option<BTreeMap<String,Value>>,consumed:&mut usize,
+)->Result<(),TimelineAccountingError> {
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+        let mut next = rows;
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+        if collapse_same_time && !next.is_empty() {
+            if let Some(prior) = pending.take() {
+                if prior.get("Time") != next[0].get("Time") { visitor(prior)?; }
+            }
+            *pending = next.pop();
+        }
+        for row in next {
+            if canceled() { return Err(TimelineAccountingError::Canceled); }
+            visitor(row)?;
+        }
+        *consumed += source_rows;
+        progress(operation, *consumed);
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
+
+    Ok(())
+}
+fn finish_materialized_batch(
+    canceled:&dyn Fn()->bool,
+    visitor:&mut dyn FnMut(BTreeMap<String,Value>)->Result<(),TimelineAccountingError>,
+    pending:Option<BTreeMap<String,Value>>,
+)->Result<(),TimelineAccountingError> {
+    if canceled() {return Err(TimelineAccountingError::Canceled);}
+    if let Some(last)=pending {visitor(last)?;}
+    if canceled() {return Err(TimelineAccountingError::Canceled);}
+    Ok(())
 }
