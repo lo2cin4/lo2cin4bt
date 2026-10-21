@@ -1,5 +1,5 @@
 export type CashTargetPlan = {
-  session:string; reason:string; targetWeights:Record<string,number>; selections:unknown[]; sourceRows:Record<string,unknown>[]
+  session:string; reason:string; targetWeights:Record<string,number>; sourceRows:Record<string,unknown>[]
 }
 
 /** Saved planning targets only: neither fills nor reconstructed holdings. */
@@ -15,13 +15,19 @@ export function cashTargetPlans(audit:unknown):CashTargetPlan[] {
     const reason=typeof row.reason==='string'?row.reason:''
     const key=JSON.stringify([row.session,reason,entries])
     const plan=grouped.get(key)
-    if(plan){plan.sourceRows.push(row);if(row.selection!==undefined && !plan.selections.some(value=>JSON.stringify(value)===JSON.stringify(row.selection)))plan.selections.push(row.selection)}
-    else grouped.set(key,{session:row.session,reason,targetWeights,selections:row.selection===undefined?[]:[row.selection],sourceRows:[row]})
+    if(plan)plan.sourceRows.push(row)
+    else grouped.set(key,{session:row.session,reason,targetWeights,sourceRows:[row]})
   }
   return [...grouped.values()].sort((a,b)=>a.session.localeCompare(b.session))
 }
 
 export function cashPlanReason(reason:string,language:string):string {
-  if(language!=='zh-Hant')return ({entry:'Entry signal',rebalance:'Scheduled rebalance',rank_completed_close:'Rank after completed close','calendar.year_start':'Start-of-year rebalance',reference_same_session_direction:'Reference signal: set direction',reference_same_session_close_flatten:'Same-session close: flatten'} as Record<string,string>)[reason] || 'Saved adjustment plan'
-  return ({entry:'入場訊號',rebalance:'排程再平衡',rank_completed_close:'收盤資料完成後排序','calendar.year_start':'年度開始再平衡',reference_same_session_direction:'參考訊號：設定方向',reference_same_session_close_flatten:'同一交易日收盤：平倉'} as Record<string,string>)[reason] || '保存的調整計畫'
+  const labels:Record<string,[string,string]>={entry:['入場訊號','Entry'],rebalance:['排程再平衡','Rebalance'],rank_completed_close:['收盤後排序','Rank after close'],'calendar.year_start':['年度開始再平衡','Year-start rebalance'],reference_same_session_direction:['參考訊號方向','Reference direction'],reference_same_session_close_flatten:['同一交易日收盤：平倉','Close: flatten']}
+  return labels[reason]?.[language==='zh-Hant'?0:1] || (language==='zh-Hant'?'調整計畫':'Saved plan')
+}
+
+/** Uniform representative plans, preserving both endpoints; no target interpolation. */
+export function sampleCashTargetPlans(plans:CashTargetPlan[]):CashTargetPlan[] {
+  const limit=400
+  return plans.length<=limit ? plans : Array.from({length:limit},(_,index)=>plans[Math.round(index*(plans.length-1)/(limit-1))])
 }

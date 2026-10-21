@@ -6,14 +6,14 @@ import test from 'node:test'
 import ts from 'typescript'
 import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
-import {cashTargetPlans,cashPlanReason} from '../src/components/cashTargetPlanModel.ts'
+import {cashTargetPlans,cashPlanReason,sampleCashTargetPlans} from '../src/components/cashTargetPlanModel.ts'
 const source=readFileSync(new URL('../src/components/CashTargetPlans.tsx',import.meta.url),'utf8')
 const wrapper=({children,title,subtitle})=>React.createElement('section',null,title,subtitle,children)
-let state=[]
+let state=[],plotted=[],advanced=null
 const context={exports:{},React,require:name=>name==='react'?{useMemo:fn=>fn(),useState:initial=>[state.length?state.shift():initial,()=>{}]}:
-  name==='./cashTargetPlanModel'?{cashTargetPlans,cashPlanReason}:name==='./SectionCard'?{SectionCard:wrapper}:
-  name==='./InfoHint'?{InfoHint:()=>'?'}:{ResultSource:()=>null}}
-vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS}}).outputText,context)
+  name==='./cashTargetPlanModel'?{cashTargetPlans,cashPlanReason,sampleCashTargetPlans}:name==='./SectionCard'?{SectionCard:wrapper}:
+  name==='./InfoHint'?{InfoHint:()=>'?'}:name==='./LazyPlot'?{Plot:props=>{plotted=props.data;return null}}:name==='../chartTheme'?{makeChartLayout:value=>value,plotConfig:{}}:{ResultSource:({data})=>{advanced=data;return null}}}
+vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,context)
 const render=(audit,verified=true,page=1,size=10)=>{state=[page,size];return renderToStaticMarkup(React.createElement(context.exports.CashTargetPlans,{audit,verified,language:'zh-Hant'}))}
 const rowCount=html=>(html.match(/<tbody>[\s\S]*?<\/tbody>/)?.[0].match(/<tr>/g)||[]).length
 
@@ -35,7 +35,13 @@ test('planning-only grouping preserves distinct same-session targets and bounds 
       assert.equal(selected.length,plans);assert.equal(new Set(selected.map(row=>row.session)).size,sessions)
       assert(selected.every(plan=>plan.sourceRows.every(row=>row.target_weights && typeof row.session==='string')))
       assert.equal(rowCount(render(detail.rebalance_audit)),visible)
-      if(id==='10'){assert.equal(rowCount(render(detail.rebalance_audit,true,2,50)),50);assert.equal(rowCount(render(detail.rebalance_audit,true,392,10)),7)}
+      assert.equal(advanced.plans.length,visible);assert.equal(advanced.totalPlans,plans);assert.equal(advanced.page,1)
+      const sample=sampleCashTargetPlans(selected)
+      assert.equal(sample.length,Math.min(400,plans));assert.equal(sample[0],selected[0]);assert.equal(sample.at(-1),selected.at(-1))
+      assert(plotted.every(trace=>trace.x.length===sample.length && trace.y.length===sample.length))
+      assert.deepEqual(plotted[0].x,sample.map(plan=>plan.session))
+      if(id==='04')assert(plotted.some(trace=>trace.y.some(value=>value<0)))
+      if(id==='10'){assert.equal(rowCount(render(detail.rebalance_audit,true,2,50)),50);assert.equal(rowCount(render(detail.rebalance_audit,true,392,10)),7);assert.equal(advanced.plans.length,7);assert.equal(advanced.page,392)}
       assert.equal(JSON.stringify(detail.rebalance_audit),before)
     }
   }
