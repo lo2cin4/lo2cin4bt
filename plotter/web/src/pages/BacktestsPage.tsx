@@ -797,6 +797,106 @@ function RiskDiagnosticsPanel({
   )
 }
 
+export function validCashAttribution(detail: any, formalAvailable: boolean): boolean {
+  const rows=detail?.asset_contribution_rows, summary=detail?.asset_contribution_summary
+  const finite=(value: unknown)=>typeof value==='number' && Number.isFinite(value)
+  return formalAvailable && detail?.attribution_source==='original_reducer_cash_flow_and_position_receivable_marks.v1'
+    && Array.isArray(rows) && rows.length>0
+    && rows.every(row=>typeof row?.asset==='string' && row.asset.trim().length>0 && finite(row.return_contribution) && finite(row.contribution_share))
+    && new Set(rows.map(row=>row.asset)).size===rows.length
+    && summary?.asset_count===rows.length && ['portfolio_total_return','total_asset_contribution','residual_and_compounding'].every(key=>finite(summary[key]))
+}
+
+export function AssetContributionCard({detail,language,cash=false}:{detail:any;language:Language;cash?:boolean}) {
+  const bt=(zh:string,en:string)=>language==='zh-Hant'?zh:en
+  const contributionHint=(label:string,key:string)=>cash ? <>{label} <InfoHint label={label} body={bt('以帳本現金流與持倉估值核對帳戶淨值；貢獻總和與最終回報之差包含複利／殘差，不代表漏算。', 'Ledger cash flows and position valuations reconcile to NAV; the difference from final return includes compounding and residual effects.')} /></> : labelWithHint(label,key,language)
+  const contributionSummary=detail.asset_contribution_summary || {}
+  const rawAssetContributionRows = Array.isArray(detail.asset_contribution_rows) ? detail.asset_contribution_rows : []
+  const assetContributionRows = useMemo(
+    () =>
+      [...rawAssetContributionRows].sort((left: any, right: any) => {
+        const leftShare = asNumber(left?.contribution_share) ?? Number.NEGATIVE_INFINITY
+        const rightShare = asNumber(right?.contribution_share) ?? Number.NEGATIVE_INFINITY
+        if (leftShare !== rightShare) return rightShare - leftShare
+        const leftContribution = asNumber(left?.return_contribution) ?? Number.NEGATIVE_INFINITY
+        const rightContribution = asNumber(right?.return_contribution) ?? Number.NEGATIVE_INFINITY
+        if (leftContribution !== rightContribution) return rightContribution - leftContribution
+        return String(left?.asset || '').localeCompare(String(right?.asset || ''))
+      }),
+    [rawAssetContributionRows],
+  )
+  return (
+      <SectionCard captureId="asset_contribution" title={bt('資產貢獻', 'Asset Contribution')} subtitle={cash ? bt('帳本現金流與持倉估值的資產貢獻，與帳戶淨值核對。', 'Asset attribution from ledger cash flows and position valuations, reconciled with account NAV.') : bt('根據每日目標權重與資產報酬，估算各資產對投資組合報酬的貢獻。', 'Estimates each asset contribution to portfolio return from daily target weights and asset returns.')}>
+        {assetContributionRows.length ? (
+          <>
+            {cash ? <InfoHint label={bt('資產貢獻說明', 'Asset attribution explanation')} body={bt('資產貢獻總和與最終回報之差包含複利／殘差，不代表漏算。', 'The difference between summed attribution and final return includes compounding and residual effects; it does not imply an omission.')} /> : null}
+            <div className="metric-grid metric-grid-tight">
+              <div className="metric-card compact">
+                <div className="metric-label">{contributionHint(bt('投資組合報酬', 'Portfolio Return'), 'portfolio_return')}</div>
+                <div className="metric-value" title={String(contributionSummary.portfolio_total_return)}>{formatMetric('total_return', contributionSummary.portfolio_total_return)}</div>
+              </div>
+              <div className="metric-card compact">
+                <div className="metric-label">{contributionHint(bt('資產貢獻總和', 'Total Asset Contribution'), 'total_asset_contribution')}</div>
+                <div className="metric-value" title={String(contributionSummary.total_asset_contribution)}>{formatMetric('total_return', contributionSummary.total_asset_contribution)}</div>
+              </div>
+              <div className="metric-card compact">
+                <div className="metric-label">{contributionHint(bt('殘差 / 複利效果', 'Residual / Compounding'), 'residual_compounding')}</div>
+                <div className="metric-value" title={String(contributionSummary.residual_and_compounding)}>{formatMetric('total_return', contributionSummary.residual_and_compounding)}</div>
+              </div>
+            </div>
+            <div className="two-column-chart-grid">
+              <Plot
+                data={[{
+                  type: 'bar',
+                  x: assetContributionRows.map((row: any) => row.asset),
+                  y: assetContributionRows.map((row: any) => asNumber(row.return_contribution)),
+                  marker: { color: '#e1b12c' },
+                  hovertemplate: `%{x}<br>${bt('貢獻', 'Contribution')} %{y:.2%}<extra></extra>`,
+                }]}
+                layout={makeChartLayout({
+                  xTitle: bt('資產', 'Asset'),
+                  yTitle: bt('報酬貢獻', 'Return Contribution'),
+                  yaxis: { tickformat: '.2%' },
+                })}
+                config={plotConfig}
+                className="plot-card"
+                useResizeHandler
+                style={{ width: '100%', height: '320px' }}
+              />
+              <div className="data-table-wrap paged-table-wrap" style={{maxHeight:'24rem',overflow:'auto'}}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>{contributionHint(bt('資產', 'Asset'), 'asset')}</th>
+                      <th>{contributionHint(bt('報酬貢獻', 'Return Contribution'), 'return_contribution')}</th>
+                      <th>{contributionHint(bt('貢獻佔比', 'Contribution Share'), 'contribution_share')}</th>
+                      {!cash && <th>{contributionHint(bt('平均權重', 'Average Weight'), 'average_weight')}</th>}
+                      {!cash && <th>{contributionHint(bt('持有日數', 'Active Days'), 'active_days')}</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {assetContributionRows.map((row: any) => (
+                      <tr key={row.asset}>
+                        <td>{row.asset}</td>
+                        <td title={String(row.return_contribution)}>{formatMetric('total_return', row.return_contribution)}</td>
+                        <td title={String(row.contribution_share)}>{formatMetric('total_return', row.contribution_share)}</td>
+                        {!cash && <td>{formatMetric('total_return', row.avg_weight)}</td>}
+                        {!cash && <td>{asNumber(row.active_days)?.toFixed(0) ?? '-'}</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        ) : (
+          <MissingState message={bt('這份結果沒有可用的資產貢獻資料；請檢查策略是否輸出每日權重與資產報酬。', 'Asset-contribution data is unavailable; verify that the strategy outputs daily weights and asset returns.')} />
+        )}
+      <ResultSource label={bt('資產貢獻來源與精確原值', 'Asset attribution source and exact values')} data={{rows:rawAssetContributionRows,summary:contributionSummary,attribution_source:detail.attribution_source}} />
+      </SectionCard>
+  )
+}
+
 function PortfolioBacktestDetail({
   detail,
   rebalancePage,
@@ -844,7 +944,6 @@ function PortfolioBacktestDetail({
   const dataHealthStatus = dataQuality.status || (dataQuality.legacy_missing_validation ? 'legacy_missing_validation' : '-')
   const dataHealthStatusText = dataHealthLabel(dataHealthStatus, language)
   const hasLegacyValidationWarning = Boolean(dataQuality.legacy_missing_validation || dataQuality.validation_available === false)
-  const contributionSummary = detail.asset_contribution_summary || {}
   const turnoverSummary = detail.turnover_summary || {}
   const riskGateSummary = detail.risk_gate_summary || {}
   const riskGateRows = Array.isArray(detail.risk_gate_rows) ? detail.risk_gate_rows : []
@@ -937,20 +1036,6 @@ function PortfolioBacktestDetail({
     }))
     : []
   const rebalanceRows = rebalancePage > 1 ? (rebalanceSection?.rows || []) : (detail.rebalance_rows || [])
-  const rawAssetContributionRows = Array.isArray(detail.asset_contribution_rows) ? detail.asset_contribution_rows : []
-  const assetContributionRows = useMemo(
-    () =>
-      [...rawAssetContributionRows].sort((left: any, right: any) => {
-        const leftShare = asNumber(left?.contribution_share) ?? Number.NEGATIVE_INFINITY
-        const rightShare = asNumber(right?.contribution_share) ?? Number.NEGATIVE_INFINITY
-        if (leftShare !== rightShare) return rightShare - leftShare
-        const leftContribution = asNumber(left?.return_contribution) ?? Number.NEGATIVE_INFINITY
-        const rightContribution = asNumber(right?.return_contribution) ?? Number.NEGATIVE_INFINITY
-        if (leftContribution !== rightContribution) return rightContribution - leftContribution
-        return String(left?.asset || '').localeCompare(String(right?.asset || ''))
-      }),
-    [rawAssetContributionRows],
-  )
   const visualAvailability = detail.portfolio_visual_availability || {}
   const drawdownSeries = detail.drawdown_series || []
   const turnoverDistributionRows = detail.turnover_distribution || []
@@ -1718,72 +1803,7 @@ function PortfolioBacktestDetail({
         )}
       </SectionCard>
 
-      <SectionCard captureId="asset_contribution" title={bt('資產貢獻', 'Asset Contribution')} subtitle={bt('根據每日目標權重與資產報酬，估算各資產對投資組合報酬的貢獻。', 'Estimates each asset contribution to portfolio return from daily target weights and asset returns.')}>
-        {assetContributionRows.length ? (
-          <>
-            <div className="metric-grid metric-grid-tight">
-              <div className="metric-card compact">
-                <div className="metric-label">{labelWithHint(bt('投資組合報酬', 'Portfolio Return'), 'portfolio_return', language)}</div>
-                <div className="metric-value">{formatMetric('total_return', contributionSummary.portfolio_total_return)}</div>
-              </div>
-              <div className="metric-card compact">
-                <div className="metric-label">{labelWithHint(bt('資產貢獻總和', 'Total Asset Contribution'), 'total_asset_contribution', language)}</div>
-                <div className="metric-value">{formatMetric('total_return', contributionSummary.total_asset_contribution)}</div>
-              </div>
-              <div className="metric-card compact">
-                <div className="metric-label">{labelWithHint(bt('殘差 / 複利效果', 'Residual / Compounding'), 'residual_compounding', language)}</div>
-                <div className="metric-value">{formatMetric('total_return', contributionSummary.residual_and_compounding)}</div>
-              </div>
-            </div>
-            <div className="two-column-chart-grid">
-              <Plot
-                data={[{
-                  type: 'bar',
-                  x: assetContributionRows.map((row: any) => row.asset),
-                  y: assetContributionRows.map((row: any) => asNumber(row.return_contribution)),
-                  marker: { color: '#e1b12c' },
-                  hovertemplate: `%{x}<br>${bt('貢獻', 'Contribution')} %{y:.2%}<extra></extra>`,
-                }]}
-                layout={makeChartLayout({
-                  xTitle: bt('資產', 'Asset'),
-                  yTitle: bt('報酬貢獻', 'Return Contribution'),
-                  yaxis: { tickformat: '.0%' },
-                })}
-                config={plotConfig}
-                className="plot-card"
-                useResizeHandler
-                style={{ width: '100%', height: '320px' }}
-              />
-              <div className="data-table-wrap paged-table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>{labelWithHint(bt('資產', 'Asset'), 'asset', language)}</th>
-                      <th>{labelWithHint(bt('報酬貢獻', 'Return Contribution'), 'return_contribution', language)}</th>
-                      <th>{labelWithHint(bt('貢獻佔比', 'Contribution Share'), 'contribution_share', language)}</th>
-                      <th>{labelWithHint(bt('平均權重', 'Average Weight'), 'average_weight', language)}</th>
-                      <th>{labelWithHint(bt('持有日數', 'Active Days'), 'active_days', language)}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {assetContributionRows.map((row: any) => (
-                      <tr key={row.asset}>
-                        <td>{row.asset}</td>
-                        <td>{formatMetric('total_return', row.return_contribution)}</td>
-                        <td>{formatMetric('total_return', row.contribution_share)}</td>
-                        <td>{formatMetric('total_return', row.avg_weight)}</td>
-                        <td>{asNumber(row.active_days)?.toFixed(0) ?? '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </>
-        ) : (
-          <MissingState message={bt('這份結果沒有可用的資產貢獻資料；請檢查策略是否輸出每日權重與資產報酬。', 'Asset-contribution data is unavailable; verify that the strategy outputs daily weights and asset returns.')} />
-        )}
-      </SectionCard>
+      <AssetContributionCard detail={detail} language={language} />
 
       <SectionCard
         captureId="allocation_changes"
@@ -2669,6 +2689,7 @@ export function BacktestsPage() {
         <CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
         <NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />
         <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
+        {validCashAttribution(detail,formalAvailable) ? <AssetContributionCard detail={detail} language={language} cash /> : null}
         <CashValuationDetailSection runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />
         <CashFinancialDetailSection runId={runId} backtestId={backtestId} language={language} />
       </div>
