@@ -6,6 +6,7 @@ import { api } from './api'
 import { AppShell } from './components/AppShell'
 import { CustomSelect } from './components/CustomSelect'
 import { ShareToolbar } from './components/ShareToolbar'
+import {ResultSources} from './components/ResultSources'
 import { StrategyRulesPanel, hasRenderableStrategySummary } from './components/StrategyRulesPanel'
 import { Language, useCopy } from './i18n'
 import { BrowserRouter, Link, useNavigate, useRouterState } from './routing'
@@ -134,19 +135,19 @@ function formatRunLabel(run: any, language: Language) {
   const filename = String(run?.config_filename || '').replace(/\.json$/i, '').trim()
   const runIdText = String(run?.run_id || '').trim()
   for (const label of [display, filename]) {
-    if (!label) continue
+    if (!label || label===runIdText || /^\d{8}_[a-f0-9]+$/i.test(label)) continue
     const structuredLabel = labelFromStructuredName(label, run, language)
     if (structuredLabel) return structuredLabel
     if (!/\b(?:ma-cross|hold-reset|threshold-hold-reset|batch)\b/i.test(label)) return label
   }
-  return runIdText
+  return language==='zh-Hant'?'結果名稱未提供':'Result name unavailable'
 }
 
 export function candidateDisplayOptions(rows: any[], summary: any, language: Language) {
   const name = typeof summary?.display_label === 'string' ? summary.display_label.trim() : ''
   const options = rows.map((row: any) => {
     const value = row.backtest_id
-    const fallback = row.label || value
+    const fallback = row.label && row.label!==value ? row.label : name || (language==='zh-Hant'?'已保存候選':'Saved candidate')
     const combo = row.semantic_combo
     const fields = row.semantic_fields
     const keys = combo && typeof combo === 'object' && !Array.isArray(combo) ? Object.keys(combo).sort() : []
@@ -161,7 +162,7 @@ export function candidateDisplayOptions(rows: any[], summary: any, language: Lan
   })
   const counts = new Map<string,number>()
   for (const option of options) counts.set(option.label,(counts.get(option.label)||0)+1)
-  return options.map(option => counts.get(option.label)! > 1 ? {...option,label:`${option.label} · ${option.value}`} : option)
+  return options.map((option,index) => counts.get(option.label)! > 1 ? {...option,label:`${option.label} · #${index+1}`} : option)
 }
 
 function MetricsLayout({ children }: PropsWithChildren) {
@@ -221,7 +222,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
     : hasRenderableStrategySummary(overviewStrategySummary)
     ? overviewStrategySummary
     : runStrategySummary
-  const strategyLoading = runsQuery.isLoading || (overviewQuery.isLoading && !hasRenderableStrategySummary(strategySummary))
+  const strategyLoading = runsQuery.isLoading || (overviewQuery.isFetching && !hasRenderableStrategySummary(strategySummary))
 
   useEffect(() => {
     if (resolvedRunId && resolvedRunId !== runId) {
@@ -236,7 +237,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
   }, [backtestId, isBacktestsPage, resolvedBacktestId, setSelectedBacktestId])
 
   return (
-    <div
+    <ResultSources key={`${resolvedRunId}:${isBacktestsPage?resolvedBacktestId:pathname}`}><div
       className={`page-stack ${shareMosaicMode || captureMosaicMode ? 'share-mosaic-mode' : ''} ${screenshotCaptureMode ? 'screenshot-capture-mode' : ''}`}
       data-share-capture-root
     >
@@ -279,7 +280,8 @@ function MetricsLayout({ children }: PropsWithChildren) {
               <CustomSelect
                 className="metrics-header-select"
                 value={resolvedRunId}
-                options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: resolvedRunId }] : []), ...(runsQuery.data || []).map((run: any) => ({
+                placeholder={language==='zh-Hant'?'載入結果名稱…':'Loading result name…'}
+                options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: language==='zh-Hant'?'載入結果名稱…':'Loading result name…' }] : []), ...(runsQuery.data || []).map((run: any) => ({
                   value: run.run_id,
                   label: formatRunLabel(run, language),
                 }))]}
@@ -303,7 +305,8 @@ function MetricsLayout({ children }: PropsWithChildren) {
                 <CustomSelect
                   className="metrics-header-select"
                   value={resolvedBacktestId}
-                  options={[...(!availableBacktestIds.includes(resolvedBacktestId) && resolvedBacktestId ? [{ value: resolvedBacktestId, label: resolvedBacktestId, title: resolvedBacktestId }] : []), ...candidateDisplayOptions(overviewQuery.data?.rows || [], overviewStrategySummary, language)]}
+                  placeholder={language==='zh-Hant'?'載入候選名稱…':'Loading candidate name…'}
+                  options={[...(!availableBacktestIds.includes(resolvedBacktestId) && resolvedBacktestId ? [{ value: resolvedBacktestId, label: language==='zh-Hant'?'載入候選名稱…':'Loading candidate name…' }] : []), ...candidateDisplayOptions(overviewQuery.data?.rows || [], overviewStrategySummary, language)]}
                   redactValues
                   onChange={(nextBacktestId) => {
                     navigate({
@@ -319,7 +322,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
         </div>
       </div>
       {children}
-    </div>
+    </div></ResultSources>
   )
 }
 

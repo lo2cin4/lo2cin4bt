@@ -19,45 +19,63 @@ function savedStepFields(detail: unknown): Record<string,string> | null {
 export function savedStrategySummaryValue(summary:StrategySummary,key:string,language:PresentationLanguage):string|undefined {
   const zh=language==='zh-Hant',raw=String(summary?.[key]||'').trim()
   const steps=Array.isArray(summary?.logic_steps)?summary.logic_steps:[]
-  const kind=(step:any,name:string)=>String(step?.kind||'').toLowerCase()===name
+  const normalize=(value:string)=>value.trim().toLowerCase().replace(/_/g,' ')
+  const kind=(step:any,name:string)=>normalize(String(step?.kind||''))===name
+  const missing=zh?'保存步驟未提供完整規則':'Saved steps do not provide a complete rule'
+  const operand=(value:string)=>{
+    const text=value.replace(/^parameter\s+/i,zh?'參數 ':'parameter ')
+    const indicators=steps.filter((step:any)=>kind(step,'indicator')&&normalize(String(step.label))===normalize(value))
+    return indicators.length===1?String(indicators[0].label):text
+  }
+  const actionDescription=(step:any)=>{
+    const fields=savedStepFields(step.detail)
+    if(!fields?.signal||!fields.action||!fields['execution timing'])return null
+    const timing=fields['execution timing']
+    const after=/^([a-zA-Z_][\w]*|\d+) bars? after signal at (open|close)$/.exec(timing)
+    const current=/^current session (open|close) \((pre-scheduled initialization or rebalance|calendar event known before session)\)$/.exec(timing)
+    if(!after&&!current)return null
+    const names:Record<string,string>={enter:'入場',exit:'出場',flatten:'平倉','apply position decision':'套用持倉決策','set target weights':'套用目標權重'}
+    const name=names[normalize(fields.action)]||fields.action
+    const when=after?(zh?`訊號後第 ${operand(after[1])} 根 K 線${after[2]==='open'?'開盤':'收盤'}`:timing)
+      :(zh?`當期交易時段${current![1]==='open'?'開盤':'收盤'}（預先排定）`:timing)
+    return {fields,text:zh?`${name}：${when}${fields.weights?'；權重：'+fields.weights:''}`:`${fields.action}: ${when}${fields.weights?'; weights: '+fields.weights:''}`}
+  }
   if(key==='entry_rule'||key==='exit_rule') {
     const label=key==='entry_rule'?'entry':'exit'
-    const signals=steps.filter((step:any)=>kind(step,'signal')&&String(step.label).toLowerCase()===label)
+    const signals=steps.filter((step:any)=>kind(step,'signal')&&normalize(String(step.label))===label)
     const fields=signals.length===1?savedStepFields(signals[0].detail):null
-    const op=fields?.op?.toLowerCase().replace(/_/g,' ')
-    if(fields && ['crosses above','crosses below'].includes(op||'') && fields.field && fields['right field']) {
-      const fieldName=(value:string)=>{
-        const normalize=(s:string)=>s.trim().toLowerCase().replace(/_/g,' ')
-        const labels=steps.filter((step:any)=>kind(step,'indicator')&&typeof step.label==='string'&&normalize(step.label)===normalize(value))
-        return labels.length===1?labels[0].label:value
-      }
-      const left=fieldName(fields.field),right=fieldName(fields['right field'])
-      return zh?`${left} ${op==='crosses above'?'向上穿越':'向下穿越'} ${right}`:`${left} ${op} ${right}`
+    const op=normalize(fields?.op||'')
+    if(fields && ['crosses above','crosses below','gt','lt','gte','lte','eq'].includes(op) && fields.field && (fields['right field']||fields.value)) {
+      const operators:Record<string,string>={'crosses above':'向上穿越','crosses below':'向下穿越',gt:'大於',lt:'小於',gte:'大於或等於',lte:'小於或等於',eq:'等於'}
+      return `${operand(fields.field)} ${zh?operators[op]:op} ${operand(fields['right field']||fields.value)}`
     }
-    if(/\bcross(?:es)?[ _](?:above|below)\b/i.test(raw)||/crosses (?:above|below)/.test(op||'')
-      || signals.length>0 && (!fields||!fields.field||!fields.op) || /(?:->|→)\s*$/.test(raw)) {
-      return zh?'保存的訊號資料不足，無法提供完整規則':'Saved signal evidence is insufficient for a complete rule'
+    if(fields && op==='calendar.nth weekday of month' && fields.ordinal && fields.weekday) {
+      const weekday:Record<string,string>={monday:'星期一',tuesday:'星期二',wednesday:'星期三',thursday:'星期四',friday:'星期五',saturday:'星期六',sunday:'星期日'}
+      const day=weekday[normalize(fields.weekday)]||operand(fields.weekday)
+      return zh?`每月第 ${operand(fields.ordinal)} 個${day}${fields.months?'；月份：'+fields.months:''}`:`Nth weekday of month: ${fields.ordinal}, ${fields.weekday}; months: ${fields.months||'not provided'}`
+    }
+    if(op==='session.same session close')return zh?'同一交易時段收盤出場':'Exit at the same session close'
+    if(key==='exit_rule') {
+      const actions=steps.filter((step:any)=>kind(step,'action')).map(actionDescription).filter(Boolean)
+      const exits=actions.filter((action:any)=>normalize(action.fields.action)==='exit'||normalize(action.fields.action)==='flatten'
+        || action.fields.signal==='entry' && /(?:^|[,;]\s*)[A-Z0-9-]+ 0%$/.test(action.fields.weights||''))
+      if(exits.length)return exits.map((action:any)=>action.text).join(zh?'；':'; ')
+    }
+    if(signals.length && !fields || /\bNone\b|(?:->|→)\s*$|\bcross(?:es)?[ _](?:above|below)\b/i.test(raw))return missing
+  }
+  if(key==='execution_label') {
+    if(normalize(raw)==='timeline') {
+      const actions=steps.filter((step:any)=>kind(step,'action')).map(actionDescription)
+      if(actions.length&&actions.every(Boolean))return actions.map((action:any)=>action.text).join(zh?'；':'; ')
+      return zh?'已保存執行步驟，但部分時點未提供':'Execution steps saved; some timing is unavailable'
+    }
+    if(normalize(raw)==='signal close for next bar') {
+      const fields=savedStepFields(steps.find((step:any)=>kind(step,'execution'))?.detail)
+      const prices:Record<string,string>={'next open':'下一根 K 線開盤價','close to close':'收盤價'}
+      return zh?`訊號於收盤確認，下一根 K 線執行${fields?.price&&prices[fields.price]?'；價格：'+prices[fields.price]:''}`:'Signal confirmed at close; execute on the next bar'
     }
   }
-  if(key==='execution_label' && raw.toLowerCase()==='timeline') {
-    const actions=steps.filter((step:any)=>kind(step,'action'))
-    const descriptions=actions.map((step:any)=>{
-      const fields=savedStepFields(step.detail)
-      if(!fields?.signal||!fields.action||!fields['execution timing']) return null
-      const timing=fields['execution timing']
-      const after=/^(\d+) bars? after signal at (open|close)$/.exec(timing)
-      const scheduled=timing==='current session close (pre-scheduled initialization or rebalance)'
-      if(!after&&!scheduled) return null
-      const action=fields.action.toLowerCase().replace(/_/g,' ')
-      const names:Record<string,string>={enter:'入場',exit:'出場','apply position decision':'套用持倉決策','set target weights':'套用目標權重'}
-      const label=zh?`${names[action]||fields.action}（${fields.signal}）`:`${fields.action} (${fields.signal})`
-      const when=after?(zh?`訊號後第 ${after[1]} 根 K 線${after[2]==='open'?'開盤':'收盤'}`:timing)
-        :(zh?'當期交易時段收盤（預先排定的初始化或再平衡）':timing)
-      return `${label}: ${when}`
-    })
-    if(descriptions.length && descriptions.every(Boolean)) return descriptions.join(zh?'；':'; ')
-    return zh?'已保存時間序列模式，但缺少完整動作執行時點':'Timeline mode saved; complete action timing was not provided'
-  }
+  if((key==='entry_rule'||key==='exit_rule') && /\bNone\b/i.test(raw))return missing
   return undefined
 }
 

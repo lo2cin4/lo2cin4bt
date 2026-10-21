@@ -15,7 +15,8 @@ import { InfoHint } from '../components/InfoHint'
 import { Plot, preloadPlotly } from '../components/LazyPlot'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
-import { StrategyRulesPanel, localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
+import {ResultSource} from '../components/ResultSources'
+import { localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
 import { TrackingId } from '../components/TrackingId'
 import { TradeMarkerInfoPanel } from '../components/TradeMarkerInfoPanel'
 import { TradeMarkersToggleButton } from '../components/TradeMarkersToggleButton'
@@ -1819,7 +1820,7 @@ function PortfolioBacktestDetail({
                   <td>{formatMetric('total_return', row.Before_weight ?? row.before_weight)}</td>
                   <td>{formatMetric('total_return', row.Target_weight ?? row.target_weight)}</td>
                   <td>{formatMetric('total_return', row.Trade_delta ?? row.trade_delta)}</td>
-                  <td>{asNumber(row.Allocated_cost ?? row.allocated_cost)?.toFixed(4) ?? '-'}</td>
+                  <td>{asNumber(row.Allocated_cost ?? row.allocated_cost)?.toFixed(2) ?? '-'}</td>
                   <td>{formatOptionalPercent(row.Trade_pnl_pct ?? row.trade_pnl_pct)}</td>
                 </tr>
               ))}
@@ -2186,7 +2187,7 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
       {series ? <div data-testid="cash-native-nav"><Plot data={[{type:'scatter',mode:'lines',name:text('現金帳戶 NAV','Cash account NAV'),x:series.x,y:series.y}]}
         layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:'NAV ('+link.currency+')'})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
         <p data-testid="cash-nav-sampling">{text('完整資料點／畫面資料點','Full data points / on-screen data points')}: {link.curve_row_count} / {series.x.length} · {series.sampling.mode==='uniform_with_terminal_point' ? text('均勻取樣並保留最後一點','Uniform sampling with the final point retained') : text('依正式來源取樣，完整方式見來源細節','Sampled by the formal source; see source details for the exact method')}</p></div>:null}
-      <details><summary>{text('正式績效來源與精確身份','Formal performance source and exact identity')}</summary><pre style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{JSON.stringify({...link,series_sampling:series?.sampling??null},null,2)}</pre></details>
+      <ResultSource label={text('正式績效與曲線來源','Formal performance and curve sources')} data={{...link,metrics:row,annualization:overview?.annualization??overview?.strategy_summary?.annualization,time_context:overview?.strategy_summary?.time_context,series_sampling:series?.sampling??null}} />
     </>}
   </SectionCard>
 }
@@ -2247,7 +2248,7 @@ function CashNativeAnalysis({detail,overview,runId,candidateId,language}:{detail
   return <div className="page-stack backtest-analysis-page" data-testid="cash-native-analysis">
     {formalValid && link?.available && 'run_id' in data.equity ? <NativeEquityReportCard cash query={{data:data.equity,isFetching:false,error:null}} account={account(data.equity.currency,data.equity.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('帳戶風險與月度分析','Account risk and monthly analysis')}><p title={data.equity.reason ?? undefined}>{text('正式估值分析來源未提供；回撤、恢復及月度圖不可用。','Formal valuation analysis source is missing; drawdown, recovery and monthly charts are unavailable.')}</p></SectionCard>}
     {'run_id' in data.trade ? <NativeTradeReportCard cash verifiedSourceHashes={data.source_hashes.trade} query={{data:data.trade,isFetching:false,error:null}} account={account(data.trade.currency,data.trade.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('交易品質','Trade quality')}><p title={data.trade.reason}>{text('正式週期分析來源未提供；交易品質圖不可用。','Formal cycle analysis source is missing; trade quality charts are unavailable.')}</p></SectionCard>}
-    <details><summary>{text('精確現金分析來源與原始數值','Exact cash analysis sources and raw values')}</summary><pre>{JSON.stringify(data,null,2)}</pre></details>
+    <ResultSource label={text('現金分析、時間與年化來源','Cash analysis, time and annualization sources')} data={{analysis:data,strategy_summary:detail.strategy_summary,annualization:detail.annualization,performance_link:link}} />
   </div>
 }
 
@@ -2664,7 +2665,6 @@ export function BacktestsPage() {
               :bt('尚無通過身份核驗的正式績效報告；下方只提供已驗證帳本估值及逐筆明細。', 'No identity-verified formal performance report is available; verified ledger valuations and events remain below.')}
           </div>
         </SectionCard>
-        <StrategyRulesPanel summary={detail.strategy_summary} />
         <CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
         <NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />
         <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
@@ -3106,7 +3106,7 @@ export function BacktestsPage() {
         </div>
         {tradeSectionQuery.isFetching ? <div className="muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
         {tradeSectionQuery.error ? <div className="page-error">{bt('無法載入這一頁交易資料。', 'Unable to load this trade page.')}</div> : null}
-        <div className="data-table-wrap">
+        <div className="data-table-wrap" style={{maxHeight:'28rem',overflow:'auto'}}>
           <table className="data-table">
             <thead>
               <tr>
@@ -3132,12 +3132,12 @@ export function BacktestsPage() {
                   <td>{row.side}</td>
                   <td>{row.entry_time}</td>
                   <td>{row.exit_time}</td>
-                  <td>{row.entry_price?.toFixed?.(3) ?? row.entry_price}</td>
-                  <td>{row.exit_price?.toFixed?.(3) ?? row.exit_price}</td>
+                  <td>{row.entry_price?.toFixed?.(2) ?? row.entry_price}</td>
+                  <td>{row.exit_price?.toFixed?.(2) ?? row.exit_price}</td>
                   <td>{row.holding_period?.toFixed?.(0) ?? row.holding_period}</td>
-                  <td>{row.price_pnl?.toFixed?.(3) ?? row.price_pnl}</td>
-                  <td>{row.trade_return?.toFixed?.(3) ?? row.trade_return}</td>
-                  <td>{row.equity_value?.toFixed?.(3) ?? row.equity_value}</td>
+                  <td>{row.price_pnl?.toFixed?.(2) ?? row.price_pnl}</td>
+                  <td>{row.trade_return?.toFixed?.(2) ?? row.trade_return}</td>
+                  <td>{row.equity_value?.toFixed?.(2) ?? row.equity_value}</td>
                   <td>{tradeStatusLabel(row.status, language)}</td>
                 </tr>
               ))}

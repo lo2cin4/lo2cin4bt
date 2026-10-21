@@ -1,3 +1,4 @@
+import {ResultSource} from './ResultSources'
 import { InfoHint } from './InfoHint'
 import type {AccountTradeReport} from '../api'
 import {Plot} from './LazyPlot'
@@ -42,7 +43,7 @@ export function PerpetualPercentageAnalysis({report,language,onRendered,onError,
           layout={makeChartLayout({autosize:true,xTitle:text('平倉順序落後期數','Lag in closing order'),yTitle:text('相關係數','Correlation'),xaxis:{dtick:1},yaxis:{range:[-1,1]},margin:{l:60,r:20,t:20,b:100},legend:{orientation:'h',x:0,y:-0.3}})}
           config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}} /></div>
       </> : <p data-testid="trade-percentage-acf-unavailable">{text('ACF 未提供：','ACF not provided: ')}{percentageReason(p.acf.reason,language)}</p>}
-      <details><summary>{text('百分比分析來源','Percentage analysis sources')}</summary>{Object.entries(p.source_hashes).map(([key,value])=><p key={key}>{key}: {value}</p>)}<pre>{JSON.stringify(p,null,2)}</pre></details>
+      <ResultSource label={text('百分比分析來源','Percentage analysis source')} data={p} />
     </>}
   </div>
 }

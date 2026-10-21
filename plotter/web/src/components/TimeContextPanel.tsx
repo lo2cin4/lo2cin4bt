@@ -1,3 +1,4 @@
+import {ResultSource} from './ResultSources'
 import { SectionCard } from './SectionCard'
 import { InfoHint } from './InfoHint'
 import { useAppStore } from '../store'
@@ -40,7 +41,7 @@ export function timeContextRows(summary: Record<string, any>, language: 'en' | '
   const periods = recognized && number(annualization.periods_per_year) && annualization.periods_per_year > 0
     ? `${annualization.periods_per_year} ${zh ? '期／年' : 'periods/year'}` : recognized ? missing : annualization.schema_version ? unknown : missing
   const rate = recognized && number(annualization.risk_free_rate_annual)
-    ? new Intl.NumberFormat(language, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(annualization.risk_free_rate_annual) : recognized ? missing : annualization.schema_version ? unknown : missing
+    ? new Intl.NumberFormat(language, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(annualization.risk_free_rate_annual) : recognized ? missing : annualization.schema_version ? unknown : missing
   const basis = pick(annualization.basis, { shared_account_source_availability: ['依共享帳戶的來源可用時間', 'Shared account source availability'], source_sessions: ['依來源交易時段', 'Source sessions'] })
   return [
     { label: zh ? '執行 K 線' : 'Execution bars', value: `${frequency(execution)} · ${source(execution)}` },
@@ -64,10 +65,7 @@ export function TimeContextPanel({ summary = {} }: TimeContextPanelProps) {
           <span>{row.label} {row.hint ? <InfoHint label={row.label} body={row.hint} /> : null}</span>
           <strong>{row.value}</strong>
         </div>)}
-        <details data-testid="time-context-source">
-          <summary>{language === 'zh-Hant' ? '時間與年化原始紀錄' : 'Time and annualization source'}</summary>
-          <pre>{JSON.stringify({ time_context: context, annualization: summary.annualization }, null, 2)}</pre>
-        </details>
+        <ResultSource label={language==='zh-Hant'?'時間與年化來源':'Time and annualization source'} data={{time_context:context,annualization:summary.annualization}} />
       </div>
     </SectionCard>
   )

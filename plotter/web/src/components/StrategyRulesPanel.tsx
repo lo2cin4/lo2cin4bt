@@ -1,3 +1,4 @@
+import {ResultSource} from './ResultSources'
 import type { Language } from '../i18n'
 import { useAppStore } from '../store'
 import { configuredCostSummary, localizeExecutionSummary, savedStrategySummaryValue } from '../strategyPresentation'
@@ -94,6 +95,10 @@ export function localizeStrategyRuleValue(key: string, rawValue: string, languag
     'multi-asset signal portfolio': '多資產訊號投資組合',
     'selection timing portfolio': '標的選擇與擇時組合',
     'allocation portfolio': '資產配置組合',
+    'rotation portfolio':'資產輪動組合',
+    'pair spread portfolio':'配對價差組合',
+    'multi leg event portfolio':'多資產事件組合',
+    'calendar event portfolio':'日曆事件組合',
     'calendar/session event trading': '日曆 / 交易時段事件策略',
     'parameter matrix': '參數矩陣',
     'single backtest': '單次回測',
@@ -264,11 +269,8 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
           <strong title={[summary.calendar_label,summary.calendar_id,summary.timezone_label,summary.timezone].filter(Boolean).join(' | ')}>{calendar.join(' | ')}</strong>
         </div>
       ) : null}
-      {!loading && hasRenderableStrategySummary(summary) ? <details data-testid="strategy-rules-source">
-        <summary>{language==='zh-Hant'?'保存的策略來源與原始數值':'Saved strategy source and exact values'}</summary>
-        <pre>{JSON.stringify({strategy_profile_id:summary.strategy_profile_id,period_label:summary.period_label,parameter_domain_label:summary.parameter_domain_label,mode_label:summary.mode_label,execution_label:summary.execution_label,
-          calendar_id:summary.calendar_id,calendar_label:summary.calendar_label,timezone:summary.timezone,timezone_label:summary.timezone_label,frequency_label:summary.frequency_label,cost_label:summary.cost_label,entry_rule:summary.entry_rule,exit_rule:summary.exit_rule,logic_steps:summary.logic_steps},null,2)}</pre>
-      </details> : null}
+      {!loading && hasRenderableStrategySummary(summary) ? <ResultSource label={language==='zh-Hant'?'策略設定來源':'Strategy config source'} data={{strategy_profile_id:summary.strategy_profile_id,period_label:summary.period_label,parameter_domain_label:summary.parameter_domain_label,mode_label:summary.mode_label,execution_label:summary.execution_label,
+          calendar_id:summary.calendar_id,calendar_label:summary.calendar_label,timezone:summary.timezone,timezone_label:summary.timezone_label,frequency_label:summary.frequency_label,cost_label:summary.cost_label,entry_rule:summary.entry_rule,exit_rule:summary.exit_rule,logic_steps:summary.logic_steps}} /> : null}
     </div>
   )
 }
