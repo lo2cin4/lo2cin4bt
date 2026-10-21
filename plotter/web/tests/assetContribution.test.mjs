@@ -1,3 +1,4 @@
+import {validCashPerformanceContext} from '../src/components/cashAnalysisContext.ts'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import path from 'node:path'
@@ -18,9 +19,7 @@ const context={exports:{},React,useMemo:fn=>fn(),SectionCard:wrapper,MissingStat
   formatMetric:(_,v)=>typeof v==='number'?`${(v*100).toFixed(2)}%`:'n/a',
   labelWithHint:label=>label,makeChartLayout:v=>v,plotConfig:{}}
 vm.runInNewContext(ts.transpileModule(excerpt,{compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS}}).outputText,context)
-const identitySource=source.slice(source.indexOf('const CASH_NATIVE_KEYS ='),source.indexOf('export function validCashPerformanceSeries'))
-vm.runInNewContext(ts.transpileModule(identitySource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,context)
-const {validCashAttribution,AssetContributionCard,validCashPerformanceContext}=context.exports
+const {validCashAttribution,AssetContributionCard}=context.exports
 
 test('verified native attribution gates cash, preserves exact values and legacy columns',()=>{
   const fixture={attribution_source:'original_reducer_cash_flow_and_position_receivable_marks.v1',asset_contribution_rows:[{asset:'TEST',return_contribution:0.123456,contribution_share:1,avg_weight:0,active_days:0}],asset_contribution_summary:{asset_count:1,portfolio_total_return:0.2,total_asset_contribution:0.123456,residual_and_compounding:0.076544}}

@@ -1,3 +1,4 @@
+import {SelectedCashCycles} from '../components/SelectedCashCycles'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouterState } from '../routing'
 import { useQueries, useQuery } from '@tanstack/react-query'
@@ -619,6 +620,7 @@ export function MetricsOverviewPage() {
   })
 
   const nativeOverview = overviewQuery.data?.result_type as string | undefined === 'usdt_perpetual'
+  const cashOverview = (overviewQuery.data?.result_type as string | undefined) === 'cash_spot'
   const publishedCategories = useMemo(() => publishedOverviewCategories(overviewQuery.data), [overviewQuery.data])
   const effectiveCategory = publishedCategories.some(category => category.id === selectedCategory)
     ? selectedCategory : publishedCategories[0]?.id || ''
@@ -673,15 +675,15 @@ export function MetricsOverviewPage() {
       .filter((row: any) => (minCalmar ? (row.calmar ?? Number.NEGATIVE_INFINITY) >= Number(minCalmar) : true))
       .filter((row: any) => (maxMdd ? (row.max_drawdown ?? Number.POSITIVE_INFINITY) >= Number(maxMdd) : true))
       .filter((row: any) => (!nativeOverview || !minCycleWinPercent || (row.closed_cycle_win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minCycleWinPercent) / 100))
-      .filter((row: any) => (nativeOverview || (minWinRate ? (row.win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minWinRate) : true)))
-      .filter((row: any) => (minTradeCount ? ((nativeOverview ? row.fill_count : row.trade_count) ?? Number.NEGATIVE_INFINITY) >= Number(minTradeCount) : true))
+      .filter((row: any) => (cashOverview || nativeOverview || (minWinRate ? (row.win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minWinRate) : true)))
+      .filter((row: any) => (cashOverview || (minTradeCount ? ((nativeOverview ? row.fill_count : row.trade_count) ?? Number.NEGATIVE_INFINITY) >= Number(minTradeCount) : true)))
       .sort((left: any, right: any) => {
         const lv = typeof left[objective.key] === 'number' ? left[objective.key] : Number.NEGATIVE_INFINITY
         const rv = typeof right[objective.key] === 'number' ? right[objective.key] : Number.NEGATIVE_INFINITY
         if (rv !== lv) return rv - lv
         return String(left.label).localeCompare(String(right.label))
       })
-  }, [overviewQuery.data, rows, effectiveCategory, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minCycleWinPercent, minTradeCount, loadAll, nativeOverview])
+  }, [overviewQuery.data, rows, effectiveCategory, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minCycleWinPercent, minTradeCount, loadAll, nativeOverview, cashOverview])
 
   useEffect(() => {
     if (!filteredRows.length) return
@@ -818,9 +820,10 @@ export function MetricsOverviewPage() {
             <input className="text-input" type="number" min="0" max="100" placeholder={language === 'zh-Hant' ? '最低已平倉週期勝率（%）' : 'Minimum closed-cycle win rate (%)'} aria-label={language === 'zh-Hant' ? '最低已平倉週期勝率（%）' : 'Minimum closed-cycle win rate (%)'} value={minCycleWinPercent} onChange={(event) => { setMinCycleWinPercent(event.target.value); setPage(1) }} />
             <InfoHint label={language === 'zh-Hant' ? '已平倉週期勝率' : 'Closed-cycle win rate'} body={language === 'zh-Hant' ? '原生已平倉週期淨損益大於 0 的週期數，除以全部已平倉週期數；包含損益為 0 的週期，不含未平倉週期。輸入 50 代表 50%。' : 'Native completed cycles with net realized PnL above zero / all completed cycles, including flat cycles and excluding open cycles. Enter 50 for 50%.'} />
           </label>}
-          {!nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
-          <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />
+          {!cashOverview && !nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
+          {!cashOverview && <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />}
         </div>
+        {cashOverview && <p className="muted">{language==='zh-Hant'?'現金週期品質僅載入所選候選；不作全表週期篩選。':'Cash cycle quality loads only for the selected candidate; no table-wide cycle filter.'}</p>}
         <div className="data-table-wrap">
           <table className="data-table overview-strategy-table">
             <thead>
@@ -830,10 +833,10 @@ export function MetricsOverviewPage() {
                 <th>{t('common.number')}</th>
                 <th>{t('common.label')}</th>
                 <th>{metricLabel(language, objective.label)}</th>
-                <th>{metricLabel(language, nativeOverview ? 'Actual Fills' : 'Trades')}</th>
-                <th>{metricLabel(language, nativeOverview ? 'Max Drawdown' : 'Exposure')}</th>
-                <th>{metricLabel(language, nativeOverview ? 'Sortino' : 'Profit Factor')}</th>
-                <th>{nativeOverview ? metricLabel(language, 'Observation End') : t('metricsTable.lastTrade')}</th>
+                <th>{metricLabel(language, cashOverview ? 'Max Drawdown' : nativeOverview ? 'Actual Fills' : 'Trades')}</th>
+                <th>{metricLabel(language, cashOverview ? 'Sortino' : nativeOverview ? 'Max Drawdown' : 'Exposure')}</th>
+                <th>{cashOverview ? (language==='zh-Hant'?'週期品質':'Cycle quality') : metricLabel(language, nativeOverview ? 'Sortino' : 'Profit Factor')}</th>
+                {!cashOverview && <th>{nativeOverview ? metricLabel(language, 'Observation End') : t('metricsTable.lastTrade')}</th>}
                 <th className="action-column-header">{t('common.actions')}</th>
               </tr>
             </thead>
@@ -862,10 +865,10 @@ export function MetricsOverviewPage() {
                   <td>{(page - 1) * pageSize + index + 1}</td>
                   <td><span className="mosaic-private-text" data-private-strategy title={row.backtest_id}>{overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}</span></td>
                   <td>{formatMetricValue(objective.key, row[objective.key])}</td>
-                  <td>{formatCountCell(nativeOverview ? row.fill_count : row.trade_count)}</td>
-                  <td>{nativeOverview ? formatMetricValue('max_drawdown', row.max_drawdown) : formatMetricValue('exposure_time', row.exposure_time)}</td>
-                  <td>{formatCell(nativeOverview ? row.sortino : row.profit_factor)}</td>
-                  <td>{nativeOverview ? <time className="overview-utc-date" title={typeof row.date_range_end === 'string' ? row.date_range_end : undefined}>{formatOverviewUtc(row.date_range_end, language)}</time> : row.last_trade_time ? String(row.last_trade_time) : '-'}</td>
+                  <td>{cashOverview ? formatMetricValue('max_drawdown',row.max_drawdown) : formatCountCell(nativeOverview ? row.fill_count : row.trade_count)}</td>
+                  <td>{cashOverview ? formatCell(row.sortino) : nativeOverview ? formatMetricValue('max_drawdown', row.max_drawdown) : formatMetricValue('exposure_time', row.exposure_time)}</td>
+                  <td>{cashOverview ? <button className="inline-action-button" onClick={event=>{event.stopPropagation();navigate({to:'/metrics/backtests',search:{runId,backtestId:row.backtest_id}})}}>{language==='zh-Hant'?'詳情查看':'View detail'}</button> : formatCell(nativeOverview ? row.sortino : row.profit_factor)}</td>
+                  {!cashOverview && <td>{nativeOverview ? <time className="overview-utc-date" title={typeof row.date_range_end === 'string' ? row.date_range_end : undefined}>{formatOverviewUtc(row.date_range_end, language)}</time> : row.last_trade_time ? String(row.last_trade_time) : '-'}</td>}
                   <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
                   <div className="row-actions row-actions-compact">
                     <button className="inline-action-button inline-action-button-compact" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{labelText(language, 'Backtest')}</button>
@@ -951,10 +954,10 @@ export function MetricsOverviewPage() {
                     <span className="snapshot-meta-label">{labelText(language, 'Ranking Basis')}</span>
                     <span className="snapshot-meta-value">{metricLabel(language, objective.label)}</span>
                   </div>
-                  <div className="snapshot-meta-pill">
+                  {!cashOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Actual Fills') : labelText(language, 'Trades / Win Rate')}</span>
                     <span className="snapshot-meta-value">{nativeOverview ? formatCountCell(selectedRow.fill_count) : `${formatMetricValue('trade_count', selectedRow.trade_count)} / ${formatMetricValue('win_rate', selectedRow.win_rate)}`}</span>
-                  </div>
+                  </div>}
                   <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Observation End') : labelText(language, 'Excess vs BAH')}</span>
                     <span className="snapshot-meta-value">{nativeOverview ? <time className="overview-utc-date" title={typeof selectedRow.date_range_end === 'string' ? selectedRow.date_range_end : undefined}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time> : formatMetricValue('excess_return', selectedRow.excess_return)}</span>
@@ -968,7 +971,7 @@ export function MetricsOverviewPage() {
                     {!nativeOverview && <div className="snapshot-primary-accent">{labelText(language, 'Primary KPI')} {index + 1}</div>}
                     <div className="snapshot-primary-label">{metricLabel(language, label)}</div>
                     <div className="snapshot-primary-value">{formatMetricValue(key, selectedRow[key])}</div>
-                    {!nativeOverview && (
+                    {!nativeOverview && !cashOverview && (
                     <div className="snapshot-primary-meta">
                       {label === 'Total Return' && !nativeSelected && `${labelText(language, 'Profit Factor')} ${formatCell(selectedRow.profit_factor)}`}
                       {label === 'CAGR' && `${labelText(language, 'BAH CAGR')} ${formatMetricValue('bah_cagr', selectedRow.bah_cagr)}`}
@@ -976,7 +979,7 @@ export function MetricsOverviewPage() {
                       {label === 'Max Drawdown' && !nativeSelected && `${labelText(language, 'Average Drawdown')} ${formatMetricValue('average_drawdown', selectedRow.average_drawdown)}`}
                     </div>
                     )}
-                    {!nativeOverview && (
+                    {!nativeOverview && !cashOverview && (
                     <div className="snapshot-primary-delta">
                       {label === 'Total Return' && `${labelText(language, 'Trades')} ${formatMetricValue('trade_count', selectedRow.trade_count)}`}
                       {label === 'CAGR' && `${labelText(language, 'Exposure')} ${formatMetricValue('exposure_time', selectedRow.exposure_time)}`}
@@ -990,6 +993,7 @@ export function MetricsOverviewPage() {
             </div>
 
             <div className="snapshot-context-grid">
+              {cashOverview && <SelectedCashCycles key={`${runId}:${selectedRow.backtest_id}`} detailQuery={selectedDetail} overview={overviewQuery.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
               {nativeSelected ? <SelectedNativeAnalysis key={`${runId}:${selectedRow.backtest_id}`} detail={selectedDetail.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} /> : null}
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Strategy Rules')}</div>
@@ -1008,7 +1012,7 @@ export function MetricsOverviewPage() {
                   </div>
                 </div>
               </div>
-              {!nativeOverview && (
+              {!nativeOverview && !cashOverview && (
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Trade Quality')}</div>
                 <div className="kpi-compact-list">
