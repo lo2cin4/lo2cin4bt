@@ -286,7 +286,24 @@ function clusterMetricHelp(row: ShortlistRow, language = 'zh-Hant') {
     : `The cluster ID is the parameter-family label in the current review pool; cluster size is the number of similar candidates in that family. Family ${row.cluster_id} currently has ${row.cluster_size ?? '-'} nearby candidates.`
 }
 
+function ExecutedMatrixTradeSummary({runId,row,zh}:{runId:string;row:HeatmapRow;zh:boolean}) {
+  const perpetual=(row as HeatmapRow & {result_type?:string}).result_type==='usdt_perpetual'
+  const query=useQuery({queryKey:['backtest-detail',runId,row.backtest_id],
+    queryFn:({signal})=>api.backtestDetail(runId,row.backtest_id,signal),enabled:perpetual,retry:false,staleTime:60000})
+  if(!perpetual)return row.win_rate==null && row.profit_factor==null
+    ? <>{zh?'回測詳情查看交易品質':'See backtest detail for trade quality'}</>
+    : <>{formatPercentMetric(row.win_rate)} / {formatMetric(row.profit_factor)}</>
+  if(query.isFetching)return <>{zh?'載入正式週期…':'Loading formal cycles…'}</>
+  const detail=query.data
+  const summary=detail?.run_id===runId && detail?.backtest_id===row.backtest_id && detail?.result_type==='usdt_perpetual'
+    ? detail.summary?.trade_summary : null
+  if(query.error || !summary?.available)return <>{zh?'正式週期摘要未提供':'Formal cycle summary unavailable'}</>
+  if(summary.completed_count===0)return <>{zh?'無已平倉週期；勝率／獲利因子無定義':'No completed cycles; win rate / profit factor undefined'}</>
+  return <>{formatPercentMetric(summary.completed_cycle_win_rate)} / {formatMetric(summary.profit_factor)}</>
+}
+
 export function ParameterMatrixPage() {
+  const [executedPage,setExecutedPage]=useState(1)
   const navigate = useNavigate()
   const search = useRouterState({ select: (state) => state.location.search }) as Record<string, string | undefined>
   const selectedMetricsRunId = useAppStore((state) => state.selectedMetricsRunId)
@@ -351,7 +368,7 @@ export function ParameterMatrixPage() {
   const visibleDetailRows = detailRowsForStream.slice((detailPage - 1) * detailPageSize, detailPage * detailPageSize)
   const serverPayload = query.data as HeatmapPayload | undefined
   const payload = previewPayload || serverPayload
-  const isTableOnlyParameterReview = payload?.availability === 'table_only_single_axis'
+  const isTableOnlyParameterReview = payload?.availability === 'table_only_single_axis' || payload?.availability === 'selected_candidates_table' || (payload?.rows?.length ?? 0) === 1
   const templatesQuery = useQuery({
     queryKey: ['parameter-review-templates'],
     queryFn: api.listParameterReviewTemplates,
@@ -427,6 +444,7 @@ export function ParameterMatrixPage() {
       if (candidate && candidate !== (serverPayload.default_x_axis || serverPayload.param_axes[0] || '')) return candidate
       return serverPayload.param_axes.find((axis) => axis !== (serverPayload.default_x_axis || serverPayload.param_axes[0] || '')) || candidate
     })
+    setExecutedPage(1)
     const nextSearchSource = searchSource || serverPayload.default_search_source || 'all_existing_results'
     if (nextSearchSource !== searchSource) setSearchSource(nextSearchSource)
     setFixedParams((current) => Object.fromEntries(Object.entries(current).filter(([key]) => serverPayload.param_axes.includes(key))))
@@ -734,7 +752,7 @@ export function ParameterMatrixPage() {
         <div className="parameter-workspace-topbar">
           <div className="parameter-status-strip">
             <div className="research-status-pill"><span className="research-status-label">{pm('分析狀態', 'Analysis Status')}</span><strong>{dl(payload.ml_search_status || 'completed')}</strong></div>
-            <div className="research-status-pill"><span className="research-status-label">{pm('候選池', 'Candidate Pool')}</span><strong>{shortlistRows.length}</strong></div>
+            <div className="research-status-pill"><span className="research-status-label">{pm('已執行結果', 'Executed results')}</span><strong>{payload.rows.length}</strong></div>
             <div className="research-status-pill"><span className="research-status-label">{pm('叢集', 'Clusters')}</span><strong>{formatInteger(actualClusterCount)}</strong></div>
             <div className="research-status-pill"><span className="research-status-label">{pm('自由參數', 'Free Params')}</span><strong>{formatInteger(freeParamCount)}</strong></div>
           </div>
@@ -782,8 +800,19 @@ export function ParameterMatrixPage() {
         {!!warningText && !derivedFromExistingResults ? <div className="research-warning-banner"><strong>{pm('警告', 'Warning')}</strong><span title={warningText}>{warningText}</span></div> : null}
       </SectionCard>
 
+      <SectionCard title={pm('已執行結果','Executed results')} subtitle={pm(`共 ${payload.rows.length} 個已完成結果；另有 ${shortlistRows.length} 個檢視卡片／短名單項目，不代表額外回測。`,`There are ${payload.rows.length} completed results and ${shortlistRows.length} review cards / shortlist entries; review entries are not extra backtests.`)}>
+        <div style={{overflowX:'auto'}}><table className="data-table" data-testid="executed-matrix-results"><thead><tr><th>{pm('參數','Parameters')}</th><th>{dl('sharpe')}</th><th>{dl('total_return')}</th><th>{pm('勝率 / 獲利因子','Win rate / Profit factor')}</th><th>{pm('詳情','Details')}</th></tr></thead><tbody>
+          {payload.rows.slice((executedPage-1)*20,executedPage*20).map(row=><tr key={row.backtest_id}>
+            <td>{formatParams(row.params ?? (row as HeatmapRow & {semantic_combo?:Record<string,unknown>}).semantic_combo)}</td><td>{formatMetric(row.sharpe)}</td><td>{formatPercentMetric(row.total_return)}</td>
+            <td><ExecutedMatrixTradeSummary runId={runId} row={row} zh={language==='zh-Hant'} /></td>
+            <td><button className="inline-action-button" onClick={()=>navigate({to:'/metrics/backtests',search:{runId,backtestId:row.backtest_id}})}>{pm('回測','Backtest')}</button></td>
+          </tr>)}
+        </tbody></table></div>
+        {payload.rows.length>20?<div><button disabled={executedPage<=1} onClick={()=>setExecutedPage(value=>value-1)}>{pm('上一頁','Previous')}</button> {executedPage} / {Math.ceil(payload.rows.length/20)} <button disabled={executedPage*20>=payload.rows.length} onClick={()=>setExecutedPage(value=>value+1)}>{pm('下一頁','Next')}</button></div>:null}
+        {!shortlistRows.length?<p>{pm('沒有推薦短名單；上表仍保留已完成結果。缺少已平倉週期或評分資料時，不提供勝率或評分。','No recommendation shortlist; completed results remain in the table. Missing closed cycles or scoring data are not replaced with scores.')}</p>:null}
+      </SectionCard>
       {isTableOnlyParameterReview ? (
-        <SectionCard title={t('parameterMatrix.rankedReview')} subtitle={pm('這份結果有一個參數軸，以下按保存排名列出候選。', 'This run only varies one parameter axis, so candidates are shown as a ranked table rather than a two-dimensional heatmap.')}>
+        <SectionCard title={t('parameterMatrix.rankedReview')} subtitle={pm('此結果僅保存選定候選或單一參數軸；上表列出實際參數，不能解讀為完整參數網格。', 'This result contains selected candidates or a single parameter axis. The table shows actual saved parameters, not a complete parameter grid.')}>
           <div className="helper-text">
             {pm(`軸線：${paramAxisLabel}。請用下方候選卡比較表現、投資組合狀態與回測詳情。`, `Axis: ${paramAxisLabel}. Use the candidate cards below to compare performance, portfolio state, and backtest details.`)}
           </div>
@@ -907,7 +936,7 @@ export function ParameterMatrixPage() {
 
       {isTableOnlyParameterReview && detailCandidateId ? <SectionCard title={pm('所選候選詳情','Selected candidate detail')}><div data-testid="single-axis-detail">{candidateDetailPanel}</div></SectionCard> : null}
 
-      <SectionCard title={t('parameterMatrix.candidateReview')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={
+      <SectionCard title={pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={
         <div className="candidate-review-toolbar">
           <div className="candidate-review-toolbar-group candidate-review-toolbar-group-secondary">
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>

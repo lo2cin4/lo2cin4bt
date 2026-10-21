@@ -171,8 +171,13 @@ export function allocationRuleValue(summary: Record<string, any>, kind: 'Allocat
   const step=steps.find(item=>String(item?.kind||'').toLowerCase()===kind.toLowerCase())
   const value=typeof step?.detail==='string'?step.detail.trim():''
   if(language!=='zh-Hant')return value
+  if(kind==='Rebalance') {
+    const timing=value.replace(/^(?:trigger:\s*)?(?:op:\s*)?/i,'').toLowerCase().replace(/_/g,' ')
+    const labels:Record<string,string>={'calendar.every session':'每個交易日再平衡','calendar.month end':'每月最後一個交易日再平衡','calendar.month start':'每月第一個交易日再平衡'}
+    if(labels[timing])return labels[timing]
+  }
   if(kind==='Rebalance' && /^(?:trigger:\s*)?(?:op:\s*)?calendar\.year[_ ]start$/i.test(value))return '每年第一個交易日再平衡'
-  return kind==='Allocation'?value.replace(/\bmethod:\s*fixed[_ ]weights\b/gi,'固定權重').replace(/\bweights:\s*/gi,'目標權重：').replace(/\bcash policy:\s*keep unallocated cash\b/gi,'未配置資金保留現金'):value
+  return kind==='Allocation'?value.replace(/\bmethod:\s*equal[_ ]weight\b/gi,'等權配置').replace(/\bposition limit:\s*/gi,'單一持倉上限：').replace(/\blong gross exposure:\s*/gi,'多頭總曝險：').replace(/\bshort gross exposure:\s*/gi,'空頭總曝險：').replace(/\bmethod:\s*fixed[_ ]weights\b/gi,'固定權重').replace(/\bweights:\s*/gi,'目標權重：').replace(/\bcash policy:\s*keep unallocated cash\b/gi,'未配置資金保留現金'):value
 }
 
 export function headerSummaryValue(summary: Record<string, any>, key: string, language: Language) {
@@ -191,6 +196,18 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
   const language = useAppStore((state) => state.language)
   const copy = strategyRulesCopy[language]
   const allocation=summary.strategy_profile_id==='allocation_portfolio'
+  const selection=['selection_timing_portfolio','rotation_portfolio'].includes(summary.strategy_profile_id)
+    && Array.isArray(summary.logic_steps) && summary.logic_steps.some((step:any)=>String(step?.kind).toLowerCase()==='selection')
+  const portfolioRules=allocation||selection
+  const stepValue=(kind:string)=>{
+    const step=(Array.isArray(summary.logic_steps)?summary.logic_steps:[]).find((item:any)=>String(item?.kind||'').toLowerCase()===kind.toLowerCase())
+    if(typeof step?.detail!=='string')return copy.unavailable
+    if(language!=='zh-Hant')return step.detail
+    return step.detail.replace(/\beligible:\s*/gi,'符合條件：').replace(/\bright field:\s*/gi,'比較欄位：')
+      .replace(/\bfield:\s*/gi,'欄位：').replace(/\brank by:\s*/gi,'排序依據：').replace(/\brank order:\s*desc\b/gi,'由高至低排序')
+      .replace(/\brank order:\s*asc\b/gi,'由低至高排序').replace(/\btop n:\s*/gi,'選取數量：').replace(/\bop:\s*gt\b/gi,'高於')
+      .replace(/\bop:\s*lt\b/gi,'低於').replace(/\bclose\b/gi,'收盤價').replace(/\breturn momentum\b/gi,'報酬動能').replace(/\bsma filter\b/gi,'SMA 濾網')
+  }
   const valueFor = (key: string, useLoading = loading) =>
     localizeStrategyRuleValue(key, (!useLoading?headerSummaryValue(summary,key,language):undefined)
       ?? strategyRuleValue(summary, key, useLoading, copy.unavailable, copy.loading), language)
@@ -228,13 +245,14 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
         <span>{copy.costs}</span>
         <strong title={String(summary.cost_label||'')}>{valueFor('cost_label')}</strong>
       </div>
+      {selection ? <div className="metrics-strategy-line"><span>{language==='zh-Hant'?'選擇條件':'Selection criteria'}</span><strong title={String((summary.logic_steps||[]).find((item:any)=>item.kind==='Selection')?.detail||'')}>{stepValue('Selection')}</strong></div> : null}
       <div className="metrics-strategy-line">
-        <span>{allocation?(language==='zh-Hant'?'目標配置':'Target allocation'):copy.entry}</span>
-        <strong title={String(summary.entry_rule||'')}>{allocation?allocationRuleValue(summary,'Allocation',language)||copy.unavailable:valueFor('entry_rule')}</strong>
+        <span>{portfolioRules?(language==='zh-Hant'?'目標配置':'Target allocation'):copy.entry}</span>
+        <strong title={String(summary.entry_rule||'')}>{portfolioRules?allocationRuleValue(summary,'Allocation',language)||copy.unavailable:valueFor('entry_rule')}</strong>
       </div>
       <div className="metrics-strategy-line">
-        <span>{allocation?(language==='zh-Hant'?'再平衡':'Rebalance'):copy.exit}</span>
-        <strong title={String(summary.exit_rule||'')}>{allocation?allocationRuleValue(summary,'Rebalance',language)||copy.unavailable:valueFor('exit_rule')}</strong>
+        <span>{portfolioRules?(language==='zh-Hant'?'再平衡時機':'Rebalance timing'):copy.exit}</span>
+        <strong title={String(summary.exit_rule||'')}>{portfolioRules?allocationRuleValue(summary,'Rebalance',language)||copy.unavailable:valueFor('exit_rule')}</strong>
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.domain}</span>

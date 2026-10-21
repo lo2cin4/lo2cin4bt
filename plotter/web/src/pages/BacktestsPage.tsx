@@ -15,7 +15,7 @@ import { InfoHint } from '../components/InfoHint'
 import { Plot, preloadPlotly } from '../components/LazyPlot'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
-import { localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
+import { StrategyRulesPanel, localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
 import { TrackingId } from '../components/TrackingId'
 import { TradeMarkerInfoPanel } from '../components/TradeMarkerInfoPanel'
 import { TradeMarkersToggleButton } from '../components/TradeMarkersToggleButton'
@@ -2664,6 +2664,7 @@ export function BacktestsPage() {
               :bt('尚無通過身份核驗的正式績效報告；下方只提供已驗證帳本估值及逐筆明細。', 'No identity-verified formal performance report is available; verified ledger valuations and events remain below.')}
           </div>
         </SectionCard>
+        <StrategyRulesPanel summary={detail.strategy_summary} />
         <CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
         <NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />
         <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />

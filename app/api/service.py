@@ -1027,7 +1027,7 @@ class AppAPIService:
             "backtest_id": candidate_id,
             "candidate_id": candidate_id,
             "label": label,
-            "strategy_summary": {"display_label": label},
+            "strategy_summary": self.metrics_contract_payload._strategy_summary(run_id, self.registry.load_registry_entry(run_id)),
             "performance_claims": False,
             "performance_status": performance_status,
         }
@@ -1132,12 +1132,13 @@ class AppAPIService:
 
     def parameter_matrix(self, run_id: str) -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()
-        return self.payloads.build_parameter_matrix_payload(
+        from .matrix_presentation import normalize_matrix_metrics
+        return normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
             run_id,
             force=True,
             ranking_config_override=default_overrides["ranking"],
             acceptance_config_override=default_overrides["acceptance"],
-        )
+        ))
 
     def parameter_matrix_candidate_detail(
         self, run_id: str, candidate_id: str
@@ -1207,12 +1208,13 @@ class AppAPIService:
                 ranking.update(incoming_ranking)
             if isinstance(incoming_acceptance, dict):
                 acceptance.update(incoming_acceptance)
-        return self.payloads.build_parameter_matrix_payload(
+        from .matrix_presentation import normalize_matrix_metrics
+        return normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
             run_id,
             force=True,
             ranking_config_override=ranking,
             acceptance_config_override=acceptance,
-        )
+        ))
 
     def list_parameter_review_templates(self) -> Dict[str, Any]:
         store = self._load_parameter_review_template_store()
@@ -1751,9 +1753,7 @@ class AppAPIService:
                 "run_id": run_id,
                 "backtest_id": backtest_id,
                 "label": candidate.get("strategy_display_label") or backtest_id,
-                "strategy_summary": {
-                    "display_label": candidate.get("strategy_display_label") or backtest_id
-                },
+                "strategy_summary": self.metrics_contract_payload._strategy_summary(run_id, self.registry.load_registry_entry(run_id)),
                 "performance_claims": False,
                 "performance_status": cash["validation"].get("metrics_status")
                 or {"status": "unavailable", "reason": "cash_ledger_only_no_performance"},
