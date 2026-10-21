@@ -270,6 +270,16 @@ pub(super) fn execute(
     run_id: Option<&str>,
     materialization: ResultMaterializationV1,
 ) -> Result<Value, EngineRuntimeError> {
+    execute_with_callbacks(request, bundle, manifest, bundle_root, output, run_id,
+        materialization, &|| false, &|_| {})
+}
+
+pub(super) fn execute_with_callbacks(
+    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    manifest: &MarketDataBundleV3, bundle_root: &str,
+    output: Option<&str>, run_id: Option<&str>, materialization: ResultMaterializationV1,
+    canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
     let capability = request
         .simulation
         .cash_quantity_capability
@@ -583,7 +593,9 @@ pub(super) fn execute(
         }
         initialize_open_reference_marks(&request.request_id, &previous, first_open_ns, &symbols, &rows_by_symbol, &mut matchers, &mut validation_rows)?;
     }
+    let mut last_progress = std::time::Instant::now();
     for (session_index, label) in financial.iter().enumerate() {
+        if canceled() { return Err(EngineRuntimeError::Canceled); }
         let no_bootstrap_intents=Vec::new();
         // A source-only first close is allowed solely while the account is flat.
         let intents = if bootstrap_flat && session_index==0 {&no_bootstrap_intents}else{&target_sessions[session_index]};
@@ -799,6 +811,14 @@ pub(super) fn execute(
         global_rows.push(global);
         previous = label.clone();
         previous_nav = wallet.equity().map_err(error)?;
+        if session_index == 0 || session_index + 1 == financial.len()
+            || last_progress.elapsed() >= std::time::Duration::from_secs(1) {
+            progress(json!({"stage":"backtester","phase":"cash_financial_sessions",
+                "request_id":request.request_id,"sessions_completed":session_index+1,
+                "session_total":financial.len(),"rows_processed":session_index+1,
+                "last_heartbeat_at":chrono::Utc::now().to_rfc3339()}));
+            last_progress = std::time::Instant::now();
+        }
     }
     let terminal = matchers
         .iter()

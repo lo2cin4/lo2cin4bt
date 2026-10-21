@@ -767,7 +767,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
         .cash_quantity_capability
         .is_some()
     {
-        let mut result = cash_runtime_v230::execute_retained(
+        let mut result = cash_runtime_v230::execute_retained_with_callbacks(
             &input.engine_request,
             &runtime_bundle,
             &input.market_data_bundle,
@@ -775,6 +775,8 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
             input.artifact_output_dir.as_deref(),
             input.artifact_run_id.as_deref(),
             materialization,
+            canceled,
+            progress,
         )?;
         attach_execution_identities(
             &mut result,

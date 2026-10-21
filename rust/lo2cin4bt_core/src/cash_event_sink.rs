@@ -246,6 +246,10 @@ impl CashEventSink {
         context: CanonicalContext,
     ) -> Result<Self, SinkError> {
         let conn = Connection::open(path).map_err(|_| Self::stage("open", "sqlite", "<open>"))?;
+        // This is an unpublished run-local sink. Keep each event atomic without
+        // forcing a durable rollback-journal sync for every valuation event.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+            .map_err(|_| Self::stage("open", "sqlite_wal", "<open>"))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS cash_financial_event_v1 (domain_key TEXT PRIMARY KEY NOT NULL,payload_digest TEXT NOT NULL,event_id TEXT NOT NULL,effective_time_decimal TEXT NOT NULL,sequence_decimal TEXT NOT NULL,record_kind TEXT NOT NULL,payload_json BLOB,artifact_locator TEXT,schema TEXT NOT NULL,display_projection_json BLOB); CREATE INDEX IF NOT EXISTS cash_financial_event_v1_event_id ON cash_financial_event_v1(event_id);").map_err(|_| Self::stage("schema", "sqlite", "<schema>"))?;
         let hasher = CanonicalEventDigest::new(&context)?;
         Ok(Self {
@@ -413,6 +417,14 @@ impl CashEventSink {
             result.push((row.cursor, row.event_id, value));
         }
         Ok(result)
+    }
+    pub fn checkpoint(&self) -> Result<(), SinkError> {
+        let busy: i64 = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(|_| Self::stage("checkpoint", "sqlite", "<checkpoint>"))?;
+        if busy != 0 {
+            return Err(Self::stage("checkpoint", "sqlite_busy", "<checkpoint>"));
+        }
+        Ok(())
     }
     pub fn persistent_rows(&self) -> Result<u64, SinkError> {
         self.conn

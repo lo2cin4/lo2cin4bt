@@ -20,6 +20,16 @@ def _commit_shared_files(store, run_id):
     )
 
 
+def test_uncut_series_reports_truthful_sampling_for_nav_identity(tmp_path, monkeypatch):
+    store = SharedChartSeriesStore(AppRegistry(tmp_path))
+    curve = {"backtest_id": "cash", "x": [1, 2], "y": [100, 99]}
+    monkeypatch.setattr(store, "_materialize_one_series", lambda *_: curve)
+    result = store._bounded_series("run", {}, 2000)
+    assert result["x"] == curve["x"] and result["y"] == curve["y"]
+    assert result["sampling"] == {"mode": "full", "original_points": 2, "returned_points": 2}
+    assert "sampling" not in curve
+
+
 def test_shared_series_is_content_addressed_and_rejects_tampering(
     tmp_path: Path,
 ) -> None:

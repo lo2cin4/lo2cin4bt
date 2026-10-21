@@ -747,7 +747,10 @@ class SharedChartSeriesStore:
         x_values = materialized.get("x", [])
         y_values = materialized.get("y", [])
         if len(x_values) <= point_limit:
-            return materialized
+            return {**materialized, "sampling": {
+                "mode": "full", "original_points": len(x_values),
+                "returned_points": len(x_values),
+            }}
         indices = [
             round(index * (len(x_values) - 1) / (point_limit - 1))
             for index in range(point_limit)

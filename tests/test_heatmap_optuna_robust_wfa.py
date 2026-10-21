@@ -180,6 +180,25 @@ def test_heatmap_matrix_builder_builds_payload() -> None:
     assert matrix["z"][0][0] == 1.2
 
 
+def test_heatmap_preserves_unscorable_sparse_candidates() -> None:
+    payload = HeatmapMatrixBuilder().build_payload(
+        run_id="no-trade", param_axes=["drop", "hold"],
+        rows=[{"backtest_id": f"zero-{hold}", "semantic_combo": {"drop": 2, "hold": hold},
+               "sharpe": None, "total_return": 0.0, "max_drawdown": 0.0,
+               "trade_count": 0} for hold in (1, 20)],
+    )
+    assert [row["params"] for row in payload["rows"]] == [{"drop": 2, "hold": 1}, {"drop": 2, "hold": 20}]
+    for row in payload["rows"]:
+        assert row["total_return"] == 0.0
+        assert all(row[key] is None for key in ("sharpe", "local_plateau_score", "robust_score", "rank"))
+        assert row["scoring_status"] == "unavailable"
+        assert row["acceptance"] is None
+    assert payload["study_summary"]["completed_trials"] == 2
+    assert payload["study_summary"]["best_robust_score"] is None
+    assert payload["shortlist_rows"] == payload["cluster_summary"] == []
+    assert all(pack["candidate_count"] == 0 for pack in payload["wfa_pack_previews"].values())
+
+
 def test_heatmap_matrix_builder_rejects_missing_parameter_coordinates() -> None:
     builder = HeatmapMatrixBuilder()
 

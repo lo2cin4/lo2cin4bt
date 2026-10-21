@@ -92,7 +92,7 @@ fn summary_writer_rejects_count_digest_and_cancel_without_publishing() {
 }
 
 fn event(id: &str, sequence: u64) -> CashFinancialEventV1 {
-    CashFinancialEventV1 { cash_budget_limit_atoms: None, order_metadata: None,
+    CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, cash_budget_limit_atoms: None, order_metadata: None,
         schema: cash_event_sink::CANONICAL_SCHEMA.into(),
         scope_key: "scope".into(),
         domain_key: format!("scope:event:{id}"),

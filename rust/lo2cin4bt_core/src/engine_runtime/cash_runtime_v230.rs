@@ -263,13 +263,24 @@ pub(super) fn execute_retained(
     artifact_run_id: Option<&str>,
     materialization: ResultMaterializationV1,
 ) -> Result<Value, EngineRuntimeError> {
+    execute_retained_with_callbacks(request, bundle, manifest, bundle_root,
+        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {})
+}
+
+pub(super) fn execute_retained_with_callbacks(
+    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    manifest: &MarketDataBundleV3, bundle_root: &str,
+    artifact_output_dir: Option<&str>, artifact_run_id: Option<&str>,
+    materialization: ResultMaterializationV1,
+    canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
     request.validate().map_err(runtime_request_error)?;
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap|cap["schema_version"]=="cash_quantity_execution.v5") {
-        return portfolio::execute(request,bundle,manifest,bundle_root,artifact_output_dir,artifact_run_id,materialization);
+        return portfolio::execute_with_callbacks(request,bundle,manifest,bundle_root,artifact_output_dir,artifact_run_id,materialization,canceled,progress);
     }
     if crate::runtime_route::classify_runtime_route(request).is_ok_and(|route| matches!(route, crate::runtime_route::RuntimeRoute::FixedAllocation | crate::runtime_route::RuntimeRoute::DailyRank | crate::runtime_route::RuntimeRoute::CalendarOverlay))
         && request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4") {
-        return portfolio::execute(request, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id, materialization);
+        return portfolio::execute_with_callbacks(request, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id, materialization,canceled,progress);
     }
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| matches!(c["stock_price_basis_policy"]["schema_version"].as_str(),Some("stock_price_basis_authoring.v1"|"stock_price_basis_authoring.v2"))) {return unsupported("stock_source_binding_required_before_finance");}
     if request.data_requirements.symbols.len() != 1
@@ -3104,6 +3115,7 @@ pub(super) fn publish_financial_artifact(
 ) -> Result<(u64, String, RetainedCashArtifact), EngineRuntimeError> {
     let source = CashEventSink::open(sink_path, RetentionMode::Full)
         .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+    source.checkpoint().map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
     // Recompute the committed sink digest in a bounded pass, then stream the same rows into the writer.
     let mut digest = CanonicalEventDigest::new(context)
         .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;

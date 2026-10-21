@@ -664,7 +664,9 @@ export function NativePricePanel({ runId, candidateId, language, onFill, kind='p
     <div data-testid={prefix+'-price-panel'}>
       {query.isFetching ? <p>{text('載入價格與成交…', 'Loading price and fills…')}</p> : null}
       {query.error ? <p role="alert" className="page-error" data-testid={prefix+'-price-error'}>{text('價格圖契約無法核驗：', 'Price chart could not be verified: ')}{query.error instanceof AppApiError ? `${query.error.code}: ${query.error.detail}` : query.error.message}</p> : null}
-      {query.data && 'available' in query.data ? <p data-testid={prefix+'-price-unavailable'}>{text('價格來源未提供：', 'Price source unavailable: ')}{query.data.reason}</p> : null}
+      {query.data && 'available' in query.data ? <p data-testid={prefix+'-price-unavailable'}>{query.data.reason === 'unsupported_multi_instrument_price_chart'
+        ? text('這份多標的回測沒有可供疊加成交點的單一價格圖；帳戶淨值和成交紀錄仍可查看。', 'This multi-asset backtest has no single price chart for trade markers. Account equity and trade records remain available.')
+        : <>{text('價格來源未提供：', 'Price source unavailable: ')}{query.data.reason}</>}</p> : null}
       {chart ? <>
         <div className="inline-actions">
           <select className="text-input text-input-compact" aria-label={text('價格圖樣式', 'Price chart style')} data-testid={prefix+'-price-mode'} value={mode} onChange={event => setMode(event.target.value as typeof mode)}>

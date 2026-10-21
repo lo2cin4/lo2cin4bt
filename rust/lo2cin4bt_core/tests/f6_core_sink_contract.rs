@@ -1,12 +1,11 @@
-#[path = "../src/cash_quantity.rs"]
-mod cash_quantity;
+use lo2cin4bt_core::cash_quantity;
 
 use cash_quantity::{ApplyOutcome, CashQuantityReducer, EventEnvelope, ReducerConfig, ReducerEvent, ReducerIdentity, ScaleSpec, Side};
 use cash_quantity::cash_event_sink::{CashEventSink, CashFinancialEventV1, RetentionMode, SinkOutcome};
 use tempfile::tempdir;
 
 fn event(id: &str, sequence: u64) -> CashFinancialEventV1 {
-    CashFinancialEventV1 { cash_budget_limit_atoms: None, order_metadata: None,  schema: "cash_financial_event.v1".into(), scope_key: "exec-1/account-1".into(), domain_key: format!("exec-1/account-1/event:{id}"), event_id: id.into(), effective_time_decimal: sequence.to_string(), sequence_decimal: sequence.to_string(), event_kind: "fill".into(), side: "buy".into(), quantity_decimal: "10".into(), price_decimal: "10000".into(), fee_decimal: "11".into(), fill_id: Some(format!("fill-{id}")), order_id: None }
+    CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, cash_budget_limit_atoms: None, order_metadata: None,  schema: "cash_financial_event.v1".into(), scope_key: "exec-1/account-1".into(), domain_key: format!("exec-1/account-1/event:{id}"), event_id: id.into(), effective_time_decimal: sequence.to_string(), sequence_decimal: sequence.to_string(), event_kind: "fill".into(), side: "buy".into(), quantity_decimal: "10".into(), price_decimal: "10000".into(), fee_decimal: "11".into(), fill_id: Some(format!("fill-{id}")), order_id: None }
 }
 
 fn config() -> ReducerConfig {
@@ -30,6 +29,28 @@ fn f6_summary_and_full_share_ordered_digest_and_counts() {
     assert_eq!(summary_snapshot.ordered_digest, full_snapshot.ordered_digest);
     assert_eq!(summary_snapshot.detail_rows, 0);
     assert_eq!(full_snapshot.detail_rows, 2);
+}
+
+#[test]
+fn f6_checkpoint_preserves_canonical_rows_before_reopen() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("events.sqlite");
+    let mut sink = CashEventSink::open(&path, RetentionMode::Full).unwrap();
+    sink.append(event("checkpoint", 1)).unwrap();
+    let digest = sink.snapshot().ordered_digest;
+    let rows = sink.stream_full(0, 8).unwrap();
+    sink.checkpoint().unwrap();
+    assert_eq!(sink.snapshot().ordered_digest, digest);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let journal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+    assert_eq!(journal, "wal");
+    drop(conn);
+    drop(sink);
+    assert!(!path.with_file_name("events.sqlite-wal").exists());
+    let reopened = CashEventSink::open(&path, RetentionMode::Full).unwrap();
+    let readback = reopened.stream_full(0, 8).unwrap();
+    assert_eq!(readback.len(), rows.len());
+    assert_eq!(readback[0].canonical_payload, rows[0].canonical_payload);
 }
 
 #[test]

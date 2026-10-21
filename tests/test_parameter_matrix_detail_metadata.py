@@ -60,6 +60,28 @@ def fixture(root, *, summary_change=None, heat_change=None, duplicate=False, can
     return AppPayloadService(root, registry), summary, hp, managed / "summary.json"
 
 
+def test_cash_postprocessing_does_not_require_shared_candidate_index(tmp_path, monkeypatch):
+    registry = AppRegistry(tmp_path)
+    paths = registry.build_run_paths(RID)
+    canonical = paths["snapshot_dir"] / "canonical_result_bundle.json"
+    canonical.write_text(json.dumps({"artifact_type": "cash_spot_bundle"}), encoding="utf-8")
+    registry.publish_result_package(run_id=RID, workflow="parameter_matrix",
+        candidates=[{"candidate_id": IDS[0]}], artifacts=[{
+            "path": canonical, "artifact_type": "canonical_result_bundle_json",
+            "schema_version": "canonical_result_bundle.v1", "row_count": 1}])
+    registry.write_registry_entry({"run_id": RID, "module": "autorunner", "status": "completed"})
+    service = AppPayloadService(tmp_path, registry)
+    monkeypatch.setattr(service, "_is_committed_cash_ledger_only_run", lambda _: False)
+    def wrong_index(_):
+        raise AssertionError("cash must not load the perpetual shared candidate index")
+    monkeypatch.setattr(service, "load_committed_candidate_index_metadata", wrong_index)
+    from app.api.metrics_contract_payload import MetricsContractPayloadService
+    monkeypatch.setattr(MetricsContractPayloadService, "ensure", lambda *_: canonical)
+    monkeypatch.setattr(service, "ensure_parameter_matrix_payload", lambda _: canonical)
+    monkeypatch.setattr(service, "ensure_ai_readable_output", lambda *_, **__: canonical)
+    assert service.ensure_run_payloads(RID)["metrics_overview"] == str(canonical)
+
+
 def test_missing_metadata_enriched_in_memory_only(tmp_path):
     service, summary, hp, _ = fixture(tmp_path)
     before = (hp.read_bytes(), hp.stat().st_mtime_ns)

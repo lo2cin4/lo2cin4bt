@@ -113,10 +113,17 @@ class AppPayloadService(
                 from app.api.metrics_contract_payload import MetricsContractPayloadService
 
                 report("metrics_overview_start", "Building metrics overview")
-                metadata = self.load_committed_candidate_index_metadata(run_id)
-                from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
-                indexed = load_candidate_detail_index(metadata,
-                    managed_root=self.registry.resolve_run_paths(run_id)['snapshot_dir'] / 'managed_artifacts')
+                snapshot = self.registry.resolve_run_paths(run_id)['snapshot_dir']
+                canonical_path = snapshot / 'canonical_result_bundle.json'
+                canonical = self._load_json(canonical_path, {})
+                if canonical.get('artifact_type') == 'cash_spot_bundle':
+                    self.registry.result_packages.verify_artifact_path(run_id, canonical_path)
+                    indexed = {}
+                else:
+                    metadata = self.load_committed_candidate_index_metadata(run_id)
+                    from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
+                    indexed = load_candidate_detail_index(metadata,
+                        managed_root=snapshot / 'managed_artifacts')
                 if indexed.get('summary_refs'):
                     created['metrics_overview'] = 'unavailable: Summary retains native metrics without NAV series'
                 else:

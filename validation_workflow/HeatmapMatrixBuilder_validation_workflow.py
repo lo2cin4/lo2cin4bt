@@ -163,11 +163,19 @@ class HeatmapMatrixBuilder:
         default_x, default_y = self._default_axes(param_axes)
 
         row_by_id = {str(row.get("backtest_id", "")): row for row in materialized_rows}
+        scorable_rows = [row for row in materialized_rows if all(
+            _float_or_none(row.get(key)) is not None for key in ("sharpe", "max_drawdown")
+        )]
+        unscorable_rows = [row for row in materialized_rows if row not in scorable_rows]
+        for row in unscorable_rows:
+            row.update(local_plateau_score=None, robust_score=None, stability_score=None,
+                       rank=None, scoring_status="unavailable", acceptance=None,
+                       acceptance_reason="required_scoring_metrics_unavailable")
         plateau_summary = self._build_plateau_summary(
-            materialized_rows, default_x, default_y
+            scorable_rows, default_x, default_y
         )
         plateau_scores = plateau_summary["plateau_scores"]
-        for row in materialized_rows:
+        for row in scorable_rows:
             backtest_id = str(row["backtest_id"])
             if backtest_id not in plateau_scores:
                 raise ValueError(
@@ -175,7 +183,7 @@ class HeatmapMatrixBuilder:
                 )
             row["local_plateau_score"] = plateau_scores[backtest_id]
 
-        for row in materialized_rows:
+        for row in scorable_rows:
             row["mean_oos_sharpe"] = row.get("sharpe")
             row["oos_is_ratio"] = row.get("oos_is_ratio")
             row["stability_score"] = self._build_stability_score(row)
@@ -185,7 +193,7 @@ class HeatmapMatrixBuilder:
             row["acceptance_reason"] = acceptance["reason"]
 
         ranked_rows = sorted(
-            materialized_rows,
+            scorable_rows,
             key=lambda row: self._row_rank_key(row, resolved_ranking),
             reverse=True,
         )
@@ -195,6 +203,9 @@ class HeatmapMatrixBuilder:
         study_summary = self._build_study_summary(
             ranked_rows, param_axes, resolved_ranking
         )
+        study_summary.update(n_trials=len(materialized_rows),
+                             completed_trials=len(materialized_rows),
+                             n_startup_trials=min(12, len(materialized_rows)))
         parameter_importance = self._build_parameter_importance(ranked_rows, param_axes)
         clustering_input = [
             self._to_cluster_candidate(row)
@@ -245,7 +256,7 @@ class HeatmapMatrixBuilder:
             "reduction_modes": self.REDUCTION_MODES,
             "aggregation_modes": self.AGGREGATION_MODES,
             "axis_values": axis_values,
-            "rows": ranked_rows,
+            "rows": ranked_rows + unscorable_rows,
             "search_source_options": SEARCH_SOURCE_OPTIONS,
             "default_search_source": "all_existing_results",
             "search_source": "all_existing_results",

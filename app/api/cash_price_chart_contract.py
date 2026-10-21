@@ -171,11 +171,11 @@ class CashPriceChartContract:
         session_path = manifest_path.parent / session_descriptor['path']
         sources.append(self._hash(session_path)); refs.append(session_path.relative_to(snapshot).as_posix())
         executions = {k: r for k, r in executions.items() if first <= r['session_label'] <= last}
-        if len(executions) != int(valuation['observed_mark_count']):
-            raise ValueError('candidate valuation/source window differs')
         instruments = {row['symbol'] for row in executions.values()}
-        if len(instruments) != 1:
+        if len(instruments) > 1:
             return dict(available=False, reason='unsupported_multi_instrument_price_chart')
+        if not instruments or len(executions) != int(valuation['observed_mark_count']):
+            raise ValueError('candidate valuation/source window differs')
         instrument = next(iter(instruments)); scales = set()
         if native['config']['universe']['symbols'] != [instrument]:
             raise ValueError('candidate instrument differs from sealed source')
