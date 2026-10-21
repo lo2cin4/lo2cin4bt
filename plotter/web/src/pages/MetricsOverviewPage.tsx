@@ -958,10 +958,10 @@ export function MetricsOverviewPage() {
                     <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Actual Fills') : labelText(language, 'Trades / Win Rate')}</span>
                     <span className="snapshot-meta-value">{nativeOverview ? formatCountCell(selectedRow.fill_count) : `${formatMetricValue('trade_count', selectedRow.trade_count)} / ${formatMetricValue('win_rate', selectedRow.win_rate)}`}</span>
                   </div>}
-                  <div className="snapshot-meta-pill">
+                  {!cashOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Observation End') : labelText(language, 'Excess vs BAH')}</span>
                     <span className="snapshot-meta-value">{nativeOverview ? <time className="overview-utc-date" title={typeof selectedRow.date_range_end === 'string' ? selectedRow.date_range_end : undefined}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time> : formatMetricValue('excess_return', selectedRow.excess_return)}</span>
-                  </div>
+                  </div>}
                 </div>
               </div>
 
@@ -995,7 +995,7 @@ export function MetricsOverviewPage() {
             <div className="snapshot-context-grid">
               {cashOverview && <SelectedCashCycles key={`${runId}:${selectedRow.backtest_id}`} detailQuery={selectedDetail} overview={overviewQuery.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
               {nativeSelected ? <SelectedNativeAnalysis key={`${runId}:${selectedRow.backtest_id}`} detail={selectedDetail.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} /> : null}
-              <div className="kpi-panel">
+              {!cashOverview && <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Strategy Rules')}</div>
                 <div className="kpi-compact-list">
                   <div className="kpi-compact-row">
@@ -1011,7 +1011,7 @@ export function MetricsOverviewPage() {
                     <span className="kpi-compact-value">{strategySummary.parameter_domain_label || '-'}</span>
                   </div>
                 </div>
-              </div>
+              </div>}
               {!nativeOverview && !cashOverview && (
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Trade Quality')}</div>
