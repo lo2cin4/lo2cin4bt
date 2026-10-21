@@ -626,7 +626,9 @@ class AppAPIService:
         )
         if not candidate_id or candidate is None:
             return None
-        payload = self._decorate_run(row)
+        saved_header = self._current_metrics_header(row, allow_runtime_projection=True)
+        payload = (self._decorate_run(row, strategy_summary=saved_header[0], manifest=saved_header[1])
+            if saved_header is not None else self._decorate_run(row))
         payload.update(
             {
                 "result_type": "cash_ledger_only",
@@ -644,7 +646,13 @@ class AppAPIService:
         self, row: Dict[str, Any]
     ) -> Dict[str, Any] | None:
         """Build a selector row from one validated overview header and manifest."""
+        saved_header = self._current_metrics_header(row)
+        if saved_header is None:
+            return None
+        return self._metrics_selector_run(row, strategy_summary=saved_header[0], manifest=saved_header[1])
 
+    def _current_metrics_header(self, row: Dict[str, Any], *, allow_runtime_projection: bool = False):
+        """Reuse published display facts; selector reads must not rebuild calendars."""
         run_id = str(row.get("run_id", ""))
         if not run_id:
             return None
@@ -656,8 +664,18 @@ class AppAPIService:
                 run_id, manifest, "metrics_overview_payload.json"
             )
             if path is None:
-                return None
+                if not allow_runtime_projection:
+                    return None
+                # Existing control-plane projection: use the same run/schema reader
+                # as metrics.load(), without materializing rows or normalizing CONFIG.
+                path = self.registry.resolve_run_paths(run_id)["chart_payload_dir"] / "metrics_overview_payload.json"
+                if not path.is_file():
+                    return None
             index = AppPayloadService._load_json(path, {})
+            if (index.get("schema_version") != "metrics_overview_index.v1"
+                or index.get("contract_id") != "lo2cin4bt.metrics_overview_index.v1"
+                or index.get("run_id") != run_id):
+                return None
             header = self.metrics_contract_payload.shared_series.materialize_metrics_overview_header(
                 run_id, index
             )
@@ -665,11 +683,7 @@ class AppAPIService:
         annualization = header.get("annualization")
         if not self._metrics_header_is_current(strategy_summary, annualization):
             return None
-        return self._metrics_selector_run(
-            row,
-            strategy_summary=strategy_summary,
-            manifest=manifest,
-        )
+        return strategy_summary, manifest
 
     @staticmethod
     def _metrics_header_is_current(strategy_summary: Any, annualization: Any) -> bool:
