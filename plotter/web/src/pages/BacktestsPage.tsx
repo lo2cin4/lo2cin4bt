@@ -9,6 +9,7 @@ import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { eventTimeLabel, formatRatePercent } from '../strategyPresentation'
 import { exactPerpetualAmount, NativeEquityReportCard, NativeTradeReportCard, NativePricePanel, PerpetualBacktestSections, PerpetualBenchmarkSummary } from '../components/PerpetualBacktestDetail'
+import { CashTargetPlans } from '../components/CashTargetPlans'
 import { SelectedNativeAnalysis } from '../components/SelectedNativeAnalysis'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
@@ -2690,6 +2691,7 @@ export function BacktestsPage() {
         <NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />
         <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
         {validCashAttribution(detail,formalAvailable) ? <AssetContributionCard detail={detail} language={language} cash /> : null}
+        <CashTargetPlans key={`${runId}:${backtestId}`} audit={detail.rebalance_audit} verified={formalAvailable} language={language} />
         <CashValuationDetailSection runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />
         <CashFinancialDetailSection runId={runId} backtestId={backtestId} language={language} />
       </div>
