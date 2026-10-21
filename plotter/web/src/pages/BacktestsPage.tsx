@@ -2303,7 +2303,7 @@ function CashValuationDetailSection({
           <div className="portfolio-context-rail" data-testid="cash-valuation-metadata">
             <div className="portfolio-context-item">
               <span className="portfolio-context-label">{language === 'zh-Hant' ? '估值模型' : 'Valuation model'}</span>
-              <span className="portfolio-context-value" data-testid="cash-valuation-model-description" title={payload.valuation_model_id} style={{fontSize:'1rem',fontWeight:500,lineHeight:1.5}}>{payload.valuation_model_id==='sealed_raw_bar_close_r1' ? (language==='zh-Hant' ? '封存行情收盤價估值' : 'Sealed bar-close valuation') : payload.valuation_model_id}</span>
+              <span className="portfolio-context-value" data-testid="cash-valuation-model-description" style={{fontSize:'1rem',fontWeight:500,lineHeight:1.5}}>{language==='zh-Hant'?'帳戶淨值（NAV）估值':'Account NAV valuation'}</span>
             </div>
             <div className="portfolio-context-item">
               <span className="portfolio-context-label">{language === 'zh-Hant' ? '估值區間' : 'Valuation window'}</span>
@@ -2324,18 +2324,19 @@ function CashValuationDetailSection({
                 : (language === 'zh-Hant' ? '無持倉' : 'Flat')}</span>
             </div>
           </div>
-      <div className="page-warning" data-testid="cash-valuation-no-performance">
+      <p className="muted" data-testid="cash-valuation-no-performance">
         {language === 'zh-Hant'
-          ? formalPerformanceAvailable ? '本表保留原生帳本估值；績效由上方另經核驗的現金帳戶績效報告提供，兩者契約分開。' : 'NAV 是估值資料；此結果沒有已核驗的總報酬或投資績效報告。'
-          : formalPerformanceAvailable ? 'This table retains native ledger valuations; the separate verified cash account performance report above supplies performance.' : 'NAV is valuation data; no verified total-return or portfolio-performance report is available.'}
-      </div>
+          ? formalPerformanceAvailable ? '此處為帳戶估值；已核驗績效見上方。' : '此處為帳戶估值；尚無已核驗績效。'
+          : formalPerformanceAvailable ? 'Account valuations; verified performance is shown above.' : 'Account valuations; verified performance is not available.'}
+      </p>
+          <ResultSource label={language==='zh-Hant'?'估值模型與帳本契約來源':'Valuation model and ledger contract source'} data={{valuation:payload,contract_note:formalPerformanceAvailable?'本表保留原生帳本估值；績效由上方另經核驗的現金帳戶績效報告提供，兩者契約分開。':'NAV 是估值資料；此結果沒有已核驗的總報酬或投資績效報告。',scale_note:'這份估值帳本未保存金額尺度；保留精確整數，未套用獨立績效報告的 money_scale。'}} />
           {payload.nav_status === 'unavailable' || !payload.series_complete ? (
             <div className="page-warning" data-testid="cash-valuation-unavailable" role="status">
               {language === 'zh-Hant' ? '缺少符合規則的估值資料。' : 'Required valuation data is unavailable.'}
               {payload.unavailable_reason ? <div className="muted">{payload.unavailable_reason}</div> : null}
             </div>
           ) : null}
-          <p className="result-status-note">{language==='zh-Hant' ? '這份估值帳本未保存金額尺度；精確整數與逐筆資料可展開查看。' : 'This valuation ledger has no saved amount scale; exact integers and records are available below.'}</p>
+          <p className="result-status-note">{language==='zh-Hant' ? '原始估值與逐筆資料可展開查看；模型與契約說明保留於進階來源。' : 'Expand the original valuations and records below; model and contract details remain in advanced sources.'}</p>
           <details className="result-audit-details" data-testid="cash-valuation-original"><summary>{language==='zh-Hant' ? '估值帳本原始紀錄' : 'Original valuation ledger'}</summary>
           {finalNavAvailable ? (
             <div className="portfolio-context-item" data-testid="cash-valuation-final-nav">
