@@ -50,4 +50,3 @@ export function validCashAnalysisReports(detail:any,overview:any,data:any,runId:
   })) return false
   return formalValid && link?.available ? (!data.equity.available || data.equity.valuation_row_count===link.curve_row_count) : data.equity.available===false
 }
-
