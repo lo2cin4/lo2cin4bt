@@ -655,6 +655,11 @@ export function ParameterMatrixPage() {
     [selectedCellBacktestId, selectedCellRows],
   )
   const topTrial = shortlistRows.find((row) => row.representative_type === 'Top Trial') || shortlistRows[0]
+  const comparableImportance = (payload?.parameter_importance || []).filter(item => item.unique_values > 1 && Number.isFinite(item.importance))
+  const comparableClusters = (payload?.cluster_summary || []).filter(cluster => cluster.size > 0 && typeof cluster.mean_oos_sharpe === 'number' && Number.isFinite(cluster.mean_oos_sharpe))
+  const evidenceImportanceRows = shortlistRows.length ? payload?.parameter_importance || [] : comparableImportance
+  const evidenceClusterRows = shortlistRows.length ? payload?.cluster_summary || [] : comparableClusters.length > 1 ? comparableClusters : []
+  const hasCandidateEvidence = !!topTrial || evidenceImportanceRows.length > 0 || evidenceClusterRows.length > 0
   const objectiveHoverValue = PERCENT_OBJECTIVES.has(objective) ? '%{z:.1%}' : '%{z:.3f}'
   const totalPages = Math.max(1, Math.ceil(shortlistViewRows.length / pageSize))
   const pageRows = shortlistViewRows.slice((page - 1) * pageSize, page * pageSize)
@@ -807,6 +812,7 @@ export function ParameterMatrixPage() {
 
       <SectionCard title={pm('已執行結果','Executed results')} subtitle={collapseSingleRoles
         ? pm(`1 個實際執行結果；同一候選的 ${savedShortlistRows.length} 個保存檢視角色合併為 1 張卡片。`,`1 actual executed result; ${savedShortlistRows.length} saved review roles for the same candidate are shown in one card.`)
+        : !shortlistRows.length ? pm(`共 ${payload.rows.length} 個已完成結果。`, `There are ${payload.rows.length} completed results.`)
         : pm(`共 ${payload.rows.length} 個已完成結果；另有 ${shortlistRows.length} 個檢視卡片／短名單項目，不代表額外回測。`,`There are ${payload.rows.length} completed results and ${shortlistRows.length} review cards / shortlist entries; review entries are not extra backtests.`)}>
         <div style={{overflowX:'auto'}}><table className="data-table" data-testid="executed-matrix-results"><thead><tr><th>{pm('參數','Parameters')}</th><th>{dl('sharpe')}</th><th>{dl('total_return')}</th><th>{pm('勝率 / 獲利因子','Win rate / Profit factor')}</th><th>{pm('詳情','Details')}</th></tr></thead><tbody>
           {payload.rows.slice((executedPage-1)*20,executedPage*20).map(row=><tr key={row.backtest_id}>
@@ -943,7 +949,7 @@ export function ParameterMatrixPage() {
 
       {isTableOnlyParameterReview && detailCandidateId ? <SectionCard title={pm('所選候選詳情','Selected candidate detail')}><div data-testid="single-axis-detail">{candidateDetailPanel}</div></SectionCard> : null}
 
-      <SectionCard title={pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={
+      <SectionCard title={pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={shortlistViewRows.length > 0 ?
         <div className="candidate-review-toolbar">
           <div className="candidate-review-toolbar-group candidate-review-toolbar-group-secondary">
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
@@ -951,7 +957,7 @@ export function ParameterMatrixPage() {
             </select>
           </div>
         </div>
-      }>
+      : undefined}>
         {showAcceptanceSignals ? <div className="shortlist-summary-strip">
           <div className="shortlist-summary-card"><div className="summary-chip-label">{pm('通過', 'Pass')} <InfoHint label={pm('通過', 'Pass')} body={pm('通過代表候選組合已達目前參數判定門檻；仍需另外和前向分析 (WFA) 結果交叉檢查。', 'Pass means the candidate meets the current parameter verdict gates; it still needs to be checked against WFA results.')} /></div><div className="summary-chip-value tone-positive">{acceptanceSummary.pass}</div></div>
           <div className="shortlist-summary-card"><div className="summary-chip-label">{pm('需檢視', 'Needs Review')} <InfoHint label={pm('需檢視', 'Needs Review')} body={pm('需檢視代表候選組合未完全通過接受門檻，但仍有平台區支持或原始強度，值得人工再看。', 'Needs Review means the candidate does not fully pass the gates but has enough plateau support or raw strength to inspect manually.')} /></div><div className="summary-chip-value tone-neutral">{acceptanceSummary.review}</div></div>
@@ -1135,7 +1141,7 @@ export function ParameterMatrixPage() {
           {reviewRulesFeedback ? <div className="research-advanced-feedback">{reviewRulesFeedback}</div> : null}
         </details>
 
-        <div className="candidate-card-list">
+        {shortlistViewRows.length > 0 ? <div className="candidate-card-list">
           {pageRows.map((row) => {
             const key = String(row.candidate_key || shortlistKey(row))
             const displayType = displayRepresentativeType(row.representative_type, language)
@@ -1155,7 +1161,7 @@ export function ParameterMatrixPage() {
               </div>
                 </div>
                 <div className="candidate-marker-row">
-                  <span className={`candidate-marker-chip ${representativeMarkerTone(displayType)}`}>{displayType}</span>
+                  {!singleExecutedResult ? <span className={`candidate-marker-chip ${representativeMarkerTone(displayType)}`}>{displayType}</span> : null}
                   <span className="candidate-marker-chip marker-source-chip">{displaySource}</span>
                   {row.cluster_id !== null && row.cluster_id !== undefined ? <span className="candidate-marker-chip marker-cluster-id">{pm('叢集', 'Cluster')} {row.cluster_id}</span> : null}
                 </div>
@@ -1186,26 +1192,24 @@ export function ParameterMatrixPage() {
               </div>
             )
           })}
-        </div>
+        </div> : null}
 
         {!shortlistViewRows.length ? <div className="helper-text">{pm('目前來源沒有符合條件的檢視候選組合。', 'No review candidates match the current source.')}</div> : null}
 
-        <div className="pagination-row">
+        {shortlistViewRows.length > 0 ? <div className="pagination-row">
           <button className="ghost-button" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>{t('common.previous')}</button>
           <span className="muted">{language === 'zh-Hant' ? `第 ${page} / ${totalPages} 頁` : `Page ${page} / ${totalPages}`}</span>
           <button className="ghost-button" disabled={page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>{t('common.next')}</button>
-        </div>
+        </div> : null}
       </SectionCard>
 
-      <SectionCard title={t('parameterMatrix.candidateEvidence')} subtitle={pm('保存排名、參數重要度與候選分組。', 'Explains why these parameter combinations were kept for review before Walk-Forward Analysis (WFA).')}>
+      {singleExecutedResult ? <p className="helper-text">{pm('只有一個結果，無法比較參數影響／鄰近穩定度。','Only one result; parameter impact and neighborhood stability cannot be compared.')}</p> : hasCandidateEvidence ? <SectionCard title={t('parameterMatrix.candidateEvidence')} subtitle={pm('保存排名、參數重要度與候選分組。', 'Explains why these parameter combinations were kept for review before Walk-Forward Analysis (WFA).')}>
         <div className="research-diagnostics-grid">
-          <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('最高排名摘要', 'Top-Ranked Summary')}</div><div className="research-diagnostics-hero" data-private-strategy title={topTrial?.backtest_id}>{topTrial && formatParams(topTrial.params ?? topTrial.semantic_combo) !== '-' ? formatParams(topTrial.params ?? topTrial.semantic_combo) : payload.strategy_summary?.display_label || topTrial?.label || '-'}</div><div className="research-diagnostics-copy" data-private-strategy>{topTrial ? payload.strategy_summary?.display_label || topTrial.label : pm('沒有可用候選組合。', 'No candidate is available.')}</div><div className="research-diagnostics-meta">{derivedFromExistingResults ? dl('sharpe') : pm('OOS 夏普比率','OOS Sharpe')} {formatMetric(derivedFromExistingResults ? topTrial?.sharpe ?? topTrial?.mean_oos_sharpe : topTrial?.mean_oos_sharpe)}</div></div>
-          {singleExecutedResult ? <div className="research-diagnostics-card"><p>{pm('只有一個結果，無法比較參數影響／鄰近穩定度。','Only one result; parameter impact and neighborhood stability cannot be compared.')}</p></div> : <>
-          <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('參數重要度', 'Parameter Importance')} <InfoHint label={pm('參數重要度', 'Parameter Importance')} body={pm('用來粗略顯示哪些參數較能解釋目前候選結果的差異。數值越高代表該參數在這批回測結果中的影響較明顯；它不是單獨的買賣理由，也不是 WFA 通過證據。', 'A rough read of which parameters explain more of the variation in the current candidate results. Higher values mean the parameter mattered more inside this batch; it is not a standalone trading reason or WFA pass evidence.')} /></div>{(payload.parameter_importance || []).slice(0, 5).map((item) => <div key={item.parameter} className="research-diagnostics-row" data-private-strategy><span>{axisLabel(item.parameter)}</span><strong>{formatMetric(item.importance, 3)}</strong></div>)}</div>
-          <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('叢集摘要', 'Cluster Summary')} <InfoHint label={pm('叢集摘要', 'Cluster Summary')} body={pm('把表現相近或參數位置相近的候選組合分成幾個群組，幫你看結果是否集中在少數孤立點，還是附近有一片相似區域。叢集分數只適合做篩選參考，仍需要獨立 WFA 或滾動驗證。', 'Groups similar candidate combinations so you can see whether a result is an isolated point or part of a nearby region. Cluster scores are screening context only and still need independent WFA or rolling validation.')} /></div>{(payload.cluster_summary || []).slice(0, 4).map((cluster) => <div key={cluster.cluster_id} className="research-diagnostics-row" data-private-strategy><span>{pm('叢集', 'Cluster')} {cluster.cluster_id} | {pm('大小', 'Size')} {cluster.size}</span><strong>{formatMetric(cluster.mean_oos_sharpe)}</strong></div>)}</div>
-          </>}
+          {topTrial ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('最高排名摘要', 'Top-Ranked Summary')}</div><div className="research-diagnostics-hero" data-private-strategy title={topTrial?.backtest_id}>{topTrial && formatParams(topTrial.params ?? topTrial.semantic_combo) !== '-' ? formatParams(topTrial.params ?? topTrial.semantic_combo) : payload.strategy_summary?.display_label || topTrial?.label || '-'}</div><div className="research-diagnostics-copy" data-private-strategy>{topTrial ? payload.strategy_summary?.display_label || topTrial.label : pm('沒有可用候選組合。', 'No candidate is available.')}</div><div className="research-diagnostics-meta">{derivedFromExistingResults ? dl('sharpe') : pm('OOS 夏普比率','OOS Sharpe')} {formatMetric(derivedFromExistingResults ? topTrial?.sharpe ?? topTrial?.mean_oos_sharpe : topTrial?.mean_oos_sharpe)}</div></div> : null}
+          {evidenceImportanceRows.length > 0 ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('參數重要度', 'Parameter Importance')} <InfoHint label={pm('參數重要度', 'Parameter Importance')} body={pm('用來粗略顯示哪些參數較能解釋目前候選結果的差異。數值越高代表該參數在這批回測結果中的影響較明顯；它不是單獨的買賣理由，也不是 WFA 通過證據。', 'A rough read of which parameters explain more of the variation in the current candidate results. Higher values mean the parameter mattered more inside this batch; it is not a standalone trading reason or WFA pass evidence.')} /></div>{evidenceImportanceRows.slice(0, 5).map((item) => <div key={item.parameter} className="research-diagnostics-row" data-private-strategy><span>{axisLabel(item.parameter)}</span><strong>{formatMetric(item.importance, 3)}</strong></div>)}</div> : null}
+          {evidenceClusterRows.length > 0 ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('叢集摘要', 'Cluster Summary')} <InfoHint label={pm('叢集摘要', 'Cluster Summary')} body={pm('把表現相近或參數位置相近的候選組合分成幾個群組，幫你看結果是否集中在少數孤立點，還是附近有一片相似區域。叢集分數只適合做篩選參考，仍需要獨立 WFA 或滾動驗證。', 'Groups similar candidate combinations so you can see whether a result is an isolated point or part of a nearby region. Cluster scores are screening context only and still need independent WFA or rolling validation.')} /></div>{evidenceClusterRows.slice(0, 4).map((cluster) => <div key={cluster.cluster_id} className="research-diagnostics-row" data-private-strategy><span>{pm('叢集', 'Cluster')} {cluster.cluster_id} | {pm('大小', 'Size')} {cluster.size}</span><strong>{formatMetric(cluster.mean_oos_sharpe)}</strong></div>)}</div> : null}
         </div>
-      </SectionCard>
+      </SectionCard> : null}
     </div>
   )
 }

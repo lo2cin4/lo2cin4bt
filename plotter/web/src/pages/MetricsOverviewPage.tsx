@@ -1000,7 +1000,7 @@ export function MetricsOverviewPage() {
             <div className="snapshot-context-grid">
               {cashOverview && <SelectedCashCycles key={`${runId}:${selectedRow.backtest_id}`} detailQuery={selectedDetail} overview={overviewQuery.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
               {nativeSelected ? <SelectedNativeAnalysis key={`${runId}:${selectedRow.backtest_id}`} detail={selectedDetail.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} /> : null}
-              {!cashOverview && <div className="kpi-panel">
+              {!cashOverview && <div className="kpi-panel strategy-rules-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Strategy Rules')}</div>
                 <div className="kpi-compact-list">
                   <div className="kpi-compact-row">

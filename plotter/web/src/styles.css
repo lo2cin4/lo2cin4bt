@@ -4249,3 +4249,27 @@ input {
 .metrics-overview-page .overview-strategy-table td:not(:nth-child(4)) { white-space: nowrap; word-break: normal; overflow-wrap: normal; }
 .metrics-overview-page .overview-utc-date { display: inline-block; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .metrics-overview-page .overview-date-range { display: flex; flex-direction: column; gap: 4px; white-space: nowrap; }
+
+/* Strategy prose has a separate reading hierarchy from numeric KPIs. */
+.strategy-rules-panel .kpi-compact-row {
+  display: grid;
+  grid-template-columns: minmax(5rem, auto) minmax(0, 1fr);
+  align-items: start;
+}
+.strategy-rules-panel .kpi-compact-value {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.data-table.annual-observation-summary {
+  min-width: 0;
+  table-layout: fixed;
+}
+.annual-observation-summary th,
+.annual-observation-summary td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

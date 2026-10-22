@@ -831,7 +831,6 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
       <SectionCard captureId="asset_contribution" title={bt('資產貢獻', 'Asset Contribution')} subtitle={cash ? bt('帳本現金流與持倉估值的資產貢獻，與帳戶淨值核對。', 'Asset attribution from ledger cash flows and position valuations, reconciled with account NAV.') : bt('根據每日目標權重與資產報酬，估算各資產對投資組合報酬的貢獻。', 'Estimates each asset contribution to portfolio return from daily target weights and asset returns.')}>
         {assetContributionRows.length ? (
           <>
-            {cash ? <InfoHint label={bt('資產貢獻說明', 'Asset attribution explanation')} body={bt('資產貢獻總和與最終回報之差包含複利／殘差，不代表漏算。', 'The difference between summed attribution and final return includes compounding and residual effects; it does not imply an omission.')} /> : null}
             <div className="metric-grid metric-grid-tight">
               <div className="metric-card compact">
                 <div className="metric-label">{contributionHint(bt('投資組合報酬', 'Portfolio Return'), 'portfolio_return')}</div>
