@@ -465,6 +465,8 @@ export function ParameterMatrixPage() {
     && savedShortlistRows.every(row => row.backtest_id === payload?.rows[0].backtest_id)
   const shortlistRows = collapseSingleRoles ? savedShortlistRows.slice(0, 1) : savedShortlistRows
   const derivedFromExistingResults = isExistingResultsReview(payload)
+  const singleSavedCandidateReview = derivedFromExistingResults && singleExecutedResult && shortlistRows.length === 1
+    && shortlistRows[0].backtest_id === payload?.rows[0].backtest_id
   const isPortfolioMatrix = payload?.result_type === 'portfolio' || payload?.artifact_type === 'multi_asset_portfolio_backtest'
   const actualClusterCount = payload?.cluster_summary?.length || 0
   const summaryTitle = derivedFromExistingResults
@@ -812,7 +814,7 @@ export function ParameterMatrixPage() {
         {!!warningText && !derivedFromExistingResults ? <div className="research-warning-banner"><strong>{pm('警告', 'Warning')}</strong><span title={warningText}>{warningText}</span></div> : null}
       </SectionCard>
 
-      <SectionCard title={pm('已執行結果','Executed results')} subtitle={collapseSingleRoles
+      <SectionCard title={pm('已執行結果','Executed results')} subtitle={collapseSingleRoles || singleSavedCandidateReview
         ? pm('只執行 1 組參數；下方集中顯示這組結果。','Only one parameter set was executed; its results are shown together below.')
         : !shortlistRows.length ? pm(`共 ${payload.rows.length} 個已完成結果。`, `There are ${payload.rows.length} completed results.`)
         : pm(`共 ${payload.rows.length} 個已完成結果；另有 ${shortlistRows.length} 個檢視卡片／短名單項目，不代表額外回測。`,`There are ${payload.rows.length} completed results and ${shortlistRows.length} review cards / shortlist entries; review entries are not extra backtests.`)}>
@@ -955,7 +957,7 @@ export function ParameterMatrixPage() {
 
       {isTableOnlyParameterReview && detailCandidateId ? <SectionCard title={pm('所選候選詳情','Selected candidate detail')}><div data-testid="single-axis-detail">{candidateDetailPanel}</div></SectionCard> : null}
 
-      <SectionCard title={pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={shortlistViewRows.length > 0 ?
+      <SectionCard title={singleSavedCandidateReview ? pm('候選詳情','Candidate details') : pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={shortlistViewRows.length > 0 ?
         <div className="candidate-review-toolbar">
           <div className="candidate-review-toolbar-group candidate-review-toolbar-group-secondary">
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
