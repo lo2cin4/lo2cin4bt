@@ -34,6 +34,6 @@ test('selected cash cycles preserve native values, reject mixed identities and a
   const page=readFileSync(new URL('../src/pages/MetricsOverviewPage.tsx',import.meta.url),'utf8')
   assert.match(page,/cashOverview \|\| nativeOverview \|\| \(minWinRate/);assert.match(page,/cashOverview \|\| \(minTradeCount/)
   assert.match(page, /\{!cashOverview && <div className="snapshot-meta-pill">\s*<span className="snapshot-meta-label">\{nativeOverview \? metricLabel\(language, 'Observation End'\)/)
-  assert.match(page, /\{!cashOverview && <div className="kpi-panel">\s*<div className="kpi-panel-title">\{labelText\(language, 'Strategy Rules'\)/)
+  assert.match(page, /\{!cashOverview && <div className="kpi-panel(?: strategy-rules-panel)?">\s*<div className="kpi-panel-title">\{labelText\(language, 'Strategy Rules'\)/)
   assert.match(page,/nativeSelected \? <SelectedNativeAnalysis/);assert.match(page,/cashOverview && <SelectedCashCycles key=\{`\$\{runId\}:\$\{selectedRow.backtest_id\}`\}/)
 })
