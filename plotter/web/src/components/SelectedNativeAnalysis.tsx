@@ -58,6 +58,11 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     ['profit_factor',text('獲利因子','Profit factor'),value('trade','profit_factor',trade.data?.statistics?.profit_factor_reason)],
     ['positive_gini',text('盈利吉尼係數（Gini）','Profit Gini'),value('trade','positive_gini',trade.data?.positive_lorenz_reason)],
   ]
+  const noCompletedCycles = !reportIssue('trade') && trade.data?.statistics?.completed_count === 0
+  const visibleFields = noCompletedCycles ? fields.filter(([key]) => key === 'completed_count'
+    || !reportIssue('equity') && ['average_drawdown','recovery_factor'].includes(key)
+      && typeof (equity.data?.statistics as Record<string,unknown>|null)?.[key] === 'number'
+      && Number.isFinite((equity.data?.statistics as Record<string,unknown>)[key])) : fields
   const help:Record<string,string>={
     average_drawdown:text('每個回撤區間的最深跌幅取平均；使用完整保存估值。','Mean of the deepest drawdown in each episode, using all saved valuations.'),
     recovery_factor:text('保存區間報酬與最大回撤的比值；缺少有效分母時不提供。','Saved-period return relative to maximum drawdown; unavailable without a valid denominator.'),
@@ -72,9 +77,11 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     : `lag 1: ${new Intl.NumberFormat(language,{minimumFractionDigits:2,maximumFractionDigits:2}).format(percentage.acf.points[0].correlation)} · ${text('全量已平倉週期','All completed cycles')}: ${percentage.completed_count}`)
   return <div className="kpi-panel" data-testid="selected-native-analysis" data-run-id={runId} data-candidate-id={candidateId}>
     <div className="kpi-panel-title">{text('所選候選分析','Selected candidate analysis')}</div>
-    <div className="kpi-compact-list">{fields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
+    <div className="kpi-compact-list">{visibleFields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
       <span className="kpi-compact-label">{label} <InfoHint label={label} body={help[key]} /></span><span className="kpi-compact-value" title={String(key==='positive_gini'?trade.data?.positive_gini:((key==='average_drawdown'||key==='recovery_factor'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key])} data-testid={'selected-native-'+key}>{display}</span>
     </div>)}</div>
+    {noCompletedCycles && <p>{text('尚無已平倉樣本，勝率及交易報酬圖表暫無資料。','No completed-cycle samples yet; win rate and trade-return charts have no data.')}</p>}
+    {noCompletedCycles && reportIssue('equity') && <p role="status">{reportIssue('equity')}</p>}
     <details data-testid="selected-native-method"><summary>{text('分析口徑與自相關','Analysis basis and autocorrelation')} <InfoHint label={text('候選自相關摘要','Candidate autocorrelation summary')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text('分析來自完整估值與交易週期；主績效維持交易日結口徑，已平倉週期不等同舊版交易次數。','Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>
     <p className="muted" data-testid="native-acf-summary">{text('交易淨報酬 ACF','Net trade-return ACF')}: {acfText}</p></details>
   </div>

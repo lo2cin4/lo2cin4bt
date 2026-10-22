@@ -863,11 +863,11 @@ export function MetricsOverviewPage() {
                     />
                   </td>
                   <td>{(page - 1) * pageSize + index + 1}</td>
-                  <td><span className="mosaic-private-text" data-private-strategy title={row.backtest_id}>{overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}</span></td>
-                  <td>{formatMetricValue(objective.key, row[objective.key])}</td>
+                  <td><span className="mosaic-private-text overview-candidate-label" data-private-strategy title={overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}>{overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}</span></td>
+                  <td>{nativeOverview && row.fill_count === 0 && ['sharpe','sortino'].includes(objective.key) && row[objective.key] == null ? language === 'zh-Hant' ? '無定義' : 'Undefined' : formatMetricValue(objective.key, row[objective.key])}</td>
                   <td>{cashOverview ? formatMetricValue('max_drawdown',row.max_drawdown) : formatCountCell(nativeOverview ? row.fill_count : row.trade_count)}</td>
                   <td>{cashOverview ? formatCell(row.sortino) : nativeOverview ? formatMetricValue('max_drawdown', row.max_drawdown) : formatMetricValue('exposure_time', row.exposure_time)}</td>
-                  {!cashOverview && <td>{formatCell(nativeOverview ? row.sortino : row.profit_factor)}</td>}
+                  {!cashOverview && <td>{nativeOverview && row.fill_count === 0 && row.sortino == null ? language === 'zh-Hant' ? '無定義' : 'Undefined' : formatCell(nativeOverview ? row.sortino : row.profit_factor)}</td>}
                   {!cashOverview && <td>{nativeOverview ? <time className="overview-utc-date" title={typeof row.date_range_end === 'string' ? row.date_range_end : undefined}>{formatOverviewUtc(row.date_range_end, language)}</time> : row.last_trade_time ? String(row.last_trade_time) : '-'}</td>}
                   <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
                   <div className="row-actions row-actions-compact">
@@ -947,7 +947,9 @@ export function MetricsOverviewPage() {
                 <div className="snapshot-meta-grid">
                   {nativeOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉週期勝率 / 週期數' : 'Closed-cycle win rate / count'}</span>
-                    <span className="snapshot-meta-value">{selectedRow.closed_cycle_win_rate == null ? '—' : `${(Number(selectedRow.closed_cycle_win_rate) * 100).toFixed(2)}%`} / {formatCountCell(selectedRow.closed_cycle_count)}{selectedRow.closed_cycle_win_rate == null && <span>{language === 'zh-Hant' ? (selectedRow.closed_cycle_win_rate_reason === 'no_completed_cycles' ? '（尚無已平倉週期）' : '（保存來源未提供）') : ' (unavailable in saved source)'}</span>}</span>
+                    <span className="snapshot-meta-value">{selectedRow.closed_cycle_count === 0 && selectedRow.closed_cycle_win_rate_reason === 'no_completed_cycles'
+                      ? language === 'zh-Hant' ? '已平倉 0／尚無樣本' : 'Closed 0 / no samples yet'
+                      : <>{selectedRow.closed_cycle_win_rate == null ? '—' : `${(Number(selectedRow.closed_cycle_win_rate) * 100).toFixed(2)}%`} / {formatCountCell(selectedRow.closed_cycle_count)}{selectedRow.closed_cycle_win_rate == null && <span>{language === 'zh-Hant' ? '（保存來源未提供）' : ' (unavailable in saved source)'}</span>}</>}</span>
                   </div>}
 
                   <div className="snapshot-meta-pill">
@@ -970,7 +972,7 @@ export function MetricsOverviewPage() {
               </div>
 
               <div className="snapshot-primary-grid">
-                {summaryPrimary.map(([label, key]) => (
+                {summaryPrimary.filter(([,key]) => !(nativeOverview && selectedRow.fill_count === 0 && ['sharpe','sortino'].includes(key) && selectedRow[key] == null)).map(([label, key]) => (
                   <div key={label} className="snapshot-primary-card">
                     <div className="snapshot-primary-label">{metricLabel(language, label)}</div>
                     <div className="snapshot-primary-value">{formatMetricValue(key, selectedRow[key])}</div>

@@ -539,6 +539,17 @@ input {
   gap: 18px;
 }
 
+.overview-candidate-label {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  max-width: 32ch;
+  line-height: 1.4;
+  max-height: 2.8em;
+}
+
 .snapshot-identity-card {
   min-width: 0;
   border-radius: 18px;
