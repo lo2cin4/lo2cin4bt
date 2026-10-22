@@ -633,6 +633,7 @@ export function ParameterMatrixPage() {
     }))
     return { xValues, yValues, z, counts, plateau }
   }, [aggregation, filteredRows, objective, payload, xAxis, yAxis])
+  const hasPlottableHeatmapValues = Boolean(heatmapMatrix?.z.some((row) => row.some((value) => typeof value === 'number' && Number.isFinite(value))))
   const selectedCellRows = useMemo(() => {
     if (!selectedHeatmapCell) return [] as HeatmapRow[]
     return filteredRows.filter((row) => String(row.params?.[xAxis] ?? '') === selectedHeatmapCell.x && String(row.params?.[yAxis] ?? '') === selectedHeatmapCell.y)
@@ -843,6 +844,7 @@ export function ParameterMatrixPage() {
               <label className="research-control-card"><div className="research-control-label">{pm('聚合方式', 'Aggregation')}</div><select className="text-input" value={aggregation} onChange={(event) => setAggregation(event.target.value)}>{(payload.aggregation_modes || []).map((mode) => <option key={mode} value={mode}>{dl(mode)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">{pm('顯示方式', 'View Mode')}</div><select className="text-input" value={viewMode} onChange={(event) => setViewMode(event.target.value as 'heatmap' | 'contour')}><option value="heatmap">{pm('熱圖', 'Heatmap')}</option><option value="contour">{pm('等高線', 'Contour')}</option></select></label>
             </div>
+            {hasPlottableHeatmapValues ? (
             <Plot
               data={[
                 viewMode === 'contour'
@@ -864,6 +866,9 @@ export function ParameterMatrixPage() {
                 setSelectedHeatmapCell({ x: String(point.x), y: String(point.y) })
               }}
             />
+            ) : (
+              <p className="helper-text" role="status">{pm(`目前「${dl(objective)}」在所選範圍沒有可繪製的有效數值。請切換指標或篩選條件；已完成候選保留於本頁候選清單。`, `No plottable values for ${dl(objective)} in the current selection. Choose another objective or filter; completed candidates remain in the candidate list on this page.`)}</p>
+            )}
           </div>
 
           <aside className="research-heatmap-sidebar">
@@ -938,7 +943,7 @@ export function ParameterMatrixPage() {
                   <div className="research-side-copy">{pm('此熱圖區塊目前沒有可檢視的具體列。', 'This heatmap cell has no reviewable row right now.')}</div>
                 )
               ) : (
-                <div className="research-side-copy">{pm('點擊任一熱圖區塊，即可在此檢視該策略，不需要離開診斷面板。', 'Click any heatmap cell to inspect that strategy without leaving the diagnostics panel.')}</div>
+                <div className="research-side-copy">{hasPlottableHeatmapValues ? pm('點擊任一熱圖區塊，即可在此檢視該策略，不需要離開診斷面板。', 'Click any heatmap cell to inspect that strategy without leaving the diagnostics panel.') : pm('目前沒有可選取的熱圖區塊；請切換指標或篩選條件。', 'No heatmap cells are available to select. Choose another objective or filter.')}</div>
               )}
             </div>
             {candidateDetailPanel}

@@ -195,7 +195,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
     : runsQuery.data?.[0]?.run_id || '')
   const selectedMetricsRun = (runsQuery.data || []).find((run: any) => run.run_id === resolvedRunId) || {}
   const isBacktestsPage = pathname === '/metrics/backtests'
-  const needsOverviewForLayout = pathname === '/metrics' || isBacktestsPage
+  const needsOverviewForLayout = pathname === '/metrics' || isBacktestsPage || pathname === '/metrics/parameter-matrix'
   const overviewQuery = useQuery({
     queryKey: ['metrics-overview', resolvedRunId],
     queryFn: () => api.metricsOverview(resolvedRunId),
