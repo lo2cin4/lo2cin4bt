@@ -42,7 +42,7 @@ export function timeContextRows(summary: Record<string, any>, language: 'en' | '
     ? `${annualization.periods_per_year} ${zh ? '期／年' : 'periods/year'}` : recognized ? missing : annualization.schema_version ? unknown : missing
   const rate = recognized && number(annualization.risk_free_rate_annual)
     ? new Intl.NumberFormat(language, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(annualization.risk_free_rate_annual) : recognized ? missing : annualization.schema_version ? unknown : missing
-  const basis = pick(annualization.basis, { shared_account_source_availability: ['依共享帳戶的來源可用時間', 'Shared account source availability'], source_sessions: ['依來源交易時段', 'Source sessions'] })
+  const basis = pick(annualization.basis, { shared_account_source_availability: ['依共享帳戶的來源可用時間', 'Shared account source availability'], source_sessions: ['依來源交易時段', 'Source sessions'], session_close_projection: ['依每個交易時段最後一次帳戶估值', 'Based on the last account valuation in each trading session'] })
   return [
     { label: zh ? '執行 K 線' : 'Execution bars', value: `${frequency(execution)} · ${source(execution)}` },
     { label: zh ? '決策 K 線' : 'Decision bars', value: same ? (zh ? '與執行 K 線相同' : 'Same as execution bars') : `${frequency(decision)} · ${source(decision)}` },

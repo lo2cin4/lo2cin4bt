@@ -813,7 +813,7 @@ export function ParameterMatrixPage() {
       </SectionCard>
 
       <SectionCard title={pm('已執行結果','Executed results')} subtitle={collapseSingleRoles
-        ? pm(`1 個實際執行結果；同一候選的 ${savedShortlistRows.length} 個保存檢視角色合併為 1 張卡片。`,`1 actual executed result; ${savedShortlistRows.length} saved review roles for the same candidate are shown in one card.`)
+        ? pm('只執行 1 組參數；下方集中顯示這組結果。','Only one parameter set was executed; its results are shown together below.')
         : !shortlistRows.length ? pm(`共 ${payload.rows.length} 個已完成結果。`, `There are ${payload.rows.length} completed results.`)
         : pm(`共 ${payload.rows.length} 個已完成結果；另有 ${shortlistRows.length} 個檢視卡片／短名單項目，不代表額外回測。`,`There are ${payload.rows.length} completed results and ${shortlistRows.length} review cards / shortlist entries; review entries are not extra backtests.`)}>
         <div style={{overflowX:'auto'}}><table className="data-table" data-testid="executed-matrix-results"><thead><tr><th>{pm('參數','Parameters')}</th><th>{dl('sharpe')}</th><th>{dl('total_return')}</th><th>{pm('勝率 / 獲利因子','Win rate / Profit factor')}</th><th>{pm('詳情','Details')}</th></tr></thead><tbody>

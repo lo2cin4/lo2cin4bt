@@ -160,7 +160,7 @@ const zhLabelMap: Record<string, string> = {
   'Trades / Win Rate': '交易次數 / 勝率',
   'Actual Fills': '實際成交',
   'Observation End': '觀測結束',
-  'Excess vs BAH': '相對買入持有超額報酬',
+  'Excess vs BAH': '與買入持有的報酬差',
   'Primary KPI': '主要指標',
   'Strategy Rules': '策略規則',
   'Strategy Logic': '策略邏輯',
@@ -206,8 +206,8 @@ const zhLabelMap: Record<string, string> = {
   'Exposure Time': '曝險時間',
   'Avg Trade Return': '平均交易報酬',
   'Recovery Factor': '恢復因子',
-  'Excess Return': '超額報酬',
-  'Excess Return vs BAH': '相對買入持有超額報酬',
+  'Excess Return': '與基準的報酬差',
+  'Excess Return vs BAH': '與買入持有的報酬差',
   'BAH Total Return': '買入持有總報酬',
   'BAH CAGR': '買入持有年化報酬',
   'BAH Sharpe': '買入持有夏普比率',
@@ -452,12 +452,12 @@ const metricHelp: Record<string, Record<Language, string>> = {
     'zh-Hant': '投資組合在各檢查點的平均換手率；換手越高，成本通常越重要。',
   },
   'Excess Return vs BAH': {
-    en: 'Strategy return minus buy-and-hold benchmark return over the comparable period.',
-    'zh-Hant': '策略報酬減去同期間買入持有基準報酬。',
+    en: 'Strategy return minus buy-and-hold benchmark return over the comparable period, expressed in percentage points.',
+    'zh-Hant': '策略報酬減去同期間買入持有基準報酬，以百分點表示；不是相對變動百分比。',
   },
   'Excess Return': {
-    en: 'Strategy return minus the benchmark return over the comparable period.',
-    'zh-Hant': '策略報酬減去同期間基準報酬。',
+    en: 'Strategy return minus the benchmark return over the comparable period, expressed in percentage points.',
+    'zh-Hant': '策略報酬減去同期間基準報酬，以百分點表示；不是相對變動百分比。',
   },
   'Recovery Factor': {
     en: 'Total return divided by absolute max drawdown. It describes return earned per unit of worst drawdown.',
@@ -563,7 +563,11 @@ function formatCountCell(value: any, fallback: string = '-') {
   return Number.isFinite(numeric) ? numeric.toLocaleString(undefined, { maximumFractionDigits: 0 }) : fallback
 }
 
-function formatMetricValue(key: string, value: any, fallback: string = '-') {
+function formatMetricValueForLanguage(key: string, value: any, fallback: string, language: Language) {
+  if (key === 'excess_return') {
+    const percent = formatPercentCell(value, fallback)
+    return percent.endsWith('%') ? `${percent.slice(0, -1)} ${language === 'zh-Hant' ? '個百分點' : 'percentage points'}` : percent
+  }
   if (PERCENT_METRIC_KEYS.has(key)) return formatPercentCell(value, fallback)
   if (COUNT_METRIC_KEYS.has(key)) return formatCountCell(value, fallback)
   return formatFixedCell(value, fallback)
@@ -581,6 +585,7 @@ export function MetricsOverviewPage() {
   const benchmarkVisible = useAppStore((state) => state.benchmarkVisible)
   const setBenchmarkVisible = useAppStore((state) => state.setBenchmarkVisible)
   const language = useAppStore((state) => state.language)
+  const formatMetricValue = (key: string, value: any, fallback = '-') => formatMetricValueForLanguage(key, value, fallback, language)
   const t = useCopy(language)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [minSharpe, setMinSharpe] = useState('')
@@ -759,8 +764,8 @@ export function MetricsOverviewPage() {
         <div className="control-row control-row-wrap">
           <select className="text-input" aria-label={language==='zh-Hant'?'策略分組':'Strategy category'} value={effectiveCategory} onChange={(event) => setSelectedCategory(event.target.value)}>
             {publishedCategories.map((category: any) => (
-              <option key={category.id} value={category.id}>{nativeOverview && language === 'zh-Hant'
-                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 3 名' : `${labelText(language, CATEGORY_OBJECTIVES[category.id]?.label || category.label)}前 3 名`
+              <option key={category.id} value={category.id}>{language === 'zh-Hant' && CATEGORY_OBJECTIVES[category.id]
+                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 3 名' : `${labelText(language, CATEGORY_OBJECTIVES[category.id].label)}前 3 名`
                 : category.label || category.id}</option>
             ))}
             {!publishedCategories.length ? <option value="">{language === 'zh-Hant' ? '未提供排名分組' : 'Ranking unavailable'}</option> : null}
