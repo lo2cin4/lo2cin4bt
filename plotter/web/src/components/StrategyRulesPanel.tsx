@@ -88,6 +88,10 @@ export function localizeStrategyRuleValue(key: string, rawValue: string, languag
   }
   if (['execution_label','calendar_label'].includes(key) && /^[A-Z0-9]+(?:_[A-Z0-9]+)+$/i.test(rawValue.trim())) return key === 'execution_label' ? '此執行代碼的含義未確定' : '此日曆代碼的含義未確定'
   let value = localizeExecutionSummary(key, formatted, language)
+  if (['entry_rule','exit_rule','parameter_domain_label',''].includes(key)) {
+    const knownKeys: Record<string,string> = {cross_decision:'交叉訊號決策',kospi_return:'KOSPI 報酬',month_week:'每月序位',weekday:'星期',one_bar_drop_pct:'單根 K 線跌幅（%）'}
+    value = value.replace(/\b(cross_decision|kospi_return|month_week|weekday|one_bar_drop_pct)\b/g, token => knownKeys[token])
+  }
   const normalized = value.trim().toLowerCase().replace(/_/g,' ')
   const exactZh: Record<string, string> = {
     'single-asset signal strategy': '單資產訊號策略',
@@ -164,6 +168,7 @@ export function localizeStrategyRuleValue(key: string, rawValue: string, languag
       /^Short ([A-Z0-9]+) at the open on dates listed in ([^;]+);\s*skip non-trading dates$/i,
       '$1 在 $2 列出的日期開盤放空；非交易日會略過',
     )
+    value = value.replace(/^after 0 bars\s*->\s*/i, '當期改為 ').replace(/([A-Z0-9_.:-]+)=(-?\d+(?:\.\d+)?%)/g, '$1 $2')
     value = value.replace(/^Close the short at the same session close$/i, '同一交易時段收盤平倉')
     value = localizeStrategyRuleValue('', value, language)
   }
@@ -182,7 +187,8 @@ export function allocationRuleValue(summary: Record<string, any>, kind: 'Allocat
     if(labels[timing])return labels[timing]
   }
   if(kind==='Rebalance' && /^(?:trigger:\s*)?(?:op:\s*)?calendar\.year[_ ]start$/i.test(value))return '每年第一個交易日再平衡'
-  return kind==='Allocation'?value.replace(/\bmethod:\s*equal[_ ]weight\b/gi,'等權配置').replace(/\bposition limit:\s*/gi,'單一持倉上限：').replace(/\blong gross exposure:\s*/gi,'多頭總曝險：').replace(/\bshort gross exposure:\s*/gi,'空頭總曝險：').replace(/\bmethod:\s*fixed[_ ]weights\b/gi,'固定權重').replace(/\bweights:\s*/gi,'目標權重：').replace(/\bcash policy:\s*keep unallocated cash\b/gi,'未配置資金保留現金'):value
+  const percentWeights = value.replace(/\b(position limit|long gross exposure|short gross exposure):\s*(-?\d+(?:\.\d+)?)(?=\s*(?:;|$))/gi, (_match: string, label: string, weight: string) => `${label}: ${(Number(weight)*100).toFixed(2)}%`)
+  return kind==='Allocation'?percentWeights.replace(/\bmethod:\s*equal[_ ]weight[_ ]long[_ ]short\b/gi,'多空兩側各自等權配置').replace(/\bmethod:\s*equal[_ ]weight\b/gi,'等權配置').replace(/\bposition limit:\s*/gi,'單一持倉上限：').replace(/\blong gross exposure:\s*/gi,'多頭總曝險：').replace(/\bshort gross exposure:\s*/gi,'空頭總曝險：').replace(/\bmethod:\s*fixed[_ ]weights\b/gi,'固定權重').replace(/\bweights:\s*/gi,'目標權重：').replace(/\bcash policy:\s*keep unallocated cash\b/gi,'未配置資金保留現金'):value
 }
 
 export function headerSummaryValue(summary: Record<string, any>, key: string, language: Language) {
@@ -211,7 +217,7 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
     if(language!=='zh-Hant')return step.detail
     return step.detail.replace(/\beligible:\s*/gi,'符合條件：').replace(/\bright field:\s*/gi,'比較欄位：')
       .replace(/\bfield:\s*/gi,'欄位：').replace(/\brank by:\s*/gi,'排序依據：').replace(/\brank order:\s*desc\b/gi,'由高至低排序')
-      .replace(/\brank order:\s*asc\b/gi,'由低至高排序').replace(/\btop n:\s*/gi,'選取數量：').replace(/\bop:\s*gt\b/gi,'高於')
+      .replace(/\brank order:\s*asc\b/gi,'由低至高排序').replace(/\blong top n:\s*/gi,'做多排名最高的數量：').replace(/\bshort bottom n:\s*/gi,'做空排名最低的數量：').replace(/\btie breaker:\s*symbol\b/gi,'同分時依代號排序').replace(/\btop n:\s*/gi,'選取數量：').replace(/\bop:\s*gt\b/gi,'高於')
       .replace(/\bop:\s*lt\b/gi,'低於').replace(/\bclose\b/gi,'收盤價').replace(/\breturn momentum\b/gi,'報酬動能').replace(/\bsma filter\b/gi,'SMA 濾網')
   }
   const valueFor = (key: string, useLoading = loading) =>
