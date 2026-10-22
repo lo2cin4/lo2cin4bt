@@ -1171,6 +1171,12 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
+.data-table.cash-asset-contribution-table {
+  min-width: 0;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+
 .family-summary-wrap {
   overflow: visible;
 }

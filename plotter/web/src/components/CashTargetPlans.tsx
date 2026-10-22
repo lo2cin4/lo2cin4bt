@@ -17,9 +17,8 @@ export function CashTargetPlans({audit,verified,language}:{audit:unknown;verifie
   const visible=plans.slice((current-1)*pageSize,current*pageSize)
   return <SectionCard title={text('目標配置與調整計畫','Allocation plans')}
     subtitle={text('計畫目標，非實際成交或曝險。','Targets, not fills/exposure.')}>
-    <InfoHint label={text('分組','Grouping')} body={text('同日同因同權重合併；不同計畫保留，不含成交／准入。','Group equal session/reason/targets; exclude fills/admissions.')} />
-    <h3>{text('計畫目標權重隨時間','Planned weights')}</h3>
-    <p>{text('圖示','Chart')}: {chartPlans.length} / {plans.length} · {chartPlans.length<plans.length ? text('均勻取樣，保留首末','Uniform sample incl. endpoints') : text('全量','All')} · {text('全量精確來源見表；缺值留空。','All/exact: table; missing: gaps.')}</p>
+    <h3>{text('計畫目標權重隨時間','Planned weights')} <InfoHint label={text('分組','Grouping')} body={text('同日同因同權重合併；不同計畫保留，不含成交／准入。','Group equal session/reason/targets; exclude fills/admissions.')} /></h3>
+    <p>{text('顯示計畫','Plans shown')}: {chartPlans.length} / {plans.length}{chartPlans.length<plans.length ? text('（均勻取樣，保留首末）',' (uniform sample including endpoints)') : ''} · {text('詳情見表。','Details in the table.')}</p>
     <Plot data={assets.map(asset=>({type:'scatter',mode:'lines',name:asset,
       x:chartPlans.map(plan=>plan.session),y:chartPlans.map(plan=>plan.targetWeights[asset]??null),
       connectgaps:false,line:{shape:'hv'},

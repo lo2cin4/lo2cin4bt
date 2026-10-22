@@ -865,7 +865,7 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
                 style={{ width: '100%', height: '320px' }}
               />
               <div className="data-table-wrap paged-table-wrap" style={{maxHeight:'24rem',overflow:'auto'}}>
-                <table className="data-table">
+                <table className={`data-table${cash ? ' cash-asset-contribution-table' : ''}`}>
                   <thead>
                     <tr>
                       <th>{contributionHint(bt('資產', 'Asset'), 'asset')}</th>
