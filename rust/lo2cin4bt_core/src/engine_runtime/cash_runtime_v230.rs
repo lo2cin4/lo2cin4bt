@@ -1522,7 +1522,7 @@ pub(super) fn execute_retained_with_callbacks(
                 capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(),&stock_basis_rows,true,request.simulation.account.dividend_settlement_policy.as_ref(),None,Some(request),None)
                 .map_err(|e|EngineRuntimeError::Accounting(format!("cash native validation: {e:?}")))?;
             response["cash_performance"]=scheduled_actions::write_performance(request,manifest,&identity,&scales,account_atoms,&sources,&valuation_series_rows,
-                &run_root,&validation,&series.artifact_file_sha256,lineage_rows.len(),if actions_enabled{Some(stock_basis_rows.values().filter(|row|row.scope=="execution_parent" && row.dividends.is_some_and(|v|v>0.0)).count())}else{None},Some(&json!({"dividend_reinvestment":reinvestments.summary()})),None)?;
+                &run_root,&validation,&series.artifact_file_sha256,lineage_rows.len(),if actions_enabled{Some(stock_basis_rows.values().filter(|row|row.scope=="execution_parent" && row.dividends.is_some_and(|v|v>0.0)).count())}else{None},Some(&json!({"dividend_reinvestment":reinvestments.summary()})),Some(bundle_root))?;
             response["cash_native_validation"]=serde_json::to_value(validation).map_err(|e|EngineRuntimeError::Accounting(e.to_string()))?;
         }
     }
