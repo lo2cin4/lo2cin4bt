@@ -835,7 +835,7 @@ export function MetricsOverviewPage() {
                 <th>{metricLabel(language, objective.label)}</th>
                 <th>{metricLabel(language, cashOverview ? 'Max Drawdown' : nativeOverview ? 'Actual Fills' : 'Trades')}</th>
                 <th>{metricLabel(language, cashOverview ? 'Sortino' : nativeOverview ? 'Max Drawdown' : 'Exposure')}</th>
-                <th>{cashOverview ? (language==='zh-Hant'?'週期品質':'Cycle quality') : metricLabel(language, nativeOverview ? 'Sortino' : 'Profit Factor')}</th>
+                {!cashOverview && <th>{metricLabel(language, nativeOverview ? 'Sortino' : 'Profit Factor')}</th>}
                 {!cashOverview && <th>{nativeOverview ? metricLabel(language, 'Observation End') : t('metricsTable.lastTrade')}</th>}
                 <th className="action-column-header">{t('common.actions')}</th>
               </tr>
@@ -867,7 +867,7 @@ export function MetricsOverviewPage() {
                   <td>{formatMetricValue(objective.key, row[objective.key])}</td>
                   <td>{cashOverview ? formatMetricValue('max_drawdown',row.max_drawdown) : formatCountCell(nativeOverview ? row.fill_count : row.trade_count)}</td>
                   <td>{cashOverview ? formatCell(row.sortino) : nativeOverview ? formatMetricValue('max_drawdown', row.max_drawdown) : formatMetricValue('exposure_time', row.exposure_time)}</td>
-                  <td>{cashOverview ? <button className="inline-action-button" onClick={event=>{event.stopPropagation();navigate({to:'/metrics/backtests',search:{runId,backtestId:row.backtest_id}})}}>{language==='zh-Hant'?'詳情查看':'View detail'}</button> : formatCell(nativeOverview ? row.sortino : row.profit_factor)}</td>
+                  {!cashOverview && <td>{formatCell(nativeOverview ? row.sortino : row.profit_factor)}</td>}
                   {!cashOverview && <td>{nativeOverview ? <time className="overview-utc-date" title={typeof row.date_range_end === 'string' ? row.date_range_end : undefined}>{formatOverviewUtc(row.date_range_end, language)}</time> : row.last_trade_time ? String(row.last_trade_time) : '-'}</td>}
                   <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
                   <div className="row-actions row-actions-compact">
@@ -922,14 +922,18 @@ export function MetricsOverviewPage() {
           ['BAH Calmar', 'bah_calmar'],
           ['BAH Max Drawdown', 'bah_max_drawdown'],
         ] as const
-        const selectionWindow = selectedRow.date_range_start && selectedRow.date_range_end
-          ? `${String(selectedRow.date_range_start)} -> ${String(selectedRow.date_range_end)}`
-          : language === 'zh-Hant' ? '日期範圍未提供' : 'Date range unavailable'
+        const hasValue = (value: unknown) => value !== null && value !== undefined && value !== ''
+        const availableBenchmark = benchmarkContext.filter(([,key]) => hasValue(selectedRow[key]))
+        const benchmarkStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {reason_code?: string}})?.benchmark_status
+        const benchmarkMessage = benchmarkStatus?.reason_code === 'benchmark_series_not_materialized'
+          ? language === 'zh-Hant' ? '已設定買入持有基準，但本結果未保存獨立基準資料' : 'A buy-and-hold benchmark is configured, but this result has no saved independent benchmark data.'
+          : benchmarkStatus?.reason_code === 'benchmark_not_configured' || benchmarkStatus?.reason_code === 'tradable_benchmark_not_requested'
+            ? language === 'zh-Hant' ? '本次未設定或未請求基準比較' : 'Benchmark comparison was not configured or requested for this run.'
+            : language === 'zh-Hant' ? '本結果未提供可核驗的基準績效資料' : 'This result has no verified benchmark performance data.'
 
         return (
           <SectionCard
             title={t('metricsOverview.selectedStrategySummary')}
-            subtitle={<span className="mosaic-private-text" data-private-strategy>{`${t('metricsOverview.currentSelection')}: ${overviewCandidateLabel(selectedRow, strategySummary, rows)}`}</span>}
           >
             <div className="snapshot-hero-shell">
               <div className="snapshot-identity-card">
@@ -948,7 +952,7 @@ export function MetricsOverviewPage() {
 
                   <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{labelText(language, 'Backtest Window')}</span>
-                    <span className="snapshot-meta-value" title={selectionWindow}>{nativeOverview ? <span className="overview-date-range"><time title={String(selectedRow.date_range_start ?? '')}>{formatOverviewUtc(selectedRow.date_range_start, language)}</time><time title={String(selectedRow.date_range_end ?? '')}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time></span> : selectionWindow}</span>
+                    <span className="snapshot-meta-value"><span className="overview-date-range"><time title={String(selectedRow.date_range_start ?? '')}>{formatOverviewUtc(selectedRow.date_range_start, language)}</time><time title={String(selectedRow.date_range_end ?? '')}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time></span></span>
                   </div>
                   <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{labelText(language, 'Ranking Basis')}</span>
@@ -966,9 +970,8 @@ export function MetricsOverviewPage() {
               </div>
 
               <div className="snapshot-primary-grid">
-                {summaryPrimary.map(([label, key], index) => (
+                {summaryPrimary.map(([label, key]) => (
                   <div key={label} className="snapshot-primary-card">
-                    {!nativeOverview && <div className="snapshot-primary-accent">{labelText(language, 'Primary KPI')} {index + 1}</div>}
                     <div className="snapshot-primary-label">{metricLabel(language, label)}</div>
                     <div className="snapshot-primary-value">{formatMetricValue(key, selectedRow[key])}</div>
                     {!nativeOverview && !cashOverview && (
@@ -1029,7 +1032,7 @@ export function MetricsOverviewPage() {
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Risk & Stability')}</div>
                 <div className="kpi-compact-list">
-                  {riskAndStability.filter(([,key])=>!nativeOverview || selectedRow[key] !== null && selectedRow[key] !== undefined).map(([label, key]) => (
+                  {riskAndStability.filter(([,key])=>(!nativeOverview && !cashOverview) || hasValue(selectedRow[key])).map(([label, key]) => (
                     <div key={label} className="kpi-compact-row">
                       <span className="kpi-compact-label">{metricLabel(language, label)}</span>
                       <span className="kpi-compact-value">{formatMetricValue(key, selectedRow[key])}</span>
@@ -1042,13 +1045,16 @@ export function MetricsOverviewPage() {
               <div className="kpi-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Benchmark Context')}</div>
                 <div className="kpi-compact-list">
-                  {benchmarkContext.map(([label, key]) => (
+                  {availableBenchmark.map(([label, key]) => (
                     <div key={label} className="kpi-compact-row">
                       <span className="kpi-compact-label">{metricLabel(language, label)}</span>
                       <span className="kpi-compact-value">{formatMetricValue(key, selectedRow[key])}</span>
                     </div>
                   ))}
                 </div>
+                {availableBenchmark.length < benchmarkContext.length && <p className="muted" data-testid="overview-benchmark-status">{availableBenchmark.length
+                  ? language === 'zh-Hant' ? '部分基準指標未提供；已顯示保存的可用值。' : 'Some benchmark metrics are unavailable; saved values are shown.'
+                  : benchmarkMessage}</p>}
               </div>
               )}
             </div>
@@ -1059,14 +1065,14 @@ export function MetricsOverviewPage() {
                 <span>{labelText(language, 'Show Advanced Raw Metrics')}</span>
               </summary>
               <div className="metric-grid">
-                {ADVANCED_KPIS.filter(([,key])=>!nativeOverview || !['average_drawdown','recovery_factor'].includes(key)).map(([label, key]) => (
+                {ADVANCED_KPIS.filter(([,key])=>(!cashOverview && !nativeOverview || hasValue(selectedRow[key])) && (!nativeOverview || !['average_drawdown','recovery_factor'].includes(key))).map(([label, key]) => (
                   <div key={label} className="metric-card compact">
                     <div className="metric-label">{metricLabel(language, label)}</div>
                     <div className="metric-value">{formatMetricValue(key, selectedRow[key])}</div>
                   </div>
                 ))}
               </div>
-              {nativeOverview ? <pre>{JSON.stringify(selectedRow, null, 2)}</pre> : null}
+              <pre>{JSON.stringify({metrics:selectedRow,benchmark_status:benchmarkStatus}, null, 2)}</pre>
             </details>
           </SectionCard>
         )

@@ -540,12 +540,13 @@ input {
 }
 
 .snapshot-identity-card {
+  min-width: 0;
   border-radius: 18px;
   border: 1px solid var(--panel-border);
   background:
     radial-gradient(circle at top right, rgba(var(--brand-champagne-rgb), 0.06), transparent 38%),
     linear-gradient(180deg, rgba(9, 14, 24, 0.92) 0%, rgba(5, 7, 10, 0.92) 100%);
-  padding: 22px;
+  padding: 18px;
   min-height: 100%;
 }
 
@@ -559,9 +560,9 @@ input {
 }
 
 .snapshot-strategy-title {
-  font-size: 34px;
+  font-size: 24px;
   font-weight: 800;
-  line-height: 1.05;
+  line-height: 1.25;
   color: var(--text-bright);
   margin-bottom: 12px;
   min-width: 0;
@@ -580,7 +581,7 @@ input {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  margin-top: 22px;
+  margin-top: 16px;
 }
 
 .snapshot-meta-pill {
@@ -607,19 +608,21 @@ input {
 }
 
 .snapshot-primary-grid {
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 
 .snapshot-primary-card {
+  min-width: 0;
   border-radius: 16px;
   border: 1px solid rgba(var(--brand-champagne-rgb), 0.16);
   background:
     radial-gradient(circle at top right, rgba(var(--brand-champagne-rgb), 0.08), transparent 40%),
     linear-gradient(180deg, rgba(10, 14, 23, 0.92) 0%, rgba(5, 7, 10, 0.9) 100%);
-  padding: 18px 18px 16px;
-  min-height: 150px;
+  padding: 16px;
+  min-height: 112px;
   display: flex;
   flex-direction: column;
 }
@@ -642,7 +645,8 @@ input {
 }
 
 .snapshot-primary-value {
-  font-size: 34px;
+  font-size: clamp(24px, 2.4vw, 32px);
+  overflow-wrap: anywhere;
   font-weight: 800;
   line-height: 1;
   margin-bottom: 10px;
@@ -3943,7 +3947,7 @@ input {
 
 @media (max-width: 760px) {
   .snapshot-strategy-title {
-    font-size: 28px;
+    font-size: 22px;
   }
 
   .candidate-review-toolbar,

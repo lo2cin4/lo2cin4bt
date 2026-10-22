@@ -262,7 +262,9 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.domain}</span>
-        <strong title={String(summary.parameter_domain_label||'')}>{valueFor('parameter_domain_label')}</strong>
+        <strong title={String(summary.parameter_domain_label||'')}>{summary.workflow_id === 'single_backtest' && !String(summary.parameter_domain_label ?? '').trim()
+          ? language === 'zh-Hant' ? '本次沒有參數搜尋' : 'No parameter search in this run'
+          : valueFor('parameter_domain_label')}</strong>
       </div>
       {calendar.length ? (
         <div className="metrics-strategy-line">

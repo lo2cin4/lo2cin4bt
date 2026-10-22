@@ -352,7 +352,12 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
         : query.error || (report && !valid) ? <p role="alert" className="page-error" data-testid="trade-report-error">{text('交易報告不可用或來源契約錯誤，無法顯示統計。', 'Trade report unavailable or source contract error; statistics cannot be displayed.')}</p>
         : valid && !report.available ? <p data-testid="trade-report-unavailable">{text('未提供交易報告：', 'Trade report not provided: ')}<span title={report.reason ?? undefined}>{text('這份保存結果缺少分析所需資料。','This saved result lacks the data required for analysis.')}</span></p> : null}
       {!query.isFetching && valid && report.available && stats ? <>
-        {stats.completed_count === 0 ? <p data-testid="trade-report-zero">{text('沒有已平倉交易；未提供百分比交易報酬。', 'No completed trades; percentage trade returns were not provided.')}</p> : null}
+        {stats.completed_count === 0 ? <>
+          <div className="metric-grid metric-grid-tight">{([
+            ['completed_count',text('已平倉','Closed')],['open_count',text('未平倉','Open')],
+          ] as const).map(([key,label])=><div className="metric-card compact" key={key}><div className="metric-label">{label}</div><strong className="metric-value" data-testid={'trade-report-'+key}>{stats[key]}</strong></div>)}</div>
+          <p data-testid="trade-report-zero">{text('尚無已平倉樣本，勝率及交易報酬圖表暫無資料。','No completed-cycle samples yet; win rate and trade-return charts have no data.')}</p>
+        </> : <>
         <div className="metric-grid metric-grid-tight">{([
           ['completed_count',text('已平倉','Closed')],['open_count',text('未平倉','Open')],['winning_count',text('贏','Winning')],
           ['losing_count',text('輸','Losing')],['breakeven_count',text('持平','Breakeven')],
@@ -386,6 +391,7 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
           <p className="muted">{text('各柱依下列金額區間排序；完整金額可選取複製。','Bars follow the amount ranges below; exact amounts can be selected and copied.')}</p>
           <details data-testid="trade-report-exact-bins"><summary>{text(`查看全部 ${report.histogram.length} 個分桶的精確金額`,`View exact amounts for all ${report.histogram.length} bins`)}</summary><dl>{report.histogram.map((bin,index)=><div key={index}><dt>{amount(bin.lower_atoms)} → {amount(bin.upper_atoms)}</dt><dd>{bin.count} {text('筆','trades')}</dd></div>)}</dl></details>
         </div> : null}
+        </>}
       </> : null}
       {!query.isFetching && valid ? <ResultSource label={text('交易報告來源','Trade report source')} data={report} /> : null}
     </div>

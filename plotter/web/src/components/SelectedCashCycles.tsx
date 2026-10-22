@@ -29,10 +29,12 @@ export function SelectedCashCycles({detailQuery,overview,runId,candidateId,langu
       : detailQuery.error || query.error || !values ? <p role="status">{text('未提供：週期來源未核實或讀取失敗。','Unavailable: cycle source unverified or read failed.')}</p>
       : <><div className="kpi-compact-list">{[
         [text('已平倉週期','Completed cycles'),String(values.count),values.count],
-        [text('已平倉週期勝率','Completed-cycle win rate'),values.win===null?text('未提供','Unavailable'):(values.win*100).toFixed(2)+'%',values.win],
-        ['PF',values.pf===null?text('未提供','Unavailable'):values.pf.toFixed(2),values.pf],
+        ...(values.count > 0 ? [
+          [text('已平倉週期勝率','Completed-cycle win rate'),values.win===null?text('未提供','Unavailable'):(values.win*100).toFixed(2)+'%',values.win],
+          ['PF',values.pf===null?text('未提供','Unavailable'):values.pf.toFixed(2),values.pf],
+        ] : []),
       ].map(([label,value,exact])=><div className="kpi-compact-row" key={String(label)}><span>{label}</span><strong title={exact===null?undefined:String(exact)}>{value}</strong></div>)}</div>
-      {values.count===0 && <p>{text('尚無已平倉週期；勝率及 PF 無樣本。','No completed cycles; win rate and PF have no sample.')}</p>}
+      {values.count===0 && <p>{text('尚無已平倉週期樣本，勝率及交易報酬圖表暫無資料。','No completed-cycle samples yet; win rate and trade-return charts have no data.')}</p>}
       <ResultSource label={text('所選週期精確來源','Selected cycle exact source')} data={{runId,candidateId,statistics:source?.trade.statistics,cycle_metrics:source?.trade.cycle_metrics,source_hashes:source?.source_hashes.trade}} /></>}
   </div>
 }

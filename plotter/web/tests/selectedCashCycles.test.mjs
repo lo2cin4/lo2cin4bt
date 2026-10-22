@@ -22,7 +22,7 @@ test('selected cash cycles preserve native values, reject mixed identities and a
     const rid=detail.run_id,cid=detail.backtest_id,before=JSON.stringify(analysis),value=cashCycleValues(detail,overview,analysis,rid,cid)
     assert.equal(value.count,id==='10'?169:0);assert.equal(value.win,analysis.trade.cycle_metrics.completed_cycle_win_fraction.value);assert.equal(value.pf,analysis.trade.statistics.profit_factor)
     let html=render(detail,overview,rid,cid,analysis);assert.equal(queries.length,1);assert.equal(queries[0].enabled,true);assert.equal(queries[0].queryKey[1],rid);assert.equal(queries[0].queryKey[2],cid)
-    if(id==='10'){assert.match(html,/36\.09%/);assert.match(html,/1\.66/)}else{assert.match(html,/尚無已平倉週期/);assert.equal(value.win,null);assert.equal(value.pf,null)}
+    if(id==='10'){assert.match(html,/36\.09%/);assert.match(html,/1\.66/)}else{assert.match(html,/尚無已平倉週期/);assert.doesNotMatch(html,/未提供|<span>PF<\/span>|已平倉週期勝率/);assert.match(html,/<strong title="0">0<\/strong>/);assert.equal(value.win,null);assert.equal(value.pf,null)}
     assert.equal(cashCycleValues(detail,overview,{...analysis,candidate_id:'other'},rid,cid),null)
     assert.equal(cashCycleValues(detail,overview,analysis,rid,'other'),null)
     html=render(detail,overview,rid,'other',analysis);assert.equal(queries[0].enabled,false);assert.match(html,/未提供/);assert.doesNotMatch(html,/36\.09%/)
