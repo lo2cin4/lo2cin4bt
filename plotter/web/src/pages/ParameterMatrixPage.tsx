@@ -655,6 +655,7 @@ export function ParameterMatrixPage() {
     () => selectedCellRows.find((row) => row.backtest_id === selectedCellBacktestId) || selectedCellRows[0] || null,
     [selectedCellBacktestId, selectedCellRows],
   )
+  const showHeatmapSidebar = hasPlottableHeatmapValues || (payload?.param_axes || []).some((axis) => axis !== xAxis && axis !== yAxis) || Boolean(selectedCellRow || detailCandidateId)
   const topTrial = shortlistRows.find((row) => row.representative_type === 'Top Trial') || shortlistRows[0]
   const comparableImportance = (payload?.parameter_importance || []).filter(item => item.unique_values > 1 && Number.isFinite(item.importance))
   const comparableClusters = (payload?.cluster_summary || []).filter(cluster => cluster.size > 0 && typeof cluster.mean_oos_sharpe === 'number' && Number.isFinite(cluster.mean_oos_sharpe))
@@ -833,7 +834,7 @@ export function ParameterMatrixPage() {
         </SectionCard>
       ) : (
       <SectionCard captureId="parameter_matrix" title={t('parameterMatrix.heatmapDiagnostics')} subtitle={pm('比較相鄰參數組合的保存表現，檢查高分是否集中於孤立格點。', 'Check whether strong candidates sit inside stable local regions rather than isolated spikes.')}>
-        <div className="research-heatmap-layout">
+        <div className="research-heatmap-layout" style={showHeatmapSidebar ? undefined : { gridTemplateColumns: 'minmax(0, 1fr)' }}>
           <div className="research-heatmap-main">
             <div className="research-control-grid">
               <label className="research-control-card research-control-card-wide"><div className="research-control-label">{pm('搜尋來源', 'Search Source')}</div><select className="text-input" value={searchSource} onChange={(event) => setSearchSource(event.target.value)}>{(payload.search_source_options || []).map((option) => <option key={option.id} value={option.id}>{dl(option.id || option.label)}</option>)}</select><div className="research-control-helper">{searchSourceCopy(searchSource, language)}</div></label>
@@ -871,7 +872,7 @@ export function ParameterMatrixPage() {
             )}
           </div>
 
-          <aside className="research-heatmap-sidebar">
+          {showHeatmapSidebar ? <aside className="research-heatmap-sidebar">
             <div className="research-side-panel">
               <div className="research-side-title">{pm('其餘參數', 'Other Parameters')}</div>
             <div className="research-side-copy">
@@ -947,7 +948,7 @@ export function ParameterMatrixPage() {
               )}
             </div>
             {candidateDetailPanel}
-          </aside>
+          </aside> : null}
         </div>
       </SectionCard>
       )}

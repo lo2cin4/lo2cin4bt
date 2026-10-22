@@ -511,11 +511,12 @@ export function NativeEquityReportCard({query,account,summaryOnly=false,runId,ca
           data={[{type:'heatmap',x:monthlyCalendar.years,y:monthLabels,z:monthlyCalendar.z,
             text:monthlyCalendar.cells.map(row=>row.map(period=>period && period.simple_return !== null ? percent(period.simple_return,period.reason)+'＊' : '')),
             hovertext:monthlyCalendar.cells.map(row=>row.map(period=>period ? period.period+'<br>'+percent(period.simple_return,period.reason)+'<br>'+text('局部期間','Partial period')+'<br>'+period.first_session_label+' → '+period.last_session_label : '')),
-            hovertemplate:'%{hovertext}<extra></extra>',texttemplate:'%{text}',hoverongaps:false,zmid:0,colorscale:[[0,'#ff9b8d'],[0.5,'#1b1d26'],[1,'#7ae0a4']],
+            hovertemplate:'%{hovertext}<extra></extra>',texttemplate:monthlyCalendar.years.length > 12 ? undefined : '%{text}',hoverongaps:false,zmid:0,colorscale:[[0,'#ff9b8d'],[0.5,'#1b1d26'],[1,'#7ae0a4']],
             colorbar:{tickformat:'.0%',title:{text:text('報酬','Return')}}}]}
           layout={makeChartLayout({autosize:true,xTitle:text('年份','Year'),yTitle:text('月份','Month'),xaxis:{type:'category'},yaxis:{type:'category'},margin:{l:70,r:70,t:24,b:58}})}
           config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'420px'}} /></div>
           : <p>{text('沒有已保存月份。','No saved months.')}</p>}
+        {monthlyCalendar.years.length > 12 ? <p className="muted">{text('移到方格查看數值。','Hover over a cell to view its value.')}</p> : null}
         <p className="muted">{text('＊局部期間，未證明完整日曆月覆蓋；缺月留空。','* Partial coverage; full calendar-month coverage is not verified. Missing months stay blank.')}</p>
         <h3>{text('年度觀察','Annual observations')}</h3>
         <p className="muted">{text('只涵蓋已觀察區間，未證明完整年度；日期可在表格提示及進階來源查看。','Observed coverage only; a complete year is not verified. Dates remain in table hints and advanced sources.')}</p>
