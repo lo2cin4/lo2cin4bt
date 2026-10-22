@@ -129,6 +129,15 @@ export function exactPerpetualAmount(value: unknown, scale: number): string {
   return (negative ? '-' : '') + (scale ? digits.slice(0, -scale) + '.' + digits.slice(-scale) : digits)
 }
 
+export function meanPerpetualAmount(atoms: unknown, denominator: unknown, scale: number): string {
+  if (typeof atoms !== 'string' || !/^-?\d+$/.test(atoms) || typeof denominator !== 'number' || !Number.isSafeInteger(denominator) || denominator <= 0 || !Number.isInteger(scale) || scale < 0 || scale > 18) return '—'
+  const numerator = BigInt(atoms) * 100n
+  const divisor = BigInt(denominator) * 10n ** BigInt(scale)
+  const absolute = numerator < 0n ? -numerator : numerator
+  const cents = absolute / divisor + (absolute % divisor * 2n >= divisor ? 1n : 0n)
+  return (numerator < 0n && cents !== 0n ? '-' : '') + (cents / 100n).toString() + '.' + (cents % 100n).toString().padStart(2, '0')
+}
+
 function rowValue(key: string, value: unknown, scales: PerpetualScales): string {
   if (key.endsWith('_ns') && typeof value === 'string' && /^-?\d+$/.test(value)) {
     try {
@@ -366,8 +375,8 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
           ['positive_net_realized_atoms',text('正損益合計','Positive PnL')],['negative_net_realized_atoms',text('負損益合計','Negative PnL')],
           ['completed_net_realized_atoms',text('已平倉淨損益','Closed net PnL')],
         ] as const).map(([key,label])=><div className="metric-card compact" key={key}><div className="metric-label">{label}</div><ReportMoneyValue value={stats[key]} scale={account.scales.money_scale} currency={account.identity.base_currency} testId={'trade-report-'+key} /></div>)}</div>
-        <p data-testid="trade-report-mean-amount" title={stats.mean_pnl ? `${exactPerpetualAmount(stats.mean_pnl.atoms_numerator,account.scales.money_scale)} ${account.identity.base_currency} / ${stats.mean_pnl.completed_cycle_denominator}` : undefined}>{labelHelp(text('平均交易損益','Mean trade PnL'),text('以淨損益合計 ÷ 已平倉筆數表示，合計為兩位小數約數；精確分數保留在原始紀錄。','Shown as total net PnL ÷ completed-trade count. The total is rounded to two decimals; original records retain the exact fraction.'))}: {stats.mean_pnl
-          ? amount(stats.mean_pnl.atoms_numerator)+' ÷ '+stats.mean_pnl.completed_cycle_denominator : text('未提供：沒有已平倉週期','Not provided: no completed cycles')}</p>
+        <p data-testid="trade-report-mean-amount" title={stats.mean_pnl ? `${exactPerpetualAmount(stats.mean_pnl.atoms_numerator,account.scales.money_scale)} ${account.identity.base_currency} / ${stats.mean_pnl.completed_cycle_denominator}` : undefined}>{labelHelp(text('平均交易損益','Mean trade PnL'),cash ? text('淨損益合計除以已平倉週期數，四捨五入至小數點後兩位；精確分數保留在提示與原始紀錄。','Total net PnL divided by completed cycles, rounded to two decimal places; the exact fraction remains in the tooltip and original records.') : text('以淨損益合計 ÷ 已平倉筆數表示，合計為兩位小數約數；精確分數保留在原始紀錄。','Shown as total net PnL ÷ completed-trade count. The total is rounded to two decimals; original records retain the exact fraction.'))}: {stats.mean_pnl
+          ? cash ? meanPerpetualAmount(stats.mean_pnl.atoms_numerator,stats.mean_pnl.completed_cycle_denominator,account.scales.money_scale)+' '+account.identity.base_currency : amount(stats.mean_pnl.atoms_numerator)+' ÷ '+stats.mean_pnl.completed_cycle_denominator : text('未提供：沒有已平倉週期','Not provided: no completed cycles')}</p>
         <p data-testid="trade-report-profit-factor">{labelHelp(text('獲利因子','Profit factor'),text('盈利合計除以虧損合計的絕對值；沒有可用分母時不提供。','Total profits divided by the absolute total losses; unavailable without a valid denominator.'))}: {stats.profit_factor === null ? text('未提供','Not provided') : stats.profit_factor.toFixed(2)}</p>
         <p data-testid="trade-report-concentration" title={top ? JSON.stringify(top) : 'positive completed cycles: top ceil(20%)'}>{labelHelp(text('盈利集中度','Profit concentration'),text('盈利最多的前兩成已平倉盈利交易，占全部盈利的比例；筆數向上取整。','Share of total positive profit earned by the top fifth of completed winning trades, with the count rounded up.'))}: {top
           ? `${top.selected_cycle_count} / ${top.positive_cycle_count} · ${amount(top.selected_positive_atoms)} / ${amount(top.all_positive_atoms)} · ${text('比例','fraction')} ${cash ? nativeNumber(top.fraction,language,'percent') : top.fraction.toFixed(2)}`
@@ -570,12 +579,12 @@ function PerpetualSourceCostCard({ detail, runId, language }: { detail: Perpetua
           : !audit ? <p className="page-error" role="alert" data-testid="perpetual-source-error">{text('無法核對來源；資料健康尚未確認。','Source verification failed; data health is unverified.')}</p>
           : <>
             <SummaryCards items={[
-              [text('資料稽核','Data audit'),audit.lineage_status==='complete' && audit.audit.audit_available===true ? text('已提供完整稽核','Complete audit supplied') : text('僅有部分紀錄','Partial records only')],
+              [text('資料稽核','Data audit'),audit.lineage_status==='complete' && audit.audit.audit_available===true ? text('已提供完整稽核','Complete audit supplied') : text('來源與覆蓋待核實','Source and coverage unverified')],
               [text('保存行數','Saved rows'),count(audit.audit.row_count)],
               [text('重複時間','Duplicate timestamps'),count(audit.audit.duplicate_timestamp_count)],
               [labelHelp(text('缺值比率','Missing ratio'),text('沿用保存來源的缺值比率；未提供完整覆蓋稽核時，不能據此判定資料健康。','Saved missing-value ratio; without a complete coverage audit this cannot certify data health.')),typeof audit.audit.missing_ratio==='number'?(audit.audit.missing_ratio*100).toFixed(2)+'%':notProvided,String(audit.audit.missing_ratio)],
             ]}/>
-            {audit.lineage_status!=='complete' || audit.audit.audit_available!==true ? <p className="result-status-note" data-testid="perpetual-source-partial">{text('完整覆蓋稽核未提供，請先核對來源紀錄。','A complete coverage audit is missing; review the source records.')}</p> : null}
+            {audit.lineage_status!=='complete' || audit.audit.audit_available!==true ? <p className="result-status-note" data-testid="perpetual-source-partial">{text('未有完整覆蓋稽核；行數和缺值率不證明全期間齊全。','A complete coverage audit is missing; row counts and missing-value rates do not establish full-period coverage.')}</p> : null}
             <div className="source-provider-list">{audit.input_sources.map((item,index)=><p key={index}>{declared(item.provider)} · {item.symbols?.join(', ')||notProvided}{item.requested_start && item.requested_end ? ' · '+readableUtcRange(item.requested_start,item.requested_end) : ''}</p>)}</div>
             {audit.warnings.length ? <p className="result-status-note" data-testid="source-warning-summary">{text('來源警示','Source warnings')}: {audit.warnings.length} {text('項，請查看來源紀錄','; see source records')}</p> : null}
           </>}
