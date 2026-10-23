@@ -47,7 +47,7 @@ export type PerpetualEquityPeriod = {period: string; coverage: 'observed'; parti
 export type NativeMetric = { value: number | null; reason: string | null }
 export type PerpetualEquityReport = {
   observation_risk?: { available:boolean; reason:string|null; sample_count:number; signed_return_p05:number|null; worst_05_mean_return:number|null; frequency:string; method:string; interval_ns?:string; tail_sample_count?:number; annualized?:false }
-  exposure?: { available:boolean; value:number|null; reason:string|null; missing_sources?:string[] }
+  exposure?: { available:boolean; value:number|null; reason:string|null; missing_sources?:string[]; definition?:string; unit?:string; held_duration_ns?:string; scored_duration_ns?:string; start_time_ns?:string; end_time_ns?:string; cycle_count?:number; source_hashes?:string[] }
 
   schema_version: 'perpetual_equity_report.v1'; run_id: string; candidate_id: string; source_hash: string | null
   scope: 'candidate'; currency: string; money_scale: number; available: boolean; reason: string | null; capability_status: string

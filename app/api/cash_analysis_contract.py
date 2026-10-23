@@ -74,7 +74,16 @@ class CashAnalysisContract:
             raise ValueError('candidate request/source differs')
         equity, equity_reason = self.equity()
         self.percentage_evidence = None
+        self.position_intervals = None
         trade, trade_reason = self.trade()
+        if equity is not None:
+            rows = equity['valuations']
+            equity['score_window'] = dict(start_time_ns=rows[0]['observation_time_ns'], end_time_ns=rows[-1]['observation_time_ns'])
+            equity['position_intervals'] = self.position_intervals or dict(source_hash=None, intervals=None,
+                unavailable_reason=trade_reason or 'complete_verified_position_intervals_not_generated')
+            for digest, reference in zip(self.sources['trade'], self.refs['trade']):
+                if reference not in self.refs['equity']:
+                    self.sources['equity'].append(digest); self.refs['equity'].append(reference)
         payload = dict(equity=equity, trade=trade, percentage_evidence=self.percentage_evidence)
         if len(json.dumps(payload).encode()) > self.MAX_INPUT_BYTES:
             raise ValueError('cash analysis input budget exceeded')
@@ -225,7 +234,8 @@ class CashAnalysisContract:
                     return None, 'nav_atoms_exceed_report_i64_basis'
                 seen.add(raw['source_row_id']); prior_time, prior_sequence = ns, seq
                 rows.append(dict(observation_time_ns=time, session_label=label, opening_equity_anchor=False, equity_atoms=raw['nav_atoms']))
-        if len(rows) != count + 1 or next(labels, None) is not None or rows[-1]['equity_atoms'] != summary['final_nav_atoms']:
+        if (len(rows) != count + 1 or next(labels, None) is not None or rows[-1]['equity_atoms'] != summary['final_nav_atoms']
+            or count>0 and (rows[1]['session_label']!=summary['window_start'] or rows[-1]['session_label']!=summary['window_end'])):
             raise ValueError('complete native valuation population differs')
         return dict(run_id=self.run, candidate_id=self.candidate, source_hash=vv['content_hash'], currency=link['currency'], money_scale=link['money_scale'], valuations=rows), None
 
@@ -314,6 +324,7 @@ class CashAnalysisContract:
         if verified['content_hash'].removeprefix('sha256:') != declared['cash_execution_projection.v1'] or fv['content_hash'].removeprefix('sha256:') != declared['cash_financial_events.v1']:
             raise ValueError('projection/financial hashes differ from ledger proof')
         cycles, ids, currencies, scales = [], set(), set(), set()
+        intervals = []
         evidence_cycles, evidence_fills, fill_ids = [], [], set()
         evidence_bytes, evidence_fill_count, percentage_budget_exceeded = 0, 0, False
         previous = 0
@@ -357,10 +368,16 @@ class CashAnalysisContract:
                 atoms = self.exact(value['net_realized_atoms'])
                 if not -(2**63) <= atoms < 2**63:
                     return None, 'cycle_atoms_exceed_report_i64_basis'
+                intervals.append({key:value.get(key) for key in ('instrument','cycle_id','entry_time_ns','exit_time_ns','completed')})
                 cycles.append(dict(completed=completed, net_realized_atoms=value['net_realized_atoms']))
                 if len(cycles)>20000:
                     return None, 'cycle_budget_exceeded'
         if not cycles:
+            declared = manifest.get('trade_summary', {})
+            if (evidence_fill_count==0 and self.native['run_validation']['result_validation']['table_row_counts'].get('fill_lineage')==0
+                and declared.get('available') is True
+                and all(type(declared.get(k)) is int and declared[k]==0 for k in ('completed_count','open_count'))):
+                self.position_intervals = dict(source_hash=verified['content_hash'], intervals=[], unavailable_reason=None)
             return None, 'empty_cycle_population_not_attested'
         if len(currencies)!=1 or len(scales)!=1:
             raise ValueError('cycle currencies/scales differ')
@@ -386,6 +403,10 @@ class CashAnalysisContract:
                 percentage_budget_exceeded = True
         if percentage_budget_exceeded or len(json.dumps(self.percentage_evidence).encode()) > 32 * 1024 * 1024:
             self.percentage_evidence = dict(unavailable_reason='percentage_input_budget_exceeded')
+        if (sum(value['completed'] for value in intervals)!=summary['completed_count']
+            or sum(not value['completed'] for value in intervals)!=summary['open_count']):
+            raise ValueError('native exposure cycle population differs')
+        self.position_intervals = dict(source_hash=verified['content_hash'], intervals=intervals, unavailable_reason=None)
         self.expected_open = summary['open_count']
         return dict(run_id=self.run, candidate_id=self.candidate, source_hash=verified['content_hash'], currency=currency, money_scale=scale,
             expected_summary={k:summary[k] for k in ('completed_count', 'winning_count', 'completed_net_realized_atoms')}, cycles=cycles), None

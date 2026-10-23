@@ -99,12 +99,20 @@ function NativeObservationRisk({report,language,cash=false}:{report:AccountEquit
   const unavailable = r?.reason==='non_positive_return_denominator' ? text('暫無數字：部分期初淨值為零或負數，不能計算升跌比例。','Unavailable: some starting equity values are zero or negative, so their percentage changes cannot be calculated.')
     : r?.reason==='fewer_than_two_valuations' ? text('暫無數字：至少需要兩筆淨值紀錄。','Unavailable: at least two equity records are required.')
     : text('暫無數字：已保存淨值或計算方式未通過核對。','Unavailable: saved equity records or the calculation method could not be verified.')
+  const exposureValid=e?.available && e.reason===null && e.definition==='clipped_union_held_duration_over_scored_observation_duration.v1'
+    && e.unit==='fraction' && typeof e.value==='number' && Number.isFinite(e.value) && e.value>=0 && e.value<=1
+    && typeof e.held_duration_ns==='string' && /^\d+$/.test(e.held_duration_ns)
+    && typeof e.scored_duration_ns==='string' && /^\d+$/.test(e.scored_duration_ns)
+    && BigInt(e.scored_duration_ns)>0n && BigInt(e.held_duration_ns)<=BigInt(e.scored_duration_ns)
+  const exposureMissing=e?.reason==='zero_scored_duration'?text('評分期間長度為零，暫不提供。','Unavailable: the scoring period has zero duration.')
+    : e?.reason?.includes('budget')?text('持倉區間資料超出讀取上限，暫不提供。','Unavailable: position intervals exceed the read limit.')
+    : text('持倉區間或評分期間未能核對，暫不提供。','Unavailable: position intervals or scoring bounds could not be verified.')
   return <div data-testid="native-observation-risk">
     {valid ? <SummaryCards items={[
       [text('較差 5% 的分界','Lower 5% cutoff'),nativeNumber(r.signed_return_p05,language,'percent'),String(r.signed_return_p05)],
       [text('較差 5% 的平均','Lower 5% average'),nativeNumber(r.worst_05_mean_return,language,'percent'),String(r.worst_05_mean_return)],
     ]}/> : <p data-testid="observation-risk-unavailable" title={r?.reason ?? undefined}>{unavailable}</p>}
-    <p>{labelHelp(text('持倉時間比例','Time in market'),text('這份結果未保存完整持倉起訖時間，無法計算持倉時間比例。','Complete position opening and closing times were not saved, so time in market cannot be calculated.'))}：{text('未提供','Unavailable')}</p>
+    <p>{labelHelp(text('持倉時間比例','Time in market'),text('回測期間內至少持有一項資產的實際時間比例；隔夜和休市也計，多項同時持倉只算一次。','Fraction of elapsed backtest time with at least one position held; includes overnight and market closures, with overlapping positions counted once.'))}：<span data-testid="native-time-in-market" title={exposureValid?`${e.held_duration_ns} / ${e.scored_duration_ns} ns`:e?.reason ?? undefined}>{exposureValid?(e.value!*100).toFixed(2)+'%':exposureMissing}</span></p>
 
     <ResultSource label={text('計算依據','Calculation basis')} data={{observation_risk:r,exposure:e}} />
   </div>

@@ -25,6 +25,92 @@ pub struct EquityReportInput {
     pub currency: String,
     pub money_scale: u32,
     pub valuations: Option<Vec<ValuationRow>>,
+    #[serde(default)]
+    pub score_window: Option<ScoreWindow>,
+    #[serde(default)]
+    pub position_intervals: Option<PositionIntervalsInput>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreWindow {
+    pub start_time_ns: String,
+    pub end_time_ns: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionInterval {
+    pub instrument: String,
+    pub cycle_id: String,
+    pub entry_time_ns: String,
+    pub exit_time_ns: Option<String>,
+    pub completed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionIntervalsInput {
+    pub source_hash: Option<String>,
+    pub intervals: Option<Vec<PositionInterval>>,
+    pub unavailable_reason: Option<String>,
+}
+
+fn position_exposure(window: Option<&ScoreWindow>, input: Option<&PositionIntervalsInput>,
+    times: &[i64], valuation_hash: &str) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let unavailable = |reason: &str| json!({"available":false,"value":null,"reason":reason,
+        "definition":"clipped_union_held_duration_over_scored_observation_duration.v1","unit":"fraction"});
+    let Some(window) = window else { return Ok(unavailable("formal_scored_window_not_generated")); };
+    let start = integer(&window.start_time_ns)?;
+    let end = integer(&window.end_time_ns)?;
+    if start > end || times.first() != Some(&start) || times.last() != Some(&end) {
+        return Err("exposure score window differs from complete valuation endpoints".into());
+    }
+    if start == end { return Ok(unavailable("zero_scored_duration")); }
+    let Some(input) = input else { return Ok(unavailable("complete_verified_position_intervals_not_generated")); };
+    let Some(intervals) = &input.intervals else {
+        return Ok(unavailable(input.unavailable_reason.as_deref().unwrap_or("complete_verified_position_intervals_not_generated")));
+    };
+    let hash = input.source_hash.as_deref().ok_or("position intervals source hash missing")?;
+    let digest = hash.strip_prefix("sha256:").unwrap_or(hash);
+    if digest.len()!=64 || !digest.bytes().all(|b|b.is_ascii_hexdigit()) || input.unavailable_reason.is_some() {
+        return Err("position intervals source identity invalid".into());
+    }
+    if intervals.len()>20_000 { return Ok(unavailable("cycle_budget_exceeded")); }
+    let mut ids = BTreeSet::new();
+    let mut clipped = Vec::new();
+    for interval in intervals {
+        if interval.instrument.is_empty() || interval.cycle_id.is_empty()
+            || interval.instrument.chars().any(char::is_control) || interval.cycle_id.chars().any(char::is_control)
+            || !ids.insert((&interval.instrument, &interval.cycle_id))
+            || interval.completed != interval.exit_time_ns.is_some() {
+            return Err("position interval identity/completion differs".into());
+        }
+        let entry = integer(&interval.entry_time_ns)?;
+        let exit = interval.exit_time_ns.as_deref().map(integer).transpose()?;
+        if exit.is_some_and(|exit| exit < entry) { return Err("position interval exit precedes entry".into()); }
+        let left = entry.max(start);
+        let right = exit.unwrap_or(end).min(end);
+        if left < right { clipped.push((left,right)); }
+    }
+    clipped.sort_unstable();
+    let mut held = 0i128;
+    let mut merged: Option<(i64,i64)> = None;
+    for (left,right) in clipped {
+        match merged {
+            Some((a,b)) if left <= b => merged=Some((a,b.max(right))),
+            Some((a,b)) => { held += i128::from(b)-i128::from(a); merged=Some((left,right)); },
+            None => merged=Some((left,right)),
+        }
+    }
+    if let Some((a,b))=merged { held += i128::from(b)-i128::from(a); }
+    let scored = i128::from(end)-i128::from(start);
+    Ok(json!({"available":true,"value":held as f64/scored as f64,"reason":null,
+        "definition":"clipped_union_held_duration_over_scored_observation_duration.v1","unit":"fraction",
+        "held_duration_ns":held.to_string(),"scored_duration_ns":scored.to_string(),
+        "start_time_ns":window.start_time_ns,"end_time_ns":window.end_time_ns,
+        "cycle_count":intervals.len(),"source_hashes":[valuation_hash,hash]}))
 }
 
 #[derive(Debug, Serialize)]
@@ -312,6 +398,7 @@ pub fn project_perpetual_equity_report(input: EquityReportInput) -> Result<Equit
         times.push(time);
         values.push(integer(&row.equity_atoms)?);
     }
+    report.exposure = position_exposure(input.score_window.as_ref(), input.position_intervals.as_ref(), &times, &report.source_hash)?;
     report.observation_risk = observation_risk(&times, &values);
     let mut peak = values[0];
     let mut peak_index = 0;
@@ -475,6 +562,8 @@ mod tests {
     use super::*;
     fn fixture(rows: &[(&str, &str, bool, &str)]) -> EquityReportInput {
         EquityReportInput {
+            score_window: None,
+            position_intervals: None,
             run_id: "saved-run".into(),
             candidate_id: "通用候選".repeat(100),
             source_hash: "ab".repeat(32),
@@ -704,5 +793,29 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&serde_json::json!("perpetual_equity_report")));
+    }
+}
+
+#[cfg(test)]
+mod exposure_interval_tests {
+    use super::*;
+    #[test]
+    fn exposure_union_clips_overlap_open_positions_and_attests_zero() {
+        let window=ScoreWindow {start_time_ns:"10".into(),end_time_ns:"110".into()};
+        let interval=|symbol:&str,id:&str,start:&str,end:Option<&str>|PositionInterval {
+            instrument:symbol.into(),cycle_id:id.into(),entry_time_ns:start.into(),exit_time_ns:end.map(String::from),completed:end.is_some()};
+        let mut evidence=PositionIntervalsInput {source_hash:Some("a".repeat(64)),unavailable_reason:None,
+            intervals:Some(vec![interval("A","1","0",Some("30")),interval("B","1","20",Some("60")),
+                interval("SHORT","2","80",None),interval("A","3","120",Some("130"))])};
+        let result=position_exposure(Some(&window),Some(&evidence),&[10,110],&"b".repeat(64)).unwrap();
+        assert_eq!(result["held_duration_ns"],"80");assert_eq!(result["scored_duration_ns"],"100");assert_eq!(result["value"],0.8);
+        evidence.intervals=Some(vec![]);
+        assert_eq!(position_exposure(Some(&window),Some(&evidence),&[10,110],"source").unwrap()["value"],0.0);
+        assert_eq!(position_exposure(Some(&window),None,&[10,110],"source").unwrap()["available"],false);
+        evidence.intervals=Some(vec![interval("A","1","40",Some("30"))]);
+        assert!(position_exposure(Some(&window),Some(&evidence),&[10,110],"source").is_err());
+        evidence.intervals=Some(vec![interval("A","1","bad",None)]);
+        assert!(position_exposure(Some(&window),Some(&evidence),&[10,110],"source").is_err());
+        assert!(position_exposure(Some(&window),None,&[11,110],"source").is_err());
     }
 }

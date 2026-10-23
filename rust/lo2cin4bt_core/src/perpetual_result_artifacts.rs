@@ -1497,6 +1497,7 @@ mod formal_ranking_scalar_tests {
             for value in &values { observe_ranking_equity(*value, &mut peak, &mut deepest); }
             let native = observed_recovery_factor(values[0], *values.last().unwrap(), deepest);
             let report = project_perpetual_equity_report(EquityReportInput {
+                score_window: None, position_intervals: None,
                 run_id: "fixture".into(), candidate_id: "candidate".into(), source_hash: "a".repeat(64),
                 currency: "USD".into(), money_scale: 0,
                 valuations: Some(values.iter().enumerate().map(|(i, value)| ValuationRow {

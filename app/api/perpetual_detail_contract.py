@@ -402,8 +402,47 @@ class PerpetualDetailContractService:
                     valuations.append({key: row[key] for key in columns[1:]})
             if len(valuations) != record['row_count']:
                 raise ValueError('native full valuation scan row count differs')
+            position_intervals = dict(source_hash=None, intervals=None, unavailable_reason='complete_verified_position_intervals_not_generated')
+            cycle_section = 'perpetual_trade_cycles'
+            if cycle_section in result['artifacts'] and cycle_section in indexed['tables']:
+                cr, cp = package.require_candidate_artifact(run_id, candidate_id, (cycle_section+'.v1',))
+                cv = package.verify_artifact_path(run_id, cp)
+                native_cycle, index_cycle = result['artifacts'][cycle_section], indexed['tables'][cycle_section]
+                if (Path(native_cycle['path']).resolve()!=cp or Path(index_cycle['path']).resolve()!=cp
+                    or cv['content_hash']!=native_cycle['sha256'] or cr['row_count']!=native_cycle['row_count']
+                    or index_cycle['row_count']!=cr['row_count'] or cr['schema_version']!=cycle_section+'.v1'):
+                    raise ValueError('exposure cycle package/result/index binding differs')
+                if cr['row_count']>20000:
+                    position_intervals['unavailable_reason']='cycle_budget_exceeded'
+                else:
+                    cycle_table=pq.ParquetFile(io_path(cp))
+                    if cycle_table.metadata.num_rows!=cr['row_count']:
+                        raise ValueError('exposure native cycle count differs')
+                    intervals=[]
+                    for batch in cycle_table.iter_batches(batch_size=self.MAX_PAGE_SIZE,
+                        columns=['Backtest_id','instrument','cycle_id','entry_time_ns','exit_time_ns','completed']):
+                        for row in batch.to_pylist():
+                            self._validate_row(row,candidate_id)
+                            if type(row['completed']) is not bool:
+                                raise ValueError('exposure completion flag differs')
+                            intervals.append({key:row[key] for key in ('instrument','cycle_id','entry_time_ns','exit_time_ns','completed')})
+                    declared=result['summary'].get('trade_summary') or {}
+                    if declared.get('available') is True:
+                        if (len(intervals)!=cr['row_count']
+                            or sum(row['completed'] for row in intervals)!=declared.get('completed_count')
+                            or sum(not row['completed'] for row in intervals)!=declared.get('open_count')):
+                            raise ValueError('exposure complete cycle summary differs')
+                        position_intervals=dict(source_hash=cv['content_hash'],intervals=intervals,unavailable_reason=None)
+            timing=result['summary'].get('display_timing') or {}
+            start_date,end_date=timing.get('effective_score_start'),timing.get('effective_score_end')
+            score_window=None
+            if start_date and end_date:
+                if len(valuations)<2 or valuations[1]['session_label']!=start_date[:10] or valuations[-1]['session_label']!=end_date[:10]:
+                    raise ValueError('exposure formal score dates differ from native valuations')
+                score_window=dict(start_time_ns=valuations[0]['observation_time_ns'],end_time_ns=valuations[-1]['observation_time_ns'])
             payload = dict(run_id=run_id, candidate_id=candidate_id, source_hash=source_hash,
-                currency=currency, money_scale=scale, valuations=valuations)
+                currency=currency, money_scale=scale, valuations=valuations,
+                score_window=score_window, position_intervals=position_intervals)
             response = run_perpetual_equity_report_via_cli(payload, timeout=30)
             identity = dict(schema_version='perpetual_equity_report.v1', run_id=run_id, candidate_id=candidate_id,
                 source_hash=source_hash, scope='candidate', currency=currency, money_scale=scale, valuation_row_count=len(valuations))
