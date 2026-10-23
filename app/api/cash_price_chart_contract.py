@@ -46,15 +46,31 @@ class CashPriceChartContract:
             ('_event_timestamp_ns', '_event_timestamp_ns'), ('_available_timestamp_ns', '_available_timestamp_ns'),
             ('execution_stream_id', 'stream_id')))
 
-    def load(self, run_id, candidate_id):
+    @staticmethod
+    def _coinbase_raw_quote(row, evidence, stream):
+        from dataloader.cash_execution_evidence import _atoms_from_float
+        if (not CashPriceChartContract._same_row(row, evidence)
+            or evidence['instrument_id'] != row['symbol']
+            or evidence['raw_price_source_identity'] != f"{stream['connector_id']}:{row['symbol']}:raw_daily"
+            or evidence['price_basis'] != 'raw_tradable' or evidence['corporate_action_status'] != 'none'):
+            raise ValueError('Coinbase raw quote identity differs')
+        for field in ('open', 'close'):
+            atoms = _atoms_from_float(row[field], scale=evidence['price_scale'],
+                increment=evidence['price_increment'], field=field, positive=True)
+            if atoms != evidence[field + '_price_atoms']:
+                raise ValueError('Coinbase raw quote price differs')
+        return dict(symbol=row['symbol'], session_label=row['session_label'],
+            **{'quote_' + field: row[field] for field in ('open', 'high', 'low', 'close')})
+
+    def load(self, run_id, candidate_id, symbol=None):
         try:
-            return self._load(run_id, candidate_id)
+            return self._load(run_id, candidate_id, symbol)
         except CashFinancialDetailError:
             raise
         except Exception as exc:
             raise CashFinancialDetailError('cash_price_chart_invalid', str(exc)) from exc
 
-    def _load(self, run_id, candidate_id):
+    def _load(self, run_id, candidate_id, symbol=None):
         from dataloader.market_data_bundle import MarketDataBundleV3, validate_market_data_bundle_v3_replay
         from runtime_transport.rust_core_bridge import run_plot_bundle_via_cli
         service = self.service
@@ -144,11 +160,20 @@ class CashPriceChartContract:
                     yield row
 
         stream = manifest['execution_stream']
-        if not {'execution_rows', 'cash_execution_evidence', 'stock_basis_action_evidence'} <= set(manifest['tables']):
+        coinbase_raw = (stream.get('provider_id') == 'coinbase' and stream.get('connector_id') == 'coinbase_rust_v1'
+            and stream.get('price_basis') == 'raw')
+        required = {'execution_rows', 'cash_execution_evidence'}
+        if not coinbase_raw:
+            required.add('stock_basis_action_evidence')
+        if not required <= set(manifest['tables']):
             return dict(available=False, reason='unsupported_price_basis')
         if stream['timestamp_semantics'] != dict(timestamp_convention='bar_close', interval_boundary='left_open_right_closed', availability_policy='bar_close'):
             return dict(available=False, reason='unsupported_price_basis')
+        selected_symbol = symbol or sorted(stream['symbols'])[0]
+        if selected_symbol not in stream['symbols']:
+            raise ValueError('requested price instrument is not in the verified source')
         executions, evidence, quotes = {}, {}, {}
+        selected_basis_reason = None
         for row in table('execution_rows'):
             key = row['source_row_id']
             if key in executions:
@@ -159,17 +184,20 @@ class CashPriceChartContract:
             if key in evidence:
                 raise ValueError('duplicate cash source_row_id')
             evidence[key] = row
-        # No implicit provider/share-unit transform. All evidence, including the
-        # out-of-window tail, must prove the supported no-split policy.
-        for row in table('stock_basis_action_evidence'):
-            reason = self._stock_basis_unavailable_reason(row)
-            if reason:
-                return dict(available=False, reason=reason)
-            if row['evidence_scope'] == 'execution_parent':
-                key = row['source_row_id']
-                if key in quotes:
-                    raise ValueError('duplicate stock execution_parent')
-                quotes[key] = row
+        if coinbase_raw:
+            quotes = {key: self._coinbase_raw_quote(row, evidence[key], stream) for key, row in executions.items() if key in evidence}
+        else:
+            # No implicit provider/share-unit transform. All evidence for the selected
+            # instrument, including its tail, must prove the no-split policy.
+            for row in table('stock_basis_action_evidence'):
+                reason = self._stock_basis_unavailable_reason(row)
+                if reason and row['symbol'] == selected_symbol:
+                    selected_basis_reason = reason
+                if row['evidence_scope'] == 'execution_parent':
+                    key = row['source_row_id']
+                    if key in quotes:
+                        raise ValueError('duplicate stock execution_parent')
+                    quotes[key] = row
         if set(executions) != set(evidence) or set(executions) != set(quotes) or not executions:
             raise ValueError('source_row_id sets differ')
         valuation = service.cash_valuation_detail_contract.load_page(run_id, candidate_id)
@@ -183,33 +211,44 @@ class CashPriceChartContract:
         sources.append(self._hash(session_path)); refs.append(session_path.relative_to(snapshot).as_posix())
         executions = {k: r for k, r in executions.items() if first <= r['session_label'] <= last}
         instruments = {row['symbol'] for row in executions.values()}
-        if len(instruments) > 1:
-            return dict(available=False, reason='unsupported_multi_instrument_price_chart')
-        if not instruments or len(executions) != int(valuation['observed_mark_count']):
+        observation_symbols = {}
+        for row in executions.values():
+            seen = observation_symbols.setdefault(row['_event_timestamp_ns'], set())
+            if row['symbol'] in seen:
+                raise ValueError('duplicate instrument valuation observation')
+            seen.add(row['symbol'])
+        if (not instruments or len(observation_symbols) != int(valuation['observed_mark_count'])
+            or any(seen != instruments for seen in observation_symbols.values())):
             raise ValueError('candidate valuation/source window differs')
-        instrument = next(iter(instruments)); scales = set()
-        if native['config']['universe']['symbols'] != [instrument]:
+        instruments = sorted(instruments)
+        if symbol is not None and symbol not in instruments:
+            raise ValueError('requested price instrument is not in the verified source')
+        instrument = symbol or instruments[0]; scales = set()
+        if sorted(native['config']['universe']['symbols']) != instruments:
             raise ValueError('candidate instrument differs from sealed source')
         bars, previous = [], None
         for key, row in executions.items():
             cash_row, quote = evidence[key], quotes[key]
             if (not self._same_row(row, cash_row) or quote['symbol'] != row['symbol']
-                or quote['session_label'] != row['session_label'] or cash_row['instrument_id'] != instrument
-                or row['execution_stream_id'] != stream['stream_id'] or instrument not in stream['symbols']
+                or quote['session_label'] != row['session_label'] or cash_row['instrument_id'] != row['symbol']
+                or row['execution_stream_id'] != stream['stream_id'] or row['symbol'] not in stream['symbols']
                 or cash_row['settlement_currency'] != identity['currency']):
                 raise ValueError('cash/quote/execution row identity differs')
             if cash_row['price_basis'] != 'raw_tradable':
                 return dict(available=False, reason='unsupported_price_basis')
             # Replay already validates the formal atom/tick normalization. Match
             # the exact pre-normalization float bits; do not invent a tolerance.
-            for field in ('open', 'close'):
-                bits = struct.pack('>d', quote['quote_' + field]).hex()
-                if bits != cash_row[field + '_source_f64_bits']:
-                    raise ValueError('stock quote is not the cash raw price source')
+            if not coinbase_raw and row['symbol'] == instrument and selected_basis_reason is None:
+                for field in ('open', 'close'):
+                    bits = struct.pack('>d', quote['quote_' + field]).hex()
+                    if bits != cash_row[field + '_source_f64_bits']:
+                        raise ValueError('stock quote is not the cash raw price source')
             prices = [quote['quote_' + field] for field in ('open', 'high', 'low', 'close')]
             if (any(not isinstance(p, (float, int)) or not math.isfinite(p) or p <= 0 for p in prices)
                 or prices[1] < max(prices) or prices[2] > min(prices)):
                 raise ValueError('invalid raw quote OHLC')
+            if row['symbol'] != instrument:
+                continue
             ns = row['_event_timestamp_ns']
             opened, closed = sessions[row['session_label']]
             if not opened < ns <= row['_available_timestamp_ns'] <= closed:
@@ -239,12 +278,12 @@ class CashPriceChartContract:
             for row in batch.to_pylist():
                 base, payload = financial._validated_row(row)
                 if financial._family_for_row(base, payload) == 'fills':
-                    if payload.get('instrument', instrument) != instrument or payload.get('currency', identity['currency']) != identity['currency']:
+                    if payload.get('instrument') not in instruments or payload.get('currency', identity['currency']) != identity['currency']:
                         raise ValueError('native fill instrument/currency differs')
                     fill_id = str(payload.get('fill_id') or base.get('fill_id') or '')
                     if not fill_id or fill_id in fill_ids:
                         raise ValueError('fill IDs not unique')
-                    fill_ids.add(fill_id); fills.append(dict(base, **financial._exact_payload_fields(payload)))
+                    fill_ids.add(fill_id); fills.append(dict(base, instrument=payload['instrument'], **financial._exact_payload_fields(payload)))
         financial._load_lineage(financial_path=financial_path, run_id=run_id, candidate_id=candidate_id,
             financial_hash=financial_record['content_hash'], expected_fill_ids=fill_ids, page_rows={'fills': fills})
         if report['table_row_counts']['fill_lineage'] != len(fills):
@@ -255,6 +294,10 @@ class CashPriceChartContract:
             if key not in evidence:
                 raise ValueError('fill lineage is not in sealed execution rows')
             raw = evidence[key]
+            if fill.get('instrument') != raw['instrument_id']:
+                raise ValueError('native fill instrument differs from lineage source')
+            if raw['instrument_id'] != instrument:
+                continue
             ns = int(fill['effective_time_decimal'])
             if not sessions[raw['session_label']][0] <= ns <= raw['_available_timestamp_ns']:
                 raise ValueError('fill time differs from lineage source')
@@ -265,6 +308,8 @@ class CashPriceChartContract:
                 raise ValueError('fill price must be a positive exact atom string')
             markers.append(dict(fill_id=fill['fill_id'], event_time_ns=str(ns), price_atoms=price,
                 side=fill['side'], **({'order_id': fill['order_id']} if fill.get('order_id') else {})))
+        if selected_basis_reason:
+            return dict(available=False, reason=selected_basis_reason, instruments=instruments, selected_instrument=instrument)
         count = len(bars); size = (count + 1999) // 2000; display = []
         for offset in range(0, count, size):
             group = bars[offset:offset+size]
@@ -285,4 +330,5 @@ class CashPriceChartContract:
             or response.get('artifact_source_refs') != refs or response.get('schema_version') != 'plot_bundle.v1'
             or len(json.dumps(response, allow_nan=False).encode()) > self.MAX_BYTES):
             raise ValueError('Rust cash price projection differs')
+        response['instruments'] = instruments
         return response

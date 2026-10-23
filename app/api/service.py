@@ -1940,10 +1940,10 @@ class AppAPIService:
         metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
         return self.perpetual_detail_contract.load_price_chart(run_id, candidate_id, metadata=metadata)
 
-    def cash_price_chart(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+    def cash_price_chart(self, run_id: str, backtest_id: str, symbol: str | None = None) -> Dict[str, Any]:
         from .cash_price_chart_contract import CashPriceChartContract
         candidate_id = self._canonical_backtest_id(run_id, backtest_id)
-        return CashPriceChartContract(self).load(run_id, candidate_id)
+        return CashPriceChartContract(self).load(run_id, candidate_id, symbol)
 
     def cash_analysis(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
         from .cash_analysis_contract import CashAnalysisContract

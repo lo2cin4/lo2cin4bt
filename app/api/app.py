@@ -601,9 +601,9 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
                 'code': getattr(exc, 'code', 'cash_analysis_invalid'), 'message': str(exc)}})
 
     @app.get('/api/app/backtests/{run_id}/{backtest_id}/cash-price-chart')
-    def cash_price_chart(run_id: str, backtest_id: str):
+    def cash_price_chart(run_id: str, backtest_id: str, symbol: str | None = None):
         try:
-            return JSONResponse(service.cash_price_chart(run_id, backtest_id))
+            return JSONResponse(service.cash_price_chart(run_id, backtest_id, symbol))
         except ValueError as exc:
             return JSONResponse(status_code=409, content={'error': {
                 'code': getattr(exc, 'code', 'cash_price_chart_invalid'), 'message': str(exc)}})
