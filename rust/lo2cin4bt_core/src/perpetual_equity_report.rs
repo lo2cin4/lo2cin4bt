@@ -127,14 +127,13 @@ fn simple_return(end: i64, baseline: i64) -> Option<f64> {
     (baseline > 0).then(|| (i128::from(end) - i128::from(baseline)) as f64 / baseline as f64)
 }
 
-fn observation_risk(times: &[i64], values: &[i64]) -> serde_json::Value {
+fn observation_risk(_times: &[i64], values: &[i64]) -> serde_json::Value {
     use serde_json::json;
     let n=values.len().saturating_sub(1);
-    let unavailable=|reason|json!({"available":false,"reason":reason,"sample_count":n,"signed_return_p05":null,"worst_05_mean_return":null,"frequency":"unverified","unit":"fraction_per_observation","method":"nearest_rank_p05_and_mean_lowest_ceil_0.05N.v1"});
+    let unavailable=|reason|json!({"available":false,"reason":reason,"sample_count":n,"signed_return_p05":null,"worst_05_mean_return":null,"frequency":"unverified","unit":"fraction_per_observation","method":"adjacent_saved_valuations_nearest_rank_p05_and_mean_lowest_ceil_0.05N.v2"});
     if n==0 {return unavailable("fewer_than_two_valuations");}
-    let interval=i128::from(times[1])-i128::from(times[0]);
-    if interval<=0 {return unavailable("non_positive_observation_interval");}
-    if times.windows(2).any(|t|i128::from(t[1])-i128::from(t[0])!=interval) {return unavailable("non_uniform_observation_intervals");}
+    // The caller verifies nondecreasing timestamps. Adjacent saved records may
+    // share a timestamp; their native order, not elapsed time, defines a change.
     let mut returns=Vec::with_capacity(n);
     for pair in values.windows(2) {
         let Some(value)=simple_return(pair[1],pair[0]) else {return unavailable("non_positive_return_denominator");};
@@ -144,9 +143,9 @@ fn observation_risk(times: &[i64], values: &[i64]) -> serde_json::Value {
     let tail_count=n.div_ceil(20);
     json!({"available":true,"reason":null,"sample_count":n,"tail_sample_count":tail_count,
         "signed_return_p05":returns[tail_count-1],"worst_05_mean_return":returns[..tail_count].iter().sum::<f64>()/tail_count as f64,
-        "interval_ns":interval.to_string(),"frequency":"equal_interval_account_observations","unit":"fraction_per_observation",
+        "frequency":"adjacent_saved_account_valuations","unit":"fraction_per_observation",
         "population":"all_adjacent_native_account_equity_returns_including_opening_anchor_denominator",
-        "method":"nearest_rank_p05_and_mean_lowest_ceil_0.05N.v1","annualized":false})
+        "method":"adjacent_saved_valuations_nearest_rank_p05_and_mean_lowest_ceil_0.05N.v2","annualized":false})
 }
 
 #[cfg(test)]
@@ -161,9 +160,14 @@ mod observation_metric_tests {
         assert_eq!(r["sample_count"],40);assert_eq!(r["tail_sample_count"],2);
         assert!((r["signed_return_p05"].as_f64().unwrap()+0.10).abs()<1e-12);
         assert!((r["worst_05_mean_return"].as_f64().unwrap()+0.15).abs()<1e-12);
-        assert_eq!(r["frequency"],"equal_interval_account_observations");
-        assert_eq!(observation_risk(&[0,100,201],&[100,90,80])["reason"],"non_uniform_observation_intervals");
-        assert_eq!(observation_risk(&[0,0],&[100,90])["reason"],"non_positive_observation_interval");
+        assert_eq!(r["frequency"],"adjacent_saved_account_valuations");
+        assert_eq!(r["method"],"adjacent_saved_valuations_nearest_rank_p05_and_mean_lowest_ceil_0.05N.v2");
+        assert!(r.get("interval_ns").is_none());
+        let unequal=observation_risk(&[0,100,301],&[100,90,80]);
+        assert_eq!(unequal["available"],true);
+        assert!((unequal["signed_return_p05"].as_f64().unwrap()+1.0/9.0).abs()<1e-12);
+        assert_eq!(unequal["tail_sample_count"],1);
+        assert_eq!(observation_risk(&[0,0],&[100,90])["signed_return_p05"],-0.1);
         assert_eq!(observation_risk(&[0,100,200],&[100,0,10])["reason"],"non_positive_return_denominator");
         assert_eq!(observation_risk(&[0],&[100])["reason"],"fewer_than_two_valuations");
         assert_eq!(observation_risk(&[0,100],&[100,100])["signed_return_p05"],0.0);
