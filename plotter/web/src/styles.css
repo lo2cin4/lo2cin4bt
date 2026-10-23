@@ -590,7 +590,7 @@ input {
 
 .snapshot-meta-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
   gap: 12px;
   margin-top: 16px;
 }
@@ -4292,7 +4292,7 @@ input {
 .metrics-overview-page .overview-strategy-table th,
 .metrics-overview-page .overview-strategy-table td:not(:nth-child(4)) { white-space: nowrap; word-break: normal; overflow-wrap: normal; }
 .metrics-overview-page .overview-utc-date { display: inline-block; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.metrics-overview-page .overview-date-range { display: flex; flex-direction: column; gap: 4px; white-space: nowrap; }
+.metrics-overview-page .overview-date-range { display: flex; flex-direction: column; gap: 4px; }
 
 /* Strategy prose has a separate reading hierarchy from numeric KPIs. */
 .strategy-rules-panel .kpi-compact-row {

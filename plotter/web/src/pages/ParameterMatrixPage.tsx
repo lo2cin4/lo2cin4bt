@@ -813,10 +813,10 @@ export function ParameterMatrixPage() {
                 <div className="research-summary-meta">{pm('須另做獨立期間驗證', 'Independent-period validation required')}</div>
               </div>
             </div>
-            <div className="research-overview-highlight">
+            {payload.study_summary?.best_robust_score != null && <div className="research-overview-highlight">
               <div className="research-highlight-label">{pm('最佳穩健分數', 'Best Robust Score')} <InfoHint label={pm('最佳穩健分數', 'Best Robust Score')} body={pm('結合原始表現、穩定度、平台區品質與回撤懲罰後，目前最高的綜合分數。', 'The highest composite score after combining raw performance, stability, plateau quality, and drawdown penalty.')} /></div>
               <div className="research-highlight-value">{formatMetric(payload.study_summary?.best_robust_score, 2)}</div>
-            </div>
+            </div>}
           </div>
           <details className="matrix-methods" data-testid="matrix-methods" open={!derivedFromExistingResults}><summary>{pm('排名與搜尋方法','Ranking and search methods')}</summary><div className="research-overview-metrics">
             <div className="research-metric-card"><div className="research-metric-label">{pm('搜尋依據', 'Search Basis')} <InfoHint side="left" label={pm('搜尋依據', 'Search Basis')} body={searchBasisHelp} /></div><div className="research-metric-value">{searchBasisLabel}</div></div>
@@ -861,12 +861,17 @@ export function ParameterMatrixPage() {
             <div className="research-control-grid">
               <label className="research-control-card research-control-card-wide"><div className="research-control-label">{pm('搜尋來源', 'Search Source')}</div><select className="text-input" value={searchSource} onChange={(event) => setSearchSource(event.target.value)}>{(payload.search_source_options || []).map((option) => <option key={option.id} value={option.id}>{dl(option.id || option.label)}</option>)}</select><div className="research-control-helper">{searchSourceCopy(searchSource, language)}</div></label>
               <label className="research-control-card"><div className="research-control-label">{pm('目標指標', 'Objective')}</div><select className="text-input" value={objective} onChange={(event) => {objectiveSelection.current={runId,manual:true};setObjective(event.target.value)}}>{(payload.objectives || []).map((item) => <option key={item} value={item}>{dl(item)}</option>)}</select></label>
+            </div>
+            <details className="matrix-methods" data-testid="matrix-chart-settings" open={payload.rows.length > 2}>
+              <summary>{pm('圖表設定','Chart settings')}</summary>
+              <div className="research-control-grid">
               <label className="research-control-card"><div className="research-control-label">X {pm('軸', 'Axis')}</div><select className="text-input" value={xAxis} onChange={(event) => setXAxis(event.target.value)}>{(payload.param_axes || []).map((axis) => <option key={axis} value={axis}>{axisLabel(axis)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">Y {pm('軸', 'Axis')}</div><select className="text-input" value={yAxis} onChange={(event) => setYAxis(event.target.value)}>{(payload.param_axes || []).map((axis) => <option key={axis} value={axis}>{axisLabel(axis)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">{pm('降維方式', 'Reduction')}</div><select className="text-input" value={reductionMode} onChange={(event) => setReductionMode(event.target.value)}>{(payload.reduction_modes || []).map((mode) => <option key={mode} value={mode}>{dl(mode)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">{pm('聚合方式', 'Aggregation')}</div><select className="text-input" value={aggregation} onChange={(event) => setAggregation(event.target.value)}>{(payload.aggregation_modes || []).map((mode) => <option key={mode} value={mode}>{dl(mode)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">{pm('顯示方式', 'View Mode')}</div><select className="text-input" value={viewMode} onChange={(event) => setViewMode(event.target.value as 'heatmap' | 'contour')}><option value="heatmap">{pm('熱圖', 'Heatmap')}</option><option value="contour">{pm('等高線', 'Contour')}</option></select></label>
             </div>
+            </details>
             {hasPlottableHeatmapValues ? (
             <Plot
               data={[
