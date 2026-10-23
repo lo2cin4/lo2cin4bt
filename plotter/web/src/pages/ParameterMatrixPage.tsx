@@ -48,7 +48,7 @@ const displayLabel = (value: string | undefined | null, language: string = 'zh-H
     single_objective: '單一目標', multi_objective: '多目標', balanced: '平衡',
     stability_first: '優先穩定度', performance_first: '優先表現', drawdown_aware: '回撤敏感',
     median: '中位數', mean: '平均值', best: '最佳值', worst: '最差值', std: '標準差',
-    fixed: '手動固定', top_n_median: '高排名中位數', cluster_median: '叢集中位數',
+    fixed: '手動固定', top_n_median: '高排名中位數', cluster_median: "群組中位數",
     robust_score: '穩健分數', total_return: '總報酬', cagr: '年化報酬', max_drawdown: '最大回撤',
     excess_return: '超額報酬', win_rate: '勝率', exposure_time: '曝險時間', profit_factor: '獲利因子',
     trade_count: '交易數', rebalance_count: '再平衡數', local_plateau_score: '平台區分數',
@@ -147,7 +147,7 @@ const shortlistKey = (row: ShortlistRow) => `${row.representative_type}:${row.ba
 const displayRepresentativeType = (value: string, language = 'zh-Hant') => {
   const normalized = String(value || '').trim().toLowerCase()
   if (normalized === 'top trial') return language === 'zh-Hant' ? '最高排名' : 'Top Ranked'
-  if (normalized === 'cluster median') return language === 'zh-Hant' ? '叢集中位' : 'Cluster Median'
+  if (normalized === 'cluster median') return language === 'zh-Hant' ? "群組中位" : 'Cluster Median'
   if (normalized === 'plateau center') return language === 'zh-Hant' ? '最佳平台區' : 'Best Plateau'
   if (normalized === 'plateau edge') return language === 'zh-Hant' ? '平台邊緣' : 'Plateau Edge'
   return displayLabel(String(value || (language === 'zh-Hant' ? '候選組合' : 'candidate')), language)
@@ -155,7 +155,7 @@ const displayRepresentativeType = (value: string, language = 'zh-Hant') => {
 const displaySourceLabel = (value: string, derivedFromExistingResults: boolean, language = 'zh-Hant') => {
   const normalized = String(value || '').trim().toLowerCase()
   if (normalized === 'optuna') return derivedFromExistingResults ? (language === 'zh-Hant' ? '排名' : 'Ranking') : (language === 'zh-Hant' ? '搜尋' : 'Search')
-  if (normalized === 'cluster') return language === 'zh-Hant' ? '叢集分析' : 'Clustering'
+  if (normalized === 'cluster') return language === 'zh-Hant' ? "群組分析" : 'Clustering'
   if (normalized === 'heatmap plateau') return language === 'zh-Hant' ? '平台區分析' : 'Plateau Analysis'
   return displayLabel(String(value || 'analysis'), language)
 }
@@ -186,7 +186,7 @@ const describeReductionMode = (mode: string, language = 'zh-Hant') => {
   const normalized = String(mode || '').toLowerCase()
   if (normalized === 'fixed') return language === 'zh-Hant' ? '由你手動指定非 X/Y 軸參數。' : 'Manually choose non-X/Y parameters.'
   if (normalized === 'top_n_median') return language === 'zh-Hant' ? '其餘參數使用高排名列的中位數。' : 'Other parameters use the median of top-ranked rows.'
-  if (normalized === 'cluster_median') return language === 'zh-Hant' ? '其餘參數使用叢集中位候選列的中位數。' : 'Other parameters use the cluster-median candidate row.'
+  if (normalized === 'cluster_median') return language === 'zh-Hant' ? "其餘參數使用群組中位候選列的中位數。" : 'Other parameters use the cluster-median candidate row.'
   return language === 'zh-Hant' ? '投影成二維熱圖前，自動固定其餘參數。' : 'Automatically fixes other parameters before projecting to a two-dimensional heatmap.'
 }
 const formatGateChip = (label: string, value: unknown, language = 'zh-Hant') =>
@@ -196,7 +196,7 @@ const formatGateChip = (label: string, value: unknown, language = 'zh-Hant') =>
 const buildSelectionRationale = (row: ShortlistRow, derivedFromExistingResults: boolean, language = 'zh-Hant') => {
   const normalized = String(row.representative_type || '').trim().toLowerCase()
   const sourceLabel = displaySourceLabel(row.source, derivedFromExistingResults, language)
-  if (normalized === 'top trial') return language === 'zh-Hant' ? '在目前檢視池中，經穩定度與平台區加權後的綜合分數最高。' : 'This is the highest composite score in the current review pool after stability, plateau, and drawdown adjustments.'
+  if (normalized === 'top trial') return language === 'zh-Hant' ? "在目前檢視結果中，經穩定度與平台區加權後的綜合分數最高。" : "The highest composite score among the current results, after stability, plateau and drawdown adjustments."
   if (normalized === 'cluster median') return language === 'zh-Hant' ? `第 ${row.cluster_id ?? '-'} 個叢集的典型代表，附近有 ${row.cluster_size ?? '-'} 個相似候選組合。` : `Representative candidate for cluster ${row.cluster_id ?? '-'}, with ${row.cluster_size ?? '-'} nearby similar candidates.`
   if (normalized === 'plateau center') return language === 'zh-Hant' ? '目前候選清單中平台區分數最高，用來代表最穩定的局部區域。' : 'This candidate has the strongest plateau score and represents the most stable local region.'
   if (normalized === 'plateau edge') return language === 'zh-Hant' ? '保留平台區邊緣候選組合，用來檢查穩定區域邊界是否仍有表現。' : 'This plateau-edge candidate is kept to test whether performance still holds near the stable-region boundary.'
@@ -287,12 +287,12 @@ function parameterExecutionSummary(payload: HeatmapPayload, language: string): s
 function clusterMetricHelp(row: ShortlistRow, language = 'zh-Hant') {
   if (row.cluster_id === null || row.cluster_id === undefined) {
     return language === 'zh-Hant'
-      ? '此候選組合目前未歸入參數家族；只有進入叢集家族後才會顯示叢集編號與大小。'
-      : 'This candidate is not assigned to a parameter family yet; cluster ID and size are shown only after it joins a cluster family.'
+      ? "此候選組合目前未歸入相似參數群組；只有進入參數群組後才會顯示群組編號與大小。"
+      : "This result has not been grouped with similar parameter sets; its group number and size are unavailable."
   }
   return language === 'zh-Hant'
-    ? `叢集編號是目前檢視池中的參數家族標籤；叢集大小代表同一家族內相似候選組合數量。此處代表第 ${row.cluster_id} 個家族目前有 ${row.cluster_size ?? '-'} 個鄰近候選組合。`
-    : `The cluster ID is the parameter-family label in the current review pool; cluster size is the number of similar candidates in that family. Family ${row.cluster_id} currently has ${row.cluster_size ?? '-'} nearby candidates.`
+    ? `群組編號區分相似的參數組；大小是其中的結果數。第 ${row.cluster_id} 組有 ${row.cluster_size ?? '-'} 個相似結果。`
+    : `Group ID identifies similar parameter sets; size is the number of results in the group. Group ${row.cluster_id} has ${row.cluster_size ?? '-'} similar results.`
 }
 
 function ExecutedMatrixTradeSummary({runId,row,zh}:{runId:string;row:HeatmapRow;zh:boolean}) {
@@ -517,7 +517,7 @@ export function ParameterMatrixPage() {
     ? pm('已執行參數結果', 'Executed parameter results')
     : pm('即時自適應搜尋', 'Live Adaptive Search')
   const summaryCopy = derivedFromExistingResults
-    ? pm('比較已完成的保存參數結果，選擇要進一步檢查的候選。', 'This page compresses completed parameter-test results into a smaller review pool so you can decide which candidates deserve Walk-Forward Analysis (WFA).')
+    ? pm('比較已完成的保存參數結果，選擇要進一步檢查的候選。', "Compare saved parameter results and choose candidates to review further.")
     : pm('此頁用來檢視模型建議的候選參數，確認是否值得進入前向分析 (WFA)。', 'This page reviews model-suggested parameter candidates before deciding whether they deserve Walk-Forward Analysis (WFA).')
   const modeLabel = derivedFromExistingResults
     ? pm('回測後排名', 'Post-Run Ranking')
@@ -735,42 +735,39 @@ export function ParameterMatrixPage() {
   }
 
   const candidateDetailPanel = (<div className="research-side-panel">
-              <div className="research-side-title">{pm('候選逐 Bar 詳情', 'Candidate Bar Detail')}</div>
+              <div className="research-side-title">{pm("候選逐根 K 線詳情", "Candidate Bar-by-bar detail")}</div>
               {!detailCandidateId ? (
-                <div className="research-side-copy">{pm('從候選卡選擇「逐 Bar 詳情」；參數矩陣會保留在畫面上。', 'Select “Bar Detail” on any candidate card; the parameter matrix stays visible.')}</div>
+                <div className="research-side-copy">{pm("從候選卡選擇「逐根 K 線詳情」；參數矩陣會保留在畫面上。", "Select “Bar-by-bar detail” on any candidate card; the parameter matrix stays visible.")}</div>
               ) : detailQuery.isLoading ? (
-                <div className="research-side-copy">{pm(`正在載入 ${detailCandidateId} 的完整 audit…`, `Loading the complete audit for ${detailCandidateId}…`)}</div>
+                <div className="research-side-copy">{pm(`正在載入 ${detailCandidateId} 的完整核對紀錄…`, `Loading complete verification records for ${detailCandidateId}…`)}</div>
               ) : detailQuery.error ? (
                 <div className="research-side-copy">
-                  <div>{pm('逐 Bar 詳情暫時不可用；參數矩陣未受影響。', 'Candidate detail is unavailable; the parameter matrix is unchanged.')}</div>
+                  <div>{pm("逐根 K 線詳情暫時不可用；參數矩陣未受影響。", 'Candidate detail is unavailable; the parameter matrix is unchanged.')}</div>
                   <button className="inline-action-button shortlist-action-button" onClick={() => detailQuery.refetch()}>{pm('重試', 'Retry')}</button>
                 </div>
               ) : detailPayload?.status === 'summary_available' ? (
-                <div><p>{pm('此候選已保存驗證後摘要；完整明細可沿當時資料重播。', 'This candidate has a verified Summary; Full detail can be replayed from the original inputs.')}</p>
+                <div><p>{pm('此候選已保存驗證後摘要；完整明細可沿當時資料重播。', 'This result has a verified summary; complete details can be replayed from the original inputs.')}</p>
                   <SelectedReplayButton key={`${runId}:${detailCandidateId}`} runId={runId} candidateId={detailCandidateId} language={language}
                     onComplete={() => { void detailQuery.refetch(); void query.refetch() }} />
                 </div>
               ) : detailPayload ? (
                 <>
-                  <div className="research-side-copy" data-candidate-detail-id={detailPayload.candidate_id}>{detailPayload.candidate_id} | {pm('artifact 已驗證', 'artifact verified')}</div>
+                  <div className="research-side-copy" data-candidate-detail-id={detailPayload.candidate_id}>{detailPayload.candidate_id} | {pm("保存資料已核對", "Saved data verified")}</div>
                   <div className="candidate-strip-values">
-                    <span>{pm('mapping', 'Mappings')}: {detailPayload.artifact.mapping_count ?? '-'}</span>
-                    <span>{pm('terminal', 'Terminal')}: {detailPayload.artifact.terminal_decision_count ?? '-'}</span>
-                    <span>{pm('audit rows', 'Audit rows')}: {detailRows(detailPayload, 'audit').length}</span>
-                    <span>{pm('timeline rows', 'Timeline rows')}: {detailRows(detailPayload, 'timeline').length}</span>
-                    <span>{pm('bytes', 'Bytes')}: {detailPayload.artifact.byte_count}</span>
+                    <span>{pm('核對紀錄', 'Audit rows')}: {detailRows(detailPayload, 'audit').length}</span>
+                    <span>{pm('時間紀錄', 'Timeline rows')}: {detailRows(detailPayload, 'timeline').length}</span>
                   </div>
                   <div className="candidate-actions candidate-actions-sidebar">
                     <a className="inline-action-button shortlist-action-button" href={api.parameterMatrixCandidateDetailRawUrl(runId, detailPayload.candidate_id)} download={`${detailPayload.candidate_id}.candidate-detail.json`} data-candidate-detail-download={detailPayload.candidate_id}>
-                      {pm('下載完整原始 artifact', 'Download raw artifact')}
+                      {pm("下載完整保存資料", "Download original data")}
                     </a>
                   </div>
                   <div className="research-detail-controls">
                     <div className="candidate-actions">
-                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'audit'} onClick={() => { setDetailStream('audit'); setDetailPage(1) }}>{pm('逐 Bar audit', 'Bar audit')}</button>
-                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'timeline'} onClick={() => { setDetailStream('timeline'); setDetailPage(1) }}>{pm('Timeline', 'Timeline')}</button>
+                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'audit'} onClick={() => { setDetailStream('audit'); setDetailPage(1) }}>{pm('逐根 K 線核對', 'Bar-by-bar verification')}</button>
+                      <button className="inline-action-button shortlist-action-button" aria-pressed={detailStream === 'timeline'} onClick={() => { setDetailStream('timeline'); setDetailPage(1) }}>{pm('時間紀錄', 'Timeline')}</button>
                     </div>
-                    <div className="research-side-copy">{detailStream === 'audit' ? pm('只顯示目前頁面的 50 行 audit；完整內容仍保留在原始 artifact。', 'Only the current 50 audit rows are rendered; the raw artifact remains complete.') : pm('只顯示目前頁面的 50 行 timeline；完整內容仍保留在原始 artifact。', 'Only the current 50 timeline rows are rendered; the raw artifact remains complete.')}</div>
+                    <div className="research-side-copy">{detailStream === 'audit' ? pm("本頁顯示 50 筆核對紀錄；完整資料仍可下載。", "This page shows 50 verification records; complete data can be downloaded.") : pm("本頁顯示 50 筆時間紀錄；完整資料仍可下載。", "This page shows 50 timeline records; complete data can be downloaded.")}</div>
                   </div>
                   <div className="research-detail-page-label">{pm('頁面', 'Page')} {detailPage} / {detailTotalPages} · {pm('目前顯示', 'Showing')} {visibleDetailRows.length} / {detailRowsForStream.length}</div>
                   <div className="research-detail-rows" data-detail-stream={detailStream} data-detail-page={detailPage}>
@@ -809,7 +806,7 @@ export function ParameterMatrixPage() {
           <div className="parameter-status-strip">
             <div className="research-status-pill"><span className="research-status-label">{pm('分析狀態', 'Analysis Status')}</span><strong>{dl(payload.ml_search_status || 'completed')}</strong></div>
             <div className="research-status-pill"><span className="research-status-label">{pm('已執行結果', 'Executed results')}</span><strong>{payload.rows.length}</strong></div>
-            <div className="research-status-pill"><span className="research-status-label">{pm('叢集', 'Clusters')}</span><strong>{formatInteger(actualClusterCount)}</strong></div>
+            <div className="research-status-pill"><span className="research-status-label">{pm("群組", 'Clusters')}</span><strong>{formatInteger(actualClusterCount)}</strong></div>
             <div className="research-status-pill"><span className="research-status-label">{pm('自由參數', 'Free Params')}</span><strong>{formatInteger(freeParamCount)}</strong></div>
           </div>
         </div>
@@ -948,7 +945,7 @@ export function ParameterMatrixPage() {
             <div className="research-side-panel research-mini-stats">
               <div><div className="research-side-title">{pm('目前列數', 'Current Rows')}</div><div className="research-side-value">{formatInteger(filteredRows.length)}</div></div>
               <div><div className="research-side-title">{pm('候選組合', 'Candidates')}</div><div className="research-side-value">{formatInteger(shortlistViewRows.length)}</div></div>
-              <div><div className="research-side-title">{pm('叢集', 'Clusters')}</div><div className="research-side-value">{formatInteger(actualClusterCount)}</div></div>
+              <div><div className="research-side-title">{pm("群組", 'Clusters')}</div><div className="research-side-value">{formatInteger(actualClusterCount)}</div></div>
             </div>
 
             <div className="research-side-panel">
@@ -1220,7 +1217,7 @@ export function ParameterMatrixPage() {
                 <div className="candidate-marker-row">
                   {!singleExecutedResult ? <span className={`candidate-marker-chip ${representativeMarkerTone(displayType)}`}>{displayType}</span> : null}
                   <span className="candidate-marker-chip marker-source-chip">{displaySource}</span>
-                  {row.cluster_id !== null && row.cluster_id !== undefined ? <span className="candidate-marker-chip marker-cluster-id">{pm('叢集', 'Cluster')} {row.cluster_id}</span> : null}
+                  {row.cluster_id !== null && row.cluster_id !== undefined ? <span className="candidate-marker-chip marker-cluster-id">{pm("群組", 'Cluster')} {row.cluster_id}</span> : null}
                 </div>
                 <div className="candidate-metric-strip-grid">
                   <div className="candidate-metric-strip">
@@ -1242,7 +1239,7 @@ export function ParameterMatrixPage() {
                 </div>
                 <div className="candidate-card-footer">
                   <div className="candidate-actions">
-                    <button className="inline-action-button shortlist-action-button" onClick={() => setDetailCandidateId(row.backtest_id)}>{pm('逐 Bar 詳情', 'Bar Detail')}</button>
+                    <button className="inline-action-button shortlist-action-button" onClick={() => setDetailCandidateId(row.backtest_id)}>{pm("逐根 K 線詳情", "Bar-by-bar detail")}</button>
                     <button className="inline-action-button shortlist-action-button" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{pm('回測', 'Backtest')}</button>
                   </div>
                 </div>
@@ -1264,7 +1261,7 @@ export function ParameterMatrixPage() {
         <div className="research-diagnostics-grid">
           {topTrial ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('最高排名摘要', 'Top-Ranked Summary')}</div><div className="research-diagnostics-hero" data-private-strategy title={topTrial?.backtest_id}>{topTrial && formatParams(topTrial.params ?? topTrial.semantic_combo) !== '-' ? formatParams(topTrial.params ?? topTrial.semantic_combo) : payload.strategy_summary?.display_label || topTrial?.label || '-'}</div><div className="research-diagnostics-copy" data-private-strategy>{topTrial ? payload.strategy_summary?.display_label || topTrial.label : pm('沒有可用候選組合。', 'No candidate is available.')}</div><div className="research-diagnostics-meta">{derivedFromExistingResults ? dl('sharpe') : pm('OOS 夏普比率','OOS Sharpe')} {formatMetric(derivedFromExistingResults ? topTrial?.sharpe ?? topTrial?.mean_oos_sharpe : topTrial?.mean_oos_sharpe)}</div></div> : null}
           {evidenceImportanceRows.length > 0 ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('參數重要度', 'Parameter Importance')} <InfoHint label={pm('參數重要度', 'Parameter Importance')} body={pm('用來粗略顯示哪些參數較能解釋目前候選結果的差異。數值越高代表該參數在這批回測結果中的影響較明顯；它不是單獨的買賣理由，也不是 WFA 通過證據。', 'A rough read of which parameters explain more of the variation in the current candidate results. Higher values mean the parameter mattered more inside this batch; it is not a standalone trading reason or WFA pass evidence.')} /></div>{evidenceImportanceRows.slice(0, 5).map((item) => <div key={item.parameter} className="research-diagnostics-row" data-private-strategy><span>{axisLabel(item.parameter)}</span><strong>{formatMetric(item.importance, 3)}</strong></div>)}</div> : null}
-          {evidenceClusterRows.length > 0 ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('叢集摘要', 'Cluster Summary')} <InfoHint label={pm('叢集摘要', 'Cluster Summary')} body={pm('把表現相近或參數位置相近的候選組合分成幾個群組，幫你看結果是否集中在少數孤立點，還是附近有一片相似區域。叢集分數只適合做篩選參考，仍需要獨立 WFA 或滾動驗證。', 'Groups similar candidate combinations so you can see whether a result is an isolated point or part of a nearby region. Cluster scores are screening context only and still need independent WFA or rolling validation.')} /></div>{evidenceClusterRows.slice(0, 4).map((cluster) => <div key={cluster.cluster_id} className="research-diagnostics-row" data-private-strategy><span>{pm('叢集', 'Cluster')} {cluster.cluster_id} | {pm('大小', 'Size')} {cluster.size}</span><strong>{formatMetric(cluster.mean_oos_sharpe)}</strong></div>)}</div> : null}
+          {evidenceClusterRows.length > 0 ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm("群組摘要", 'Cluster Summary')} <InfoHint label={pm("群組摘要", 'Cluster Summary')} body={pm("把表現相近或參數位置相近的候選組合分成幾個群組，幫你看結果是否集中在少數孤立點，還是附近有一片相似區域。群組分數只適合做篩選參考，仍需要獨立 WFA 或滾動驗證。", 'Groups similar candidate combinations so you can see whether a result is an isolated point or part of a nearby region. Cluster scores are screening context only and still need independent WFA or rolling validation.')} /></div>{evidenceClusterRows.slice(0, 4).map((cluster) => <div key={cluster.cluster_id} className="research-diagnostics-row" data-private-strategy><span>{pm("群組", 'Cluster')} {cluster.cluster_id} | {pm('大小', 'Size')} {cluster.size}</span><strong>{formatMetric(cluster.mean_oos_sharpe)}</strong></div>)}</div> : null}
         </div>
       </SectionCard> : null}
     </div>

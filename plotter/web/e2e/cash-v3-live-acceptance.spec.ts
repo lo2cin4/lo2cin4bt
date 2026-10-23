@@ -102,7 +102,7 @@ test('real cash v3 run shows every accepted order, fill, mark, and NAV point', a
   expect(valuation.total_return_status).toBe('unavailable')
 
   await expect(page.getByTestId('cash-ledger-only-result')).toBeVisible()
-  await expect(page.getByTestId('cash-ledger-only-result')).toContainText(/NAV.*估值|valuation/)
+  await expect(page.getByTestId('cash-ledger-only-result')).toContainText(/帳戶淨值|valuation/)
   await expect(page.getByTestId('cash-ledger-only-result')).toContainText(/沒有績效指標|performance metrics are unavailable/i)
   await expect(page.getByTestId('cash-valuation-no-performance')).toContainText(/沒有總報酬|no total-return/i)
   await expect(page.getByTestId('cash-valuation-terminal-position')).toContainText(/仍有持倉|open/i)

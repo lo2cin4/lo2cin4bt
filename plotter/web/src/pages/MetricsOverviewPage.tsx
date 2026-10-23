@@ -188,7 +188,7 @@ const zhLabelMap: Record<string, string> = {
   'Data Health': '資料健康度',
   'Effective Start': '有效開始日期',
   'Loaded Assets': '已載入標的',
-  'Trade Events': '交易事件',
+  'Trade Events': "交易紀錄數",
   Sharpe: '夏普比率',
   Return: '報酬',
   'Total Return': '總報酬',
@@ -322,7 +322,7 @@ const thresholdText = (language: Language, label: string) => `${labelText(langua
 const metricHelp: Record<string, Record<Language, string>> = {
   'Actual Fills': {
     en: 'Saved executed fills. One order can have multiple fills; this is not a trade or completed-cycle count.',
-    'zh-Hant': '保存的實際成交紀錄筆數；一筆委託可有多筆成交，不等同交易或已平倉週期數。',
+    'zh-Hant': '保存的實際成交紀錄筆數；一筆委託可有多筆成交，不等同交易或已平倉交易數。',
   },
   'Observation End': {
     en: 'End time of the saved observations; it does not identify the last fill.',
@@ -346,7 +346,7 @@ const metricHelp: Record<string, Record<Language, string>> = {
   },
   CAGR: {
     en: 'Annualized compound growth rate. Use it for scale, not as a promise of future return.',
-    'zh-Hant': '年化複合成長率；只用來比較尺度，不代表未來報酬承諾。',
+    'zh-Hant': '年化複合成長率，用於比較報酬，不代表未來表現。',
   },
   Sharpe: {
     en: 'Return relative to volatility. Higher can be better, but only if the data and assumptions are sound.',
@@ -441,8 +441,8 @@ const metricHelp: Record<string, Record<Language, string>> = {
     'zh-Hant': '投資組合在檢查點上的平均總曝險。',
   },
   'Active Rebalances': {
-    en: 'Rebalance events that changed portfolio state, when available in the run artifact.',
-    'zh-Hant': '執行 artifact 有提供時，真正改變投資組合狀態的再平衡事件。',
+    en: "Saved rebalances that changed portfolio positions.",
+    'zh-Hant': "保存結果中實際改變投資組合持倉的調倉次數。",
   },
   'Avg Holdings': {
     en: 'Average number of assets held across portfolio checkpoints.',
@@ -830,8 +830,8 @@ export function MetricsOverviewPage() {
           <input className="text-input" placeholder={thresholdText(language, 'Calmar')} value={minCalmar} onChange={(event) => { setMinCalmar(event.target.value); setPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'MDD')} value={maxMdd} onChange={(event) => { setMaxMdd(event.target.value); setPage(1) }} />
           {nativeOverview && <label>
-            <input className="text-input" type="number" min="0" max="100" placeholder={language === 'zh-Hant' ? '最低已平倉週期勝率（%）' : 'Minimum closed-cycle win rate (%)'} aria-label={language === 'zh-Hant' ? '最低已平倉週期勝率（%）' : 'Minimum closed-cycle win rate (%)'} value={minCycleWinPercent} onChange={(event) => { setMinCycleWinPercent(event.target.value); setPage(1) }} />
-            <InfoHint label={language === 'zh-Hant' ? '已平倉週期勝率' : 'Closed-cycle win rate'} body={language === 'zh-Hant' ? '原生已平倉週期淨損益大於 0 的週期數，除以全部已平倉週期數；包含損益為 0 的週期，不含未平倉週期。輸入 50 代表 50%。' : 'Native completed cycles with net realized PnL above zero / all completed cycles, including flat cycles and excluding open cycles. Enter 50 for 50%.'} />
+            <input className="text-input" type="number" min="0" max="100" placeholder={language === 'zh-Hant' ? '最低已平倉交易勝率（%）' : 'Minimum completed-trade win rate (%)'} aria-label={language === 'zh-Hant' ? '最低已平倉交易勝率（%）' : 'Minimum completed-trade win rate (%)'} value={minCycleWinPercent} onChange={(event) => { setMinCycleWinPercent(event.target.value); setPage(1) }} />
+            <InfoHint label={language === 'zh-Hant' ? '已平倉交易勝率' : 'Completed-trade win rate'} body={language === 'zh-Hant' ? "已平倉交易中盈利筆數所占比例，包含損益為零的交易，不含未平倉交易。輸入 50 代表 50%。" : "Winning trades as a share of all completed trades, including flat trades and excluding open trades. Enter 50 for 50%."} />
           </label>}
           {!cashOverview && !nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
           {!cashOverview && <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />}
@@ -963,7 +963,7 @@ export function MetricsOverviewPage() {
                 </div>
                 <div className="snapshot-meta-grid">
                   {nativeOverview && <div className="snapshot-meta-pill">
-                    <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉週期勝率 / 週期數' : 'Closed-cycle win rate / count'}</span>
+                    <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉交易勝率／筆數' : 'Completed-trade win rate / count'}</span>
                     <span className="snapshot-meta-value">{selectedRow.closed_cycle_count === 0 && selectedRow.closed_cycle_win_rate_reason === 'no_completed_cycles'
                       ? language === 'zh-Hant' ? '已平倉 0／尚無樣本' : 'Closed 0 / no samples yet'
                       : <>{selectedRow.closed_cycle_win_rate == null ? '—' : `${(Number(selectedRow.closed_cycle_win_rate) * 100).toFixed(2)}%`} / {formatCountCell(selectedRow.closed_cycle_count)}{selectedRow.closed_cycle_win_rate == null && <span>{language === 'zh-Hant' ? '（保存來源未提供）' : ' (unavailable in saved source)'}</span>}</>}</span>
@@ -1407,10 +1407,10 @@ function PortfolioMetricsOverview({
               className="text-input text-input-compact"
               value={equityScale}
               onChange={(event) => setEquityScale(event.target.value as EquityScale)}
-              aria-label={language === 'zh-Hant' ? '資金曲線尺度' : 'Equity scale'}
+              aria-label={language === 'zh-Hant' ? "資金曲線刻度" : 'Equity scale'}
             >
-              <option value="linear">{language === 'zh-Hant' ? '線性尺度' : 'Linear Scale'}</option>
-              <option value="log">{language === 'zh-Hant' ? '對數尺度' : 'Log Scale'}</option>
+              <option value="linear">{language === 'zh-Hant' ? "線性刻度" : 'Linear Scale'}</option>
+              <option value="log">{language === 'zh-Hant' ? "對數刻度" : 'Log Scale'}</option>
             </select>
           </div>
         }

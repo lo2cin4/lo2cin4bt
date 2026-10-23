@@ -23,12 +23,12 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     no_positive_running_peak:text('沒有正數歷史高點。','No positive running peak.'),
     non_positive_opening_equity:text('期初淨值不是正數。','Opening equity is not positive.'),
     no_negative_drawdown:text('沒有負回撤可作分母。','No negative drawdown supplies a denominator.'),
-    no_positive_pnl:text('沒有已平倉正盈利週期。','No completed positive-profit cycles.'),
-    no_completed_cycles:text('沒有已平倉週期。','No completed cycles.'),
+    no_positive_pnl:text('沒有已平倉盈利交易。','No completed winning trades.'),
+    no_completed_cycles:text('沒有已平倉交易。','No completed trades.'),
     no_losing_pnl:text('沒有虧損金額可作分母。','No losing amount supplies a denominator.'),
   } as Record<string,string>)[reason??''] ?? text('正式來源沒有提供此值，不能以零代替。','The formal source does not provide this value; zero is not substituted.')
   const reportIssue=(kind:'equity'|'trade')=>{
-    if(!identity)return text('未提供：所選候選身份不一致。','Not provided: selected candidate identity differs.')
+    if(!identity)return text("所選結果與資料不符，暫不顯示。","Data does not match the selected result; values are not shown.")
     if(summaryOnly)return text('未提供：僅保存摘要，需完整候選資料。','Not provided: summary only; full candidate data is required.')
     const query=kind==='equity'?equity:trade,report=query.data
     if(query.isFetching)return text('載入所選候選…','Loading selected candidate…')
@@ -36,7 +36,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     if(!report || report.run_id!==runId || report.candidate_id!==candidateId || report.schema_version!==`perpetual_${kind}_report.v1`
       || report.scope!=='candidate' || report.currency!==account.identity.base_currency || report.money_scale!==account.scales.money_scale
       || report.available && (typeof report.source_hash!=='string' || !/^(?:sha256:)?[a-fA-F0-9]{64}$/.test(report.source_hash)))
-      return text('未提供：報告身份或來源不一致。','Not provided: report identity or source differs.')
+      return text("報告與所選結果不符，暫不顯示。","The report does not match the selected result; values are not shown.")
     if(!report.available)return text('未提供：','Not provided: ')+reasonText(report.reason)
     return undefined
   }
@@ -54,7 +54,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
   const fields=[
     ['average_drawdown',text('平均回撤','Average drawdown'),value('equity','average_drawdown',equity.data?.statistics?.average_drawdown_reason,true)],
     ['recovery_factor',text('恢復因子','Recovery factor'),value('equity','recovery_factor',equity.data?.statistics?.recovery_factor_reason)],
-    ['completed_count',text('已平倉週期','Completed cycles'),value('trade','completed_count')],
+    ['completed_count',text('已平倉交易','Completed trades'),value('trade','completed_count')],
     ['profit_factor',text('獲利因子','Profit factor'),value('trade','profit_factor',trade.data?.statistics?.profit_factor_reason)],
     ['positive_gini',text('盈利吉尼係數（Gini）','Profit Gini'),value('trade','positive_gini',trade.data?.positive_lorenz_reason)],
   ]
@@ -66,7 +66,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
   const help:Record<string,string>={
     average_drawdown:text('每個回撤區間的最深跌幅取平均；使用完整保存估值。','Mean of the deepest drawdown in each episode, using all saved valuations.'),
     recovery_factor:text('保存區間報酬與最大回撤的比值；缺少有效分母時不提供。','Saved-period return relative to maximum drawdown; unavailable without a valid denominator.'),
-    completed_count:text('已完成開倉至平倉的交易週期數，不含未平倉部位。','Count of completed entry-to-exit cycles, excluding open positions.'),
+    completed_count:text("已完成開倉至平倉的交易數，不含未平倉部位。",'Count of completed entry-to-exit cycles, excluding open positions.'),
     profit_factor:text('盈利合計除以虧損合計的絕對值，以倍數表示。','Total profits divided by absolute total losses, shown as a multiple.'),
     positive_gini:text('衡量盈利交易之間的盈利集中程度，值越高越集中；範圍為 0 至 1。','Profit concentration among winning trades, from 0 to 1; higher means more concentrated.'),
   }
@@ -74,7 +74,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
   const acfIssue=reportIssue('trade')
   const acfText=acfIssue ?? (!percentage.available ? text('未提供：','Not provided: ')+percentageReason(percentage.reason,language)
     : !percentage.acf.available ? text('未提供：','Not provided: ')+percentageReason(percentage.acf.reason,language)
-    : `lag 1: ${new Intl.NumberFormat(language,{minimumFractionDigits:2,maximumFractionDigits:2}).format(percentage.acf.points[0].correlation)} · ${text('全量已平倉週期','All completed cycles')}: ${percentage.completed_count}`)
+    : `${new Intl.NumberFormat(language,{minimumFractionDigits:2,maximumFractionDigits:2}).format(percentage.acf.points[0].correlation)} · ${text('全部已平倉交易','All completed trades')}: ${percentage.completed_count}`)
   return <div className="kpi-panel" data-testid="selected-native-analysis" data-run-id={runId} data-candidate-id={candidateId}>
     <div className="kpi-panel-title">{text('所選候選分析','Selected candidate analysis')}</div>
     <div className="kpi-compact-list">{visibleFields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
@@ -82,7 +82,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     </div>)}</div>
     {noCompletedCycles && <p>{text('尚無已平倉樣本，勝率及交易報酬圖表暫無資料。','No completed-cycle samples yet; win rate and trade-return charts have no data.')}</p>}
     {noCompletedCycles && reportIssue('equity') && <p role="status">{reportIssue('equity')}</p>}
-    <details data-testid="selected-native-method"><summary>{text('分析口徑與自相關','Analysis basis and autocorrelation')} <InfoHint label={text('候選自相關摘要','Candidate autocorrelation summary')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text('分析來自完整估值與交易週期；主績效維持交易日結口徑，已平倉週期不等同舊版交易次數。','Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>
-    <p className="muted" data-testid="native-acf-summary">{text('交易淨報酬 ACF','Net trade-return ACF')}: {acfText}</p></details>
+    <details data-testid="selected-native-method"><summary>{text('計算方式與交易報酬關聯','Calculation method and trade-return association')} <InfoHint label={text('相鄰交易報酬關聯','Adjacent trade-return association')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text("分析來自完整估值與交易；主績效維持交易日結口徑，已平倉交易不等同舊版交易次數。",'Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>
+    <p className="muted" data-testid="native-acf-summary">{text('相鄰交易報酬關聯','Adjacent trade-return association')}: {acfText}</p></details>
   </div>
 }

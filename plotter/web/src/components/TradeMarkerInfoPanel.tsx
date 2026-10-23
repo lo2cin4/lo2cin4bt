@@ -9,10 +9,10 @@ type Props = {
 }
 
 function financialFieldLabel(key: string, language: 'en' | 'zh-Hant'): string {
-  if (key.startsWith('price_')) return language === 'zh-Hant' ? '價格原子（尺度未提供）' : 'Raw price atoms (scale unavailable)'
-  if (key.startsWith('quantity_')) return language === 'zh-Hant' ? '數量原子（尺度未提供）' : 'Raw quantity atoms (scale unavailable)'
-  if (key.startsWith('fee_') || key.startsWith('cash_') || key.startsWith('reserved_')) return language === 'zh-Hant' ? '貨幣原子（尺度未提供）' : 'Raw money atoms (scale unavailable)'
-  return language === 'zh-Hant' ? key + '（原始原子）' : key + ' (raw atoms)'
+  if (key.startsWith('price_')) return language === 'zh-Hant' ? "價格" : "Price"
+  if (key.startsWith('quantity_')) return language === 'zh-Hant' ? "數量" : "Quantity"
+  if (key.startsWith('fee_') || key.startsWith('cash_') || key.startsWith('reserved_')) return language === 'zh-Hant' ? "金額" : "Amount"
+  return language === 'zh-Hant' ? key + "（來源數值，未換算）" : key + " (source value, not converted)"
 }
 
 function financialUnitNotice(row: CashFinancialRow, language: 'en' | 'zh-Hant'): string {
@@ -30,8 +30,8 @@ function financialUnitNotice(row: CashFinancialRow, language: 'en' | 'zh-Hant'):
   const currency = row.currency ?? row.settlement_currency
   if (!atomFields.length && !scales.length && !units.length && !currency) {
     return language === 'zh-Hant'
-      ? '金融單位 metadata 未提供；保留 producer 原始字串，未做貨幣換算。'
-      : 'Financial unit metadata is unavailable; producer strings are shown without currency conversion.'
+      ? "缺少數值換算資料，以下保留來源原值。"
+      : "Conversion details are missing; original values are retained without currency conversion."
   }
   const metadata = [
     ...scales.map(([key, value]) => key + '=' + String(value)),
@@ -40,10 +40,10 @@ function financialUnitNotice(row: CashFinancialRow, language: 'en' | 'zh-Hant'):
   ].filter((value): value is string => Boolean(value))
   if (atomFields.length && !metadata.length) {
     return language === 'zh-Hant'
-      ? '原始 atoms；scale / unit metadata 未提供，未換算成貨幣價格。'
-      : 'Raw atoms; scale and unit metadata are unavailable, so no currency price is inferred.'
+      ? "來源數值缺少換算資料，尚未換算為價格或金額。"
+      : "Source values lack conversion details and have not been converted to prices or amounts."
   }
-  return (language === 'zh-Hant' ? 'Producer unit metadata：' : 'Producer unit metadata: ') + metadata.join(', ')
+  return (language === 'zh-Hant' ? "數值單位資料：" : "Number units: ") + metadata.join(', ')
 }
 
 export function TradeMarkerInfoPanel({ marker, language, financialRecord = null, nativeLines = [] }: Props) {
@@ -58,24 +58,24 @@ export function TradeMarkerInfoPanel({ marker, language, financialRecord = null,
     : []
   const orderIdLine = financialRecord
     && ['accepted_order', 'fill'].includes(financialRecord.event_kind)
-    ? `order_id: ${typeof financialRecord.order_id === 'string' && financialRecord.order_id.trim()
+    ? `${language==='zh-Hant'?'訂單編號':'Order ID'}: ${typeof financialRecord.order_id === 'string' && financialRecord.order_id.trim()
       ? financialRecord.order_id
       : language === 'zh-Hant' ? '未提供' : 'not provided'}`
     : null
   const financialLines = financialRecord
     ? [financialUnitNotice(financialRecord, language),
-      `stable_event_id: ${financialRecord.stable_event_id}`,
+      `${language==='zh-Hant'?'紀錄編號':'Record ID'}: ${financialRecord.stable_event_id}`,
       ...(orderIdLine ? [orderIdLine] : []),
-      `event_order: ${String(financialRecord.event_order)}`,
-      `event_kind: ${financialRecord.event_kind}`,
-      `effective_time_decimal: ${financialRecord.effective_time_decimal}`,
-      `sequence_decimal: ${financialRecord.sequence_decimal}`,
+      `${language==='zh-Hant'?'紀錄順序':'Record order'}: ${String(financialRecord.event_order)}`,
+      `${language==='zh-Hant'?'紀錄類型':'Record type'}: ${financialRecord.event_kind}`,
+      `${language==='zh-Hant'?'發生時間（原值）':'Occurrence time (original)'}: ${financialRecord.effective_time_decimal}`,
+      `${language==='zh-Hant'?'來源順序':'Source sequence'}: ${financialRecord.sequence_decimal}`,
       ...exactFinancialFields,
     ]
     : []
   const visibleLines = [...markerLines, ...financialLines, ...nativeLines].filter((line) => line.trim())
   const title = financialRecord
-    ? language === 'zh-Hant' ? '逐筆金融事件' : 'Financial event details'
+    ? language === 'zh-Hant' ? "帳戶逐筆紀錄" : "Account records"
     : language === 'zh-Hant' ? '交易圖示資料' : 'Trade marker details'
   const emptyText = language === 'zh-Hant'
     ? '移到或點擊圖上的交易圖示，這裡會顯示時間、資產、動作、價格、權重與原因。'

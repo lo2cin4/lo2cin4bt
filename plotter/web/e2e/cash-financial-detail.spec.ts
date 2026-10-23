@@ -213,24 +213,25 @@ async function mockBacktest(page: Page, cashMode: 'full' | 'summary') {
 test('cash detail keeps exact strings, family availability, cursor, and keyboard selection', async ({ page }) => {
   const cashRequests = await mockBacktest(page, 'full')
   await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID)
+  await page.getByTestId('cash-detail-retention').locator('..').locator(':scope > summary').click()
   await expect(page.getByTestId('cash-detail-retention')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId('cash-family-marks-availability')).toContainText('沒有符合規則的已驗證估值資料。')
-  await expect(page.getByTestId('cash-financial-row').first()).toContainText('數量原子（尺度未提供）: 0.100000000000')
-  await expect(page.getByTestId('cash-financial-row').nth(1)).toContainText('價格原子（尺度未提供）: 123.450000000000')
+  await expect(page.getByTestId('cash-financial-row').first()).toContainText('數量: 0.100000000000')
+  await expect(page.getByTestId('cash-financial-row').nth(1)).toContainText('價格: 123.450000000000')
 
   const firstRow = page.getByTestId('cash-financial-row').first()
   await firstRow.focus()
   await firstRow.press('Enter')
   await expect(page.getByTestId('cash-financial-selection')).toContainText('cash-order-1')
-  await expect(page.getByTestId('cash-financial-selection')).toContainText('數量原子（尺度未提供）: 0.100000000000')
-  await expect(page.getByTestId('cash-financial-selection')).toContainText('原始 atoms；scale / unit metadata 未提供')
+  await expect(page.getByTestId('cash-financial-selection')).toContainText('數量: 0.100000000000')
+  await expect(page.getByTestId('cash-financial-selection')).toContainText('來源數值缺少換算資料，尚未換算為價格或金額。')
   await page.screenshot({
-    path: 'C:\\Company\\reports\\trading\\lo2cin4bt\\lo2cin4btWorkAgent\\realism_repair\\2026-09-22_f7_frontend_cash_detail_ui.png',
+    path: test.info().outputPath('cash-detail.png'),
     fullPage: true,
   })
 
   await page.getByTestId('cash-detail-next').click()
-  await expect(page.getByTestId('cash-financial-row').first()).toContainText('數量原子（尺度未提供）: 0.200000000000')
+  await expect(page.getByTestId('cash-financial-row').first()).toContainText('數量: 0.200000000000')
   await expect(page.getByText('cash-fill-1', { exact: true })).toHaveCount(0)
   const cursorRequest = cashRequests.find((requestUrl) => new URL(requestUrl).searchParams.get('cursor') === 'opaque-page-2')
   expect(cursorRequest).toBeTruthy()

@@ -10,7 +10,7 @@ export function ResultSources({children}:{children:ReactNode}) {
   const [target,setTarget]=useState<HTMLDivElement|null>(null),[open,setOpen]=useState(false)
   const value=useMemo(()=>({target,open}),[target,open])
   return <SourceContext.Provider value={value}>{children}<details className="result-advanced-sources" style={{border:'1px solid var(--panel-border)',borderRadius:12,padding:16}} onToggle={event=>setOpen(event.currentTarget.open)} data-testid="result-advanced-sources">
-    <summary>{language==='zh-Hant'?'進階來源與精確原值':'Advanced sources and exact values'}</summary>
+    <summary>{language==='zh-Hant'?"來源與原始資料":"Sources and original data"}</summary>
     <div ref={setTarget} style={{maxHeight:'36rem',overflow:'auto',overflowWrap:'anywhere'}} />
   </details></SourceContext.Provider>
 }
