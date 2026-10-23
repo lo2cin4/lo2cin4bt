@@ -302,15 +302,19 @@ function ExecutedMatrixTradeSummary({runId,row,zh}:{runId:string;row:HeatmapRow;
   return <>{formatPercentMetric(summary.completed_cycle_win_rate)} / {formatMetric(summary.profit_factor)}</>
 }
 
-function requiresParameterTable(payload?: HeatmapPayload): boolean {
-  if (!payload) return false
-  if (payload.availability === 'table_only_single_axis' || payload.availability === 'selected_candidates_table' || payload.rows.length <= 1) return true
+function executedVaryingAxisCount(payload: HeatmapPayload): number {
   const varyingAxes = [...new Set(payload.param_axes || [])].filter(axis => {
     const values = payload.rows.map(row => row.params?.[axis]).filter(value =>
       typeof value === 'number' ? Number.isFinite(value) : typeof value === 'string' ? value.trim() !== '' : typeof value === 'boolean')
     return new Set(values.map(value => JSON.stringify(value))).size >= 2
   })
-  return varyingAxes.length < 2
+  return varyingAxes.length
+}
+
+function requiresParameterTable(payload?: HeatmapPayload): boolean {
+  if (!payload) return false
+  if (payload.availability === 'table_only_single_axis' || payload.availability === 'selected_candidates_table' || payload.rows.length <= 1) return true
+  return executedVaryingAxisCount(payload) < 2
 }
 
 function chooseMatrixObjective(payload: HeatmapPayload, preferred: string): string {
@@ -847,6 +851,8 @@ export function ParameterMatrixPage() {
 
       <SectionCard title={pm('已執行結果','Executed results')} subtitle={collapseSingleRoles || singleSavedCandidateReview
         ? pm('只執行 1 組參數；下方集中顯示這組結果。','Only one parameter set was executed; its results are shown together below.')
+        : isTableOnlyParameterReview && payload.rows.length > 1 && executedVaryingAxisCount(payload) === 1
+        ? pm('只有一條實測變動軸，不顯示二維熱圖。','Only one executed parameter axis varies; no two-dimensional heatmap is shown.')
         : !shortlistRows.length ? pm(`共 ${payload.rows.length} 個已完成結果。`, `There are ${payload.rows.length} completed results.`)
         : pm(`共 ${payload.rows.length} 個已完成結果；另有 ${shortlistRows.length} 個檢視卡片／短名單項目，不代表額外回測。`,`There are ${payload.rows.length} completed results and ${shortlistRows.length} review cards / shortlist entries; review entries are not extra backtests.`)}>
         <div style={{overflowX:'auto'}}><table className="data-table" data-testid="executed-matrix-results"><thead><tr><th>{pm('參數','Parameters')}</th><th>{dl('sharpe')}</th><th>{dl('total_return')}</th><th>{pm('勝率 / 獲利因子','Win rate / Profit factor')}</th><th>{pm('詳情','Details')}</th></tr></thead><tbody>
@@ -857,15 +863,9 @@ export function ParameterMatrixPage() {
           </tr>)}
         </tbody></table></div>
         {payload.rows.length>20?<div><button disabled={executedPage<=1} onClick={()=>setExecutedPage(value=>value-1)}>{pm('上一頁','Previous')}</button> {executedPage} / {Math.ceil(payload.rows.length/20)} <button disabled={executedPage*20>=payload.rows.length} onClick={()=>setExecutedPage(value=>value+1)}>{pm('下一頁','Next')}</button></div>:null}
-        {!shortlistRows.length?<p>{pm('沒有推薦短名單；上表仍保留已完成結果。缺少已平倉週期或評分資料時，不提供勝率或評分。','No recommendation shortlist; completed results remain in the table. Missing closed cycles or scoring data are not replaced with scores.')}</p>:null}
+        {!shortlistRows.length && !isTableOnlyParameterReview?<p>{pm('沒有推薦短名單；上表仍保留已完成結果。缺少已平倉週期或評分資料時，不提供勝率或評分。','No recommendation shortlist; completed results remain in the table. Missing closed cycles or scoring data are not replaced with scores.')}</p>:null}
       </SectionCard>
-      {isTableOnlyParameterReview ? (
-        <SectionCard title={t('parameterMatrix.rankedReview')} subtitle={pm('上表列出實際已執行參數；宣告範圍不代表已測試的二維網格。', 'The table lists actual executed parameters. Declared ranges do not establish a tested two-dimensional grid.')}>
-          <div className="helper-text">
-            {pm(`軸線：${paramAxisLabel}。請用下方候選卡比較表現、投資組合狀態與回測詳情。`, `Axis: ${paramAxisLabel}. Use the candidate cards below to compare performance, portfolio state, and backtest details.`)}
-          </div>
-        </SectionCard>
-      ) : (
+      {!isTableOnlyParameterReview && (
       <SectionCard captureId="parameter_matrix" title={t('parameterMatrix.heatmapDiagnostics')} subtitle={pm('比較相鄰參數組合的保存表現，檢查高分是否集中於孤立格點。', 'Check whether strong candidates sit inside stable local regions rather than isolated spikes.')}>
         <div className="research-heatmap-layout" style={showHeatmapSidebar ? undefined : { gridTemplateColumns: 'minmax(0, 1fr)' }}>
           <div className="research-heatmap-main">
@@ -993,7 +993,7 @@ export function ParameterMatrixPage() {
 
       {isTableOnlyParameterReview && detailCandidateId ? <SectionCard title={pm('所選候選詳情','Selected candidate detail')}><div data-testid="single-axis-detail">{candidateDetailPanel}</div></SectionCard> : null}
 
-      <SectionCard title={singleSavedCandidateReview ? pm('候選詳情','Candidate details') : pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={shortlistViewRows.length > 0 ?
+      {shortlistRows.length > 0 && <SectionCard title={singleSavedCandidateReview ? pm('候選詳情','Candidate details') : pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={derivedFromExistingResults ? pm('按保存排名比較候選；可開啟詳情或前往同一候選的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={shortlistViewRows.length > 0 ?
         <div className="candidate-review-toolbar">
           <div className="candidate-review-toolbar-group candidate-review-toolbar-group-secondary">
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
@@ -1245,7 +1245,7 @@ export function ParameterMatrixPage() {
           <span className="muted">{language === 'zh-Hant' ? `第 ${page} / ${totalPages} 頁` : `Page ${page} / ${totalPages}`}</span>
           <button className="ghost-button" disabled={page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>{t('common.next')}</button>
         </div> : null}
-      </SectionCard>
+      </SectionCard>}
 
       {singleExecutedResult ? <p className="helper-text">{pm('只有一個結果，無法比較參數影響／鄰近穩定度。','Only one result; parameter impact and neighborhood stability cannot be compared.')}</p> : hasCandidateEvidence ? <SectionCard title={t('parameterMatrix.candidateEvidence')} subtitle={pm('保存排名、參數重要度與候選分組。', 'Explains why these parameter combinations were kept for review before Walk-Forward Analysis (WFA).')}>
         <div className="research-diagnostics-grid">
