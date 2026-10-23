@@ -22,6 +22,16 @@ class CashPriceChartContract:
         self.service = service
 
     @staticmethod
+    def _stock_basis_unavailable_reason(row):
+        if row['source_basis'] != 'provider_split_adjusted':
+            return 'unsupported_price_basis'
+        if not isinstance(row['stock_splits'], (int, float)) or not math.isfinite(row['stock_splits']):
+            return 'unsupported_price_basis'
+        if row['stock_splits'] != 0:
+            return 'stock_split_price_chart_not_supported'
+        return None
+
+    @staticmethod
     def _hash(path):
         digest = hashlib.sha256()
         with open(io_path(path), 'rb') as handle:
@@ -152,8 +162,9 @@ class CashPriceChartContract:
         # No implicit provider/share-unit transform. All evidence, including the
         # out-of-window tail, must prove the supported no-split policy.
         for row in table('stock_basis_action_evidence'):
-            if row['source_basis'] != 'provider_split_adjusted' or row['stock_splits'] != 0:
-                return dict(available=False, reason='unsupported_price_basis')
+            reason = self._stock_basis_unavailable_reason(row)
+            if reason:
+                return dict(available=False, reason=reason)
             if row['evidence_scope'] == 'execution_parent':
                 key = row['source_row_id']
                 if key in quotes:

@@ -36,7 +36,7 @@ type RobustSelectionConfig = { enabled?: boolean; cluster_method?: string | null
 type FutureLiveSearchConfig = { label?: string; source_filename?: string; config_path?: string; mode?: string | null; sampler?: string | null; n_trials?: number | null; n_startup_trials?: number | null; multivariate?: boolean | null; timeout_seconds?: number | null; note?: string | null; ranking?: RankingConfig; acceptance?: AcceptanceConfig; robust_selection?: RobustSelectionConfig }
 type ParameterReviewTemplate = { name: string; acceptance?: AcceptanceConfig; ranking?: RankingConfig; updated_at?: string; is_default?: boolean }
 type ParameterReviewTemplatePayload = { schema_version?: string; default_template_name?: string; templates?: ParameterReviewTemplate[] }
-type HeatmapPayload = { rows: HeatmapRow[]; shortlist_rows: ShortlistRow[]; cluster_summary: ClusterSummaryRow[]; parameter_importance: ParameterImportanceRow[]; study_summary: StudySummary; objectives: string[]; param_axes: string[]; default_x_axis: string; default_y_axis: string; aggregation_modes: string[]; reduction_modes: string[]; axis_values: Record<string, Array<string | number>>; search_source_options: Array<{ id: string; label: string }>; default_search_source: string; ml_search_status: string; selected_representative_mode: string; availability?: string; reason?: string; source_row_count?: number; result_type?: string; artifact_type?: string; plateau_summary?: { top_cells?: Array<Record<string, unknown>> }; future_live_search_config?: FutureLiveSearchConfig; ranking_config?: RankingConfig; pre_review_acceptance_config?: AcceptanceConfig; strategy_summary?: { asset_label?: string; display_label?: string } }
+type HeatmapPayload = { execution_counts?: {domain_count?:number;selected_count?:number;executed_count?:number}; rows: HeatmapRow[]; shortlist_rows: ShortlistRow[]; cluster_summary: ClusterSummaryRow[]; parameter_importance: ParameterImportanceRow[]; study_summary: StudySummary; objectives: string[]; param_axes: string[]; default_x_axis: string; default_y_axis: string; aggregation_modes: string[]; reduction_modes: string[]; axis_values: Record<string, Array<string | number>>; search_source_options: Array<{ id: string; label: string }>; default_search_source: string; ml_search_status: string; selected_representative_mode: string; availability?: string; reason?: string; source_row_count?: number; result_type?: string; artifact_type?: string; plateau_summary?: { top_cells?: Array<Record<string, unknown>> }; future_live_search_config?: FutureLiveSearchConfig; ranking_config?: RankingConfig; pre_review_acceptance_config?: AcceptanceConfig; strategy_summary?: { asset_label?: string; display_label?: string } }
 type SelectedHeatmapCell = { x: string; y: string }
 
 const formatLabel = (value: string) => value.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase())
@@ -275,6 +275,15 @@ function formatNoParameterReason(reason: string | undefined, language: string) {
   return controlledNoParameterReasonLabel(reason, language as any)
 }
 
+function parameterExecutionSummary(payload: HeatmapPayload, language: string): string {
+  const executed = payload.rows.length
+  const domain = payload.execution_counts?.domain_count
+  const choices = typeof domain === 'number' && Number.isSafeInteger(domain) && domain >= executed ? domain : null
+  return language === 'zh-Hant'
+    ? `已執行 ${executed.toLocaleString(language)} 組${choices === null ? '' : `／可選 ${choices.toLocaleString(language)} 組`}`
+    : `${executed.toLocaleString(language)} executed${choices === null ? '' : ` / ${choices.toLocaleString(language)} available combinations`}`
+}
+
 function clusterMetricHelp(row: ShortlistRow, language = 'zh-Hant') {
   if (row.cluster_id === null || row.cluster_id === undefined) {
     return language === 'zh-Hant'
@@ -505,7 +514,7 @@ export function ParameterMatrixPage() {
   const isPortfolioMatrix = payload?.result_type === 'portfolio' || payload?.artifact_type === 'multi_asset_portfolio_backtest'
   const actualClusterCount = payload?.cluster_summary?.length || 0
   const summaryTitle = derivedFromExistingResults
-    ? pm('已完成參數測試', 'Completed Parameter Tests')
+    ? pm('已執行參數結果', 'Executed parameter results')
     : pm('即時自適應搜尋', 'Live Adaptive Search')
   const summaryCopy = derivedFromExistingResults
     ? pm('比較已完成的保存參數結果，選擇要進一步檢查的候選。', 'This page compresses completed parameter-test results into a smaller review pool so you can decide which candidates deserve Walk-Forward Analysis (WFA).')
@@ -790,7 +799,7 @@ export function ParameterMatrixPage() {
   if (query.error) return <MissingState message={t('parameterMatrix.noMatrix')} />
   if (!payload) return <div className="page-error">{pm('無法載入參數研究資料。', 'Unable to load parameter research data.')}</div>
   if (payload.availability === 'no_parameter_domain') {
-    return <MissingState message={formatNoParameterReason(payload.reason, language)} />
+    return <div className="page-stack"><p>{payload.source_row_count === 1 ? pm('本次只跑一套設定，沒有參數比較。','This run used one configuration; there is no parameter comparison.') : formatNoParameterReason(payload.reason, language)}</p><button className="inline-action-button" onClick={() => navigate({to:'/metrics/backtests',search:{runId}})}>{pm('查看回測','View backtest')}</button></div>
   }
   if ((payload.param_axes || []).length < 2 && !isTableOnlyParameterReview) return <MissingState message={t('parameterMatrix.notEnoughParams')} />
 
@@ -815,7 +824,7 @@ export function ParameterMatrixPage() {
               <div className="research-summary-block">
                 <div className="research-summary-title">{pm('目前回測', 'Current Run')} <InfoHint label={pm('目前回測', 'Current Run')} body={`${summaryCopy}\n\n${scopeDetail}`} /></div>
                 <div className="research-summary-kpi">{datasetLabel}</div>
-                <div className="research-summary-meta">{pm(`${freeParamCount} 個參數 | ${formatInteger(totalCombinations)} 個組合`, `${freeParamCount} parameter(s) | ${formatInteger(totalCombinations)} combinations`)}</div>
+                <div className="research-summary-meta">{parameterExecutionSummary(payload,language)}</div>
               </div>
               <div className="research-summary-block">
                 <div className="research-summary-title">{pm('結果', 'Result')} <InfoHint label={pm('研究結果', 'Research Result')} body={outcomeDetail} /></div>

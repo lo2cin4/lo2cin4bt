@@ -563,6 +563,14 @@ function formatCountCell(value: any, fallback: string = '-') {
   return Number.isFinite(numeric) ? numeric.toLocaleString(undefined, { maximumFractionDigits: 0 }) : fallback
 }
 
+function benchmarkDifferencePresentation(value: unknown, language: string) {
+  const valid = typeof value === 'number' && Number.isFinite(value)
+  const label = language === 'zh-Hant'
+    ? !valid ? '相對基準' : value > 0 ? '領先基準' : value < 0 ? '落後基準' : '與基準持平'
+    : !valid ? 'Relative to benchmark' : value > 0 ? 'Ahead of benchmark' : value < 0 ? 'Behind benchmark' : 'Equal to benchmark'
+  return {label,value:valid ? `${(Math.abs(value)*100).toFixed(2)} ${language==='zh-Hant'?'個百分點':'percentage points'}` : '—'}
+}
+
 function formatMetricValueForLanguage(key: string, value: any, fallback: string, language: Language) {
   if (key === 'excess_return') {
     const percent = formatPercentCell(value, fallback)
@@ -928,7 +936,11 @@ export function MetricsOverviewPage() {
         ] as const
         const hasValue = (value: unknown) => value !== null && value !== undefined && value !== ''
         const availableBenchmark = benchmarkContext.filter(([,key]) => hasValue(selectedRow[key]))
-        const benchmarkStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {reason_code?: string}})?.benchmark_status
+        const benchmarkStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {reason_code?: string;label?:string;symbol?:string}})?.benchmark_status
+        const benchmarkDifference = benchmarkDifferencePresentation(selectedRow.excess_return,language)
+        const benchmarkDifferenceHelp = language==='zh-Hant'
+          ? `策略總報酬 ${formatMetricValue('total_return',selectedRow.total_return)} 減去基準 ${benchmarkStatus?.symbol || benchmarkStatus?.label || '（保存來源未標示）'} 的總報酬 ${formatMetricValue('bah_total_return',selectedRow.bah_total_return)}，以百分點表示；不是相對變動百分比。`
+          : `Strategy total return ${formatMetricValue('total_return',selectedRow.total_return)} minus total return ${formatMetricValue('bah_total_return',selectedRow.bah_total_return)} for benchmark ${benchmarkStatus?.symbol || benchmarkStatus?.label || '(not identified in saved source)'}, in percentage points, not relative percentage change.`
         const benchmarkMessage = benchmarkStatus?.reason_code === 'benchmark_series_not_materialized'
           ? language === 'zh-Hant' ? '已設定基準，但本結果未保存可交易買入持有績效' : 'A benchmark is configured, but this result has no saved tradable buy-and-hold performance.'
           : benchmarkStatus?.reason_code === 'benchmark_not_configured' || benchmarkStatus?.reason_code === 'tradable_benchmark_not_requested'
@@ -969,8 +981,8 @@ export function MetricsOverviewPage() {
                     <span className="snapshot-meta-value">{nativeOverview ? formatCountCell(selectedRow.fill_count) : `${formatMetricValue('trade_count', selectedRow.trade_count)} / ${formatMetricValue('win_rate', selectedRow.win_rate)}`}</span>
                   </div>}
                   {!cashOverview && <div className="snapshot-meta-pill">
-                    <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Observation End') : labelText(language, 'Excess vs BAH')}</span>
-                    <span className="snapshot-meta-value">{nativeOverview ? <time className="overview-utc-date" title={typeof selectedRow.date_range_end === 'string' ? selectedRow.date_range_end : undefined}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time> : formatMetricValue('excess_return', selectedRow.excess_return)}</span>
+                    <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Observation End') : benchmarkDifference.label}{!nativeOverview && <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} />}</span>
+                    <span className="snapshot-meta-value">{nativeOverview ? <time className="overview-utc-date" title={typeof selectedRow.date_range_end === 'string' ? selectedRow.date_range_end : undefined}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time> : benchmarkDifference.value}</span>
                   </div>}
                 </div>
               </div>
@@ -1053,8 +1065,8 @@ export function MetricsOverviewPage() {
                 <div className="kpi-compact-list">
                   {availableBenchmark.map(([label, key]) => (
                     <div key={label} className="kpi-compact-row">
-                      <span className="kpi-compact-label">{metricLabel(language, label)}</span>
-                      <span className="kpi-compact-value">{formatMetricValue(key, selectedRow[key])}</span>
+                      <span className="kpi-compact-label">{key==='excess_return'?<>{benchmarkDifference.label} <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} /></>:metricLabel(language, label)}</span>
+                      <span className="kpi-compact-value">{key==='excess_return'?benchmarkDifference.value:formatMetricValue(key, selectedRow[key])}</span>
                     </div>
                   ))}
                 </div>
