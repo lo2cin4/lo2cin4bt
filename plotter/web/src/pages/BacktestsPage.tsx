@@ -2665,7 +2665,7 @@ export function BacktestsPage() {
       : bt('未宣告；觀察期間見下方報告', 'Not declared; see observation window in the report below')],
     [bt('實際成交', 'Actual Fills'), nativeCount(detail.summary.actual_fills)],
     [bt('已平倉交易', 'Completed trades'), nativeCount(nativeTradeSummary?.completed_count)],
-    [bt('獲利週期', 'Winning Cycles'), nativeCount(nativeTradeSummary?.winning_count)],
+    [bt('盈利交易', 'Winning trades'), nativeCount(nativeTradeSummary?.winning_count)],
   ] : []
   const benchmarkLabel = benchmarkDisplayLabel(
     metrics.benchmark_label || detail.strategy_summary?.benchmark_label,

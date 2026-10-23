@@ -76,7 +76,7 @@ export function TimeContextPanel({ summary = {}, compact = true }: TimeContextPa
     </SectionCard>
   }
   return (
-    <SectionCard title={language === 'zh-Hant' ? '週期、時間與績效口徑' : 'Timeframe, Time, and Performance Basis'}>
+    <SectionCard title={language === 'zh-Hant' ? '回測時間與績效計算' : 'Backtest timing and performance calculations'}>
       <div className="metrics-strategy-summary time-context-panel" data-testid="time-context-panel">
         {contents}
       </div>

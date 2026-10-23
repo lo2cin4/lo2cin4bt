@@ -43,7 +43,7 @@ export function percentageReason(reason:string,language:'en'|'zh-Hant') {
     cash_opening_population_missing:["缺少完整開倉成交紀錄。","Complete opening-fill records are missing."],
     cash_opening_gross_unavailable:['沒有可核驗的正開倉成交毛額。','No verified positive opening gross consideration.'],
     cash_position_transition_unattested:['持倉變動缺少完整核驗來源。','Position transition evidence is incomplete.'],
-    cash_terminal_position_unattested:['週期終點持倉未通過核驗。','Terminal cycle position is unverified.'],
+    cash_terminal_position_unattested:['這筆交易結束時的持倉未通過核對。','The position at the end of the trade failed verification.'],
     cash_cross_zero_fill_unsupported:['不支援單筆跨零持倉轉換。','A fill crossing zero is unsupported.'],
     cash_unsupported_scale:["這份數值的換算格式尚未支援。","This number conversion format is not supported."],
     cash_gross_precision_or_overflow:['成交毛額精度或範圍不可用。','Gross consideration precision or range is unavailable.'],
@@ -57,5 +57,5 @@ export function percentageReason(reason:string,language:'en'|'zh-Hant') {
     zero_variance:['全量交易報酬沒有變異。','The full trade-return sequence has zero variance.'],
     no_completed_cycles:['沒有已平倉交易。','No completed trades.'],
   }
-  return (messages[reason]??['開倉部分來源或週期數量未通過核對。','Opening evidence or cycle quantities failed verification.'])[language==='zh-Hant'?0:1]
+  return (messages[reason]??['開倉資料或相關數量未通過核對。','Opening data or related quantities failed verification.'])[language==='zh-Hant'?0:1]
 }
