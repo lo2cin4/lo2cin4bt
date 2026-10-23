@@ -36,9 +36,9 @@ fn calculate(input:&trade::TradeReportInput,e:&Value)->EResult<Value> {
         if !valid_hash(&e["source_hashes"][key]) {return Err(Invalid("cash_percentage_source_hash_invalid"));}
     }
     if e["source_hashes"]["cycles"]!=input.source_hash || e["source_hashes"]["fills"]!=input.source_hash {return Err(Invalid("cash_percentage_source_mismatch"));}
-    let cycles=array(e,"cycles")?;let fills=array(e,"fills")?;
+    let cycles=array(e,"cycles")?;let fills=array(e,"fills")?;let splits=array(e,"splits")?;
     let saved=input.cycles.as_ref().ok_or(Unavailable("cycles_not_generated"))?;
-    if cycles.len()>trade::MAX_REPORT_CYCLES || fills.len()>80000 {return Err(Unavailable("percentage_input_budget_exceeded"));}
+    if cycles.len()>trade::MAX_REPORT_CYCLES || fills.len()>80000 || splits.len()>80000 {return Err(Unavailable("percentage_input_budget_exceeded"));}
     if cycles.len()!=saved.len() || e["fill_row_count"].as_u64()!=Some(fills.len() as u64) {return Err(Invalid("cash_percentage_exact_set_mismatch"));}
     let mut ids=HashMap::new();
     for (i,(c,s)) in cycles.iter().zip(saved).enumerate() {
@@ -50,8 +50,46 @@ fn calculate(input:&trade::TradeReportInput,e:&Value)->EResult<Value> {
     let mut gross=vec![0i128;cycles.len()];let mut positions=vec![0i128;cycles.len()];let mut seen=vec![false;cycles.len()];
     let mut directions=vec![0i128;cycles.len()];let mut last_time=vec![0i64;cycles.len()];
     let mut last_id=vec![None;cycles.len()];
+    let mut quantity_scales=vec![0u32;cycles.len()];
+    // Financial order is attested by Python against the hashed canonical table,
+    // never inferred from rounded timestamps or instrument-specific rules.
+    let mut events=Vec::with_capacity(fills.len()+splits.len());
+    for (population,is_split) in [(fills,false),(splits,true)] {
+        let mut prior=0;
+        for event in population {
+            let order=event["financial_order"].as_u64().ok_or(Unavailable("cash_financial_order_unattested"))?;
+            if order<=prior {return Err(Invalid("cash_financial_order_mismatch"));}prior=order;
+            events.push((order,is_split,event));
+        }
+    }
+    events.sort_by_key(|x|x.0);
     let mut fill_ids=HashSet::new();let mut previous_order=0;
-    for f in fills {
+    let mut event_ids=HashSet::new();let mut prior_financial_order=0;let mut prior_time=None;
+    for (financial_order,is_split,f) in events {
+        let time=atom(f,"event_time_ns")?;
+        if financial_order<=prior_financial_order || prior_time.is_some_and(|t|time<t)
+            || !event_ids.insert(text(f,"event_id")?) {return Err(Invalid("cash_financial_event_order_identity_mismatch"));}
+        prior_financial_order=financial_order;prior_time=Some(time);
+        if is_split {
+            let instrument=text(f,"instrument")?;
+            if text(f,"source_action_id")?!=text(f,"event_id")? {return Err(Invalid("cash_split_source_identity_mismatch"));}
+            text(f,"source_row_id")?;
+            let numerator=f["split_numerator"].as_u64().filter(|x|*x>0).ok_or(Invalid("cash_split_ratio_invalid"))? as i128;
+            let denominator=f["split_denominator"].as_u64().filter(|x|*x>0).ok_or(Invalid("cash_split_ratio_invalid"))? as i128;
+            let eligible=atom(f,"eligible_quantity_atoms")? as i128;
+            let active:Vec<_>=cycles.iter().enumerate().filter(|(i,c)|c["instrument"]==instrument && positions[*i]!=0).map(|(i,_)|i).collect();
+            if active.is_empty() && eligible==0 {continue;}
+            if active.len()!=1 {return Err(Unavailable("cash_split_cycle_unattested"));}
+            let i=active[0];let factor=10i128.pow(9-quantity_scales[i]);
+            if time<last_time[i] || positions[i]!=eligible*factor {return Err(Unavailable("cash_split_eligible_quantity_unattested"));}
+            let product=eligible.checked_mul(numerator).ok_or(Unavailable("cash_split_quantity_overflow"))?;
+            if product%denominator!=0 {return Err(Unavailable("cash_split_fractional_atoms_unsupported"));}
+            let after=product/denominator;
+            if after==0 || i64::try_from(after).is_err() {return Err(Unavailable("cash_split_quantity_overflow"));}
+            positions[i]=after.checked_mul(factor).ok_or(Unavailable("cash_split_quantity_overflow"))?;
+            last_time[i]=time;
+            continue;
+        }
         let id=text(f,"fill_id")?;
         if !fill_ids.insert(id) || text(f,"event_id")?!=id {return Err(Invalid("cash_fill_identity_mismatch"));}
         let order=f["record_order"].as_u64().ok_or(Invalid("cash_fill_order_missing"))?;
@@ -60,6 +98,7 @@ fn calculate(input:&trade::TradeReportInput,e:&Value)->EResult<Value> {
         let i=*ids.get(&key).ok_or(Invalid("cash_unknown_cycle_key"))?;
         if text(f,"currency")?!=input.currency || f["money_scale"].as_u64()!=Some(input.money_scale as u64) {return Err(Invalid("cash_fill_currency_scale_mismatch"));}
         let scales=ScaleSpec{money_scale:scale(f,"money_scale")?,price_scale:scale(f,"price_scale")?,quantity_scale:scale(f,"quantity_scale")?,money_increment:1,price_increment:1,quantity_increment:1};
+        quantity_scales[i]=scales.quantity_scale;
         let qty=atom(f,"quantity_atoms")?;let price=atom(f,"price_atoms")?;let after=atom(f,"position_quantity_atoms")?;
         let side=match text(f,"side")? {"Buy"=>1i128,"Sell"=>-1i128,_=>return Err(Invalid("cash_fill_side_invalid"))};
         if qty<=0 || price<=0 {return Err(Invalid("cash_fill_price_quantity_invalid"));}
@@ -71,7 +110,7 @@ fn calculate(input:&trade::TradeReportInput,e:&Value)->EResult<Value> {
         let before=after-signed_qty;
         if before!=0 && after!=0 && before.signum()!=after.signum() {return Err(Unavailable("cash_cross_zero_fill_unsupported"));}
         if (!seen[i] && before!=0) || (seen[i] && before!=positions[i]) {return Err(Unavailable("cash_position_transition_unattested"));}
-        let time=atom(f,"event_time_ns")?;let entry=atom(&cycles[i],"entry_time_ns")?;
+        let entry=atom(&cycles[i],"entry_time_ns")?;
         if time<entry || (seen[i] && time<last_time[i]) || (!seen[i] && time!=entry) {return Err(Invalid("cash_cycle_fill_time_mismatch"));}
         if before==0 && seen[i] {return Err(Invalid("cash_cycle_reopened_after_zero"));}
         let opening=before==0 || before.signum()==side;
@@ -121,11 +160,42 @@ mod tests {
             ("B","Sell","2","10","-2","20",0),("B","Buy","1","8","-1","-8",0),("B","Buy","1","8","0","-8",0),
             ("C","Buy","1","10","1","-10",0)] {
             let i=fills.len()+1;let id=format!("fill{i}");
-            fills.push(json!({"instrument":instrument,"cycle_id":"1","fill_id":id,"event_id":id,"record_order":i,"event_time_ns":i.to_string(),"side":side,"quantity_atoms":qty,"price_atoms":price,"position_quantity_atoms":pos,"cash_delta_atoms":delta,"fee_atoms":"0","quantity_scale":qscale,"price_scale":0,"money_scale":0,"currency":"USD"}));
+            fills.push(json!({"instrument":instrument,"cycle_id":"1","fill_id":id,"event_id":id,"record_order":i,"financial_order":i*10,"event_time_ns":i.to_string(),"side":side,"quantity_atoms":qty,"price_atoms":price,"position_quantity_atoms":pos,"cash_delta_atoms":delta,"fee_atoms":"0","quantity_scale":qscale,"price_scale":0,"money_scale":0,"currency":"USD"}));
         }
         let saved:Vec<_>=cycles.iter().map(|c|json!({"completed":c["completed"],"net_realized_atoms":c["net_realized_atoms"]})).collect();
         let input=serde_json::from_value(json!({"run_id":"r","candidate_id":"c","source_hash":h,"currency":"USD","money_scale":0,"cycles":saved,"expected_summary":{"completed_count":2,"winning_count":2,"completed_net_realized_atoms":"9"}})).unwrap();
-        (input,json!({"source_hashes":{"cycles":h,"fills":h,"financial":h},"cycles":cycles,"fill_row_count":fills.len(),"fills":fills}))
+        (input,json!({"source_hashes":{"cycles":h,"fills":h,"financial":h},"cycles":cycles,"fill_row_count":fills.len(),"fills":fills,"splits":[]}))
+    }
+    #[test]
+    fn c4cash_exact_split_replay_long_and_short() {
+        let (input,mut e)=fixture();
+        for (i,f) in e["fills"].as_array_mut().unwrap().iter_mut().enumerate() {f["financial_order"]=json!((i+1)*10);}
+        e["fills"][2]["position_quantity_atoms"]=json!("5");
+        e["fills"][3]["quantity_atoms"]=json!("5");e["fills"][3]["cash_delta_atoms"]=json!("75");
+        e["fills"][5]["position_quantity_atoms"]=json!("-3");
+        e["fills"][6]["quantity_atoms"]=json!("3");e["fills"][6]["cash_delta_atoms"]=json!("-24");
+        e["splits"]=json!([
+            {"event_id":"splitA","source_action_id":"splitA","source_row_id":"rawA","instrument":"A","financial_order":25,"event_time_ns":"2","eligible_quantity_atoms":"30","split_numerator":2,"split_denominator":1},
+            {"event_id":"splitB","source_action_id":"splitB","source_row_id":"rawB","instrument":"B","financial_order":55,"event_time_ns":"5","eligible_quantity_atoms":"-2","split_numerator":2,"split_denominator":1},
+            {"event_id":"splitB2","source_action_id":"splitB2","source_row_id":"rawB2","instrument":"B","financial_order":56,"event_time_ns":"5","eligible_quantity_atoms":"-4","split_numerator":1,"split_denominator":2},
+            {"event_id":"splitB3","source_action_id":"splitB3","source_row_id":"rawB3","instrument":"B","financial_order":57,"event_time_ns":"5","eligible_quantity_atoms":"-2","split_numerator":2,"split_denominator":1}
+        ]);
+        let out=project(&input,&e).unwrap();assert_eq!(out["available"],true);
+        assert_eq!(out["audit_samples"][0]["opening_notional_atoms"],"40");
+        assert_eq!(out["audit_samples"][1]["opening_notional_atoms"],"20");
+        for kind in 0..6 {
+            let mut bad=e.clone();
+            match kind {
+                0=>bad["splits"]=json!([]),
+                1=>bad["splits"][0]["split_numerator"]=json!(3),
+                2=>bad["splits"][0]["split_denominator"]=json!(7),
+                3=>bad["splits"][0]["eligible_quantity_atoms"]=json!("31"),
+                4=>bad["splits"][0]["source_action_id"]=json!("foreign"),
+                _=>bad["splits"][0]["financial_order"]=json!(20),
+            }
+            let result=project(&input,&bad);
+            assert!(result.is_err() || result.unwrap()["available"]==false,"counterexample {kind}");
+        }
     }
     #[test]
     fn c4cash_long_partial_short_composite_and_native_scales() {

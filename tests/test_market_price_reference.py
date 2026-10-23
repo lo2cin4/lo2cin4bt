@@ -118,9 +118,49 @@ def test_rust_identity_and_counts_fail_closed(reference_reader,key):
     with pytest.raises(CashFinancialDetailError):reference_reader.load()
 
 
+@pytest.mark.parametrize('operation', ['market_price_reference', 'plot_bundle'])
+def test_bounded_reference_fast_json_preserves_wire_and_rejects_before_pipe(monkeypatch, operation):
+    import io
+    import json
+    from runtime_transport import EngineServiceClient, EngineServiceError
+
+    envelope = {'operation': operation, 'request_id': '身份🙂', 'deadline_unix_ms': 123456789,
+                'payload': {'source_hash': 'a'*64, 'rows': ['測試🙂', 0.1, -0.0, 9007199254740993]}}
+    dumps = json.dumps
+    expected = dumps(envelope, ensure_ascii=False, separators=(',', ':'))
+    encoded_size = len(expected.encode('utf-8'))
+    calls = []
+    def encode(*args, **kwargs):
+        calls.append(kwargs)
+        return dumps(*args, **kwargs)
+    monkeypatch.setattr(json, 'dumps', encode)
+    pipe = io.StringIO()
+    class Process:
+        stdin = pipe
+        def poll(self): return None
+    client = EngineServiceClient(lambda: None, availability_check=lambda: True)
+    client._write(Process(), envelope, max_payload_bytes=encoded_size)
+    assert pipe.getvalue() == expected + '\n'
+    assert json.loads(pipe.getvalue()) == envelope
+    assert bool(calls) is (operation == 'market_price_reference')
+    pipe.seek(0); pipe.truncate()
+    with pytest.raises(EngineServiceError) as error:
+        client._write(Process(), envelope, max_payload_bytes=encoded_size-1)
+    assert error.value.code == 'request_payload_too_large' and pipe.getvalue() == ''
+
+
+def test_market_reference_bridge_supplies_bounded_payload_budget(monkeypatch):
+    from runtime_transport import rust_core_bridge as bridge
+    calls = []
+    monkeypatch.setattr(bridge, '_run_engine_service_operation', lambda *a, **k: calls.append((a, k)) or {})
+    bridge.run_market_price_reference_via_cli({'identity': 'unchanged'}, timeout=30)
+    assert calls == [(('market_price_reference', {'identity': 'unchanged'}),
+                      {'timeout': 30, 'max_payload_bytes': 64*1024*1024})]
+
+
 def test_narrow_bridge_wrapper_uses_only_new_operation(monkeypatch):
     from runtime_transport import rust_core_bridge as bridge
     calls=[]
     monkeypatch.setattr(bridge,'_run_engine_service_operation',lambda op,payload,**kw:calls.append((op,payload,kw)) or {'ok':True})
     assert bridge.run_market_price_reference_via_cli({'fixture':True},timeout=7)=={'ok':True}
-    assert calls==[('market_price_reference',{'fixture':True},{'timeout':7})]
+    assert calls==[('market_price_reference',{'fixture':True},{'timeout':7,'max_payload_bytes':64*1024*1024})]

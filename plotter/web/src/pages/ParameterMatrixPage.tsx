@@ -762,7 +762,7 @@ export function ParameterMatrixPage() {
   return (
     <div className={`page-stack matrix-results-page${derivedFromExistingResults ? ' matrix-completed' : ''}`}>
       <TimeContextPanel summary={payload.strategy_summary} />
-      <SectionCard title={t('parameterMatrix.title')} subtitle={derivedFromExistingResults ? pm('比較保存的參數候選、報酬與風險；候選排名不代表已通過後續驗證。','Compare saved parameter candidates, returns and risk; ranking does not establish validation success.') : t('parameterMatrix.subtitle')}>
+      <SectionCard title={t('parameterMatrix.title')} actions={<InfoHint label={t('parameterMatrix.title')} body={derivedFromExistingResults ? pm('候選排名不代表已通過後續驗證。','Candidate ranking does not establish subsequent validation.') : t('parameterMatrix.subtitle')} />}>
         <div className="parameter-workspace-topbar">
           <div className="parameter-status-strip">
             <div className="research-status-pill"><span className="research-status-label">{pm('分析狀態', 'Analysis Status')}</span><strong>{dl(payload.ml_search_status || 'completed')}</strong></div>

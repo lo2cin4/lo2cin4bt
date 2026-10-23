@@ -537,7 +537,12 @@ def run_market_price_reference_via_cli(
     payload: Dict[str, Any], *, timeout: int = 30
 ) -> Dict[str, Any]:
     """Project verified independent references; no tradable benchmark replay."""
-    return _run_engine_service_operation("market_price_reference", payload, timeout=timeout)
+    # The adapter bounds each source at 200k rows; preserve the existing
+    # Rust server's 64 MiB hard ceiling, including UTF-8 envelope overhead.
+    return _run_engine_service_operation(
+        "market_price_reference", payload, timeout=timeout,
+        max_payload_bytes=64 * 1024 * 1024,
+    )
 
 
 def run_plot_bundle_via_cli(

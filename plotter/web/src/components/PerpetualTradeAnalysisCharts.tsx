@@ -11,14 +11,14 @@ export function PerpetualTradeAnalysisCharts({report,language,onRendered,onError
   const stats=report.statistics!
   const curve=report.positive_lorenz
   return <>
-    <p data-testid="trade-report-full-count">{text('完整保存週期／已平倉週期','All saved cycles / completed cycles')}: {report.cycle_row_count ?? text('未提供','Not provided')} / {stats.completed_count}</p>
+    <h3>{text('勝負分佈','Trade outcomes')} <InfoHint label={text('交易週期筆數','Trade cycle counts')} body={`${text('完整保存週期／已平倉週期','All saved cycles / completed cycles')}: ${report.cycle_row_count ?? text('未提供','Not provided')} / ${stats.completed_count}`} /></h3>
     {stats.completed_count>0 ? <div data-testid="trade-report-outcome-donut"><Plot
       onInitialized={()=>onRendered('outcome')} onUpdate={()=>onRendered('outcome')} onError={onError}
-      data={[{type:'pie',hole:0.6,sort:false,labels:[text('勝','Winning'),text('負','Losing'),text('平','Breakeven')],
+      data={[{type:'pie',hole:0.6,sort:false,labels:[text('勝','Winning')+' '+stats.winning_count,text('負','Losing')+' '+stats.losing_count,text('平','Breakeven')+' '+stats.breakeven_count],
         values:[stats.winning_count,stats.losing_count,stats.breakeven_count],marker:{colors:['#57b79d','#de7281','#8b97aa']},
-        texttemplate:'%{label}<br>%{percent:.2%}',hovertemplate:'%{label}: %{value}<extra></extra>'}]}
-      layout={makeChartLayout({autosize:true,margin:{l:24,r:24,t:24,b:72},legend:{orientation:'h',x:0,y:-0.1}})}
-      config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'300px'}} /></div>
+        textinfo:'none',hovertemplate:'%{label} · %{percent:.2%}<extra></extra>'}]}
+      layout={makeChartLayout({autosize:true,showlegend:true,margin:{l:16,r:16,t:12,b:56},legend:{orientation:'h',x:0.5,xanchor:'center',y:-0.1,yanchor:'top'}})}
+      config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'220px'}} /></div>
       : <p data-testid="trade-report-outcome-unavailable">{text('沒有已平倉週期，未提供勝負平圖。','No completed cycles; outcome chart is unavailable.')}</p>}
     <h3>{text('盈利集中度','Profit concentration')} <InfoHint label={text('盈利集中度','Profit concentration')} body={text('比較盈利交易筆數與盈利金額的累計比例；曲線越偏離平均分佈參考，盈利越集中在少數交易。','Compares cumulative winning trades and profit. A curve farther from equal distribution means profits are concentrated in fewer trades.')} /></h3>
     <p title={String(report.positive_gini)} data-testid="trade-report-positive-gini">{text('盈利吉尼係數（Gini）','Profit Gini')} <InfoHint label={text('盈利吉尼係數','Profit Gini')} body={text('衡量盈利在已平倉盈利交易之間的集中程度，值介於 0 與 1；值越高，盈利越集中。','Measures profit concentration among completed winning trades from 0 to 1; higher values mean greater concentration.')} />: {report.positive_gini == null ? text('未提供','Not provided') : report.positive_gini.toFixed(2)}</p>

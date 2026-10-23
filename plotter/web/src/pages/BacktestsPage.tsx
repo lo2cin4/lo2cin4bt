@@ -445,8 +445,9 @@ function labelWithHint(
   helpKey: string | undefined,
   language: Language,
   side: 'left' | 'right' = 'right',
+  extraHelp?: string,
 ) {
-  const body = helpBody(helpKey, language)
+  const body = [helpBody(helpKey, language), extraHelp].filter(Boolean).join(' ')
   return (
     <>
       {label}
@@ -455,8 +456,8 @@ function labelWithHint(
   )
 }
 
-function metricLabelWithHint(key: string, language: Language, side?: 'left' | 'right') {
-  return labelWithHint(metricLabel(key, language), METRIC_HELP_KEY_BY_METRIC_KEY[key] || key, language, side)
+function metricLabelWithHint(key: string, language: Language, side?: 'left' | 'right', extraHelp?: string) {
+  return labelWithHint(metricLabel(key, language), METRIC_HELP_KEY_BY_METRIC_KEY[key] || key, language, side, extraHelp)
 }
 
 function isClosedTradeRow(row: any): boolean {
@@ -2180,9 +2181,8 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
   return <SectionCard title={text('現金帳戶績效與淨值','Cash account performance and equity')}>
     {!link?.available ? <p data-testid="cash-performance-unavailable" role={link && link.status==='error'?'alert':'status'} title={link?.reason}>{text('未提供通過核驗的正式績效報告；帳本與估值表仍保留。','No verified formal performance report; ledger and valuation tables remain available.')}</p>
       : !valid ? <p role="alert" className="page-error" data-testid="cash-performance-error">{text('績效報告身份不一致，不能顯示指標或曲線。','Performance identity differs; metrics and curve cannot be shown.')}</p> : <>
-      <p>{text('以下八項來自獨立驗證的現金帳戶績效報告，不從帳本估值表推算。','These eight metrics come from a separately validated cash account performance report, not calculations over the ledger valuation table.')}</p>
       <div className="metric-grid metric-grid-tight" data-testid="cash-native-metrics">{CASH_NATIVE_KEYS.map(key=><div className="metric-card compact" key={key}>
-        <div className="metric-label">{metricLabelWithHint(key,language)}</div><strong className="metric-value" data-testid={'cash-native-'+key} title={String(row[key])}>{row[key]===null?text('未提供','Unavailable'):formatMetric(key,row[key])}</strong></div>)}</div>
+        <div className="metric-label">{metricLabelWithHint(key,language,undefined,text('指標取自獨立驗證的現金帳戶績效報告，不從帳本估值表推算。','Metrics use the separately validated cash account performance report, not calculations over the ledger valuation table.'))}</div><strong className="metric-value" data-testid={'cash-native-'+key} title={String(row[key])}>{row[key]===null?text('未提供','Unavailable'):formatMetric(key,row[key])}</strong></div>)}</div>
       <p>{text('帳戶幣別','Account currency')}: {link.currency}</p>
       {query.isFetching?<p>{text('載入有界 NAV…','Loading bounded NAV…')}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text('NAV 來源或身份契約錯誤，未繪製曲線。','NAV source or identity contract error; curve not drawn.')}</p>:null}
       {series ? <div data-testid="cash-native-nav"><Plot data={[{type:'scatter',mode:'lines',name:text('現金帳戶 NAV','Cash account NAV'),x:series.x,y:series.y}]}
@@ -2627,15 +2627,6 @@ export function BacktestsPage() {
     const formalAvailable=validCashPerformanceContext(detail,overviewQuery.data,runId,backtestId)
     return (
       <div className="page-stack backtest-analysis-page">
-        <SectionCard
-          title={bt('現金帳戶結果', 'Cash account result')}
-          subtitle={bt('保存的帳戶績效、估值與成交紀錄。', 'Saved account performance, valuations and fills.')}
-        >
-          <div className={formalAvailable?'result-status-note':'page-warning'} data-testid="cash-ledger-only-result">
-            {formalAvailable?bt('績效報告已通過身份核對；下方保留估值與成交紀錄。', 'The ledger remains a valuation/event contract; a separate identity-verified cash account performance report and account curve are available.')
-              :bt('尚無通過身份核驗的正式績效報告；下方只提供已驗證帳本估值及逐筆明細。', 'No identity-verified formal performance report is available; verified ledger valuations and events remain below.')}
-          </div>
-        </SectionCard>
         <CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
         <NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />
         <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
@@ -2737,16 +2728,11 @@ export function BacktestsPage() {
           annualization: detail.annualization,
         }}
       />
-      <SectionCard captureId={native ? 'perpetual_summary' : undefined} captureState={native ? 'ready' : undefined} title={t('backtests.summary')} subtitle={t('backtests.summarySubtitle')}>
+      <SectionCard captureId={native ? 'perpetual_summary' : undefined} captureState={native ? 'ready' : undefined} title={t('backtests.summary')}>
         <div className="snapshot-hero-shell">
           <div className="snapshot-identity-card">
             <div className="snapshot-eyebrow">{bt('目前選取', 'Current Selection')}</div>
             <div className="snapshot-strategy-title">{detail.strategy_summary?.display_label || detail.label}</div>
-            <div className="snapshot-strategy-subtitle">
-              {language === 'zh-Hant'
-                ? '目前參數組合的回測摘要，先檢視主要指標，再深入圖表與交易紀錄。'
-                : 'Backtest summary for the active parameter set. Read headline metrics first, then inspect charts and trade records.'}
-            </div>
             <div className="snapshot-meta-grid">
               {native ? nativeHeader.map(([label, value]) => (
                 <div key={label} className="snapshot-meta-pill">
@@ -2790,9 +2776,8 @@ export function BacktestsPage() {
 
       <SectionCard
         title={t('backtests.contextPanels')}
-        subtitle={language === 'zh-Hant' ? '將交易品質、風險與基準資訊分組顯示，方便快速檢視。' : 'Grouped trade quality, risk, and benchmark information for quick review.'}
+        actions={native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉週期與舊版交易次數的定義不同，不互相代填。市場價格參考不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and closed cycles do not substitute for legacy trade counts. Market price references are not buy-and-hold performance.')} /> : undefined}
       >
-        {native ? <p className="muted">{bt('未提供的指標不可用；成交筆數、已平倉週期與舊版交易次數的定義不同，不互相代填。市場價格參考不代表買入持有績效。', 'Unprovided metrics are unavailable. Fill counts and closed cycles do not substitute for legacy trade counts. Market price references are not buy-and-hold performance.')}</p> : null}
         {native ? <SelectedNativeAnalysis key={`${runId}:${backtestId}`} detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null}
         <div className="snapshot-context-grid">
           {!native ? <div className="kpi-panel" data-private-strategy>

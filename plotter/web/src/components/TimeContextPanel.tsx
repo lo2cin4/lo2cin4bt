@@ -3,7 +3,7 @@ import { SectionCard } from './SectionCard'
 import { InfoHint } from './InfoHint'
 import { useAppStore } from '../store'
 
-type TimeContextPanelProps = { summary?: Record<string, any> }
+type TimeContextPanelProps = { summary?: Record<string, any>; compact?: boolean }
 
 /** Presentation of saved facts only; unknown enums stay explicitly uninterpreted. */
 export function timeContextRows(summary: Record<string, any>, language: 'en' | 'zh-Hant') {
@@ -53,19 +53,32 @@ export function timeContextRows(summary: Record<string, any>, language: 'en' | '
   ]
 }
 
-export function TimeContextPanel({ summary = {} }: TimeContextPanelProps) {
+export function TimeContextPanel({ summary = {}, compact = true }: TimeContextPanelProps) {
   const language = useAppStore((state) => state.language)
   const context = summary.time_context || {}
   if (!context.execution?.stream_id || !context.decision?.stream_id) return null
   const rows = timeContextRows(summary, language)
-  return (
-    <SectionCard title={language === 'zh-Hant' ? '週期、時間與績效口徑' : 'Timeframe, Time, and Performance Basis'}>
-      <div className="metrics-strategy-summary time-context-panel" data-testid="time-context-panel">
+  const contents = <>
         {rows.map(row => <div className="metrics-strategy-line" key={row.label}>
           <span>{row.label} {row.hint ? <InfoHint label={row.label} body={row.hint} /> : null}</span>
           <strong>{row.value}</strong>
         </div>)}
         <ResultSource label={language==='zh-Hant'?'時間與年化來源':'Time and annualization source'} data={{time_context:context,annualization:summary.annualization}} />
+  </>
+  if (compact) {
+    const time = rows[2].value.startsWith('UTC · ') ? 'UTC' : rows[2].value
+    const preview = [rows[0].value.split(' · ')[0], time, rows[4].value.split(' · ')[0]].join(' | ')
+    return <SectionCard>
+      <details className="metrics-strategy-summary time-context-panel" data-testid="time-context-panel">
+        <summary className="rules-toggle"><span>{language==='zh-Hant'?'時間口徑':'Time basis'}</span>{' '}<strong title={preview}>{preview}</strong></summary>
+        <div className="rules-body">{contents}</div>
+      </details>
+    </SectionCard>
+  }
+  return (
+    <SectionCard title={language === 'zh-Hant' ? '週期、時間與績效口徑' : 'Timeframe, Time, and Performance Basis'}>
+      <div className="metrics-strategy-summary time-context-panel" data-testid="time-context-panel">
+        {contents}
       </div>
     </SectionCard>
   )

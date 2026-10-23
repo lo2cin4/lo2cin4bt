@@ -14,6 +14,7 @@ from runtime_contracts.windows_path_io import io_path
 MAX_FILLS = 80_000
 MAX_JOURNAL_ROWS = 100_000
 MAX_EVIDENCE_BYTES = 32 * 1024 * 1024
+MAX_SCAN_BYTES = 256 * 1024 * 1024
 
 
 def load_percentage_evidence(service, run_id, candidate_id, result, indexed, cycles, cycle_hash):
@@ -35,7 +36,7 @@ def load_percentage_evidence(service, run_id, candidate_id, result, indexed, cyc
         journal_verified = package.verify_artifact_path(run_id, journal)
         if journal != Path(result['journal_path']).resolve() or journal_verified['content_hash'] != result['journal_sha256']:
             raise ValueError('journal source binding differs')
-        if (fill_ref['row_count'] > MAX_FILLS or Path(io_path(journal)).stat().st_size > 64*1024*1024
+        if (fill_ref['row_count'] > MAX_FILLS
             or Path(io_path(fill_path)).stat().st_size > MAX_EVIDENCE_BYTES):
             return {'unavailable_reason':'percentage_input_budget_exceeded'}
         parquet = pq.ParquetFile(io_path(fill_path))
@@ -58,15 +59,18 @@ def load_percentage_evidence(service, run_id, candidate_id, result, indexed, cyc
                 or context['config']['identity'] != account['identity']
                 or any(str(context['config']['scales'][k]) != str(v) for k,v in scales.items())):
                 raise ValueError('journal account/source/scales differ')
-            if count > MAX_JOURNAL_ROWS or payload_bytes > MAX_EVIDENCE_BYTES:
+            if count > MAX_JOURNAL_ROWS or payload_bytes > MAX_SCAN_BYTES:
                 return {'unavailable_reason':'percentage_input_budget_exceeded'}
             raw_fills = {}
+            retained_bytes = len(json.dumps(cycles,allow_nan=False).encode())
+            if retained_bytes > MAX_EVIDENCE_BYTES:
+                return {'unavailable_reason':'percentage_input_budget_exceeded'}
             rows = 0
             consumed = len(context_bytes)
             for cursor, record_bytes in connection.execute('select cursor,record from execution_journal_rows order by cursor'):
                 rows += 1
                 consumed += len(record_bytes)
-                if rows > MAX_JOURNAL_ROWS or consumed > MAX_EVIDENCE_BYTES:
+                if rows > MAX_JOURNAL_ROWS or consumed > MAX_SCAN_BYTES:
                     return {'unavailable_reason':'percentage_input_budget_exceeded'}
                 if cursor != rows:
                     raise ValueError('journal cursor count differs')
@@ -77,7 +81,14 @@ def load_percentage_evidence(service, run_id, candidate_id, result, indexed, cyc
                     event = raw['event_id']
                     if event in raw_fills or len(raw_fills) >= MAX_FILLS:
                         raise ValueError('duplicate/oversized raw fills')
-                    raw_fills[event] = fill
+                    # Retain only the exact receipt fields used below. Large
+                    # mark/account snapshots remain in this streamed row.
+                    retained = {k:fill[k] for k in ('order_id','price','quantity')}
+                    retained['account_receipt'] = {k:raw[k] for k in ('event_id','opened_quantity','closed_quantity')}
+                    retained_bytes += len(json.dumps(retained,allow_nan=False).encode())
+                    if retained_bytes > MAX_EVIDENCE_BYTES:
+                        return {'unavailable_reason':'percentage_input_budget_exceeded'}
+                    raw_fills[event] = retained
             if rows != count:
                 raise ValueError('journal row count differs')
         fills = []

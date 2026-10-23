@@ -229,6 +229,65 @@ class CashAnalysisContract:
             raise ValueError('complete native valuation population differs')
         return dict(run_id=self.run, candidate_id=self.candidate, source_hash=vv['content_hash'], currency=link['currency'], money_scale=link['money_scale'], valuations=rows), None
 
+    def financial_evidence(self, path, fills):
+        """Losslessly bind verified financial event order to the fill projection."""
+        table = pq.ParquetFile(io_path(path))
+        if table.metadata.num_rows > 250000 or Path(io_path(path)).stat().st_size > self.MAX_INPUT_BYTES:
+            raise OverflowError('financial evidence scan budget exceeded')
+        required = {'stable_event_id', 'event_order', 'fill_id', 'event_kind',
+                    'effective_time_decimal', 'sequence_decimal', 'canonical_payload'}
+        if set(table.schema_arrow.names) != required:
+            raise ValueError('financial event schema differs')
+        by_id = {f['fill_id']: f for f in fills}
+        if len(by_id) != len(fills):
+            raise ValueError('financial fill identity duplicated')
+        seen, bound, splits = set(), set(), []
+        previous_order, previous_key, previous_fill_order, retained, scanned = 0, None, 0, 0, 0
+        for batch in table.iter_batches(batch_size=200):
+            for row in batch.to_pylist():
+                size = len(row['canonical_payload'].encode())
+                scanned += size
+                if size > 1024 * 1024 or scanned > 256 * 1024 * 1024:
+                    raise OverflowError('financial event payload budget exceeded')
+                value = json.loads(row['canonical_payload'])
+                event = row['stable_event_id']
+                key = (self.exact(row['effective_time_decimal']), self.exact(row['sequence_decimal']))
+                if (not isinstance(event, str) or not event or event in seen
+                    or row['event_order'] != previous_order + 1 or previous_key is not None and key <= previous_key
+                    or value.get('schema') != 'cash_financial_event.v1'
+                    or value.get('event_id') != event or value.get('event_kind') != row['event_kind']
+                    or value.get('fill_id') != row['fill_id']
+                    or value.get('effective_time_decimal') != row['effective_time_decimal']
+                    or value.get('sequence_decimal') != row['sequence_decimal']
+                    or not value.get('scope_key') or value.get('domain_key') != value['scope_key']+':event:'+event):
+                    raise ValueError('financial event identity/order differs')
+                seen.add(event); previous_order, previous_key = row['event_order'], key
+                if row['event_kind'] == 'fill':
+                    fill = by_id.get(row['fill_id'])
+                    mapping = {'event_id': 'event_id', 'instrument': 'instrument', 'order_id': 'order_id',
+                               'event_time_ns': 'effective_time_decimal', 'sequence_decimal': 'sequence_decimal',
+                               'side': 'side', 'price_atoms': 'price_decimal', 'quantity_atoms': 'quantity_decimal', 'fee_atoms': 'fee_decimal'}
+                    if (fill is None or event != row['fill_id'] or event in bound
+                        or any(fill.get(a) != value.get(b) for a, b in mapping.items())
+                        or fill.get('record_order', previous_fill_order+1) <= previous_fill_order):
+                        raise ValueError('financial fill exact-set/order differs')
+                    bound.add(event); previous_fill_order = fill.get('record_order', previous_fill_order+1)
+                    fill['financial_order'] = row['event_order']
+                elif row['fill_id'] is not None:
+                    raise ValueError('financial fill kind differs')
+                action = value.get('corporate_action') or {}
+                if row['event_kind'] == 'corporate_action' and action.get('kind') == 'split':
+                    split = {k: action.get(k) for k in ('source_action_id', 'source_row_id', 'eligible_quantity_atoms', 'split_numerator', 'split_denominator')}
+                    split.update(event_id=event, instrument=value.get('instrument'),
+                                 event_time_ns=row['effective_time_decimal'], financial_order=row['event_order'])
+                    retained += len(json.dumps(split).encode())
+                    if len(splits) >= 80000 or retained > 32 * 1024 * 1024:
+                        raise OverflowError('financial split evidence budget exceeded')
+                    splits.append(split)
+        if bound != set(by_id):
+            raise ValueError('financial fill population differs')
+        return splits
+
     def trade(self):
         try:
             record, path, verified = self.require('cash_execution_projection.v1', 'trade')
@@ -320,6 +379,11 @@ class CashAnalysisContract:
             raise ValueError('native fill count differs from validated lineage')
         self.percentage_evidence = dict(source_hashes=dict(cycles=verified['content_hash'], fills=verified['content_hash'], financial=fv['content_hash']),
             cycles=evidence_cycles, fills=evidence_fills, fill_row_count=len(evidence_fills))
+        if not percentage_budget_exceeded:
+            try:
+                self.percentage_evidence['splits'] = self.financial_evidence(fp, evidence_fills)
+            except OverflowError:
+                percentage_budget_exceeded = True
         if percentage_budget_exceeded or len(json.dumps(self.percentage_evidence).encode()) > 32 * 1024 * 1024:
             self.percentage_evidence = dict(unavailable_reason='percentage_input_budget_exceeded')
         self.expected_open = summary['open_count']

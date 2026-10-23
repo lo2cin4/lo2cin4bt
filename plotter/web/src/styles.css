@@ -1345,11 +1345,6 @@ input {
   margin-bottom: 6px;
 }
 
-.metrics-header-subtitle {
-  color: var(--text-dim);
-  margin-bottom: 14px;
-}
-
 .metrics-header-controls {
   margin-top: 10px;
   display: grid;
@@ -1523,6 +1518,24 @@ input {
   color: var(--text-dim);
   font-size: 13px;
   line-height: 1.35;
+}
+
+.rules-toggle {
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.rules-toggle strong {
+  display: inline-block;
+  max-width: calc(100% - 8rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rules-body {
+  display: grid;
+  gap: 7px;
 }
 
 .metrics-strategy-line span {

@@ -249,9 +249,6 @@ function MetricsLayout({ children }: PropsWithChildren) {
     >
       <div className="metrics-header-shell">
         <div className="metrics-header-title">{t('metrics.title')}</div>
-        <div className="metrics-header-subtitle">
-          {t('metrics.subtitle')}
-        </div>
         <ShareToolbar />
         <div className="metrics-subnav">
           <Link
@@ -324,7 +321,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
               </div>
             ) : null}
           </div>
-          <StrategyRulesPanel summary={strategySummary} loading={strategyLoading} />
+          <StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible />
         </div>
       </div>
       {children}

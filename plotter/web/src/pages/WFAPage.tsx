@@ -640,7 +640,7 @@ export function WFAPage() {
 
   return (
     <div className="page-stack">
-      <TimeContextPanel summary={strategySummary} />
+      <TimeContextPanel summary={strategySummary} compact={false} />
       <SectionCard
         title={isRollingValidation ? t('wfa.rollingValidationTitle') : t('wfa.title')}
         subtitle={

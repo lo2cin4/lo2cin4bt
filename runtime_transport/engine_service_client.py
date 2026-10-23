@@ -480,10 +480,24 @@ class EngineServiceClient:
         )
         encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
         try:
+            if envelope.get("operation") == "market_price_reference" and max_payload_bytes is not None:
+                # Only this source-row-bounded operation opts into whole encoding.
+                text = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+                byte_count = len(text.encode("utf-8"))
+                if byte_count > max_payload_bytes:
+                    raise EngineServiceError(
+                        "request_payload_too_large",
+                        "engine service request exceeds the local payload budget",
+                        context={"max_payload_bytes": int(max_payload_bytes),
+                                 "observed_payload_bytes": byte_count},
+                    )
+                encoded.write(text)
+                del text
             # Batch small JSON tokens without changing the streaming byte budget.
             pending_fragments: list[str] = []
             pending_bytes = 0
-            for fragment in encoder.iterencode(envelope):
+            fragments = () if byte_count else encoder.iterencode(envelope)
+            for fragment in fragments:
                 fragment_bytes = len(fragment.encode("utf-8"))
                 byte_count += fragment_bytes
                 if max_payload_bytes is not None and byte_count > max_payload_bytes:

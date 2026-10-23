@@ -7,6 +7,7 @@ type StrategyRulesPanelProps = {
   summary?: Record<string, any>
   loading?: boolean
   className?: string
+  collapsible?: boolean
 }
 
 const strategyRulesCopy = {
@@ -203,7 +204,7 @@ export function hasOpenEndedSourcePeriod(value: unknown) {
   return typeof value === 'string' && /(?:\blatest available\b|最新可用)/i.test(value)
 }
 
-export function StrategyRulesPanel({ summary = {}, loading = false, className = '' }: StrategyRulesPanelProps) {
+export function StrategyRulesPanel({ summary = {}, loading = false, className = '', collapsible = false }: StrategyRulesPanelProps) {
   const language = useAppStore((state) => state.language)
   const copy = strategyRulesCopy[language]
   if(loading)return <div className={`metrics-strategy-summary ${className}`} role="status">{copy.loading}</div>
@@ -234,9 +235,8 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
     valueFor('timezone_label', false),
   ], copy.unavailable, copy.loading)
 
-  return (
-    <div className={`metrics-strategy-summary ${className}`} data-private-strategy>
-      <div className="metrics-header-label">{copy.title}</div>
+  const rules = (
+    <>
       <div className="metrics-strategy-line">
         <span>{copy.asset}</span>
         <strong title={[summary.asset_label,periodVisible ? summary.period_label : null,summary.frequency_label].filter(Boolean).join(' | ')}>{context.length ? context.join(' | ') : valueFor('asset_label')}</strong>
@@ -280,6 +280,23 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
       ) : null}
       {!loading && hasRenderableStrategySummary(summary) ? <ResultSource label={language==='zh-Hant'?'策略設定來源':'Strategy config source'} data={{strategy_profile_id:summary.strategy_profile_id,period_label:summary.period_label,parameter_domain_label:summary.parameter_domain_label,mode_label:summary.mode_label,execution_label:summary.execution_label,
           calendar_id:summary.calendar_id,calendar_label:summary.calendar_label,timezone:summary.timezone,timezone_label:summary.timezone_label,frequency_label:summary.frequency_label,cost_label:summary.cost_label,entry_rule:summary.entry_rule,exit_rule:summary.exit_rule,logic_steps:summary.logic_steps}} /> : null}
-    </div>
+    </>
   )
+
+  if (collapsible) {
+    const preview = visibleValues([valueFor('asset_label'), valueFor('frequency_label'), valueFor('mode_label')], copy.unavailable, copy.loading).join(' | ')
+    return (
+      <details className={`metrics-strategy-summary metrics-strategy-disclosure ${className}`} data-private-strategy>
+        <summary className="rules-toggle">
+          <span>{copy.title}</span>{' '}
+          <strong title={preview}>{preview || copy.unavailable}</strong>
+        </summary>
+        <div className="rules-body">{rules}</div>
+      </details>
+    )
+  }
+  return <div className={`metrics-strategy-summary ${className}`} data-private-strategy>
+    <div className="metrics-header-label">{copy.title}</div>
+    {rules}
+  </div>
 }

@@ -759,7 +759,6 @@ export function MetricsOverviewPage() {
       <SectionCard
         captureId="equity_curve"
         title={t('metricsOverview.title')}
-        subtitle={language==='zh-Hant' ? '比較同一保存結果的曲線；基準只在有保存來源時顯示。' : 'Compare saved curves; a benchmark is shown only when its saved source is available.'}
       >
         <div className="control-row control-row-wrap">
           <select className="text-input" aria-label={language==='zh-Hant'?'策略分組':'Strategy category'} value={effectiveCategory} onChange={(event) => setSelectedCategory(event.target.value)}>

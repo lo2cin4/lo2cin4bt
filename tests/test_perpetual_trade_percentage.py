@@ -12,7 +12,7 @@ import pytest
 from app.api.perpetual_trade_evidence import load_percentage_evidence, validate_percentage_analysis
 
 
-def source(tmp_path, mutation=None):
+def source(tmp_path, mutation=None, *, journal_padding=0, row_count=1, cycles=None):
     path=tmp_path/'fills.parquet'; journal=tmp_path/'period.sqlite'
     scales=dict(money_scale=0,price_scale=0,quantity_scale=0,money_increment=1,price_increment=1,quantity_increment=1)
     account=dict(identity={'candidate_id':'c'},scales=scales)
@@ -22,16 +22,20 @@ def source(tmp_path, mutation=None):
     if mutation=='price':raw[0]['price']=11
     if mutation=='duplicate':raw.append(copy.deepcopy(raw[0]))
     if mutation=='missing_receipt':raw[0].pop('account_receipt')
-    record=json.dumps({'outcome':{'Activation':{'fills':raw}}}).encode()
+    record=json.dumps({'outcome':{'Activation':{'fills':raw}}, 'padding':'x'*journal_padding}).encode()
+    records = [record] + [json.dumps({'outcome':{},'padding':'x'*journal_padding}).encode()]*(row_count-1)
+    payload_bytes=sum(map(len,records))
     conn=sqlite3.connect(journal)
     conn.execute('create table execution_journal_meta(singleton,schema,context,count,digest,payload_bytes)')
     conn.execute('create table execution_journal_rows(cursor,record)')
-    conn.execute('insert into execution_journal_meta values(1,?,?,?,?,?)',('execution_journal.v1',context,1,'digest',len(record)))
-    conn.execute('insert into execution_journal_rows values(1,?)',(record,));conn.commit();conn.close()
+    conn.execute('insert into execution_journal_meta values(1,?,?,?,?,?)',('execution_journal.v1',context,row_count,'digest',payload_bytes))
+    conn.executemany('insert into execution_journal_rows values(?,?)',enumerate(records,1))
+    if mutation=='cursor':conn.execute('update execution_journal_rows set cursor=2 where cursor=1')
+    conn.commit();conn.close()
     pq.write_table(pa.Table.from_pylist([dict(Backtest_id='c',fill_id='f',order_id='o',side='buy',quantity_atoms='2',price_atoms='10',open_cycle_id='1',close_cycle_id=None)]),path)
     digest=lambda p:'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
     ref=dict(path=str(path),sha256=digest(path),row_count=1)
-    receipt=dict(journal_head=dict(count=1,digest='digest',payload_bytes=len(record)),execution_context_sha256=hashlib.sha256(context).hexdigest(),source_binding_sha256='source')
+    receipt=dict(journal_head=dict(count=row_count,digest='digest',payload_bytes=payload_bytes),execution_context_sha256=hashlib.sha256(context).hexdigest(),source_binding_sha256='source')
     result=dict(artifacts={'perpetual_fills':ref},journal_path=str(journal),journal_sha256=digest(journal),execution_spec={'account':account},receipt={'account_receipt':receipt})
     if mutation=='hash':ref['sha256']='sha256:'+'0'*64
     if mutation=='head':receipt['journal_head']['count']=2
@@ -47,7 +51,7 @@ def source(tmp_path, mutation=None):
     def validate(row,candidate):
         if row['Backtest_id']!=candidate:raise ValueError('foreign')
     service=SimpleNamespace(registry=SimpleNamespace(result_packages=package),_validate_row=validate)
-    evidence=load_percentage_evidence(service,'r','c',result,{'tables':{'perpetual_fills':ref}},[], 'sha256:'+'a'*64)
+    evidence=load_percentage_evidence(service,'r','c',result,{'tables':{'perpetual_fills':ref}},cycles or [], 'sha256:'+'a'*64)
     return evidence
 
 
@@ -60,7 +64,7 @@ def test_original_receipt_transport_has_no_denominator_math(tmp_path):
     assert 'opening_notional_atoms' not in e['fills'][0]
 
 
-@pytest.mark.parametrize('mutation',['hash','head','identity','count','journal_hash','receipt','price','duplicate','missing_receipt','missing_journal'])
+@pytest.mark.parametrize('mutation',['hash','head','identity','count','journal_hash','receipt','price','duplicate','missing_receipt','missing_journal','cursor'])
 def test_wrong_source_or_raw_fill_is_optional_unavailable(tmp_path,mutation):
     assert source(tmp_path,mutation)=={'unavailable_reason':'opening_evidence_unavailable'}
 
@@ -69,6 +73,28 @@ def test_fill_budget_fails_before_receipt_loading(tmp_path,monkeypatch):
     import app.api.perpetual_trade_evidence as module
     monkeypatch.setattr(module,'MAX_FILLS',0)
     assert source(tmp_path)=={'unavailable_reason':'percentage_input_budget_exceeded'}
+
+
+def test_large_streamed_journal_with_one_retained_fill_is_available(tmp_path,monkeypatch):
+    import app.api.perpetual_trade_evidence as module
+    # Scale the retained cap down: scanned non-fill payload exceeds it, while
+    # the one exact retained fill fits. No large fixture or whole-journal list.
+    monkeypatch.setattr(module,'MAX_EVIDENCE_BYTES',4096)
+    e=source(tmp_path,journal_padding=2048,row_count=8)
+    assert e['fill_row_count']==1
+    assert len(json.dumps(e).encode())<4096
+
+
+def test_actual_retained_evidence_limit_remains_unavailable(tmp_path,monkeypatch):
+    import app.api.perpetual_trade_evidence as module
+    monkeypatch.setattr(module,'MAX_EVIDENCE_BYTES',4096)
+    assert source(tmp_path,cycles=[{'cycle_id':'x'*4096}])=={'unavailable_reason':'percentage_input_budget_exceeded'}
+
+
+def test_stream_scan_limit_is_independent_and_still_bounded(tmp_path,monkeypatch):
+    import app.api.perpetual_trade_evidence as module
+    monkeypatch.setattr(module,'MAX_SCAN_BYTES',4096)
+    assert source(tmp_path,journal_padding=2048,row_count=8)=={'unavailable_reason':'percentage_input_budget_exceeded'}
 
 
 def aggregate():

@@ -87,8 +87,8 @@ function NativeCycleMetrics({report,language,cash=false}:{report:AccountTradeRep
     ['mean_net_cycle_return_fraction',text('平均已平倉淨週期報酬','Mean completed net-cycle return')],
   ] as const).map(([key,label])=>{
     const v=m?.[key],ok=valid && v && v.denominator===m.sample_count && (v.value===null && typeof v.reason==='string' || typeof v.value==='number' && Number.isFinite(v.value) && v.reason===null)
-    return [labelHelp(label,text('只計已平倉交易，不含未平倉交易。平均報酬使用每筆交易的淨報酬。','Completed trades only, excluding open trades; mean return uses each completed trade’s net return.')),ok && v.value!==null ? nativeNumber(v.value,language,'percent') : text('未提供：','Unavailable: ')+percentageReason(ok && v?.reason ? v.reason : 'cycle_metric_not_generated_or_invalid',language),JSON.stringify(v)]
-  })}/><p>{text('已平倉樣本','Completed-trade sample')}: {valid?m.sample_count:'—'} {text('筆','trades')}</p><ResultSource label={text('交易統計來源','Trade statistics source')} data={m} /></div>
+    return [labelHelp(label,text('只計已平倉交易，不含未平倉交易。平均報酬使用每筆交易的淨報酬。','Completed trades only, excluding open trades; mean return uses each completed trade’s net return.')+' '+text(`已平倉樣本：${valid?m.sample_count:'—'} 筆。`,`Completed-trade sample: ${valid?m.sample_count:'—'}.`)),ok && v.value!==null ? nativeNumber(v.value,language,'percent') : text('未提供：','Unavailable: ')+percentageReason(ok && v?.reason ? v.reason : 'cycle_metric_not_generated_or_invalid',language),JSON.stringify(v)]
+  })}/><ResultSource label={text('交易統計來源','Trade statistics source')} data={m} /></div>
 }
 
 function NativeObservationRisk({report,language,cash=false}:{report:AccountEquityReport;language:'en'|'zh-Hant';cash?:boolean}) {
@@ -275,9 +275,8 @@ function MarketPriceReferenceCard({detail,runId,candidateId,language}: {detail:P
   }) : []
   const hover='%{x}<br>'+text('基數 100','Base 100')+': %{y:.2f}<br>'+text('市場參考為非可交易帳戶','Market reference is non-tradable')+'<extra>%{fullData.name}</extra>'
   return <SectionCard title={text('市場價格參考（非可交易帳戶）','Market price reference (non-tradable account)')}
-    subtitle={text('基數 100 只作相同起點的圖形比較，不是帳戶收益或超額收益。','Base 100 is a common starting point for visual comparison, not account returns or excess returns.')}>
+    actions={<InfoHint label={text('市場價格參考','Market price reference')} body={text('基數 100 只作相同起點的圖形比較，不是帳戶收益或超額收益。參考線沒有模擬手續費、資金費、滑點、保證金或清算；不是已執行的買入持有基準帳戶。','Base 100 is a common starting point for visual comparison, not account returns or excess returns. The reference line does not simulate fees, funding, slippage, margin or liquidation; it is not an executed buy-and-hold benchmark account.')} />}>
     <div data-testid="market-price-reference" style={{minWidth:0,overflowWrap:'anywhere'}}>
-      <p>{text('參考線沒有模擬手續費、資金費、滑點、保證金或清算；不是已執行的買入持有基準帳戶。','The reference line does not simulate fees, funding, slippage, margin or liquidation; it is not an executed buy-and-hold benchmark account.')}</p>
       {summaryOnly ? <p data-testid="market-reference-summary">{text('僅保存摘要；需完整重播保存資料後才有市場價格參考。','Summary only; a full saved replay is required for the market price reference.')}</p>
         : query.isFetching ? <p>{text('載入市場價格參考…','Loading market price reference…')}</p>
         : query.error || report && !valid ? <p role="alert" data-testid="market-reference-error">{text('市場參考來源或報告契約錯誤，未顯示數值。','Market reference source or report contract error; values are not displayed.')}</p>
@@ -354,7 +353,7 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
       Boolean(valid && report.available && (!report.histogram.length || renderedReport === report)
         && (!stats?.completed_count || renderedOutcome===report) && (!report.positive_lorenz || renderedLorenz===report)
         && (!percentage.available || (!percentage.histogram.length || renderedPercentage===report) && (!percentage.acf.available || renderedAcf===report))),report?.reason || 'trade_report_invalid')}
-    title={text('交易品質', 'Trade quality')} subtitle={text('使用所選候選的保存成交與交易統計。', 'Saved fills and trade statistics for the selected candidate.')}>
+    title={text('交易品質', 'Trade quality')}>
     <div data-testid="perpetual-trade-quality" style={{minWidth:0,overflowWrap:'anywhere'}}>
       {summaryOnly ? <p>{text('僅保存摘要；請重播所選候選以產生交易報告。', 'Summary only; replay the selected candidate to generate a trade report.')}</p>
         : query.isFetching ? <p>{text('載入交易報告…', 'Loading trade report…')}</p>
@@ -375,14 +374,13 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
           ['positive_net_realized_atoms',text('正損益合計','Positive PnL')],['negative_net_realized_atoms',text('負損益合計','Negative PnL')],
           ['completed_net_realized_atoms',text('已平倉淨損益','Closed net PnL')],
         ] as const).map(([key,label])=><div className="metric-card compact" key={key}><div className="metric-label">{label}</div><ReportMoneyValue value={stats[key]} scale={account.scales.money_scale} currency={account.identity.base_currency} testId={'trade-report-'+key} /></div>)}</div>
-        <p data-testid="trade-report-mean-amount" title={stats.mean_pnl ? `${exactPerpetualAmount(stats.mean_pnl.atoms_numerator,account.scales.money_scale)} ${account.identity.base_currency} / ${stats.mean_pnl.completed_cycle_denominator}` : undefined}>{labelHelp(text('平均交易損益','Mean trade PnL'),cash ? text('淨損益合計除以已平倉週期數，四捨五入至小數點後兩位；精確分數保留在提示與原始紀錄。','Total net PnL divided by completed cycles, rounded to two decimal places; the exact fraction remains in the tooltip and original records.') : text('以淨損益合計 ÷ 已平倉筆數表示，合計為兩位小數約數；精確分數保留在原始紀錄。','Shown as total net PnL ÷ completed-trade count. The total is rounded to two decimals; original records retain the exact fraction.'))}: {stats.mean_pnl
-          ? cash ? meanPerpetualAmount(stats.mean_pnl.atoms_numerator,stats.mean_pnl.completed_cycle_denominator,account.scales.money_scale)+' '+account.identity.base_currency : amount(stats.mean_pnl.atoms_numerator)+' ÷ '+stats.mean_pnl.completed_cycle_denominator : text('未提供：沒有已平倉週期','Not provided: no completed cycles')}</p>
+        <p data-testid="trade-report-mean-amount" title={stats.mean_pnl ? `${exactPerpetualAmount(stats.mean_pnl.atoms_numerator,account.scales.money_scale)} ${account.identity.base_currency} / ${stats.mean_pnl.completed_cycle_denominator}` : undefined}>{labelHelp(text('平均交易損益','Mean trade PnL'),text('淨損益合計除以已平倉週期數，四捨五入至小數點後兩位；精確分數保留在提示與原始紀錄。','Total net PnL divided by completed cycles, rounded to two decimal places; the exact fraction remains in the tooltip and original records.'))}: {stats.mean_pnl
+          ? meanPerpetualAmount(stats.mean_pnl.atoms_numerator,stats.mean_pnl.completed_cycle_denominator,account.scales.money_scale)+' '+account.identity.base_currency : text('未提供：沒有已平倉週期','Not provided: no completed cycles')}</p>
         <p data-testid="trade-report-profit-factor">{labelHelp(text('獲利因子','Profit factor'),text('盈利合計除以虧損合計的絕對值；沒有可用分母時不提供。','Total profits divided by the absolute total losses; unavailable without a valid denominator.'))}: {stats.profit_factor === null ? text('未提供','Not provided') : stats.profit_factor.toFixed(2)}</p>
-        <p data-testid="trade-report-concentration" title={top ? JSON.stringify(top) : 'positive completed cycles: top ceil(20%)'}>{labelHelp(text('盈利集中度','Profit concentration'),text('盈利最多的前兩成已平倉盈利交易，占全部盈利的比例；筆數向上取整。','Share of total positive profit earned by the top fifth of completed winning trades, with the count rounded up.'))}: {top
-          ? `${top.selected_cycle_count} / ${top.positive_cycle_count} · ${amount(top.selected_positive_atoms)} / ${amount(top.all_positive_atoms)} · ${text('比例','fraction')} ${cash ? nativeNumber(top.fraction,language,'percent') : top.fraction.toFixed(2)}`
+        <p data-testid="trade-report-concentration" title={top ? JSON.stringify(top) : 'positive completed cycles: top ceil(20%)'}>{labelHelp(text('盈利集中度','Profit concentration'),text('盈利最多的前兩成已平倉盈利交易，占全部盈利的比例；筆數向上取整。','Share of total positive profit earned by the top fifth of completed winning trades, with the count rounded up.')+(top?` ${text('筆數','Trades')}: ${top.selected_cycle_count} / ${top.positive_cycle_count}; ${text('盈利金額','Positive profit')}: ${exactPerpetualAmount(top.selected_positive_atoms,account.scales.money_scale)} / ${exactPerpetualAmount(top.all_positive_atoms,account.scales.money_scale)} ${account.identity.base_currency}.`:''))}: {top
+          ? <strong>{nativeNumber(top.fraction,language,'percent')}</strong>
           : text('未提供','Not provided')}</p>
         <NativeCycleMetrics report={report} language={language} cash={cash} />
-        <h3>{labelHelp(text('交易圖表說明','Trade chart guide'),text('Gini（吉尼係數）越高，盈利越集中；集中曲線比較交易筆數與盈利的累計比例。自相關（ACF）比較相隔幾筆交易的報酬關聯，參考帶不能當作顯著性結論。','Higher Gini means more concentrated profits. The concentration curve compares cumulative trades and profits. ACF compares returns separated by a number of trades; its reference band does not establish significance.'))}</h3>
         <PerpetualTradeAnalysisCharts report={report} language={language} onRendered={kind=>{
           if(kind==='outcome') setRenderedOutcome((current:unknown)=>current===report?current:report)
           else setRenderedLorenz((current:unknown)=>current===report?current:report)
@@ -391,13 +389,12 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
           if(kind==='percentage')setRenderedPercentage((current:unknown)=>current===report?current:report)
           else setRenderedAcf((current:unknown)=>current===report?current:report)
         }} onError={()=>setFailedReport(report)} />
-        <p data-testid="trade-report-amount-basis">{text(`以下為已實現淨損益 ${account.identity.base_currency} 金額分佈，與上方百分比報酬分開。`,`Distribution of net realized ${account.identity.base_currency} amounts, separate from percentage returns above.`)}</p>
+        <h3 data-testid="trade-report-amount-basis">{labelHelp(text('損益金額分佈','PnL amount distribution'),text(`已實現淨損益 ${account.identity.base_currency} 金額分佈，與百分比報酬分開。各柱依下列金額區間排序；完整金額可選取複製。`,`Distribution of net realized ${account.identity.base_currency} amounts, separate from percentage returns. Bars follow the amount ranges below; exact amounts can be selected and copied.`))}</h3>
         {report.histogram.length ? <div data-testid="trade-report-histogram"><Plot onInitialized={()=>setRenderedReport(report)} onUpdate={()=>setRenderedReport((current: unknown)=>current === report ? current : report)} onError={()=>setFailedReport(report)} data={[{type:'bar',
           x:report.histogram.map(bin=>amount(bin.lower_atoms)+' → '+amount(bin.upper_atoms)),y:report.histogram.map(bin=>bin.count),
           hovertemplate:'%{x}<br>%{y}<extra></extra>'}]}
           layout={makeChartLayout({autosize:true,xTitle:text(`損益金額區間（${account.identity.base_currency}）`,`PnL amount range (${account.identity.base_currency})`),yTitle:text('已平倉交易數','Completed trade count'),xaxis:{type:'category',showticklabels:false,automargin:true}})}
           config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'280px'}} />
-          <p className="muted">{text('各柱依下列金額區間排序；完整金額可選取複製。','Bars follow the amount ranges below; exact amounts can be selected and copied.')}</p>
           <details data-testid="trade-report-exact-bins"><summary>{text(`查看全部 ${report.histogram.length} 個分桶的精確金額`,`View exact amounts for all ${report.histogram.length} bins`)}</summary><dl>{report.histogram.map((bin,index)=><div key={index}><dt>{amount(bin.lower_atoms)} → {amount(bin.upper_atoms)}</dt><dd>{bin.count} {text('筆','trades')}</dd></div>)}</dl></details>
         </div> : null}
         </>}
@@ -473,7 +470,7 @@ export function NativeEquityReportCard({query,account,summaryOnly=false,runId,ca
     {...captureStatus(query.isFetching,Boolean(query.error || report && !valid || report && failedReport === report),report?.available,
       Boolean(valid && report.available && (!report.display_points.length || renderedReport === report)
         && (!report.months.length || renderedMonths === report)),report?.reason || 'equity_report_invalid')}
-    title={text('回撤與觀察區間報酬','Drawdown and observed period returns')} subtitle={text('報酬與回撤取自保存結果；曲線顯示部分估值點。','Returns and drawdowns use the saved report; the chart displays sampled valuations.')}>
+    title={text('回撤與觀察區間報酬','Drawdown and observed period returns')}>
     <div data-testid="perpetual-equity-report" style={{minWidth:0,overflowWrap:'anywhere'}}>
       {summaryOnly ? <p>{text('僅保存摘要；請重播所選候選以產生估值報告。','Summary only; replay the selected candidate to generate an equity report.')}</p>
         : query.isFetching ? <p>{text('載入估值報告…','Loading equity report…')}</p>
@@ -484,7 +481,7 @@ export function NativeEquityReportCard({query,account,summaryOnly=false,runId,ca
           <div className="metric-card compact"><div className="metric-label">{text('期初淨值','Opening equity')}</div><ReportMoneyValue value={stats.opening_equity_atoms} scale={account.scales.money_scale} currency={account.identity.base_currency} testId="equity-report-opening" /></div>
           <div className="metric-card compact"><div className="metric-label">{text('期末淨值','Terminal equity')}</div><ReportMoneyValue value={stats.terminal_equity_atoms} scale={account.scales.money_scale} currency={account.identity.base_currency} testId="equity-report-terminal" /></div>
           <div className="metric-card compact"><div className="metric-label">{labelHelp(text('最大回撤（帶負號）','Maximum drawdown (signed)'),text('淨值從前高下跌的最大比例，負號表示下跌。','Maximum drawdown (signed); see original records for the saved definition.'))}</div><strong className="metric-value" data-testid="equity-report-mdd">{percent(stats.maximum_drawdown,stats.maximum_drawdown_reason)}</strong></div>
-          <div className="metric-card compact"><div className="metric-label">{labelHelp(text('已觀察全區間簡單報酬','Observed full-range simple return'),text('保存區間的總淨值變化比例，未年化。','Observed full-range simple return; see original records for the saved definition.'))}</div><strong className="metric-value">{percent(stats.total_simple_return,stats.total_return_reason)}</strong></div>
+          <div className="metric-card compact"><div className="metric-label">{labelHelp(text('已觀察全區間簡單報酬','Observed full-range simple return'),text('保存區間的總淨值變化比例，未年化。報酬與回撤取自保存結果；曲線顯示部分估值點。','Observed full-range simple return, not annualized. Returns and drawdowns use the saved report; the chart displays sampled valuations.'))}</div><strong className="metric-value">{percent(stats.total_simple_return,stats.total_return_reason)}</strong></div>
           <div className="metric-card compact"><div className="metric-label">{labelHelp(text('平均回撤（各段最深值）','Average episode drawdown'),text('每個回撤區間的最深跌幅取平均。','Average episode drawdown; see original records for the saved definition.'))}</div><strong className="metric-value" data-testid="equity-report-average-drawdown">{riskValue(stats.average_drawdown,stats.average_drawdown_reason,true)}</strong></div>
           <div className="metric-card compact"><div className="metric-label">{labelHelp(text('恢復因子（全區間報酬／最大回撤）','Recovery factor (full-range return / max drawdown)'),text('保存區間報酬與最大回撤的比值，缺少有效分母時不提供。','Recovery factor (full-range return / max drawdown); see original records for the saved definition.'))}</div><strong className="metric-value" data-testid="equity-report-recovery-factor">{riskValue(stats.recovery_factor,stats.recovery_factor_reason)}</strong></div>
         </div>
@@ -527,8 +524,7 @@ export function NativeEquityReportCard({query,account,summaryOnly=false,runId,ca
           : <p>{text('沒有已保存月份。','No saved months.')}</p>}
         {monthlyCalendar.years.length > 12 ? <p className="muted">{text('移到方格查看數值。','Hover over a cell to view its value.')}</p> : null}
         <p className="muted">{text('＊局部期間，未證明完整日曆月覆蓋；缺月留空。','* Partial coverage; full calendar-month coverage is not verified. Missing months stay blank.')}</p>
-        <h3>{text('年度觀察','Annual observations')}</h3>
-        <p className="muted">{text('只涵蓋已觀察區間，未證明完整年度；日期可在表格提示及進階來源查看。','Observed coverage only; a complete year is not verified. Dates remain in table hints and advanced sources.')}</p>
+        <h3>{labelHelp(text('年度觀察','Annual observations'),text('只涵蓋已觀察區間，未證明完整年度；日期可在表格提示及進階來源查看。','Observed coverage only; a complete year is not verified. Dates remain in table hints and advanced sources.'))}</h3>
         <div className="data-table-wrap" style={{maxHeight:'24rem',overflow:'auto'}}><table className="data-table annual-observation-summary" data-testid="equity-report-year-summary"><thead><tr><th>{text('年份','Year')}</th><th>{text('報酬','Return')}</th><th>{text('觀察筆數','Observations')}</th></tr></thead><tbody>{report.years.map(period=><tr key={period.period} title={period.first_session_label+' → '+period.last_session_label}><td>{period.period}</td><td>{percent(period.simple_return,period.reason)}</td><td>{period.observation_count}</td></tr>)}</tbody></table></div>
         <details data-testid="equity-report-period-details"><summary>{text('月年資料明細','Month and year source rows')}</summary>
         {([['months',text('月度觀察區間','Monthly observed periods')],['years',text('年度觀察區間','Yearly observed periods')]] as const).map(([key,title])=><div key={key} data-testid={'equity-report-'+key}>
@@ -563,6 +559,9 @@ function PerpetualSourceCostCard({ detail, runId, language }: { detail: Perpetua
   const source = detail.source_audit
   const audit = source?.available === true && source.scope === 'run' && source.run_id === runId
     && source.audit && Array.isArray(source.input_sources) && Array.isArray(source.warnings) ? source : null
+  const complete = audit?.lineage_status === 'complete' && audit.audit.audit_available === true
+  const coverageHelp = text('來源檢查屬這次回測批次，不能證明每個候選完整覆蓋或沒有前視資料。缺值率為零也不能代替完整稽核。', 'Source checks cover this run, not certified candidate coverage or absence of lookahead. Zero missing values do not replace a complete audit.')
+    + (complete ? '' : text('未有完整覆蓋稽核；行數和缺值率不證明全期間齊全。', ' A complete coverage audit is missing; row counts and missing-value rates do not establish full-period coverage.'))
   const model = detail.execution_spec
   const currency = model.account.identity.base_currency
   const amount = (value: unknown) => {
@@ -574,17 +573,15 @@ function PerpetualSourceCostCard({ detail, runId, language }: { detail: Perpetua
     title={text('資料健康與成本稽核', 'Data health and cost audit')}>
     <div data-testid="perpetual-source-cost" style={{minWidth:0,overflowWrap:'anywhere'}}>
       <div className="source-health-panel" data-testid="source-health-status">
-        <h3>{labelHelp(text('資料狀態','Data status'),text('來源檢查屬這次回測批次，不能證明每個候選完整覆蓋或沒有前視資料。缺值率為零也不能代替完整稽核。','Source checks cover this run, not certified candidate coverage or absence of lookahead. Zero missing values do not replace a complete audit.'))}</h3>
-        {!source || source.available === false ? <p data-testid="perpetual-source-unavailable">{text('未提供保存來源稽核；資料健康尚未確認。','Saved source audit is missing; data health is unverified.')}</p>
-          : !audit ? <p className="page-error" role="alert" data-testid="perpetual-source-error">{text('無法核對來源；資料健康尚未確認。','Source verification failed; data health is unverified.')}</p>
+        {!source || source.available === false ? <p data-testid="perpetual-source-unavailable">{labelHelp(text('未提供保存來源稽核；資料健康尚未確認。','Saved source audit is missing; data health is unverified.'),coverageHelp)}</p>
+          : !audit ? <p className="page-error" role="alert" data-testid="perpetual-source-error">{labelHelp(text('無法核對來源；資料健康尚未確認。','Source verification failed; data health is unverified.'),coverageHelp)}</p>
           : <>
+            <p data-testid={complete ? 'perpetual-source-complete' : 'perpetual-source-partial'}>{labelHelp(complete ? text('已提供完整稽核','Complete audit supplied') : text('待核實','Unverified'),coverageHelp)}</p>
             <SummaryCards items={[
-              [text('資料稽核','Data audit'),audit.lineage_status==='complete' && audit.audit.audit_available===true ? text('已提供完整稽核','Complete audit supplied') : text('來源與覆蓋待核實','Source and coverage unverified')],
               [text('保存行數','Saved rows'),count(audit.audit.row_count)],
               [text('重複時間','Duplicate timestamps'),count(audit.audit.duplicate_timestamp_count)],
               [labelHelp(text('缺值比率','Missing ratio'),text('沿用保存來源的缺值比率；未提供完整覆蓋稽核時，不能據此判定資料健康。','Saved missing-value ratio; without a complete coverage audit this cannot certify data health.')),typeof audit.audit.missing_ratio==='number'?(audit.audit.missing_ratio*100).toFixed(2)+'%':notProvided,String(audit.audit.missing_ratio)],
             ]}/>
-            {audit.lineage_status!=='complete' || audit.audit.audit_available!==true ? <p className="result-status-note" data-testid="perpetual-source-partial">{text('未有完整覆蓋稽核；行數和缺值率不證明全期間齊全。','A complete coverage audit is missing; row counts and missing-value rates do not establish full-period coverage.')}</p> : null}
             <div className="source-provider-list">{audit.input_sources.map((item,index)=><p key={index}>{declared(item.provider)} · {item.symbols?.join(', ')||notProvided}{item.requested_start && item.requested_end ? ' · '+readableUtcRange(item.requested_start,item.requested_end) : ''}</p>)}</div>
             {audit.warnings.length ? <p className="result-status-note" data-testid="source-warning-summary">{text('來源警示','Source warnings')}: {audit.warnings.length} {text('項，請查看來源紀錄','; see source records')}</p> : null}
           </>}
@@ -602,8 +599,8 @@ function PerpetualSourceCostCard({ detail, runId, language }: { detail: Perpetua
         <p>{text('滑點是執行價格假設，不另作結算費用。','Slippage is an execution-price assumption, not another settled fee.')}</p>
         <p data-testid="liquidation-policy-summary">{model.liquidation_policy==='reject_unsupported.v1' ? text('未模擬強平成交；需要強平的回測會被拒絕。','Liquidation fills are not modeled; runs requiring liquidation are rejected.') : declared(model.liquidation_policy)}</p>
       </div></details>
-      <div data-testid="perpetual-ledger-cost">
-        <h3>{labelHelp(text('帳戶成本與結果','Account costs and results'),text('所選候選帳本已保存的累計金額。資金費淨額包含收取與支付；滑點已反映在成交價格。','Saved cumulative ledger amounts. Net funding includes receipts and payments; slippage is reflected in fill prices.'))}</h3>
+      <details className="result-audit-details" data-testid="perpetual-ledger-cost">
+        <summary>{labelHelp(text('帳戶成本與結果','Account costs and results'),text('所選候選帳本已保存的累計金額。資金費淨額包含收取與支付；滑點已反映在成交價格。','Saved cumulative ledger amounts. Net funding includes receipts and payments; slippage is reflected in fill prices.'))}</summary>
         <div className="metric-grid metric-grid-tight">{[
           ['fees', text('累計手續費', 'Cumulative fees')], ['funding_net', text('資金費淨額', 'Funding net')],
           ['wallet', text('終值現金餘額', 'Terminal wallet')], ['equity', text('終值帳戶淨值', 'Terminal equity')],
@@ -611,7 +608,7 @@ function PerpetualSourceCostCard({ detail, runId, language }: { detail: Perpetua
           <div className="metric-label">{label}</div><strong className="metric-value metric-value-small" title={exactPerpetualAmount(detail.summary.terminal[key],model.account.scales.money_scale)}>{amount(detail.summary.terminal[key])}</strong><span> {currency}</span>
         </div>)}</div>
         <ResultSource label={text('精確成本、帳本及執行假設','Exact costs, ledger and execution assumptions')} data={{execution_spec:model,terminal:detail.summary.terminal}} />
-      </div>
+      </details>
     </div>
   </SectionCard>
 }
@@ -620,8 +617,7 @@ export function NativePricePanel({ runId, candidateId, language, onFill, kind='p
   runId: string; candidateId: string; language: 'en' | 'zh-Hant'; onFill?: (id: string) => void; kind?: 'perpetual' | 'cash'
 }) {
   const text = (chinese: string, english: string) => language === 'zh-Hant' ? chinese : english
-  const [mode, setMode] = useState<'candlestick' | 'line'>('candlestick')
-  const [markersVisible, setMarkersVisible] = useState(true)
+  const [display, setDisplay] = useState<{mode:'candlestick'|'line';markersVisible:boolean}|null>(null)
   const [selectedFill,setSelectedFill]=useState<string|null>(null)
   const cash=kind==='cash', prefix=cash?'cash':'perpetual'
   const query = useQuery({ queryKey: [prefix+'-price-chart', runId, candidateId],
@@ -642,6 +638,11 @@ export function NativePricePanel({ runId, candidateId, language, onFill, kind='p
       return result
     }, retry: false, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false })
   const chart = query.data && 'price_chart' in query.data ? query.data.price_chart : null
+  const dense = Boolean(chart && chart.displayed_fill_count > 300)
+  const {mode,markersVisible} = display ?? {mode:dense?'line' as const:'candlestick' as const,markersVisible:!dense}
+  useEffect(() => {
+    if (chart) setDisplay(current => current ?? {mode:dense?'line':'candlestick',markersVisible:!dense})
+  }, [chart,dense])
   const selected=chart?.markers.find(marker=>marker.fill_id===selectedFill)
   const sourceAxis=cash && query.data && 'axes' in query.data?query.data.axes.y:''
   const currency=/^Raw tradable price \(([^()]+)\)$/.exec(sourceAxis)?.[1]
@@ -675,7 +676,7 @@ export function NativePricePanel({ runId, candidateId, language, onFill, kind='p
   return <SectionCard captureId={cash?'cash_spot_price':'perpetual_price'}
     {...captureStatus(query.isFetching,Boolean(query.error || chart && failedChart === chart),query.data && 'available' in query.data ? false : chart ? chart.bars.length > 0 : undefined,
       Boolean(chart && renderedChart === chart),query.data && 'reason' in query.data ? query.data.reason : chart && !chart.bars.length ? 'no_price_bars' : 'price_chart_invalid')}
-    title={cash?text('原始可交易價格與原生真成交','Raw tradable price and native actual fills'):text('價格與真實成交', 'Price and actual fills')} subtitle={cash?text('封存原始報價，非策略調整價；點選只顯示此成交的原生詳情。','Sealed raw quotes, not adjusted decision prices; clicking shows local native fill details only.'):text('同一候選的已核驗保存來源；點成交標記定位原生成交。', 'Verified saved source for this candidate; click a fill marker to locate its native record.')}>
+    title={text('價格與成交','Price and fills')} actions={<InfoHint label={text('價格與成交','Price and fills')} body={cash?text('封存原始報價，非策略調整價；點選成交標記查看原始紀錄。','Sealed raw quotes, not adjusted decision prices; click a fill marker to view its original record.'):text('同一候選的已核驗保存來源；點成交標記定位原生成交。','Verified saved source for this candidate; click a fill marker to locate its native record.')} />}>
     <div data-testid={prefix+'-price-panel'}>
       {query.isFetching ? <p>{text('載入價格與成交…', 'Loading price and fills…')}</p> : null}
       {query.error ? <p role="alert" className="page-error" data-testid={prefix+'-price-error'}>{text('價格與成交對照圖暫時無法載入，請稍後重試。','The price and fill comparison could not be loaded; please try again later.')}</p> : null}
@@ -685,12 +686,12 @@ export function NativePricePanel({ runId, candidateId, language, onFill, kind='p
         : <>{query.data.reason==='unsupported_price_basis'?text('這份資料未能核實為原始可交易報價，故不顯示價格與成交對照圖。','Raw tradable prices could not be verified; the price and fill comparison is unavailable.'):text('這份結果未提供可核驗的價格來源，故不顯示價格與成交對照圖。','Verified price data is unavailable; the price and fill comparison is not shown.')} <InfoHint label={text('價格來源限制','Price source limits')} body={text('圖表需要可核對的原始報價與成交來源；調整價或無法核實的價格不能代替原始報價。這不會改變已保存的帳戶績效。','The chart requires verified raw prices and fills. Adjusted or unverified prices cannot replace raw tradable quotes. Saved account performance is unchanged.')} /></>}</p> : null}
       {chart ? <>
         <div className="inline-actions">
-          <select className="text-input text-input-compact" aria-label={text('價格圖樣式', 'Price chart style')} data-testid={prefix+'-price-mode'} value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
+          <select className="text-input text-input-compact" aria-label={text('價格圖樣式', 'Price chart style')} data-testid={prefix+'-price-mode'} value={mode} onChange={event => setDisplay({mode:event.target.value as typeof mode,markersVisible})}>
             <option value="candlestick">{text('OHLC K 線', 'OHLC candles')}</option><option value="line">{text('收盤線', 'Close line')}</option>
           </select>
-          <label><input type="checkbox" data-testid={prefix+'-price-markers-toggle'} checked={markersVisible} onChange={event => setMarkersVisible(event.target.checked)} /> {text('顯示真成交標記', 'Show actual fill markers')}</label>
+          <label><input type="checkbox" data-testid={prefix+'-price-markers-toggle'} checked={markersVisible} onChange={event => setDisplay({mode,markersVisible:event.target.checked})} /> {text('顯示真成交標記', 'Show actual fill markers')}</label>
         </div>
-        <p className="muted" data-testid={prefix+'-price-counts'}>{text('全段顯示合併柱', 'Full range aggregated bars')}: {text('原始', 'Original')} {chart.original_bar_count} · {text('顯示', 'Displayed')} {chart.displayed_bar_count} · {text('每柱含原始數見 hover', 'Source count per bar in hover')}<br />{text('真成交共', 'Actual fills')} {chart.original_fill_count} · {text('圖上', 'On chart')} {markersVisible ? chart.displayed_fill_count : 0}</p>
+        <p className="muted" data-testid={prefix+'-price-counts'}>{text('K 線','Bars')} {chart.original_bar_count.toLocaleString(language)} → {chart.displayed_bar_count.toLocaleString(language)} · {text('成交','Fills')} {chart.original_fill_count.toLocaleString(language)} → {text('最多顯示','Up to')} {chart.displayed_fill_count.toLocaleString(language)} <InfoHint label={text('價格圖抽樣','Price chart sampling')} body={text('K 線涵蓋全段並合併顯示；每柱含原始數見 hover。成交顯示數為保存抽樣可提供的標記數，不隨顯示開關改變；關閉標記不代表沒有成交。','Bars cover the full range in aggregated buckets; hover shows source rows per bar. The fill count is the saved sample available for display, regardless of the toggle. Hidden markers do not mean missing fills.')} /></p>
         {!chart.original_fill_count ? <p data-testid={prefix+'-price-no-fills'}>{text('此候選沒有真實成交。', 'This candidate has no actual fills.')}</p> : null}
         {cash?<p className="muted">{axisLabel}</p>:null}
         <div data-testid={prefix+'-price-chart'}><Plot onInitialized={()=>setRenderedChart(chart)} onUpdate={()=>setRenderedChart((current: unknown)=>current === chart ? current : chart)} onError={()=>setFailedChart(chart)} data={traces} layout={makeChartLayout({ xTitle: text('時間（UTC）', 'Time (UTC)'), yTitle: axisLabel, ...(cash?{yaxis:{tickformat:'.2f'}}:{}), xaxis: { type: 'date', rangeslider: { visible: false } }, legend: { orientation: 'h' } })}
