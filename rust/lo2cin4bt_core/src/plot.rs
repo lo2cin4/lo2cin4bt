@@ -6,6 +6,142 @@ pub const PLOT_BUNDLE_SCHEMA_VERSION: &str = "plot_bundle.v1";
 pub const MAX_PRICE_CHART_BARS: usize = 2_000;
 pub const MAX_PRICE_CHART_MARKERS: usize = 6_000;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashPriceSourceInput {
+    pub manifest: crate::market_data_kernel::MarketDataBundleV3,
+    pub bundle_root: String,
+    pub request: crate::engine_request::EngineRequestV2,
+    pub request_hash: String,
+    pub source_content_hash: String,
+    pub symbol: String,
+    pub window_start: String,
+    pub window_end: String,
+}
+
+fn cash_price_source_binding(bundle: &str, hash: &str, expected: &str,
+    policy: &serde_json::Value, sealed_policy: &serde_json::Value) -> Result<(), String> {
+    if hash != expected || bundle != format!("mdbv3-sha256-{expected}") || policy != sealed_policy {
+        return Err("cash price source identity/policy differs".into());
+    }
+    crate::market_data_kernel::stock_share_units::validate_policy(policy)
+}
+
+fn restored_price_bars(rows: &std::collections::BTreeMap<String, crate::market_data_kernel::StockBasisRow>,
+    policy: &serde_json::Value, scales: &crate::cash_quantity::ScaleSpec,
+    observations: &[(String, String, i64)], start: &str, end: &str) -> Result<Vec<PriceChartBar>, String> {
+    // Same full-source transformation and price grid used by the cash runtime.
+    // In particular, basis-tail split events are included before windowing.
+    let restored = crate::market_data_kernel::stock_share_units::financial_rows(rows, policy, scales)?;
+    let mut bars = Vec::new();
+    for (id, session, time) in observations {
+        if session.as_str() < start || session.as_str() > end { continue; }
+        let row = restored.get(id).ok_or("restored execution source missing")?;
+        if row.scope != "execution_parent" || row.session_label != *session {
+            return Err("restored execution identity differs".into());
+        }
+        bars.push(PriceChartBar { start_time_ns: time.to_string(), end_time_ns: time.to_string(),
+            open: row.quote_open, high: row.quote_high, low: row.quote_low, close: row.quote_close, source_row_count: 1 });
+    }
+    bars.sort_by_key(|bar| bar.start_time_ns.parse::<i64>().unwrap_or_default());
+    if bars.is_empty() || bars.windows(2).any(|pair| pair[0].start_time_ns == pair[1].start_time_ns) {
+        return Err("restored price observations empty/duplicated".into());
+    }
+    let size = bars.len().div_ceil(MAX_PRICE_CHART_BARS);
+    Ok(bars.chunks(size).map(|group| PriceChartBar {
+        start_time_ns: group[0].start_time_ns.clone(), end_time_ns: group.last().unwrap().end_time_ns.clone(),
+        open: group[0].open, high: group.iter().map(|row| row.high).fold(f64::NEG_INFINITY, f64::max),
+        low: group.iter().map(|row| row.low).fold(f64::INFINITY, f64::min),
+        close: group.last().unwrap().close, source_row_count: group.len() as u64,
+    }).collect())
+}
+
+pub fn project_cash_price_source(input: CashPriceSourceInput) -> Result<serde_json::Value, String> {
+    use arrow_array::{Array, Int64Array, StringArray, TimestampNanosecondArray};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use std::{collections::BTreeMap, fs::File, path::Path};
+    use serde_json::json;
+    let request = &input.request;
+    if request.request_hash != input.request_hash || request.computed_hash().map_err(|e| e.to_string())? != input.request_hash
+        || !request.data_requirements.symbols.contains(&input.symbol) {
+        return Err("cash price bound request differs".into());
+    }
+    let capability = request.simulation.cash_quantity_capability.as_ref().ok_or("cash capability missing")?;
+    let mut effective = capability.clone();
+    if let Some(overrides) = capability["instrument_policies"][&input.symbol].as_object() {
+        for (key, value) in overrides { effective.as_object_mut().ok_or("cash capability invalid")?.insert(key.clone(), value.clone()); }
+    }
+    let policy = &effective["stock_price_basis_policy"];
+    let manifest = &input.manifest;
+    let stock = manifest.tables.stock_basis_action_evidence.as_ref().ok_or("stock source missing")?;
+    if stock.row_count > 250_000 || manifest.tables.execution_rows.row_count > 250_000
+        || manifest.tables.cash_execution_evidence.as_ref().is_none_or(|spec| spec.row_count > 250_000) {
+        return Err("cash price source row budget exceeded".into());
+    }
+    cash_price_source_binding(&manifest.bundle_id, &manifest.seal.content_hash, &input.source_content_hash,
+        policy, stock.stock_price_basis_policy.as_ref().ok_or("sealed stock policy missing")?)?;
+    if manifest.tables.cash_execution_evidence.as_ref().and_then(|spec| spec.stock_price_basis_policy.as_ref()) != Some(policy)
+        || !manifest.execution_stream.symbols.contains(&input.symbol) || input.window_start > input.window_end
+        || request.data_requirements.start_date.as_ref().and_then(|date| date.get(..10)).is_some_and(|date| input.window_start.as_str() < date)
+        || request.data_requirements.end_date.as_ref().and_then(|date| date.get(..10)).is_some_and(|date| input.window_end.as_str() > date) {
+        return Err("cash price sealed policy/window differs".into());
+    }
+    let number = |name: &str| -> Result<i64, String> {
+        effective[name].as_i64().or_else(|| effective[name].as_str().and_then(|v| v.parse().ok()))
+            .ok_or_else(|| format!("cash price scale {name} missing"))
+    };
+    let scales = crate::cash_quantity::ScaleSpec {
+        money_scale: number("money_scale")?.try_into().map_err(|_| "money scale invalid")?,
+        price_scale: number("price_scale")?.try_into().map_err(|_| "price scale invalid")?,
+        quantity_scale: number("quantity_scale")?.try_into().map_err(|_| "quantity scale invalid")?,
+        money_increment: number("money_increment")?, price_increment: number("price_increment")?, quantity_increment: number("quantity_increment")?,
+    };
+    scales.validate().map_err(|e| e.to_string())?;
+    let replay = crate::market_data_kernel::replay_market_data_bundle_v3(crate::market_data_kernel::MarketDataBundleV3ReplayInput {
+        manifest: manifest.clone(), bundle_root: input.bundle_root.clone(), batch_rows: 200,
+    })?;
+    if replay.content_hash != input.source_content_hash || replay.status != "pass" { return Err("cash price replay differs".into()); }
+    let root = Path::new(&input.bundle_root);
+    let cash_spec = manifest.tables.cash_execution_evidence.as_ref().ok_or("cash source missing")?;
+    let cash_reader = ParquetRecordBatchReaderBuilder::try_new(File::open(root.join(&cash_spec.path)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?.with_batch_size(200).build().map_err(|e| e.to_string())?;
+    for batch in cash_reader {
+        let batch = batch.map_err(|e| e.to_string())?;
+        let symbols = batch.column_by_name("symbol").and_then(|a| a.as_any().downcast_ref::<StringArray>()).ok_or("cash source symbol missing")?;
+        for (name, expected) in [("price_scale", i64::from(scales.price_scale)), ("price_increment", scales.price_increment)] {
+            let values = batch.column_by_name(name).and_then(|a| a.as_any().downcast_ref::<Int64Array>()).ok_or("cash source scale missing")?;
+            if (0..batch.num_rows()).any(|i| symbols.value(i) == input.symbol && (values.is_null(i) || values.value(i) != expected)) {
+                return Err("cash price native/sealed scale differs".into());
+            }
+        }
+    }
+    let rows = crate::market_data_kernel::read_stock_basis_rows(&root.join(&stock.path))?.into_iter()
+        .filter(|(_, row)| row.symbol == input.symbol).collect::<BTreeMap<_, _>>();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(root.join(&manifest.tables.execution_rows.path)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?.with_batch_size(200).build().map_err(|e| e.to_string())?;
+    let mut observations = Vec::new();
+    for batch in reader {
+        let batch = batch.map_err(|e| e.to_string())?;
+        let text = |name: &str, index: usize| -> Result<&str, String> {
+            batch.column_by_name(name).and_then(|a| a.as_any().downcast_ref::<StringArray>())
+                .filter(|a| !a.is_null(index)).map(|a| a.value(index)).ok_or_else(|| format!("cash price source {name} missing"))
+        };
+        let times = batch.column_by_name("event_timestamp").and_then(|a| a.as_any().downcast_ref::<TimestampNanosecondArray>()).ok_or("cash price event time missing")?;
+        for i in 0..batch.num_rows() {
+            if text("symbol", i)? == input.symbol {
+                if times.is_null(i) { return Err("cash price event time null".into()); }
+                observations.push((text("source_row_id", i)?.into(), text("session_label", i)?.into(), times.value(i)));
+            }
+        }
+    }
+    let bars = restored_price_bars(&rows, policy, &scales, &observations, &input.window_start, &input.window_end)?;
+    Ok(json!({"schema_version":"cash_price_source.v1", "request_hash":input.request_hash,
+        "source_bundle_id":manifest.bundle_id,"source_content_hash":input.source_content_hash,
+        "symbol":input.symbol,"window_start":input.window_start,"window_end":input.window_end,
+        "price_scale":scales.price_scale,"price_increment":scales.price_increment,
+        "original_bar_count":bars.iter().map(|b|b.source_row_count).sum::<u64>(),"bars":bars}))
+}
+
 /// Display projection only. The caller binds sealed source and native fills;
 /// this contract never derives trades, returns or account values.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -494,5 +630,36 @@ mod tests {
             bundle.series[1].reference_id.as_deref(),
             Some("benchmark:binance:BTCUSDT")
         );
+    }
+}
+
+#[cfg(test)]
+mod restored_cash_price_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn restored_cash_price_uses_full_tail_and_rejects_wrong_binding() {
+        let policy=json!({"schema_version":"stock_price_basis_policy.v3","provider_quote_basis":"provider_split_adjusted",
+            "execution_transform":"restore_historical_share_units","source_unit_policy":"split_adjusted_prices_dividends_volume_to_asof.v1",
+            "derived_price_normalization":"simulation_price_grid_half_up.v1","basis_asof":"2024-01-04T23:00:00Z"});
+        let mut rows=std::collections::BTreeMap::new();
+        for (date,split,scope,ohlc) in [("2024-01-02",0.0,"execution_parent",[10.0,14.0,8.0,12.0]),
+            ("2024-01-03",2.0,"execution_parent",[20.0,26.0,18.0,24.0]),("2024-01-04",0.5,"basis_tail",[30.0,34.0,28.0,32.0])] {
+            rows.insert(date.into(),crate::market_data_kernel::StockBasisRow {source_row_id:date.into(),symbol:"VOO".into(),
+                session_label:date.into(),scope:scope.into(),quote_open:ohlc[0],quote_high:ohlc[1],quote_low:ohlc[2],quote_close:ohlc[3],
+                quote_volume:100.0,adj_close:None,dividends:Some(0.0),stock_splits:Some(split),source_basis:"provider_split_adjusted".into(),basis_asof:"2024-01-04T23:00:00Z".into()});
+        }
+        let scales=crate::cash_quantity::ScaleSpec {money_scale:9,price_scale:3,quantity_scale:6,money_increment:1,price_increment:1,quantity_increment:1};
+        let observations=vec![("2024-01-02".into(),"2024-01-02".into(),1),("2024-01-03".into(),"2024-01-03".into(),2)];
+        let bars=restored_price_bars(&rows,&policy,&scales,&observations,"2024-01-02","2024-01-03").unwrap();
+        // Before 2:1 split, future factors are 2 * 0.5 = 1. After it, tail factor is 0.5.
+        assert_eq!([bars[0].open,bars[0].high,bars[0].low,bars[0].close],[10.0,14.0,8.0,12.0]);
+        assert_eq!([bars[1].open,bars[1].high,bars[1].low,bars[1].close],[10.0,13.0,9.0,12.0]);
+        assert_eq!(rows["2024-01-03"].quote_high,26.0); // evidence unchanged
+        let hash="a".repeat(64);let bundle=format!("mdbv3-sha256-{hash}");
+        cash_price_source_binding(&bundle,&hash,&hash,&policy,&policy).unwrap();
+        assert!(cash_price_source_binding(&bundle,&hash,&"b".repeat(64),&policy,&policy).is_err());
+        let mut wrong=policy.clone();wrong["execution_transform"]=json!("none");
+        assert!(cash_price_source_binding(&bundle,&hash,&hash,&wrong,&policy).is_err());
     }
 }

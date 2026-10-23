@@ -545,6 +545,11 @@ def run_market_price_reference_via_cli(
     )
 
 
+def run_cash_price_source_via_cli(payload: Dict[str, Any], *, timeout: int = 30) -> Dict[str, Any]:
+    """Read-only display source using the runtime's native stock restoration."""
+    return _run_engine_service_operation("cash_price_source", payload, timeout=timeout)
+
+
 def run_plot_bundle_via_cli(
     payload: Dict[str, Any], *, timeout: int = 30
 ) -> Dict[str, Any]:

@@ -99,6 +99,7 @@ pub enum EngineOperation {
     DailyRankAccounting,
     DailyRankBatch,
     PlotBundle,
+    CashPriceSource,
     PerpetualTradeReport,
     PerpetualEquityReport,
     CashAnalysis,
@@ -500,7 +501,7 @@ where
                 "signal_timeline_batch", "calendar_same_session_batch",
                 "calendar_overlay_batch", "reset_timer_batch", "metrics_batch",
                 "metrics_parquet_preflight", "metrics_parquet", "metrics_parquet_files", "rank_selection", "daily_rank_accounting",
-                "daily_rank_batch", "plot_bundle", "perpetual_trade_report", "perpetual_equity_report", "cash_analysis", "perpetual_benchmark_report", "market_price_reference", "backtest_detail_bundle",
+                "daily_rank_batch", "plot_bundle", "cash_price_source", "perpetual_trade_report", "perpetual_equity_report", "cash_analysis", "perpetual_benchmark_report", "market_price_reference", "backtest_detail_bundle",
                 "csv_market_data_ingress", "parquet_market_data_ingress",
                 "python_connector_ingress",
                 "market_data_ingress_timeline",
@@ -1385,6 +1386,9 @@ fn execute_operation_with_cancellation_and_progress(
             parse_and_run::<DailyRankBatchInput, _, _>(payload, |input| {
                 run_daily_rank_accounting_batch(input).map_err(|exc| exc.to_string())
             })
+        }
+        EngineOperation::CashPriceSource => {
+            parse_and_run::<crate::plot::CashPriceSourceInput, _, _>(payload, crate::plot::project_cash_price_source)
         }
         EngineOperation::PlotBundle => {
             parse_and_run::<PlotProjectionInput, _, _>(payload, |input| {

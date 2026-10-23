@@ -20,6 +20,7 @@ REQUEST_SCOPED_TIMEOUT_OPERATIONS = frozenset({
     "market_data_bundle_v3_replay",
     "market_price_reference",
     "plot_bundle",
+    "cash_price_source",
     "backtest_detail_bundle",
     "perpetual_trade_report",
     "perpetual_equity_report",

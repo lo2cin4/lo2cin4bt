@@ -72,7 +72,7 @@ class CashPriceChartContract:
 
     def _load(self, run_id, candidate_id, symbol=None):
         from dataloader.market_data_bundle import MarketDataBundleV3, validate_market_data_bundle_v3_replay
-        from runtime_transport.rust_core_bridge import run_plot_bundle_via_cli
+        from runtime_transport.rust_core_bridge import run_plot_bundle_via_cli, run_cash_price_source_via_cli
         service = self.service
         package = service.registry.result_packages
         snapshot = service.registry.resolve_run_paths(run_id)['snapshot_dir'].resolve()
@@ -209,6 +209,7 @@ class CashPriceChartContract:
         session_descriptor = manifest['tables']['session_windows'][stream['session_window_table']]
         session_path = manifest_path.parent / session_descriptor['path']
         sources.append(self._hash(session_path)); refs.append(session_path.relative_to(snapshot).as_posix())
+        source_session_labels = sorted({row['session_label'] for row in executions.values()})
         executions = {k: r for k, r in executions.items() if first <= r['session_label'] <= last}
         instruments = {row['symbol'] for row in executions.values()}
         observation_symbols = {}
@@ -226,6 +227,39 @@ class CashPriceChartContract:
         instrument = symbol or instruments[0]; scales = set()
         if sorted(native['config']['universe']['symbols']) != instruments:
             raise ValueError('candidate instrument differs from sealed source')
+        restored_source = None
+        if not coinbase_raw:
+            bound_path = snapshot / 'bound_engine_request.json'
+            bound = json.loads(read_text(bound_path, encoding='utf-8'))
+            if bound.get('request_hash') != identity['request_hash']:
+                from backtester.EvaluationInterval_backtester import resolve_evaluation_interval, apply_evaluation_interval
+                interval = resolve_evaluation_interval(engine_request=bound, manifest=manifest,
+                    execution_session_labels=source_session_labels)
+                bound = apply_evaluation_interval(bound, interval)
+            if bound.get('request_hash') != identity['request_hash']:
+                raise ValueError('price source bound request differs')
+            capability = bound['simulation']['cash_quantity_capability']
+            effective = dict(capability, **capability.get('instrument_policies', {}).get(instrument, {}))
+            policy = effective.get('stock_price_basis_policy', {})
+            if not coinbase_raw and policy.get('execution_transform') == 'restore_historical_share_units':
+                if (policy != manifest['tables']['stock_basis_action_evidence'].get('stock_price_basis_policy')
+                    or policy != manifest['tables']['cash_execution_evidence'].get('stock_price_basis_policy')
+                    or {r['price_scale'] for r in evidence.values() if r['instrument_id']==instrument} != {int(effective['price_scale'])}
+                    or {r['price_increment'] for r in evidence.values() if r['instrument_id']==instrument} != {int(effective['price_increment'])}):
+                    raise ValueError('price source native/sealed policy differs')
+                restored_source = run_cash_price_source_via_cli(dict(manifest=manifest, bundle_root=str(manifest_path.parent),
+                    request=bound, request_hash=identity['request_hash'], source_content_hash=source_hash,
+                    symbol=instrument, window_start=first, window_end=last), timeout=30)
+                expected = dict(schema_version='cash_price_source.v1', request_hash=identity['request_hash'],
+                    source_bundle_id=bundle_id, source_content_hash=source_hash, symbol=instrument,
+                    window_start=first, window_end=last, price_scale=int(effective['price_scale']),
+                    price_increment=int(effective['price_increment']),
+                    original_bar_count=sum(row['symbol']==instrument for row in executions.values()))
+                if (any(restored_source.get(k)!=v for k,v in expected.items())
+                    or not isinstance(restored_source.get('bars'), list) or not 0<len(restored_source['bars'])<=2000
+                    or sum(bar['source_row_count'] for bar in restored_source['bars'])!=expected['original_bar_count']):
+                    raise ValueError('Rust restored price source identity differs')
+                selected_basis_reason = None
         bars, previous = [], None
         for key, row in executions.items():
             cash_row, quote = evidence[key], quotes[key]
@@ -238,7 +272,7 @@ class CashPriceChartContract:
                 return dict(available=False, reason='unsupported_price_basis')
             # Replay already validates the formal atom/tick normalization. Match
             # the exact pre-normalization float bits; do not invent a tolerance.
-            if not coinbase_raw and row['symbol'] == instrument and selected_basis_reason is None:
+            if not coinbase_raw and restored_source is None and row['symbol'] == instrument and selected_basis_reason is None:
                 for field in ('open', 'close'):
                     bits = struct.pack('>d', quote['quote_' + field]).hex()
                     if bits != cash_row[field + '_source_f64_bits']:
@@ -256,7 +290,12 @@ class CashPriceChartContract:
             if previous is not None and ns <= previous:
                 raise ValueError('source bars not strictly ordered')
             previous = ns; scales.add(cash_row['price_scale'])
-            bars.append(dict(start_time_ns=str(ns), end_time_ns=str(ns), open=prices[0], high=prices[1], low=prices[2], close=prices[3], source_row_count=1))
+            if restored_source is None:
+                bars.append(dict(start_time_ns=str(ns), end_time_ns=str(ns), open=prices[0], high=prices[1], low=prices[2], close=prices[3], source_row_count=1))
+        if restored_source is not None:
+            bars = restored_source['bars']
+            if scales != {restored_source['price_scale']}:
+                raise ValueError('restored price scale differs from verified source')
         if len(scales) != 1:
             raise ValueError('price scales differ')
         _, financial_path = package.require_candidate_artifact(run_id, candidate_id, ('cash_financial_events.v1',))
@@ -310,11 +349,14 @@ class CashPriceChartContract:
                 side=fill['side'], **({'order_id': fill['order_id']} if fill.get('order_id') else {})))
         if selected_basis_reason:
             return dict(available=False, reason=selected_basis_reason, instruments=instruments, selected_instrument=instrument)
-        count = len(bars); size = (count + 1999) // 2000; display = []
-        for offset in range(0, count, size):
-            group = bars[offset:offset+size]
-            display.append(dict(group[0], end_time_ns=group[-1]['end_time_ns'], high=max(b['high'] for b in group),
-                low=min(b['low'] for b in group), close=group[-1]['close'], source_row_count=len(group)))
+        count = restored_source['original_bar_count'] if restored_source else len(bars)
+        display = bars if restored_source else []
+        if restored_source is None:
+            size = (count + 1999) // 2000
+            for offset in range(0, count, size):
+                group = bars[offset:offset+size]
+                display.append(dict(group[0], end_time_ns=group[-1]['end_time_ns'], high=max(b['high'] for b in group),
+                    low=min(b['low'] for b in group), close=group[-1]['close'], source_row_count=len(group)))
         kept = markers if len(markers) <= 6000 else [markers[i*(len(markers)-1)//5999] for i in range(6000)]
         chart = dict(candidate_id=candidate_id, instrument=instrument, price_scale=next(iter(scales)),
             source=dict(bundle_id=bundle_id, content_hash=source_hash), original_bar_count=count, displayed_bar_count=len(display),
