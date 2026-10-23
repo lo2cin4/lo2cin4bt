@@ -14,6 +14,18 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 DEFAULT_IDLE_HEARTBEAT_TIMEOUT_SECONDS = 120
 
+# These operations inspect saved data. Their UI deadlines must not terminate
+# unrelated execution requests multiplexed through the same engine process.
+REQUEST_SCOPED_TIMEOUT_OPERATIONS = frozenset({
+    "market_data_bundle_v3_replay",
+    "market_price_reference",
+    "plot_bundle",
+    "backtest_detail_bundle",
+    "perpetual_trade_report",
+    "perpetual_equity_report",
+    "cash_analysis",
+})
+
 class EngineServiceError(RuntimeError):
     def __init__(
         self,
@@ -284,6 +296,11 @@ class EngineServiceClient:
         cancel_on_timeout: bool = True,
     ) -> Any:
         process = self.start()
+        abort_timed_out_request = (
+            self._cancel_request_best_effort
+            if command == "execute" and operation in REQUEST_SCOPED_TIMEOUT_OPERATIONS
+            else self._abort_timed_out_request
+        )
         resolved_request_id = request_id or f"python-{uuid.uuid4().hex}"
         response_queue: queue.Queue[Dict[str, Any]] = queue.Queue()
         with self._pending_lock:
@@ -339,7 +356,7 @@ class EngineServiceClient:
                 )
                 if remaining is not None and remaining <= 0:
                     if cancel_on_timeout:
-                        self._abort_timed_out_request(resolved_request_id)
+                        abort_timed_out_request(resolved_request_id)
                     raise EngineServiceTimeoutError(
                         "engine_service_cli",
                         int(timeout_seconds),
@@ -350,7 +367,7 @@ class EngineServiceClient:
                     idle_remaining = idle_deadline - time.monotonic()
                     if idle_remaining <= 0:
                         if cancel_on_timeout:
-                            self._abort_timed_out_request(resolved_request_id)
+                            abort_timed_out_request(resolved_request_id)
                         timeout_context = {
                             **dict(workload_context or {}),
                             "timeout_kind": "idle_heartbeat",
@@ -372,7 +389,7 @@ class EngineServiceClient:
                         response = response_queue.get(timeout=wait_timeout)
                 except queue.Empty as exc:
                     if cancel_on_timeout:
-                        self._abort_timed_out_request(resolved_request_id)
+                        abort_timed_out_request(resolved_request_id)
                     timeout_context = dict(workload_context or {})
                     if idle_deadline is not None and (
                         idle_deadline - time.monotonic() <= 0
@@ -432,7 +449,7 @@ class EngineServiceClient:
         self.cancel_request(request_id, timeout=2)
 
     def _abort_timed_out_request(self, request_id: str) -> None:
-        """Prevent timed-out work from overlapping the next service request."""
+        """Prevent stalled execution from overlapping the next service request."""
 
         self._cancel_request_best_effort(request_id)
         self.close()
