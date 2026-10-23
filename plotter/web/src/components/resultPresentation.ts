@@ -11,3 +11,14 @@ export function displayDecimal(value: string): string {
 export function shortTrackingId(value: string): string {
   return value.length > 32 ? value.slice(0, 12) + '…' + value.slice(-14) : value
 }
+
+export function ledgerValueLabel(key: string, value: unknown, language: string): string {
+  if (value === null || value === undefined) return '—'
+  if (language !== 'zh-Hant') return String(value)
+  if (key === 'completed' && typeof value === 'boolean') return value ? '已平倉' : '未平倉'
+  const labels: Record<string,string> = key === 'side'
+    ? {buy:'買入',sell:'賣出',long:'做多',short:'做空'}
+    : ['state','status'].includes(key)
+      ? {accepted:'已接受',partiallyfilled:'部分成交',filled:'已成交',canceled:'已取消',cancelled:'已取消',rejected:'已拒絕',pending:'待處理',submitted:'已送出',open:'未平倉',closed:'已平倉'} : {}
+  return labels[String(value).replace(/[_ -]/g,'').toLowerCase()] ?? String(value)
+}

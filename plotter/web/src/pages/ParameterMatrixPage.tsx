@@ -803,9 +803,7 @@ export function ParameterMatrixPage() {
   }
   if ((payload.param_axes || []).length < 2 && !isTableOnlyParameterReview) return <MissingState message={t('parameterMatrix.notEnoughParams')} />
 
-  return (
-    <div className={`page-stack matrix-results-page${derivedFromExistingResults ? ' matrix-completed' : ''}`}>
-      <TimeContextPanel summary={payload.strategy_summary} />
+  const matrixOverview = (
       <SectionCard title={t('parameterMatrix.title')} actions={<InfoHint label={t('parameterMatrix.title')} body={derivedFromExistingResults ? pm('候選排名不代表已通過後續驗證。','Candidate ranking does not establish subsequent validation.') : t('parameterMatrix.subtitle')} />}>
         <div className="parameter-workspace-topbar">
           <div className="parameter-status-strip">
@@ -857,8 +855,14 @@ export function ParameterMatrixPage() {
 
         {!!warningText && !derivedFromExistingResults ? <div className="research-warning-banner"><strong>{pm('警告', 'Warning')}</strong><span title={warningText}>{warningText}</span></div> : null}
       </SectionCard>
+  )
 
-      <SectionCard title={pm('已執行結果','Executed results')} subtitle={collapseSingleRoles || singleSavedCandidateReview
+  return (
+    <div className={`page-stack matrix-results-page${derivedFromExistingResults ? ' matrix-completed' : ''}`}>
+      <TimeContextPanel summary={payload.strategy_summary} />
+      {singleExecutedResult ? <details className="matrix-methods" data-testid="single-result-methods"><summary>{pm('參數來源與方法','Parameter source and methods')}</summary>{matrixOverview}</details> : matrixOverview}
+
+      <SectionCard title={pm('已執行結果','Executed results')} subtitle={singleExecutedResult ? parameterExecutionSummary(payload,language) : collapseSingleRoles || singleSavedCandidateReview
         ? pm('只執行 1 組參數；下方集中顯示這組結果。','Only one parameter set was executed; its results are shown together below.')
         : isTableOnlyParameterReview && payload.rows.length > 1 && executedVaryingAxisCount(payload) === 1
         ? pm('只有一條實測變動軸，不顯示二維熱圖。','Only one executed parameter axis varies; no two-dimensional heatmap is shown.')

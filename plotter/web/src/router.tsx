@@ -280,7 +280,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
           <div className="metrics-selector-stack">
             <div className="metrics-header-field">
               <div className="metrics-header-label">{t('metrics.metricsFileSelection')}</div>
-              <CustomSelect
+              <div className="metrics-name-rules" style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center'}}><div style={{flex:'1 1 20rem',minWidth:0}}><CustomSelect
                 className="metrics-header-select"
                 value={resolvedRunId}
                 placeholder={language==='zh-Hant'?'載入結果名稱…':'Loading result name…'}
@@ -300,12 +300,12 @@ function MetricsLayout({ children }: PropsWithChildren) {
                     search: { runId: nextRunId },
                   })
                 }}
-              />
+              /></div>{!isBacktestsPage ? <div style={{flex:'1 1 18rem',minWidth:0}}><StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible /></div> : null}</div>
             </div>
             {isBacktestsPage ? (
               <div className="metrics-header-field">
                 <div className="metrics-header-label">{t('metrics.backtestSelection')}</div>
-                <CustomSelect
+                <div className="metrics-name-rules" style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center'}}><div style={{flex:'1 1 20rem',minWidth:0}}><CustomSelect
                   className="metrics-header-select"
                   value={resolvedBacktestId}
                   placeholder={language==='zh-Hant'?'載入候選名稱…':'Loading candidate name…'}
@@ -317,11 +317,10 @@ function MetricsLayout({ children }: PropsWithChildren) {
                       search: { runId: resolvedRunId, backtestId: nextBacktestId },
                     })
                   }}
-                />
+                /></div><div style={{flex:'1 1 18rem',minWidth:0}}><StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible /></div></div>
               </div>
             ) : null}
           </div>
-          <StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible />
         </div>
       </div>
       {children}

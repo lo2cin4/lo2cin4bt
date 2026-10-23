@@ -11,7 +11,7 @@ import { SelectedReplayButton } from './SelectedReplayButton'
 import { PerpetualTradeAnalysisCharts } from './PerpetualTradeAnalysisCharts'
 import { PerpetualPercentageAnalysis } from './PerpetualPercentageAnalysis'
 import { percentageAnalysis, percentageReason } from './perpetualPercentage'
-import { displayDecimal, shortTrackingId } from './resultPresentation'
+import { displayDecimal, shortTrackingId, ledgerValueLabel } from './resultPresentation'
 import { TrackingId } from './TrackingId'
 import { validBenchmark } from './perpetualBenchmark'
 import { useAppStore } from '../store'
@@ -102,7 +102,7 @@ function NativeObservationRisk({report,language,cash=false}:{report:AccountEquit
       [labelHelp(text('最差 5% 平均報酬','Worst 5% mean return'),text('取最差 5% 的相鄰估值報酬平均；需等間隔資料，未年化。','Mean of the worst 5% of adjacent valuation returns; requires equal intervals and is not annualized.')),valid?nativeNumber(r.worst_05_mean_return,language,'percent'):unavailable,String(r?.worst_05_mean_return)],
     ]}/> : <p data-testid="observation-risk-unavailable">{unavailable} <InfoHint label={text('估值間隔','Valuation intervals')} body={text('此指標要求相鄰估值的 UTC 時距相同。交易日曆、夏令時間、半日市及開盤起點均可使間隔不同；不代表帳戶淨值缺失，也不換算為每日風險。','This measure requires equal UTC intervals between adjacent valuations. Trading calendars, daylight saving changes, early closes and an opening anchor can change the interval. This does not mean NAV is missing and is not converted to daily risk.')} /></p>}
     <p>{labelHelp(text('持倉時間比例','Time in market'),text('評分期間內持有部位的時間比例；這份結果缺少可核對的完整持倉時間與評分邊界。','Share of the scoring period with positions held; verified holding intervals and scoring bounds are missing.'))}：{text('未提供','Unavailable')}</p>
-    <p className="muted">{text('樣本','Sample')}: {r?.sample_count??'—'} {text('筆估值報酬；未年化','valuation returns; not annualized')}</p>
+
     <ResultSource label={text('估值風險來源','Valuation risk source')} data={{observation_risk:r,exposure:e}} />
   </div>
 }
@@ -159,8 +159,7 @@ function ledgerDisplayValue(key: string, value: unknown, scales: PerpetualScales
   const exact = rowValue(key,value,scales)
   if (key.endsWith('_ns') && /^\d{4}-\d\d-\d\dT/.test(exact)) return exact.slice(0,19).replace('T',' ')+' UTC'
   if (key.endsWith('_atoms') && !key.includes('quantity')) return displayDecimal(exact)
-  if (language === 'zh-Hant' && key === 'side') return exact === 'Buy' ? '買入' : exact === 'Sell' ? '賣出' : exact
-  return exact
+  return ledgerValueLabel(key,exact,language)
 }
 
 function marketReferenceReason(reason: unknown, language: string): string {
@@ -689,13 +688,13 @@ export function NativePricePanel({ runId, candidateId, language, onFill, kind='p
           </select>
           <label><input type="checkbox" data-testid={prefix+'-price-markers-toggle'} checked={markersVisible} onChange={event => setDisplay({mode,markersVisible:event.target.checked})} /> {text('顯示真成交標記', 'Show actual fill markers')}</label>
         </div>
-        <p className="muted" data-testid={prefix+'-price-counts'}>{text('K 線','Bars')} {chart.original_bar_count.toLocaleString(language)} → {chart.displayed_bar_count.toLocaleString(language)} · {text('成交','Fills')} {chart.original_fill_count.toLocaleString(language)} → {text('最多顯示','Up to')} {chart.displayed_fill_count.toLocaleString(language)} <InfoHint label={text('價格圖抽樣','Price chart sampling')} body={text('K 線涵蓋全段並合併顯示；每柱含原始數見 hover。成交顯示數為保存抽樣可提供的標記數，不隨顯示開關改變；關閉標記不代表沒有成交。','Bars cover the full range in aggregated buckets; hover shows source rows per bar. The fill count is the saved sample available for display, regardless of the toggle. Hidden markers do not mean missing fills.')} /></p>
+        <p className="muted" data-testid={prefix+'-price-counts'}>{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('價格圖顯示','Price chart display')} body={text(`K 線 ${chart.original_bar_count.toLocaleString(language)} → ${chart.displayed_bar_count.toLocaleString(language)}；成交 ${chart.original_fill_count.toLocaleString(language)} → 最多顯示 ${chart.displayed_fill_count.toLocaleString(language)}。K 線按全段合併，成交數不隨標記開關改變；關閉標記不代表沒有成交。`,`Bars ${chart.original_bar_count.toLocaleString(language)} → ${chart.displayed_bar_count.toLocaleString(language)}; fills ${chart.original_fill_count.toLocaleString(language)} → up to ${chart.displayed_fill_count.toLocaleString(language)} displayed. Bars aggregate the full range. Fill counts do not change with the marker toggle; hidden markers do not mean missing fills.`)} /></p>
         {!chart.original_fill_count ? <p data-testid={prefix+'-price-no-fills'}>{text('此候選沒有真實成交。', 'This candidate has no actual fills.')}</p> : null}
         {cash?<p className="muted">{axisLabel}</p>:null}
         <div data-testid={prefix+'-price-chart'}><Plot onInitialized={()=>setRenderedChart(chart)} onUpdate={()=>setRenderedChart((current: unknown)=>current === chart ? current : chart)} onError={()=>setFailedChart(chart)} data={traces} layout={makeChartLayout({ xTitle: text('時間（UTC）', 'Time (UTC)'), yTitle: axisLabel, ...(cash?{yaxis:{tickformat:'.2f'}}:{}), xaxis: { type: 'date', rangeslider: { visible: false } }, legend: { orientation: 'h' } })}
           config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'400px'}}
           onClick={(event: any) => { const id = event.points?.[0]?.customdata; if (typeof id === 'string' && chart.markers.some(marker => marker.fill_id === id)) {if(cash)setSelectedFill(id);else onFill?.(id)} }} /></div>
-        {cash && selected?<div data-testid="cash-price-selected-fill"><h3>{text('所選原生成交','Selected native fill')}</h3><TrackingId value={selected.fill_id} language={language}/><p title={selected.event_time_ns}>{time(selected.event_time_ns)} · {selected.side} · {displayDecimal(exactPerpetualAmount(selected.price_atoms,chart.price_scale))}</p><details><summary>{text('精確原始成交資料','Exact native fill data')}</summary><pre>{JSON.stringify(selected,null,2)}</pre></details></div>:null}
+        {cash && selected?<div data-testid="cash-price-selected-fill"><h3>{text('所選原生成交','Selected native fill')}</h3><TrackingId value={selected.fill_id} language={language}/><p title={selected.event_time_ns}>{time(selected.event_time_ns)} · {ledgerValueLabel('side',selected.side,language)} · {displayDecimal(exactPerpetualAmount(selected.price_atoms,chart.price_scale))}</p><details><summary>{text('精確原始成交資料','Exact native fill data')}</summary><pre>{JSON.stringify(selected,null,2)}</pre></details></div>:null}
       </> : null}
     </div>
   </SectionCard>

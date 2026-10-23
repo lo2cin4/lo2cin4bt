@@ -1,5 +1,5 @@
 import {CASH_NATIVE_KEYS,validCashPerformanceContext,validCashLedgerAnalysisContext,validCashAnalysisReports} from '../components/cashAnalysisContext'
-import { displayDecimal } from '../components/resultPresentation'
+import { displayDecimal, ledgerValueLabel } from '../components/resultPresentation'
 import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { useNavigate, useRouterState } from '../routing'
@@ -1917,10 +1917,9 @@ function CashNativeProjection({ runId, backtestId, language }: { runId: string; 
     const raw = row[key] ?? order[key]
     if (key.endsWith('_atoms')) { const exact=exactPerpetualAmount(raw, Number(key.includes('quantity') ? row.quantity_scale : key.includes('price') ? row.price_scale : row.money_scale)); return key.includes('quantity') ? exact : displayDecimal(exact) }
     if (key.endsWith('_ns') && typeof raw === 'string') { try { return new Date(Number(BigInt(raw) / 1000000n)).toISOString().slice(0,19).replace('T',' ')+' UTC' } catch { return raw } }
-    return raw === null || raw === undefined ? '—' : String(raw)
+    return ledgerValueLabel(key,raw,language)
   }
-  return <SectionCard title={zh ? '訂單與交易週期' : 'Orders and trade cycles'}>
-    <p className="muted">{zh ? '編號是內部模擬追蹤碼，並非交易所訂單或成交號；可複製完整值，點選列查看原始紀錄。' : 'IDs are internal simulation traces, not exchange order or fill IDs; copy the full value or select a row for the original record.'}</p>
+  return <SectionCard title={zh ? '委託與交易週期' : 'Orders and trade cycles'} actions={<InfoHint label={zh?'紀錄編號':'Record IDs'} body={zh?'編號用於模擬追蹤，並非交易所訂單或成交號；點選列可核對精確原始紀錄。':'IDs identify simulation records, not exchange orders or fills. Select a row for the exact original record.'} />}>
     <select value={family} onChange={event => { setFamily(event.target.value as typeof family); setPage(1); setSelected(null) }}>
       <option value="orders">{zh ? '訂單記錄' : 'Order records'}</option><option value="fills">{zh ? '成交' : 'Fills'}</option><option value="trade_cycles">{zh ? '交易週期' : 'Trade cycles'}</option>
     </select>
@@ -1957,16 +1956,12 @@ function CashFinancialDetailSection({
   const payload = query.data
   const detailAvailability = payload?.detail_availability
   const nextCursor = payload?.pagination.next_cursor
-  const title = language === 'zh-Hant' ? '逐筆現金金融明細' : 'Cash financial detail'
-  const subtitle = language === 'zh-Hant'
-    ? '只顯示 backend 已驗證並保留的委託、成交與估值資料；金融數字保留原始字串。'
-    : 'Shows only backend-verified retained orders, fills, and marks; financial values remain exact strings.'
+  const title = language === 'zh-Hant' ? '委託、成交與估值紀錄' : 'Orders, fills and valuations'
 
   return (
     <SectionCard
       captureId="cash_financial_events"
       title={title}
-      subtitle={subtitle}
       actions={
         <select
           className="text-input text-input-compact"
@@ -1986,7 +1981,7 @@ function CashFinancialDetailSection({
     >
       {query.isLoading ? <div className="muted" data-testid="cash-detail-loading">{language === 'zh-Hant' ? '正在載入逐筆明細…' : 'Loading cash detail…'}</div> : null}
       {detailAvailability === 'full' ? <CashNativeProjection runId={runId} backtestId={backtestId} language={language} /> : null}
-      {query.error ? <div className="page-error" data-testid="cash-detail-error">{language === 'zh-Hant' ? '無法載入逐筆現金金融明細。' : 'Unable to load cash financial detail.'}</div> : null}
+      {query.error ? <div className="page-error" data-testid="cash-detail-error">{language === 'zh-Hant' ? '無法載入委託、成交與估值紀錄。' : 'Unable to load cash financial detail.'}</div> : null}
       {payload && detailAvailability === 'summary' ? (
         <div className="page-warning" data-testid="cash-detail-summary">
           {language === 'zh-Hant'
@@ -2005,7 +2000,7 @@ function CashFinancialDetailSection({
       ) : null}
       {payload && detailAvailability === 'full' ? (
         <>
-          <details><summary>{language === 'zh-Hant' ? '原始事件資料' : 'Original event data'}</summary>
+          <details><summary>{language === 'zh-Hant' ? '原始紀錄（核對用）' : 'Original records (for verification)'}</summary>
           <div className="portfolio-context-rail" data-testid="cash-detail-retention">
             <div className="portfolio-context-item">
               <span className="portfolio-context-label">{language === 'zh-Hant' ? '保留模式' : 'Retention'}</span>
@@ -2037,9 +2032,9 @@ function CashFinancialDetailSection({
                       <thead>
                         <tr>
                           <th>{language === 'zh-Hant' ? '順序' : 'Order'}</th>
-                          <th>{language === 'zh-Hant' ? '時間字串' : 'Effective time'}</th>
+                          <th>{language === 'zh-Hant' ? '時間（原值）' : 'Time (original value)'}</th>
                           <th>{language === 'zh-Hant' ? '事件' : 'Event'}</th>
-                          <th>{language === 'zh-Hant' ? '金融字串' : 'Exact financial strings'}</th>
+                          <th>{language === 'zh-Hant' ? '金額與數量' : 'Amounts and quantities'}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2064,7 +2059,7 @@ function CashFinancialDetailSection({
                               <td>{String(row.event_order)}</td>
                               <td>{row.effective_time_decimal}</td>
                               <td>
-                                {row.side ? <strong data-testid="cash-order-side">{language === 'zh-Hant' ? (row.side === 'Buy' ? '買入' : '賣出') : row.side}</strong> : null}
+                                {row.side ? <strong data-testid="cash-order-side">{ledgerValueLabel('side',row.side,language)}</strong> : null}
                                 <div>{row.event_kind}</div><TrackingId value={row.stable_event_id} language={language} />
                               </td>
                               <td>{exactFields.length ? exactFields.map(([key, value]) => <div key={key}>{key}: {value}</div>) : '-'}</td>
@@ -2184,11 +2179,11 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
       <div className="metric-grid metric-grid-tight" data-testid="cash-native-metrics">{CASH_NATIVE_KEYS.map(key=><div className="metric-card compact" key={key}>
         <div className="metric-label">{metricLabelWithHint(key,language,undefined,text('指標取自獨立驗證的現金帳戶績效報告，不從帳本估值表推算。','Metrics use the separately validated cash account performance report, not calculations over the ledger valuation table.'))}</div><strong className="metric-value" data-testid={'cash-native-'+key} title={String(row[key])}>{row[key]===null?text('未提供','Unavailable'):formatMetric(key,row[key])}</strong></div>)}</div>
       <p>{text('帳戶幣別','Account currency')}: {link.currency}</p>
-      {query.isFetching?<p>{text('載入有界 NAV…','Loading bounded NAV…')}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text('NAV 來源或身份契約錯誤，未繪製曲線。','NAV source or identity contract error; curve not drawn.')}</p>:null}
+      {query.isFetching?<p>{text('載入淨值曲線…','Loading NAV curve…')}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text('NAV 來源或身份契約錯誤，未繪製曲線。','NAV source or identity contract error; curve not drawn.')}</p>:null}
       {series ? <div data-testid="cash-native-nav"><Plot data={[{type:'scatter',mode:'lines',name:text('現金帳戶 NAV','Cash account NAV'),x:series.x,y:series.y}]}
         layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:'NAV ('+link.currency+')'})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
-        <p data-testid="cash-nav-sampling">{text('完整資料點／畫面資料點','Full data points / on-screen data points')}: {link.curve_row_count} / {series.x.length} · {series.sampling.mode==='uniform_with_terminal_point' ? text('均勻取樣並保留最後一點','Uniform sampling with the final point retained') : text('依正式來源取樣，完整方式見來源細節','Sampled by the formal source; see source details for the exact method')}</p></div>:null}
-      <ResultSource label={text('正式績效與曲線來源','Formal performance and curve sources')} data={{...link,metrics:row,annualization:overview?.annualization??overview?.strategy_summary?.annualization,time_context:overview?.strategy_summary?.time_context,series_sampling:series?.sampling??null}} />
+        <p data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></p></div>:null}
+      <ResultSource label={text('帳戶績效與曲線來源','Account performance and curve sources')} data={{...link,metrics:row,annualization:overview?.annualization??overview?.strategy_summary?.annualization,time_context:overview?.strategy_summary?.time_context,series_sampling:series?.sampling??null}} />
     </>}
   </SectionCard>
 }
@@ -2247,16 +2242,12 @@ function CashValuationDetailSection({
   const finalNavAvailable = payload?.nav_status === 'available'
     && payload.series_complete
     && typeof payload.final_nav_atoms === 'string'
-  const title = language === 'zh-Hant' ? '現金帳本估值' : 'Cash ledger NAV valuation'
-  const subtitle = language === 'zh-Hant'
-    ? '保存的帳戶估值；逐筆整數及金額尺度限制可在原始紀錄查看。'
-    : 'Shows only committed and verified valuations. A valuation mark is not an order or fill; financial values remain exact strings.'
+  const title = language === 'zh-Hant' ? '帳戶淨值紀錄' : 'Account NAV records'
 
   return (
     <SectionCard
       captureId="cash_valuation"
       title={title}
-      subtitle={subtitle}
     >
       {query.isLoading ? (
         <div className="muted" data-testid="cash-valuation-loading" role="status">
@@ -2294,20 +2285,16 @@ function CashValuationDetailSection({
                 : (language === 'zh-Hant' ? '無持倉' : 'Flat')}</span>
             </div>
           </div>
-      <p className="muted" data-testid="cash-valuation-no-performance">
-        {language === 'zh-Hant'
-          ? formalPerformanceAvailable ? '此處為帳戶估值；已核驗績效見上方。' : '此處為帳戶估值；尚無已核驗績效。'
-          : formalPerformanceAvailable ? 'Account valuations; verified performance is shown above.' : 'Account valuations; verified performance is not available.'}
-      </p>
-          <ResultSource label={language==='zh-Hant'?'估值模型與帳本契約來源':'Valuation model and ledger contract source'} data={{valuation:payload,contract_note:formalPerformanceAvailable?'本表保留原生帳本估值；績效由上方另經核驗的現金帳戶績效報告提供，兩者契約分開。':'NAV 是估值資料；此結果沒有已核驗的總報酬或投資績效報告。',scale_note:'這份估值帳本未保存金額尺度；保留精確整數，未套用獨立績效報告的 money_scale。'}} />
+      {!formalPerformanceAvailable ? <p className="muted" data-testid="cash-valuation-no-performance">{language==='zh-Hant'?'尚無已核驗績效；此處保留帳戶淨值紀錄。':'Verified performance is unavailable; account NAV records remain here.'}</p> : null}
+          <ResultSource label={language==='zh-Hant'?'原始帳本與估值來源':'Original ledger and valuation source'} data={{valuation:payload,contract_note:formalPerformanceAvailable?'本表保留原生帳本估值；績效由上方另經核驗的現金帳戶績效報告提供，兩者契約分開。':'NAV 是估值資料；此結果沒有已核驗的總報酬或投資績效報告。',scale_note:'這份估值帳本未保存金額尺度；保留精確整數，未套用獨立績效報告的 money_scale。'}} />
           {payload.nav_status === 'unavailable' || !payload.series_complete ? (
             <div className="page-warning" data-testid="cash-valuation-unavailable" role="status">
               {language === 'zh-Hant' ? '缺少符合規則的估值資料。' : 'Required valuation data is unavailable.'}
               {payload.unavailable_reason ? <div className="muted">{payload.unavailable_reason}</div> : null}
             </div>
           ) : null}
-          <p className="result-status-note">{language==='zh-Hant' ? '原始估值與逐筆資料可展開查看；模型與契約說明保留於進階來源。' : 'Expand the original valuations and records below; model and contract details remain in advanced sources.'}</p>
-          <details className="result-audit-details" data-testid="cash-valuation-original"><summary>{language==='zh-Hant' ? '估值帳本原始紀錄' : 'Original valuation ledger'}</summary>
+
+          <details className="result-audit-details" data-testid="cash-valuation-original"><summary>{language==='zh-Hant' ? '原始紀錄（核對用）' : 'Original records (for verification)'}</summary>
           {finalNavAvailable ? (
             <div className="portfolio-context-item" data-testid="cash-valuation-final-nav">
               <span className="portfolio-context-label">{language === 'zh-Hant' ? '最後 NAV（原始 atoms）' : 'Final NAV (raw atoms)'}</span>

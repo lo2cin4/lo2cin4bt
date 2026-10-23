@@ -278,7 +278,7 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
           <strong title={[summary.calendar_label,summary.calendar_id,summary.timezone_label,summary.timezone].filter(Boolean).join(' | ')}>{calendar.join(' | ')}</strong>
         </div>
       ) : null}
-      {!loading && hasRenderableStrategySummary(summary) ? <ResultSource label={language==='zh-Hant'?'策略設定來源':'Strategy config source'} data={{strategy_profile_id:summary.strategy_profile_id,period_label:summary.period_label,parameter_domain_label:summary.parameter_domain_label,mode_label:summary.mode_label,execution_label:summary.execution_label,
+      {!loading && hasRenderableStrategySummary(summary) ? <ResultSource label={language==='zh-Hant'?'設定摘要':'Configuration summary'} data={{strategy_profile_id:summary.strategy_profile_id,period_label:summary.period_label,parameter_domain_label:summary.parameter_domain_label,mode_label:summary.mode_label,execution_label:summary.execution_label,
           calendar_id:summary.calendar_id,calendar_label:summary.calendar_label,timezone:summary.timezone,timezone_label:summary.timezone_label,frequency_label:summary.frequency_label,cost_label:summary.cost_label,entry_rule:summary.entry_rule,exit_rule:summary.exit_rule,logic_steps:summary.logic_steps}} /> : null}
     </>
   )

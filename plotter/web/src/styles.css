@@ -1348,7 +1348,7 @@ input {
 .metrics-header-controls {
   margin-top: 10px;
   display: grid;
-  grid-template-columns: minmax(0, 680px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px 18px;
   align-items: start;
 }
@@ -1361,7 +1361,7 @@ input {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 680px;
+  max-width: none;
   min-width: 0;
 }
 
