@@ -13,6 +13,7 @@ type CustomSelectProps = {
   className?: string
   placeholder?: string
   redactValues?: boolean
+  wrapLabel?: boolean
 }
 
 export function CustomSelect({
@@ -22,6 +23,7 @@ export function CustomSelect({
   className = '',
   placeholder = 'Select',
   redactValues = false,
+  wrapLabel = false,
 }: CustomSelectProps) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -53,7 +55,7 @@ export function CustomSelect({
         title={selected?.title}
         onClick={() => setOpen((current) => !current)}
       >
-        <span className="custom-select-label" data-private-strategy={redactValues ? 'identity' : undefined}>
+        <span className="custom-select-label" style={wrapLabel?{whiteSpace:'normal',overflow:'visible',textOverflow:'clip',overflowWrap:'anywhere'}:undefined} data-private-strategy={redactValues ? 'identity' : undefined}>
           {selected?.label || placeholder}
         </span>
         <span className="custom-select-caret">v</span>

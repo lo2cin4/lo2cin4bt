@@ -8,6 +8,7 @@ import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
+import { ResultSource } from '../components/ResultSources'
 import { Plot, preloadPlotly } from '../components/LazyPlot'
 import { MetricsSeriesConfirmDialog } from '../components/MetricsSeriesConfirmDialog'
 import { MissingState } from '../components/MissingState'
@@ -208,17 +209,17 @@ const zhLabelMap: Record<string, string> = {
   'Recovery Factor': '恢復因子',
   'Excess Return': '與基準的報酬差',
   'Excess Return vs BAH': '與買入持有的報酬差',
-  'BAH Total Return': '買入持有總報酬',
-  'BAH CAGR': '買入持有年化報酬',
-  'BAH Sharpe': '買入持有夏普比率',
-  'BAH Calmar': '買入持有卡瑪比率',
-  'BAH Max Drawdown': '買入持有最大回撤',
+  'BAH Total Return': '基準總報酬',
+  'BAH CAGR': '基準年化報酬',
+  'BAH Sharpe': '基準夏普比率',
+  'BAH Calmar': '基準卡瑪比率',
+  'BAH Max Drawdown': '基準最大回撤',
   'Information Ratio': '資訊比率',
   'Max Consecutive Losses': '最長連敗',
   'Max Holding Period Ratio': '最長持有期比例',
 }
 
-const labelText = (language: Language, label: string) => (language === 'zh-Hant' ? zhLabelMap[label] || label : label)
+const labelText = (language: Language, label: string) => (language === 'zh-Hant' ? zhLabelMap[label] || label : label.replace(/^BAH /,'Benchmark '))
 const logicKindLabel = (language: Language, kind: string) => {
   if (language !== 'zh-Hant') return kind
   const actionMatch = kind.match(/^Action(?:\s+(\d+))?$/)
@@ -1065,7 +1066,7 @@ export function MetricsOverviewPage() {
                 <div className="kpi-compact-list">
                   {availableBenchmark.map(([label, key]) => (
                     <div key={label} className="kpi-compact-row">
-                      <span className="kpi-compact-label">{key==='excess_return'?<>{benchmarkDifference.label} <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} /></>:metricLabel(language, label)}</span>
+                      <span className="kpi-compact-label">{key==='excess_return'?<>{benchmarkDifference.label} <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} /></>:<>{labelText(language,label)} <InfoHint label={labelText(language,label)} body={`${language==='zh-Hant'?'保存基準':'Saved benchmark'}: ${benchmarkStatus?.symbol || benchmarkStatus?.label || (language==='zh-Hant'?'來源未標示':'not identified in source')}。 ${metricHelp[label]?.[language] || ''}`} /></>}</span>
                       <span className="kpi-compact-value">{key==='excess_return'?benchmarkDifference.value:formatMetricValue(key, selectedRow[key])}</span>
                     </div>
                   ))}
@@ -1090,8 +1091,9 @@ export function MetricsOverviewPage() {
                   </div>
                 ))}
               </div>
-              <pre>{JSON.stringify({metrics:selectedRow,benchmark_status:benchmarkStatus}, null, 2)}</pre>
+
             </details>
+            <ResultSource label={language==='zh-Hant'?'所選指標原值':'Selected metric exact values'} data={{metrics:selectedRow,benchmark_status:benchmarkStatus}} />
           </SectionCard>
         )
       })() : null}

@@ -282,6 +282,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
               <div className="metrics-header-label">{t('metrics.metricsFileSelection')}</div>
               <div className="metrics-name-rules" style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center'}}><div style={{flex:'1 1 20rem',minWidth:0}}><CustomSelect
                 className="metrics-header-select"
+                wrapLabel
                 value={resolvedRunId}
                 placeholder={language==='zh-Hant'?'載入結果名稱…':'Loading result name…'}
                 options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: language==='zh-Hant'?'載入結果名稱…':'Loading result name…' }] : []), ...(runsQuery.data || []).map((run: any) => ({
@@ -300,7 +301,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
                     search: { runId: nextRunId },
                   })
                 }}
-              /></div>{!isBacktestsPage ? <div style={{flex:'1 1 18rem',minWidth:0}}><StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible /></div> : null}</div>
+              /></div><div style={{flex:'0 1 auto',minWidth:0}}><StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible /></div></div>
             </div>
             {isBacktestsPage ? (
               <div className="metrics-header-field">
@@ -317,7 +318,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
                       search: { runId: resolvedRunId, backtestId: nextBacktestId },
                     })
                   }}
-                /></div><div style={{flex:'1 1 18rem',minWidth:0}}><StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible /></div></div>
+                /></div></div>
               </div>
             ) : null}
           </div>

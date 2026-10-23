@@ -18,7 +18,7 @@ export function ResultSources({children}:{children:ReactNode}) {
 export function ResultSource({label,data}:{label:string;data:unknown}) {
   const context=useContext(SourceContext)
   const [open,setOpen]=useState(false)
-  const content=()=> <section style={{border:'1px solid var(--panel-border)',borderRadius:8,padding:12,marginBlock:12}}><h3>{label}</h3><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'none',overflow:'visible'}}>{JSON.stringify(data,null,2)}</pre></section>
+  const content=()=> <details data-testid="result-source" open={open} onToggle={event=>{if(event.target===event.currentTarget)setOpen(event.currentTarget.open)}} style={{border:'1px solid var(--panel-border)',borderRadius:8,padding:12,marginBlock:12}}><summary>{label}</summary>{open?<pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'none',overflow:'visible'}}>{JSON.stringify(data,null,2)}</pre>:null}</details>
   return context ? context.open&&context.target ? createPortal(content(),context.target) : null
-    : <details style={{maxHeight:'36rem',overflow:'auto'}} onToggle={event=>setOpen(event.currentTarget.open)}><summary>{label}</summary>{open?content():null}</details>
+    : <div style={{maxHeight:'36rem',overflow:'auto'}}>{content()}</div>
 }

@@ -287,9 +287,8 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
     const preview = visibleValues([valueFor('asset_label'), valueFor('frequency_label'), valueFor('mode_label')], copy.unavailable, copy.loading).join(' | ')
     return (
       <details className={`metrics-strategy-summary metrics-strategy-disclosure ${className}`} data-private-strategy>
-        <summary className="rules-toggle">
-          <span>{copy.title}</span>{' '}
-          <strong title={preview}>{preview || copy.unavailable}</strong>
+        <summary className="rules-toggle" title={preview}>
+          <span>{copy.title}</span>
         </summary>
         <div className="rules-body">{rules}</div>
       </details>
