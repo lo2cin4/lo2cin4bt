@@ -829,7 +829,7 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
     [rawAssetContributionRows],
   )
   return (
-      <SectionCard captureId="asset_contribution" title={bt('資產貢獻', 'Asset Contribution')} subtitle={cash ? bt('帳本現金流與持倉估值的資產貢獻，與帳戶淨值核對。', 'Asset attribution from ledger cash flows and position valuations, reconciled with account NAV.') : bt('根據每日目標權重與資產報酬，估算各資產對投資組合報酬的貢獻。', 'Estimates each asset contribution to portfolio return from daily target weights and asset returns.')}>
+      <SectionCard captureId="asset_contribution" title={bt('資產貢獻', 'Asset Contribution')} subtitle={cash ? undefined : bt('根據每日目標權重與資產報酬，估算各資產對投資組合報酬的貢獻。', 'Estimates each asset contribution to portfolio return from daily target weights and asset returns.')}>
         {assetContributionRows.length ? (
           <>
             <div className="metric-grid metric-grid-tight">
@@ -842,7 +842,7 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
                 <div className="metric-value" title={String(contributionSummary.total_asset_contribution)}>{formatMetric('total_return', contributionSummary.total_asset_contribution)}</div>
               </div>
               <div className="metric-card compact">
-                <div className="metric-label">{contributionHint(bt('殘差 / 複利效果', 'Residual / Compounding'), 'residual_compounding')}</div>
+                <div className="metric-label">{contributionHint(bt('複利與其他差額', 'Compounding and other differences'), 'residual_compounding')}</div>
                 <div className="metric-value" title={String(contributionSummary.residual_and_compounding)}>{formatMetric('total_return', contributionSummary.residual_and_compounding)}</div>
               </div>
             </div>
@@ -2336,7 +2336,7 @@ function CashValuationDetailSection({
             </div>
           ) : (
             <div className="muted" data-testid="cash-valuation-empty">
-              {language === 'zh-Hant' ? '目前沒有可顯示的估值列。' : 'No valuation rows are available on this page.'}
+              {language === 'zh-Hant' ? '目前沒有可顯示的估值列。' : 'No equity records are available on this page.'}
             </div>
           )}
           </details>
@@ -2356,7 +2356,7 @@ function CashValuationDetailSection({
               </select>
             </label>
             <span className="muted" data-testid="cash-valuation-pagination-count">
-              {language === 'zh-Hant' ? '共 ' + payload.pagination.total_count + ' 筆估值列' : payload.pagination.total_count + ' valuation rows'}
+              {language === 'zh-Hant' ? '共 ' + payload.pagination.total_count + ' 筆淨值紀錄' : payload.pagination.total_count + ' equity records'}
             </span>
             <button
               className="ghost-button"

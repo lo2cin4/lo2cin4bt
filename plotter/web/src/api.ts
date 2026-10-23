@@ -121,7 +121,7 @@ export type NativePriceChart<T extends 'perpetual_price' | 'cash_spot_price'> = 
     markers: PerpetualPriceMarker[] }
 } | { available: false; reason: string }
 export type PerpetualPriceChart = NativePriceChart<'perpetual_price'>
-export type CashPriceChart = NativePriceChart<'cash_spot_price'>
+export type CashPriceChart = NativePriceChart<'cash_spot_price'> & {instruments?:string[]}
 export type PerpetualCycleQuery = {
   side?: 'long' | 'short'; completed?: boolean
   entry_from_ns?: string; entry_to_ns?: string; min_net_realized_atoms?: string
@@ -362,8 +362,8 @@ async function requestJson<T>(path: string, method: string, payload?: unknown, h
 export const api = {
   perpetualPriceChart: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<PerpetualPriceChart>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-price-chart`, signal),
-  cashPriceChart: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<CashPriceChart>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-price-chart`, signal),
+  cashPriceChart: (runId: string, candidateId: string, signal?: AbortSignal, symbol?: string) =>
+    getJson<CashPriceChart>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-price-chart${symbol?'?'+new URLSearchParams({symbol}):''}`, signal),
   cashAnalysis: (runId:string,candidateId:string,signal?:AbortSignal) =>
     getJson<CashAnalysis>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-analysis`,signal),
   perpetualTradeReport: (runId: string, candidateId: string, signal?: AbortSignal) =>

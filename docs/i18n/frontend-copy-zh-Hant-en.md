@@ -186,3 +186,17 @@ This file is the canonical frontend copy map for future English / Traditional Ch
 | 保存曲線值、基準背景 | 曲線數值、基準比較 | Curve value, Benchmark comparison |
 
 「原子、母體、投影、契約、口徑、稽核」等內部詞不作一般標題。確需精確資料名稱時，保留在來源摺疊，機器 key、selector、CONFIG 名稱與原因碼不可用文案替換。市場價格比較的問號保留未計費用、資金費、滑點、保證金或清算的限制，不把價格線說成買入持有帳戶績效。參數摘要只計實際完成結果；零個研究群組不代表回測被篩光，不推算未執行組合。
+
+
+### 2026-10-24 實頁補充
+
+| 繁中介面 | English | 使用範圍 |
+| --- | --- | --- |
+| 全程平均回撤 | Full-period average drawdown | 總覽：每次保存淨值，包含日內波動；主摘要最大回撤按交易時段收盤計算。詳情同一全估值區塊保留短標籤平均回撤。 |
+| 模擬成交 | Simulated fills | 回測成交；不暗示實盤。 |
+| 配置調整／目標持倉比例 | Allocation adjustments / Target position weights | 計畫目標，實際持倉受成交、成本及資金限制。 |
+| 複利與其他差額 | Compounding and other differences | 保留可能的殘差，不能保證全部差額都是複利。 |
+| 策略資金／市場價格 | Strategy equity / Market prices | 基準100比較圖；費用與非買入持有等限制保留問號。 |
+| 設定參數 | Configured parameters | 統計設定欄位數，不等同已測試的變動參數數。 |
+
+只有一組結果時不顯示排名來源chip；沒有群組或後續判定時不堆零值與未提供判定。價格圖每次顯示一個經核對標的；拆股價格尚未接入既有原價還原資料時保留不可用及原因，不以調整價代替。

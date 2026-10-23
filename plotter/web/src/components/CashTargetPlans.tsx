@@ -15,9 +15,8 @@ export function CashTargetPlans({audit,verified,language}:{audit:unknown;verifie
   if(!verified || !plans.length)return null
   const pages=Math.ceil(plans.length/pageSize),current=Math.min(page,pages)
   const visible=plans.slice((current-1)*pageSize,current*pageSize)
-  return <SectionCard title={text('目標配置與調整計畫','Allocation plans')}
-    subtitle={text('計畫目標，非實際成交或曝險。','Targets, not fills/exposure.')}>
-    <h3>{text('計畫目標權重隨時間','Planned weights')} <InfoHint label={text('計畫顯示','Plan display')} body={text(`同日同因同權重合併；不同計畫保留，不含成交／准入。圖表 ${chartPlans.length}／${plans.length} 個計畫，取樣時保留首末；表格可分頁查看完整計畫。`,`Equal session/reason/targets are grouped; other plans remain, excluding fills/admissions. The chart shows ${chartPlans.length} of ${plans.length} plans, retaining endpoints when sampled. The paged table contains all plans.`)} /></h3>
+  return <SectionCard title={text('配置調整','Allocation adjustments')}>
+    <h3>{text('目標持倉比例','Target position weights')} <InfoHint label={text('計畫顯示','Plan display')} body={text(`顯示策略希望持有的比例；實際持倉可能受成交、費用及資金限制影響。同日同因同權重合併；不同計畫保留，不含成交／准入。圖表 ${chartPlans.length}／${plans.length} 個計畫，取樣時保留首末；表格可分頁查看完整計畫。`,`Shows the intended holdings; actual positions may be affected by fills, costs and available capital. Equal session/reason/targets are grouped; other plans remain, excluding fills/admissions. The chart shows ${chartPlans.length} of ${plans.length} plans, retaining endpoints when sampled. The paged table contains all plans.`)} /></h3>
     <Plot data={assets.map(asset=>({type:'scatter',mode:'lines',name:asset,
       x:chartPlans.map(plan=>plan.session),y:chartPlans.map(plan=>plan.targetWeights[asset]??null),
       connectgaps:false,line:{shape:'hv'},

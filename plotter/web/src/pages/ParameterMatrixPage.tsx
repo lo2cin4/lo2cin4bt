@@ -4,6 +4,8 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useNavigate, useRouterState } from '../routing'
 
 import { api } from '../api'
+import {cashCycleValues} from '../components/SelectedCashCycles'
+import {validCashPerformanceContext} from '../components/cashAnalysisContext'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { useCopy } from '../i18n'
 import { InfoHint } from '../components/InfoHint'
@@ -295,15 +297,26 @@ function clusterMetricHelp(row: ShortlistRow, language = 'zh-Hant') {
     : `Group ID identifies similar parameter sets; size is the number of results in the group. Group ${row.cluster_id} has ${row.cluster_size ?? '-'} similar results.`
 }
 
-function ExecutedMatrixTradeSummary({runId,row,zh}:{runId:string;row:HeatmapRow;zh:boolean}) {
-  const perpetual=(row as HeatmapRow & {result_type?:string}).result_type==='usdt_perpetual'
+function ExecutedMatrixTradeSummary({runId,row,zh,resultType}:{runId:string;row:HeatmapRow;zh:boolean;resultType?:string}) {
+  const perpetual=resultType==='usdt_perpetual',cash=resultType==='cash_ledger_only' || resultType==='cash_spot'
   const query=useQuery({queryKey:['backtest-detail',runId,row.backtest_id],
-    queryFn:({signal})=>api.backtestDetail(runId,row.backtest_id,signal),enabled:perpetual,retry:false,staleTime:60000})
+    queryFn:({signal})=>api.backtestDetail(runId,row.backtest_id,signal),enabled:perpetual || cash,retry:false,staleTime:60000})
+  const overview=useQuery({queryKey:['metrics-overview',runId],queryFn:({signal})=>api.metricsOverview(runId,signal),enabled:cash,retry:false,staleTime:60000})
+  const detail=query.data
+  const verified=cash && validCashPerformanceContext(detail,overview.data,runId,row.backtest_id)
+  const analysis=useQuery({queryKey:['cash-analysis',runId,row.backtest_id,detail?.native_result_hash,detail?.request_hash,detail?.source_content_hash],
+    queryFn:({signal})=>api.cashAnalysis(runId,row.backtest_id,signal),enabled:verified,retry:false,staleTime:60000})
+  if(cash){
+    if(query.isFetching || overview.isFetching || analysis.isFetching)return <>{zh?'載入交易統計…':'Loading trade statistics…'}</>
+    const values=cashCycleValues(detail,overview.data,analysis.data,runId,row.backtest_id)
+    if(query.error || overview.error || analysis.error || !values)return <>{zh?'交易統計暫不可用':'Trade statistics are unavailable'}</>
+    if(values.count===0)return <>{zh?'沒有已平倉交易，暫無勝率與獲利因子':'No completed trades; win rate and profit factor are unavailable'}</>
+    return <>{formatPercentMetric(values.win)} / {formatMetric(values.pf)}</>
+  }
   if(!perpetual)return row.win_rate==null && row.profit_factor==null
     ? <>{zh?'回測詳情查看交易品質':'See backtest detail for trade quality'}</>
     : <>{formatPercentMetric(row.win_rate)} / {formatMetric(row.profit_factor)}</>
   if(query.isFetching)return <>{zh?'載入交易統計…':'Loading trade statistics…'}</>
-  const detail=query.data
   const summary=detail?.run_id===runId && detail?.backtest_id===row.backtest_id && detail?.result_type==='usdt_perpetual'
     ? detail.summary?.trade_summary : null
   if(query.error || !summary?.available)return <>{zh?'交易統計暫不可用':'Trade statistics are unavailable'}</>
@@ -618,7 +631,7 @@ export function ParameterMatrixPage() {
   const paramAxisLabel = (payload?.param_axes || []).map((axis) => axisLabel(axis)).join(', ') || '-'
   const scopeDetail = [
     `${datasetLabel} | ${scopeDateRange}`,
-    pm(`${freeParamCount} 個可調參數：${paramAxisLabel}`, `${freeParamCount} adjustable parameter(s): ${paramAxisLabel}`),
+    pm(`${freeParamCount} 個設定參數：${paramAxisLabel}`, `${freeParamCount} configured parameter(s): ${paramAxisLabel}`),
     pm(`此研究回測共有 ${formatInteger(totalCombinations)} 個組合`, `${formatInteger(totalCombinations)} combinations in this research run`),
   ].join('\n')
   const compressionLine = pm(`已完成 ${formatInteger(totalCombinations)} 組`, `${formatInteger(totalCombinations)} completed sets`)
@@ -807,8 +820,8 @@ export function ParameterMatrixPage() {
           <div className="parameter-status-strip">
             <div className="research-status-pill"><span className="research-status-label">{pm('分析狀態', 'Analysis Status')}</span><strong>{dl(payload.ml_search_status || 'completed')}</strong></div>
             <div className="research-status-pill"><span className="research-status-label">{pm('已執行結果', 'Executed results')}</span><strong>{payload.rows.length}</strong></div>
-            <div className="research-status-pill"><span className="research-status-label">{pm("群組", 'Clusters')}</span><strong>{formatInteger(actualClusterCount)}</strong></div>
-            <div className="research-status-pill"><span className="research-status-label">{pm('可調參數', 'Adjustable parameters')}</span><strong>{formatInteger(freeParamCount)}</strong></div>
+            {actualClusterCount>0 && <div className="research-status-pill"><span className="research-status-label">{pm("群組", 'Clusters')}</span><strong>{formatInteger(actualClusterCount)}</strong></div>}
+            <div className="research-status-pill"><span className="research-status-label">{pm('設定參數', 'Configured parameters')}</span><strong>{formatInteger(freeParamCount)}</strong></div>
           </div>
         </div>
 
@@ -827,11 +840,11 @@ export function ParameterMatrixPage() {
                 <div className="research-summary-kpi">{compressionLine}</div>
                 <div className="research-summary-meta">{actualClusterCount > 0 || plateauTopCount > 0 ? pm(`${formatInteger(actualClusterCount)} 個相似參數群組 | ${formatInteger(plateauTopCount)} 個穩定參數區`, `${formatInteger(actualClusterCount)} similar parameter groups | ${formatInteger(plateauTopCount)} similar-performance parameter regions`) : null}</div>
               </div>
-              <div className="research-summary-block">
+              {hasAcceptanceEvidence && <div className="research-summary-block">
                 <div className="research-summary-title">{pm('後續檢查', 'Further review')} <InfoHint label={pm('後續檢查', 'Further review')} body={readinessDetail} /></div>
                 <div className="research-summary-kpi">{readinessValue}</div>
                 <div className="research-summary-meta">{pm('尚未以其他期間驗證', 'Not yet validated on other periods')}</div>
-              </div>
+              </div>}
             </div>
             {payload.study_summary?.best_robust_score != null && <div className="research-overview-highlight">
               <div className="research-highlight-label">{pm('最佳穩健分數', 'Best Robust Score')} <InfoHint label={pm('最佳穩健分數', 'Best Robust Score')} body={pm('結合原始表現、穩定度、穩定區品質與回撤懲罰後，目前最高的綜合分數。', 'The highest composite score after combining raw performance, stability, plateau quality, and drawdown penalty.')} /></div>
@@ -869,7 +882,7 @@ export function ParameterMatrixPage() {
         <div style={{overflowX:'auto'}}><table className="data-table" data-testid="executed-matrix-results"><thead><tr><th>{pm('參數','Parameters')}</th><th>{dl('sharpe')}</th><th>{dl('total_return')}</th><th>{pm('勝率 / 獲利因子','Win rate / Profit factor')}</th><th>{pm('詳情','Details')}</th></tr></thead><tbody>
           {payload.rows.slice((executedPage-1)*20,executedPage*20).map(row=><tr key={row.backtest_id}>
             <td>{formatParams(row.params ?? (row as HeatmapRow & {semantic_combo?:Record<string,unknown>}).semantic_combo)}</td><td>{formatMetric(row.sharpe)}</td><td>{formatPercentMetric(row.total_return)}</td>
-            <td><ExecutedMatrixTradeSummary runId={runId} row={row} zh={language==='zh-Hant'} /></td>
+            <td><ExecutedMatrixTradeSummary runId={runId} row={row} resultType={(payload as HeatmapPayload & {result_type?:string}).result_type ?? (row as HeatmapRow & {result_type?:string}).result_type} zh={language==='zh-Hant'} /></td>
             <td><button className="inline-action-button" onClick={()=>navigate({to:'/metrics/backtests',search:{runId,backtestId:row.backtest_id}})}>{pm('回測','Backtest')}</button></td>
           </tr>)}
         </tbody></table></div>
@@ -1210,14 +1223,14 @@ export function ParameterMatrixPage() {
                 <div className="candidate-card-copy">
                   <div className="candidate-card-title" data-private-strategy title={row.label}>{payload.strategy_summary?.display_label ? payload.strategy_summary.display_label+(singleExecutedResult ? '' : ' · #'+row.rank) : row.label}</div><details className="matrix-candidate-source"><summary>{pm('參數與原始紀錄','Parameters and original records')}</summary><code>{row.backtest_id}</code><p>{formatParams(row.params ?? row.semantic_combo)}</p>{!row.params ? <p>{pm('僅列保存的參數鍵值，未補造參數名稱或意思。','Saved parameter keys only; no parameter names or meanings are inferred.')}</p> : null}</details>
                   {!singleExecutedResult && <div className="candidate-card-subtitle" title={collapseSingleRoles ? savedShortlistRows.map(role=>`#${role.rank} ${displayRepresentativeType(role.representative_type,language)} | ${displaySourceLabel(role.source,derivedFromExistingResults,language)}`).join('\n') : undefined}>{collapseSingleRoles ? savedShortlistRows.map(role=>displayRepresentativeType(role.representative_type,language)).join(' · ') : displayType} | {displaySource}</div>}
-                  {singleExecutedResult && <details className="matrix-candidate-source"><summary>{pm('同一參數組合的保存檢視角色','Saved review roles for this candidate')}</summary><pre>{JSON.stringify(savedShortlistRows,null,2)}</pre></details>}
+                  {singleExecutedResult && <details className="matrix-candidate-source"><summary>{pm('原始分析紀錄','Original analysis records')}</summary><pre>{JSON.stringify(savedShortlistRows,null,2)}</pre></details>}
                   {!singleExecutedResult && <div className="candidate-context-line">{rationale}</div>}
                 </div>
               </div>
                 </div>
                 <div className="candidate-marker-row">
                   {!singleExecutedResult ? <span className={`candidate-marker-chip ${representativeMarkerTone(displayType)}`}>{displayType}</span> : null}
-                  <span className="candidate-marker-chip marker-source-chip">{displaySource}</span>
+                  {!singleExecutedResult && <span className="candidate-marker-chip marker-source-chip">{displaySource}</span>}
                   {!singleExecutedResult && row.cluster_id !== null && row.cluster_id !== undefined ? <span className="candidate-marker-chip marker-cluster-id">{pm("群組", 'Cluster')} {row.cluster_id}</span> : null}
                 </div>
                 <div className="candidate-metric-strip-grid">
