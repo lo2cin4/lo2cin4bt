@@ -488,7 +488,16 @@ fn strict_cash_summary_matches_full_account_and_digest_without_detail() {
     let summary_root = output.path().join("summary");
     std::fs::create_dir(&full_root).unwrap();
     std::fs::create_dir(&summary_root).unwrap();
-    let full = execute_engine_request_v3(input(&full_root)).unwrap();
+    let source_events = std::cell::RefCell::new(Vec::new());
+    let full = execute_engine_request_v3_retained_with_callbacks(
+        input(&full_root),
+        ResultMaterializationV1::Full,
+        &|| false,
+        &|event| source_events.borrow_mut().push(event),
+    ).unwrap();
+    assert!(source_events.borrow().iter().any(|event|
+        event["phase"] == "source_replay" && event["rows_processed"].as_u64().unwrap_or(0) > 0
+    ), "single cash execution must forward actual validated source rows");
     let summary = execute_engine_request_v3_retained_with_callbacks(
         input(&summary_root),
         ResultMaterializationV1::SummaryOnly,
@@ -529,6 +538,23 @@ fn strict_cash_summary_matches_full_account_and_digest_without_detail() {
     assert!(run_root
         .join("published/cash_financial_events.v1.manifest.json")
         .exists());
+
+    let cancel_root = output.path().join("cancel-during-source");
+    std::fs::create_dir(&cancel_root).unwrap();
+    let cancel = std::cell::Cell::new(false);
+    let error = execute_engine_request_v3_retained_with_callbacks(
+        input(&cancel_root),
+        ResultMaterializationV1::Full,
+        &|| cancel.get(),
+        &|event| {
+            if event["phase"] == "source_replay" {
+                cancel.set(true);
+            }
+        },
+    ).unwrap_err();
+    assert!(matches!(error, lo2cin4bt_core::engine_runtime::EngineRuntimeError::Canceled));
+    assert_eq!(std::fs::read_dir(&cancel_root).unwrap().count(), 0,
+        "cancellation during verified source replay must precede financial artifacts");
 }
 
 #[test]
@@ -553,6 +579,7 @@ fn cash_summary_zero_event_early_returns_keep_account_without_full_artifacts() {
                 .strategy
                 .decision_plan
                 .signals
+                .as_object_mut().unwrap()
                 .insert("target_weight".into(), json!(0));
         } else {
             request.simulation.account.starting_balance = 0.01;

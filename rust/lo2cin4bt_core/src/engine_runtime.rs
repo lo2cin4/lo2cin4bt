@@ -701,13 +701,30 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     let identity_request = input.engine_request.clone();
     let sealed_content_hash = input.market_data_bundle.seal.content_hash.clone();
     let mut operation_counts = RuntimeMarketDataOperationCounts::default();
-    let base_bundle = RuntimeMarketDataBundle::from_v3_base_with_counts(
+    let source_progress = |table: &str, rows: usize| progress(serde_json::json!({
+        "stage": "backtester", "phase": "source_replay",
+        "operation_phase": "single_source_prepare", "table_id": table,
+        "rows_processed": rows, "candidate_completed": 0, "candidate_total": 1,
+    }));
+    let source_phase = |operation: &str, state: &str| progress(serde_json::json!({
+        "stage": "backtester", "phase": "source_preparation_work",
+        "operation_phase": "single_source_prepare", "operation": operation,
+        "state": state, "candidate_completed": 0, "candidate_total": 1,
+    }));
+    let base_bundle = RuntimeMarketDataBundle::from_v3_base_with_control(
         &input.engine_request,
         &input.market_data_bundle,
         &input.market_data_bundle_root,
         &mut operation_counts,
+        crate::runtime_market_data_view::RuntimeReplayControl {
+            canceled, progress: &source_progress, phase_progress: &source_phase,
+        },
     )
-    .map_err(EngineRuntimeError::SealedExecutionIdentityMismatch)?;
+    .map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
+        EngineRuntimeError::Canceled
+    } else {
+        EngineRuntimeError::SealedExecutionIdentityMismatch(message)
+    })?;
     let admission = if projection_admission_required(&input.engine_request) {
         Some(
             derive_single_projection_admission(
