@@ -83,7 +83,7 @@ test('C2c equity and trade reports render Rust values and unavailable at 390px',
   await expect(exactBins).not.toHaveAttribute('open','')
   await expect(exactBins.locator('dl')).not.toBeVisible()
   await exactBins.locator('summary').click()
-  await expect(exactBins.locator('summary')).toHaveText('查看全部 2 個分桶的精確金額')
+  await expect(exactBins.locator('summary')).toHaveText('查看全部 2 個區間的精確金額')
   await expect(exactBins.locator('dt')).toHaveText(['-1.00000000 USDT → 0.00000000 USDT','0.00000001 USDT → 90071993.54740993 USDT'])
   await expect(exactBins.locator('dd')).toHaveText(['2 筆','1 筆'])
   await exactBins.locator('summary').click()

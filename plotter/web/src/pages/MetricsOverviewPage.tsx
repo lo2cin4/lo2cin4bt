@@ -159,7 +159,7 @@ const zhLabelMap: Record<string, string> = {
   'Backtest Window': '回測區間',
   'Ranking Basis': '排名依據',
   'Trades / Win Rate': '交易次數 / 勝率',
-  'Actual Fills': '實際成交',
+  'Actual Fills': '模擬成交',
   'Observation End': '觀測結束',
   'Excess vs BAH': '與買入持有的報酬差',
   'Primary KPI': '主要指標',
@@ -168,7 +168,7 @@ const zhLabelMap: Record<string, string> = {
   'Run Health': '執行健康度',
   'Trade Quality': '交易品質',
   'Risk & Stability': '風險與穩定度',
-  'Benchmark Context': '基準背景',
+  'Benchmark Context': '基準比較',
   'Show Advanced Raw Metrics': '顯示進階原始指標',
   Entry: '入場',
   Exit: '出場',
@@ -219,7 +219,7 @@ const zhLabelMap: Record<string, string> = {
   'Max Holding Period Ratio': '最長持有期比例',
 }
 
-const labelText = (language: Language, label: string) => (language === 'zh-Hant' ? zhLabelMap[label] || label : label.replace(/^BAH /,'Benchmark '))
+const labelText = (language: Language, label: string) => (language === 'zh-Hant' ? zhLabelMap[label] || label : label === 'Actual Fills' ? 'Simulated fills' : label.replace(/^BAH /,'Benchmark '))
 const logicKindLabel = (language: Language, kind: string) => {
   if (language !== 'zh-Hant') return kind
   const actionMatch = kind.match(/^Action(?:\s+(\d+))?$/)
@@ -321,8 +321,8 @@ const thresholdText = (language: Language, label: string) => `${labelText(langua
 
 const metricHelp: Record<string, Record<Language, string>> = {
   'Actual Fills': {
-    en: 'Saved executed fills. One order can have multiple fills; this is not a trade or completed-cycle count.',
-    'zh-Hant': '保存的實際成交紀錄筆數；一筆委託可有多筆成交，不等同交易或已平倉交易數。',
+    en: 'Saved simulated fills. One order can have multiple fills; this is not a trade or completed-cycle count.',
+    'zh-Hant': '保存的模擬成交筆數；一筆委託可有多筆成交，不等同交易或已平倉交易數。',
   },
   'Observation End': {
     en: 'End time of the saved observations; it does not identify the last fill.',
@@ -781,7 +781,7 @@ export function MetricsOverviewPage() {
           {hasUnavailableNativeBenchmark(overviewQuery.data) ? <span className="muted" data-testid="native-benchmark-unavailable">
             {language === 'zh-Hant' ? '基準未提供' : 'Benchmark unavailable'}{' '}
             <InfoHint label={language === 'zh-Hant' ? '基準比較' : 'Benchmark comparison'} body={language === 'zh-Hant'
-              ? '這份結果沒有獨立模擬的可交易基準。市場價格參考線只能比較價格走勢，不能用來比較交易報酬。'
+              ? '這份結果沒有獨立模擬的可交易基準。市場價格比較線只能比較價格走勢，不能用來比較交易報酬。'
               : 'This result has no independently simulated tradable benchmark. A market-price reference shows price movements and is not a trading-return comparison.'} />
           </span> : <BenchmarkToggleButton
             visible={benchmarkVisible}
@@ -793,7 +793,7 @@ export function MetricsOverviewPage() {
           data={plotData}
           layout={makeChartLayout({
             xTitle: language==='zh-Hant' ? '時間' : 'Time',
-            yTitle: language==='zh-Hant' ? '保存曲線值' : 'Saved curve value',
+            yTitle: language==='zh-Hant' ? '曲線數值' : 'Curve value',
             legend: { orientation: 'h' },
           })}
           config={plotConfig}
@@ -810,7 +810,6 @@ export function MetricsOverviewPage() {
       <SectionCard
         captureId="strategy_list"
         title={t('metricsOverview.strategyTable')}
-        subtitle={t('metricsOverview.strategyTableSubtitle')}
         actions={
           <div className="inline-actions">
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
@@ -836,7 +835,7 @@ export function MetricsOverviewPage() {
           {!cashOverview && !nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
           {!cashOverview && <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />}
         </div>
-        {cashOverview && <p className="muted">{language==='zh-Hant'?'交易品質只顯示目前選取的回測，不能用來篩選整張表。':'Trade quality is shown only for the selected backtest and cannot be used to filter the whole table.'}</p>}
+        {cashOverview && <InfoHint label={language==='zh-Hant'?'交易品質':'Trade quality'} body={language==='zh-Hant'?'交易品質只顯示目前選取的回測，不能用來篩選整張表。':'Trade quality is shown only for the selected backtest and cannot be used to filter the whole table.'} />}
         <div className="data-table-wrap">
           <table className="data-table overview-strategy-table">
             <thead>
@@ -956,11 +955,6 @@ export function MetricsOverviewPage() {
               <div className="snapshot-identity-card">
                 <div className="snapshot-eyebrow">{labelText(language, 'Current Selection')}</div>
                 <div className="snapshot-strategy-title" title={selectedRow.backtest_id}>{overviewCandidateLabel(selectedRow, strategySummary, rows)}</div>
-                <div className="snapshot-strategy-subtitle">
-                  {language === 'zh-Hant'
-                    ? '目前候選的保存績效；缺少的指標保留為未提供。'
-                    : 'Headline read of the active strategy before drilling into charts. Start with return, growth, sharpe, and drawdown; then use the grouped panels for trade quality, risk, and benchmark context.'}
-                </div>
                 <div className="snapshot-meta-grid">
                   {nativeOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉交易勝率／筆數' : 'Completed-trade win rate / count'}</span>
@@ -1459,7 +1453,6 @@ function PortfolioMetricsOverview({
       <SectionCard
         captureId="strategy_list"
         title={t('metricsOverview.strategyTable')}
-        subtitle={t('metricsOverview.portfolioStrategyTableSubtitle')}
         actions={
           <div className="inline-actions">
             <select className="text-input text-input-compact" value={String(portfolioPageSize)} onChange={(event) => { setPortfolioPageSize(Number(event.target.value)); setPortfolioPage(1) }}>

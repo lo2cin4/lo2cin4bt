@@ -22,7 +22,7 @@ export function SelectedReplayButton({ runId, candidateId, language, onComplete 
   const active = start.isPending || ['queued', 'running'].includes(batch.data?.status ?? (batchId ? 'queued' : ''))
   const job = batch.data?.jobs?.[0]
   return <div data-testid="selected-replay-control">
-    <button type="button" disabled={active} onClick={() => start.mutate()}>{zh ? '重播此候選，取得完整明細' : 'Replay this candidate for Full detail'}</button>
+    <button type="button" disabled={active} onClick={() => start.mutate()}>{zh ? '重播此參數組合，取得完整明細' : 'Replay this candidate for Full detail'}</button>
     {active && batchId ? <button type="button" onClick={() => api.cancelBatch(batchId).then(() => batch.refetch())}>{zh ? '取消重播' : 'Cancel replay'}</button> : null}
     {job ? <p role="status">{job.stage_message} {job.failure?.message ?? ''}</p> : saved.data?.status && saved.data.status !== 'active' ? <p role="status">{saved.data.status} {saved.data.diagnostic?.detail ?? ''}</p> : null}
     {start.error ? <p role="alert">{String(start.error)}</p> : null}

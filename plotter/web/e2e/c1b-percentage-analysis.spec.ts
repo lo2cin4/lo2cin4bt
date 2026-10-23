@@ -54,7 +54,7 @@ test('C1b native percentage aggregates in the sole page and selected summary nev
   const acf=page.getByTestId('trade-percentage-acf').locator('.js-plotly-plot')
   await expect(acf).toBeVisible()
   expect(await acf.evaluate((el:any)=>({lags:el.data[0].x,values:el.data[0].y,upper:el.data[1].y,lower:el.data[2].y}))).toEqual({lags:points.map(p=>p.lag),values:points.map(p=>p.correlation),upper:points.map(()=>.12062966115974606),lower:points.map(()=>-.12062966115974606)})
-  await expect(page.getByTestId('trade-percentage-acf-band')).toContainText('不作顯著性判決')
+  await expect(page.getByTestId('trade-percentage-acf-band')).toContainText('不作統計結論')
   await expect(page.getByTestId('trade-report-amount-basis')).toContainText('USDT 金額分佈')
   const amount=page.getByTestId('trade-report-histogram').locator('.js-plotly-plot')
   await expect(amount).toBeVisible()
@@ -65,7 +65,7 @@ test('C1b native percentage aggregates in the sole page and selected summary nev
   await page.getByTestId('trade-percentage-analysis').screenshot({path:testInfo.outputPath('C1b-percentage-mobile.png')})
   await page.goto('/metrics?runId='+run)
   await page.locator('tbody tr').filter({hasText:'missing'}).getByRole('radio').check()
-  await expect(page.getByTestId('native-acf-summary')).toContainText('載入所選候選')
+  await expect(page.getByTestId('native-acf-summary')).toContainText('載入所選結果')
   await expect(page.getByTestId('native-acf-summary')).not.toContainText('0.25');releaseMissing()
   await expect(page.getByTestId('native-acf-summary')).toContainText('未提供正式開倉部分來源')
   for(const [id,reason] of [['missing','未提供正式開倉部分來源'],['unavailable','封存帳本來源缺失'],['few','少於五個'],['constant','沒有變異']]){

@@ -70,7 +70,7 @@ export function TimeContextPanel({ summary = {}, compact = true }: TimeContextPa
     const preview = [rows[0].value.split(' · ')[0], time, rows[4].value.split(' · ')[0]].join(' | ')
     return <SectionCard>
       <details className="metrics-strategy-summary time-context-panel" data-testid="time-context-panel">
-        <summary className="rules-toggle"><span>{language==='zh-Hant'?'時間口徑':'Time basis'}</span>{' '}<strong title={preview}>{preview}</strong></summary>
+        <summary className="rules-toggle"><span>{language==='zh-Hant'?'時間設定':'Time basis'}</span>{' '}<strong title={preview}>{preview}</strong></summary>
         <div className="rules-body">{contents}</div>
       </details>
     </SectionCard>

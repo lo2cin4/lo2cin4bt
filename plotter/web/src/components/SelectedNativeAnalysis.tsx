@@ -29,9 +29,9 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
   } as Record<string,string>)[reason??''] ?? text('正式來源沒有提供此值，不能以零代替。','The formal source does not provide this value; zero is not substituted.')
   const reportIssue=(kind:'equity'|'trade')=>{
     if(!identity)return text("所選結果與資料不符，暫不顯示。","Data does not match the selected result; values are not shown.")
-    if(summaryOnly)return text('未提供：僅保存摘要，需完整候選資料。','Not provided: summary only; full candidate data is required.')
+    if(summaryOnly)return text('未提供：僅保存摘要，需完整回測資料。','Not provided: summary only; full candidate data is required.')
     const query=kind==='equity'?equity:trade,report=query.data
-    if(query.isFetching)return text('載入所選候選…','Loading selected candidate…')
+    if(query.isFetching)return text('載入所選結果…','Loading selected candidate…')
     if(query.error)return text('未提供：報告讀取或來源驗證失敗。','Not provided: report read or source verification failed.')
     if(!report || report.run_id!==runId || report.candidate_id!==candidateId || report.schema_version!==`perpetual_${kind}_report.v1`
       || report.scope!=='candidate' || report.currency!==account.identity.base_currency || report.money_scale!==account.scales.money_scale
@@ -76,13 +76,13 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     : !percentage.acf.available ? text('未提供：','Not provided: ')+percentageReason(percentage.acf.reason,language)
     : `${new Intl.NumberFormat(language,{minimumFractionDigits:2,maximumFractionDigits:2}).format(percentage.acf.points[0].correlation)} · ${text('全部已平倉交易','All completed trades')}: ${percentage.completed_count}`)
   return <div className="kpi-panel" data-testid="selected-native-analysis" data-run-id={runId} data-candidate-id={candidateId}>
-    <div className="kpi-panel-title">{text('所選候選分析','Selected candidate analysis')}</div>
+    <div className="kpi-panel-title">{text('交易分析','Trade analysis')}</div>
     <div className="kpi-compact-list">{visibleFields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
       <span className="kpi-compact-label">{label} <InfoHint label={label} body={help[key]} /></span><span className="kpi-compact-value" title={String(key==='positive_gini'?trade.data?.positive_gini:((key==='average_drawdown'||key==='recovery_factor'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key])} data-testid={'selected-native-'+key}>{display}</span>
     </div>)}</div>
     {noCompletedCycles && <p>{text('尚無已平倉樣本，勝率及交易報酬圖表暫無資料。','No completed-cycle samples yet; win rate and trade-return charts have no data.')}</p>}
     {noCompletedCycles && reportIssue('equity') && <p role="status">{reportIssue('equity')}</p>}
-    <details data-testid="selected-native-method"><summary>{text('計算方式與交易報酬關聯','Calculation method and trade-return association')} <InfoHint label={text('相鄰交易報酬關聯','Adjacent trade-return association')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text("分析來自完整估值與交易；主績效維持交易日結口徑，已平倉交易不等同舊版交易次數。",'Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>
+    <details data-testid="selected-native-method"><summary>{text('計算方式與交易報酬關聯','Calculation method and trade-return association')} <InfoHint label={text('相鄰交易報酬關聯','Adjacent trade-return association')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text("分析來自完整估值與交易；主績效維持交易日結計算方式，已平倉交易不等同舊版交易次數。",'Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>
     <p className="muted" data-testid="native-acf-summary">{text('相鄰交易報酬關聯','Adjacent trade-return association')}: {acfText}</p></details>
   </div>
 }

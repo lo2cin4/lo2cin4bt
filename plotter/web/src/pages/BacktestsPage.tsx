@@ -1363,7 +1363,7 @@ function PortfolioBacktestDetail({
         </div>
       </SectionCard>
 
-      <SectionCard title={bt('資料健康與成本稽核', 'Data Health & Cost Audit')} subtitle={bt('顯示資料覆蓋、檢查點記帳與本次投資組合回測的成本摩擦。', 'Shows data coverage, checkpoint accounting, and cost friction for this portfolio backtest.')}>
+      <SectionCard title={bt('資料與交易成本', 'Data and trading costs')} subtitle={bt('顯示資料覆蓋、檢查點記帳與本次投資組合回測的成本摩擦。', 'Shows data coverage, checkpoint accounting, and cost friction for this portfolio backtest.')}>
         <div className="portfolio-audit-list">
           {auditItems.map(({ label, value, helpKey }) => (
             <div key={label} className="portfolio-audit-row">
@@ -1383,10 +1383,10 @@ function PortfolioBacktestDetail({
 
       <SectionCard
         captureId="risk_gate_audit"
-        title={bt('風控門檻稽核', 'Risk Gate Audit')}
+        title={bt('風控條件檢查', 'Risk Gate Audit')}
         subtitle={riskGateConfigured
           ? bt("只顯示已設定的安全門檻。若觸發次數為 0，代表門檻有啟用，但這次選取的回測沒有需要介入。", 'Shows configured risk gates only. If triggered events are 0, the gates were enabled but did not need to intervene in this run.')
-          : bt('因為這份策略沒有設定風控門檻，所以風控門檻稽核不適用。', 'Because this strategy does not configure risk gates, the risk-gate audit is not applicable.')}
+          : bt('因為這份策略沒有設定風控門檻，所以風控條件檢查不適用。', 'Because this strategy does not configure risk gates, the risk-gate audit is not applicable.')}
       >
         {riskGateConfigured ? (
           <>
@@ -2660,10 +2660,10 @@ export function BacktestsPage() {
     ? String(value) : bt('未提供', 'Not provided')
   const nativeTradeSummary = native && detail.summary.trade_summary?.available !== false ? detail.summary.trade_summary : undefined
   const nativeHeader = native ? [
-    [bt('正式評分期間', 'Declared Scoring Window'), detail.summary.display_timing?.effective_score_start && detail.summary.display_timing?.effective_score_end
+    [bt('績效計算期間', 'Performance calculation period'), detail.summary.display_timing?.effective_score_start && detail.summary.display_timing?.effective_score_end
       ? `${detail.summary.display_timing.effective_score_start} -> ${detail.summary.display_timing.effective_score_end}`
       : bt('未宣告；觀察期間見下方報告', 'Not declared; see observation window in the report below')],
-    [bt('實際成交', 'Actual Fills'), nativeCount(detail.summary.actual_fills)],
+    [bt('模擬成交', 'Simulated fills'), nativeCount(detail.summary.actual_fills)],
     [bt('已平倉交易', 'Completed trades'), nativeCount(nativeTradeSummary?.completed_count)],
     [bt('盈利交易', 'Winning trades'), nativeCount(nativeTradeSummary?.winning_count)],
   ] : []
@@ -2761,7 +2761,7 @@ export function BacktestsPage() {
 
       <SectionCard
         title={t('backtests.contextPanels')}
-        actions={native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格參考不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : undefined}
+        actions={native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格比較不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : undefined}
       >
         {native ? <SelectedNativeAnalysis key={`${runId}:${backtestId}`} detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null}
         <div className="snapshot-context-grid">
