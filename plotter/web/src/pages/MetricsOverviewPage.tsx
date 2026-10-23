@@ -1065,9 +1065,9 @@ export function MetricsOverviewPage() {
                 <div className="kpi-panel-title">{labelText(language, 'Benchmark Context')}</div>
                 <div className="kpi-compact-list">
                   {availableBenchmark.map(([label, key]) => (
-                    <div key={label} className="kpi-compact-row">
+                    <div key={label} className="kpi-compact-row" style={key==='excess_return'?{flexDirection:'column',alignItems:'flex-start',gap:8}:undefined}>
                       <span className="kpi-compact-label">{key==='excess_return'?<>{benchmarkDifference.label} <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} /></>:<>{labelText(language,label)} <InfoHint label={labelText(language,label)} body={`${language==='zh-Hant'?'保存基準':'Saved benchmark'}: ${benchmarkStatus?.symbol || benchmarkStatus?.label || (language==='zh-Hant'?'來源未標示':'not identified in source')}。 ${metricHelp[label]?.[language] || ''}`} /></>}</span>
-                      <span className="kpi-compact-value">{key==='excess_return'?benchmarkDifference.value:formatMetricValue(key, selectedRow[key])}</span>
+                      <span className="kpi-compact-value" style={key==='excess_return'?{textAlign:'left',lineHeight:1.35,wordBreak:'keep-all',overflowWrap:'normal'}:undefined}>{key==='excess_return'?benchmarkDifference.value:formatMetricValue(key, selectedRow[key])}</span>
                     </div>
                   ))}
                 </div>

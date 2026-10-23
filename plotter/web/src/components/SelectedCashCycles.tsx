@@ -31,9 +31,9 @@ export function SelectedCashCycles({detailQuery,overview,runId,candidateId,langu
         [text('已平倉週期','Completed cycles'),String(values.count),values.count],
         ...(values.count > 0 ? [
           [text('已平倉週期勝率','Completed-cycle win rate'),values.win===null?text('未提供','Unavailable'):(values.win*100).toFixed(2)+'%',values.win],
-          ['PF',values.pf===null?text('未提供','Unavailable'):values.pf.toFixed(2),values.pf],
+          [text('獲利因子','Profit factor'),values.pf===null?text('未提供','Unavailable'):values.pf.toFixed(2),values.pf],
         ] : []),
-      ].map(([label,value,exact])=><div className="kpi-compact-row" key={String(label)}><span>{label}</span><strong title={exact===null?undefined:String(exact)}>{value}</strong></div>)}</div>
+      ].map(([label,value,exact])=><div className="kpi-compact-row" key={String(label)}><span>{label}{label===text('獲利因子','Profit factor') && <InfoHint label={text('獲利因子','Profit factor')} body={text('已平倉週期的盈利合計除以虧損合計的絕對值；缺少有效分母時不提供。','Total profits divided by absolute total losses across completed cycles; unavailable without a valid denominator.')} />}</span><strong title={exact===null?undefined:String(exact)}>{value}</strong></div>)}</div>
       {values.count===0 && <p>{text('尚無已平倉週期樣本，勝率及交易報酬圖表暫無資料。','No completed-cycle samples yet; win rate and trade-return charts have no data.')}</p>}
       <ResultSource label={text('所選週期精確來源','Selected cycle exact source')} data={{runId,candidateId,statistics:source?.trade.statistics,cycle_metrics:source?.trade.cycle_metrics,source_hashes:source?.source_hashes.trade}} /></>}
   </div>
