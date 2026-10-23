@@ -59,7 +59,7 @@ class ConcurrentService:
     kill = terminate
 
 
-@pytest.mark.parametrize("operation", ["market_data_bundle_v3_replay", "market_price_reference", "plot_bundle", "perpetual_trade_report"])
+@pytest.mark.parametrize("operation", ["market_data_bundle_v3_replay", "market_price_reference", "plot_bundle", "perpetual_trade_report", "perpetual_benchmark_report"])
 def test_view_timeout_cancels_only_its_request_while_backtest_completes(operation):
     process = ConcurrentService()
     client = EngineServiceClient(lambda: process, availability_check=lambda: True)

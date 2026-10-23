@@ -23,6 +23,7 @@ REQUEST_SCOPED_TIMEOUT_OPERATIONS = frozenset({
     "backtest_detail_bundle",
     "perpetual_trade_report",
     "perpetual_equity_report",
+    "perpetual_benchmark_report",
     "cash_analysis",
 })
 
