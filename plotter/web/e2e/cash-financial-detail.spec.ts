@@ -296,6 +296,14 @@ test('cash ledger-only result exposes ledger detail without portfolio KPI claims
   await expect(page.getByTestId('cash-family-orders')).not.toContainText('valuation-mark-0')
   await expect(page.getByTestId('cash-family-fills')).not.toContainText('valuation-mark-0')
   await expect(page.locator('.snapshot-hero-shell')).toHaveCount(0)
+  const sources = page.getByTestId('result-advanced-sources')
+  await sources.locator(':scope > summary').click()
+  const valuationSource = sources.getByTestId('result-source').filter({
+    has: page.locator('summary', { hasText: '原始帳本與估值來源' }),
+  })
+  await valuationSource.locator(':scope > summary').click()
+  await expect(valuationSource.locator('pre')).toBeVisible()
+  await expect(valuationSource.locator('pre')).toContainText('"valuation_model_id": "sealed_raw_bar_close_r1"')
   const valuationUrl = new URL(valuationRequests[0])
   expect(valuationUrl.pathname).toContain('/' + RUN_ID + '/' + BACKTEST_ID + '/sections/cash_valuation')
   expect(valuationUrl.searchParams.get('page_size')).toBe('50')
