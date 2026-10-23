@@ -302,6 +302,17 @@ function ExecutedMatrixTradeSummary({runId,row,zh}:{runId:string;row:HeatmapRow;
   return <>{formatPercentMetric(summary.completed_cycle_win_rate)} / {formatMetric(summary.profit_factor)}</>
 }
 
+function requiresParameterTable(payload?: HeatmapPayload): boolean {
+  if (!payload) return false
+  if (payload.availability === 'table_only_single_axis' || payload.availability === 'selected_candidates_table' || payload.rows.length <= 1) return true
+  const varyingAxes = [...new Set(payload.param_axes || [])].filter(axis => {
+    const values = payload.rows.map(row => row.params?.[axis]).filter(value =>
+      typeof value === 'number' ? Number.isFinite(value) : typeof value === 'string' ? value.trim() !== '' : typeof value === 'boolean')
+    return new Set(values.map(value => JSON.stringify(value))).size >= 2
+  })
+  return varyingAxes.length < 2
+}
+
 function chooseMatrixObjective(payload: HeatmapPayload, preferred: string): string {
   const objectives = payload.objectives || []
   const hasValue = (key: string) => objectives.includes(key) && payload.rows.some(row => {
@@ -380,7 +391,7 @@ export function ParameterMatrixPage() {
   const visibleDetailRows = detailRowsForStream.slice((detailPage - 1) * detailPageSize, detailPage * detailPageSize)
   const serverPayload = query.data as HeatmapPayload | undefined
   const payload = previewPayload || serverPayload
-  const isTableOnlyParameterReview = payload?.availability === 'table_only_single_axis' || payload?.availability === 'selected_candidates_table' || (payload?.rows?.length ?? 0) === 1
+  const isTableOnlyParameterReview = requiresParameterTable(payload)
   const templatesQuery = useQuery({
     queryKey: ['parameter-review-templates'],
     queryFn: api.listParameterReviewTemplates,
@@ -849,7 +860,7 @@ export function ParameterMatrixPage() {
         {!shortlistRows.length?<p>{pm('沒有推薦短名單；上表仍保留已完成結果。缺少已平倉週期或評分資料時，不提供勝率或評分。','No recommendation shortlist; completed results remain in the table. Missing closed cycles or scoring data are not replaced with scores.')}</p>:null}
       </SectionCard>
       {isTableOnlyParameterReview ? (
-        <SectionCard title={t('parameterMatrix.rankedReview')} subtitle={pm('此結果僅保存選定候選或單一參數軸；上表列出實際參數，不能解讀為完整參數網格。', 'This result contains selected candidates or a single parameter axis. The table shows actual saved parameters, not a complete parameter grid.')}>
+        <SectionCard title={t('parameterMatrix.rankedReview')} subtitle={pm('上表列出實際已執行參數；宣告範圍不代表已測試的二維網格。', 'The table lists actual executed parameters. Declared ranges do not establish a tested two-dimensional grid.')}>
           <div className="helper-text">
             {pm(`軸線：${paramAxisLabel}。請用下方候選卡比較表現、投資組合狀態與回測詳情。`, `Axis: ${paramAxisLabel}. Use the candidate cards below to compare performance, portfolio state, and backtest details.`)}
           </div>
