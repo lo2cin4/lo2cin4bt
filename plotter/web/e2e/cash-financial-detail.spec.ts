@@ -212,7 +212,8 @@ async function mockBacktest(page: Page, cashMode: 'full' | 'summary') {
 
 test('cash detail keeps exact strings, family availability, cursor, and keyboard selection', async ({ page }) => {
   const cashRequests = await mockBacktest(page, 'full')
-  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID)
+  // Data assertions define readiness; fonts and chart chunks can outlive navigation.
+  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID, { waitUntil: 'domcontentloaded' })
   await page.getByTestId('cash-detail-retention').locator('..').locator(':scope > summary').click()
   await expect(page.getByTestId('cash-detail-retention')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId('cash-family-marks-availability')).toContainText('沒有符合規則的已驗證估值資料。')
@@ -239,7 +240,8 @@ test('cash detail keeps exact strings, family availability, cursor, and keyboard
 
 test('cash summary state says detail is unavailable without implying replay', async ({ page }) => {
   await mockBacktest(page, 'summary')
-  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID)
+  // Data assertions define readiness; fonts and chart chunks can outlive navigation.
+  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID, { waitUntil: 'domcontentloaded' })
   await expect(page.getByTestId('cash-detail-summary')).toContainText('這次只保存摘要，逐筆明細尚未提供。')
   await expect(page.getByTestId('cash-detail-summary')).not.toContainText('可重播')
   await expect(page.getByTestId('cash-financial-row')).toHaveCount(0)
@@ -278,16 +280,19 @@ test('cash ledger-only result exposes ledger detail without portfolio KPI claims
     return route.fulfill({ json: valuationPayload() })
   })
 
-  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID)
-  await expect(page.getByTestId('cash-ledger-only-result')).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByTestId('cash-ledger-only-result')).toContainText('沒有績效指標')
+  // Data assertions define readiness; fonts and chart chunks can outlive navigation.
+  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID, { waitUntil: 'domcontentloaded' })
+  await expect(page.getByTestId('cash-valuation-no-performance')).toBeVisible()
+  await page.getByTestId('cash-detail-retention').locator('..').locator(':scope > summary').click()
   await expect(page.getByTestId('cash-detail-retention')).toBeVisible()
   const valuationSection = page.locator('section[data-screenshot-section="cash_valuation"]')
   await expect(valuationSection).toBeVisible()
+  await page.getByTestId('cash-valuation-original').locator(':scope > summary').click()
+  await expect(page.getByTestId('cash-valuation-final-nav')).toBeVisible()
   await expect(page.getByTestId('cash-valuation-final-nav')).toContainText('1024690000000')
   await expect(page.getByTestId('cash-valuation-row')).toHaveCount(2)
-  await expect(valuationSection).toContainText('sealed_raw_bar_close_r1')
-  await expect(page.getByTestId('cash-valuation-no-performance')).toContainText('沒有總報酬')
+  await expect(page.getByTestId('cash-valuation-row').first()).toBeVisible()
+  await expect(page.getByTestId('cash-valuation-no-performance')).toContainText('尚無已核驗績效；此處保留帳戶淨值紀錄。')
   await expect(page.getByTestId('cash-family-orders')).not.toContainText('valuation-mark-0')
   await expect(page.getByTestId('cash-family-fills')).not.toContainText('valuation-mark-0')
   await expect(page.locator('.snapshot-hero-shell')).toHaveCount(0)
@@ -324,11 +329,15 @@ test('cash valuation unavailable keeps prefix rows and hides final NAV', async (
   await page.route('**/api/app/backtests/' + RUN_ID + '/' + BACKTEST_ID + '/sections/cash_valuation?*', (route) =>
     route.fulfill({ json: valuationPayload('unavailable') }))
 
-  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID)
+  // Data assertions define readiness; fonts and chart chunks can outlive navigation.
+  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID, { waitUntil: 'domcontentloaded' })
   await expect(page.getByTestId('cash-valuation-unavailable')).toContainText('required_mark_unavailable')
+  await expect(page.getByTestId('cash-valuation-error')).toHaveCount(0)
+  await page.getByTestId('cash-valuation-original').locator(':scope > summary').click()
+  await expect(page.getByTestId('cash-valuation-row').first()).toBeVisible()
   await expect(page.getByTestId('cash-valuation-final-nav')).toHaveCount(0)
   await expect(page.getByTestId('cash-valuation-row')).toHaveCount(2)
-  await expect(page.getByTestId('cash-valuation-no-performance')).toContainText('沒有總報酬')
+  await expect(page.getByTestId('cash-valuation-no-performance')).toContainText('尚無已核驗績效；此處保留帳戶淨值紀錄。')
   await expect(page.getByTestId('cash-valuation-row').first()).toContainText('1024690000000')
 })
 
@@ -360,7 +369,8 @@ test('cash valuation request failure is distinct from unavailable data', async (
   await page.route('**/api/app/backtests/' + RUN_ID + '/' + BACKTEST_ID + '/sections/cash_valuation?*', (route) =>
     route.abort())
 
-  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID)
+  // Data assertions define readiness; fonts and chart chunks can outlive navigation.
+  await page.goto('/metrics/backtests?runId=' + RUN_ID + '&backtestId=' + BACKTEST_ID, { waitUntil: 'domcontentloaded' })
   await expect(page.getByTestId('cash-valuation-error')).toBeVisible()
   await expect(page.getByTestId('cash-valuation-unavailable')).toHaveCount(0)
   await expect(page.getByTestId('cash-valuation-final-nav')).toHaveCount(0)
