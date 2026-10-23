@@ -1,5 +1,5 @@
 import type { ChangeEvent } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useNavigate, useRouterState } from '../routing'
 
@@ -302,6 +302,17 @@ function ExecutedMatrixTradeSummary({runId,row,zh}:{runId:string;row:HeatmapRow;
   return <>{formatPercentMetric(summary.completed_cycle_win_rate)} / {formatMetric(summary.profit_factor)}</>
 }
 
+function chooseMatrixObjective(payload: HeatmapPayload, preferred: string): string {
+  const objectives = payload.objectives || []
+  const hasValue = (key: string) => objectives.includes(key) && payload.rows.some(row => {
+    const value = (row as unknown as Record<string, unknown>)[key]
+    return typeof value === 'number' && Number.isFinite(value)
+  })
+  return [preferred, payload.study_summary?.objective, 'total_return', ...objectives]
+    .find((key): key is string => typeof key === 'string' && hasValue(key))
+    || (objectives.includes(preferred) ? preferred : objectives[0]) || 'robust_score'
+}
+
 export function ParameterMatrixPage() {
   const [executedPage,setExecutedPage]=useState(1)
   const navigate = useNavigate()
@@ -327,6 +338,7 @@ export function ParameterMatrixPage() {
   const highlightedBacktestId = search.backtestId || ''
 
   const [objective, setObjective] = useState('robust_score')
+  const objectiveSelection = useRef({runId:'',manual:false})
   const [xAxis, setXAxis] = useState('')
   const [yAxis, setYAxis] = useState('')
   const [aggregation, setAggregation] = useState('median')
@@ -431,10 +443,18 @@ export function ParameterMatrixPage() {
 
   useEffect(() => {
     if (!serverPayload) return
+    const sameRun = objectiveSelection.current.runId === runId
+    if (!sameRun) objectiveSelection.current = {runId,manual:false}
+    if (!objectiveSelection.current.manual) {
+      setObjective(current => chooseMatrixObjective(serverPayload, sameRun ? current : serverPayload.study_summary?.objective || 'robust_score'))
+    }
+  }, [serverPayload, runId])
+
+  useEffect(() => {
+    if (!serverPayload) return
     setPreviewPayload(null)
     setSelectedHeatmapCell(null)
     setSelectedCellBacktestId('')
-    setObjective((current) => (serverPayload.objectives.includes(current) ? current : serverPayload.study_summary?.objective || serverPayload.objectives[0] || 'robust_score'))
     setXAxis((current) => {
       if (serverPayload.param_axes.includes(current)) return current
       return serverPayload.default_x_axis || serverPayload.param_axes[0] || ''
@@ -840,7 +860,7 @@ export function ParameterMatrixPage() {
           <div className="research-heatmap-main">
             <div className="research-control-grid">
               <label className="research-control-card research-control-card-wide"><div className="research-control-label">{pm('搜尋來源', 'Search Source')}</div><select className="text-input" value={searchSource} onChange={(event) => setSearchSource(event.target.value)}>{(payload.search_source_options || []).map((option) => <option key={option.id} value={option.id}>{dl(option.id || option.label)}</option>)}</select><div className="research-control-helper">{searchSourceCopy(searchSource, language)}</div></label>
-              <label className="research-control-card"><div className="research-control-label">{pm('目標指標', 'Objective')}</div><select className="text-input" value={objective} onChange={(event) => setObjective(event.target.value)}>{(payload.objectives || []).map((item) => <option key={item} value={item}>{dl(item)}</option>)}</select></label>
+              <label className="research-control-card"><div className="research-control-label">{pm('目標指標', 'Objective')}</div><select className="text-input" value={objective} onChange={(event) => {objectiveSelection.current={runId,manual:true};setObjective(event.target.value)}}>{(payload.objectives || []).map((item) => <option key={item} value={item}>{dl(item)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">X {pm('軸', 'Axis')}</div><select className="text-input" value={xAxis} onChange={(event) => setXAxis(event.target.value)}>{(payload.param_axes || []).map((axis) => <option key={axis} value={axis}>{axisLabel(axis)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">Y {pm('軸', 'Axis')}</div><select className="text-input" value={yAxis} onChange={(event) => setYAxis(event.target.value)}>{(payload.param_axes || []).map((axis) => <option key={axis} value={axis}>{axisLabel(axis)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">{pm('降維方式', 'Reduction')}</div><select className="text-input" value={reductionMode} onChange={(event) => setReductionMode(event.target.value)}>{(payload.reduction_modes || []).map((mode) => <option key={mode} value={mode}>{dl(mode)}</option>)}</select></label>

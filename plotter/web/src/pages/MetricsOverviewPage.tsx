@@ -930,7 +930,7 @@ export function MetricsOverviewPage() {
         const availableBenchmark = benchmarkContext.filter(([,key]) => hasValue(selectedRow[key]))
         const benchmarkStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {reason_code?: string}})?.benchmark_status
         const benchmarkMessage = benchmarkStatus?.reason_code === 'benchmark_series_not_materialized'
-          ? language === 'zh-Hant' ? '已設定買入持有基準，但本結果未保存獨立基準資料' : 'A buy-and-hold benchmark is configured, but this result has no saved independent benchmark data.'
+          ? language === 'zh-Hant' ? '已設定基準，但本結果未保存可交易買入持有績效' : 'A benchmark is configured, but this result has no saved tradable buy-and-hold performance.'
           : benchmarkStatus?.reason_code === 'benchmark_not_configured' || benchmarkStatus?.reason_code === 'tradable_benchmark_not_requested'
             ? language === 'zh-Hant' ? '本次未設定或未請求基準比較' : 'Benchmark comparison was not configured or requested for this run.'
             : language === 'zh-Hant' ? '本結果未提供可核驗的基準績效資料' : 'This result has no verified benchmark performance data.'
@@ -1060,7 +1060,7 @@ export function MetricsOverviewPage() {
                 </div>
                 {availableBenchmark.length < benchmarkContext.length && <p className="muted" data-testid="overview-benchmark-status">{availableBenchmark.length
                   ? language === 'zh-Hant' ? '部分基準指標未提供；已顯示保存的可用值。' : 'Some benchmark metrics are unavailable; saved values are shown.'
-                  : benchmarkMessage}</p>}
+                  : benchmarkMessage}{!availableBenchmark.length && benchmarkStatus?.reason_code === 'benchmark_series_not_materialized' && <> <InfoHint label={language === 'zh-Hant' ? '基準績效' : 'Benchmark performance'} body={language === 'zh-Hant' ? '價格參考不等於投入現金、費用和持倉後的帳戶績效；未保存正式基準績效，不代表原始價格資料不存在。' : 'A price reference is not account performance after invested cash, costs and holdings. Missing formal benchmark performance does not establish that raw price data is absent.'} /></>}</p>}
               </div>
               )}
             </div>
