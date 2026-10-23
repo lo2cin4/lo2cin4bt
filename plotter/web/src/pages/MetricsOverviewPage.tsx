@@ -567,9 +567,9 @@ function formatCountCell(value: any, fallback: string = '-') {
 function benchmarkDifferencePresentation(value: unknown, language: string) {
   const valid = typeof value === 'number' && Number.isFinite(value)
   const label = language === 'zh-Hant'
-    ? !valid ? '相對基準' : value > 0 ? '領先基準' : value < 0 ? '落後基準' : '與基準持平'
-    : !valid ? 'Relative to benchmark' : value > 0 ? 'Ahead of benchmark' : value < 0 ? 'Behind benchmark' : 'Equal to benchmark'
-  return {label,value:valid ? `${(Math.abs(value)*100).toFixed(2)} ${language==='zh-Hant'?'個百分點':'percentage points'}` : '—'}
+    ? '與基準的報酬差（百分點）'
+    : 'Return gap (percentage points)'
+  return {label,value:valid ? `${value > 0 ? '+' : ''}${(value*100).toFixed(2)}` : '—'}
 }
 
 function formatMetricValueForLanguage(key: string, value: any, fallback: string, language: Language) {
