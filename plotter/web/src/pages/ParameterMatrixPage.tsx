@@ -197,7 +197,7 @@ const buildSelectionRationale = (row: ShortlistRow, derivedFromExistingResults: 
   const normalized = String(row.representative_type || '').trim().toLowerCase()
   const sourceLabel = displaySourceLabel(row.source, derivedFromExistingResults, language)
   if (normalized === 'top trial') return language === 'zh-Hant' ? "在目前檢視結果中，經穩定度與平台區加權後的綜合分數最高。" : "The highest composite score among the current results, after stability, plateau and drawdown adjustments."
-  if (normalized === 'cluster median') return language === 'zh-Hant' ? `第 ${row.cluster_id ?? '-'} 個叢集的典型代表，附近有 ${row.cluster_size ?? '-'} 個相似候選組合。` : `Representative candidate for cluster ${row.cluster_id ?? '-'}, with ${row.cluster_size ?? '-'} nearby similar candidates.`
+  if (normalized === 'cluster median') return language === 'zh-Hant' ? `第 ${row.cluster_id ?? '-'} 個相似參數群組的代表，組內有 ${row.cluster_size ?? '-'} 個相似結果。` : `Representative of similar parameter group ${row.cluster_id ?? '-'}, containing ${row.cluster_size ?? '-'} similar results.`
   if (normalized === 'plateau center') return language === 'zh-Hant' ? '目前候選清單中平台區分數最高，用來代表最穩定的局部區域。' : 'This candidate has the strongest plateau score and represents the most stable local region.'
   if (normalized === 'plateau edge') return language === 'zh-Hant' ? '保留平台區邊緣候選組合，用來檢查穩定區域邊界是否仍有表現。' : 'This plateau-edge candidate is kept to test whether performance still holds near the stable-region boundary.'
   if (row.reason) return formatAnalystNote(row.reason, language)
@@ -302,12 +302,12 @@ function ExecutedMatrixTradeSummary({runId,row,zh}:{runId:string;row:HeatmapRow;
   if(!perpetual)return row.win_rate==null && row.profit_factor==null
     ? <>{zh?'回測詳情查看交易品質':'See backtest detail for trade quality'}</>
     : <>{formatPercentMetric(row.win_rate)} / {formatMetric(row.profit_factor)}</>
-  if(query.isFetching)return <>{zh?'載入正式週期…':'Loading formal cycles…'}</>
+  if(query.isFetching)return <>{zh?'載入交易統計…':'Loading trade statistics…'}</>
   const detail=query.data
   const summary=detail?.run_id===runId && detail?.backtest_id===row.backtest_id && detail?.result_type==='usdt_perpetual'
     ? detail.summary?.trade_summary : null
-  if(query.error || !summary?.available)return <>{zh?'正式週期摘要未提供':'Formal cycle summary unavailable'}</>
-  if(summary.completed_count===0)return <>{zh?'無已平倉週期；勝率／獲利因子無定義':'No completed cycles; win rate / profit factor undefined'}</>
+  if(query.error || !summary?.available)return <>{zh?'交易統計暫不可用':'Trade statistics are unavailable'}</>
+  if(summary.completed_count===0)return <>{zh?'沒有已平倉交易，暫無勝率與獲利因子':'No completed trades; win rate and profit factor are unavailable'}</>
   return <>{formatPercentMetric(summary.completed_cycle_win_rate)} / {formatMetric(summary.profit_factor)}</>
 }
 
@@ -624,7 +624,7 @@ export function ParameterMatrixPage() {
   const compressionLine = `${formatInteger(totalCombinations)} -> ${formatInteger(shortlistRows.length)}`
   const outcomeDetail = [
     pm(`${formatInteger(totalCombinations)} 個已測試 -> ${formatInteger(shortlistRows.length)} 個進入候選短名單`, `${formatInteger(totalCombinations)} tested -> ${formatInteger(shortlistRows.length)} shortlisted`),
-    pm(`辨識到 ${formatInteger(actualClusterCount)} 個參數家族`, `${formatInteger(actualClusterCount)} parameter families identified`),
+    pm(`辨識到 ${formatInteger(actualClusterCount)} 個相似參數群組`, `${formatInteger(actualClusterCount)} similar parameter groups identified`),
     pm(`目前熱圖找到 ${formatInteger(plateauTopCount)} 個強平台區塊`, `${formatInteger(plateauTopCount)} strong plateau cells found`),
   ].join('\n')
   const hasAcceptanceEvidence = shortlistRows.length > 0 && shortlistRows.every(row => ['pass','review','fail'].includes(String(row.acceptance || '').toLowerCase()))
@@ -824,7 +824,7 @@ export function ParameterMatrixPage() {
               <div className="research-summary-block">
                 <div className="research-summary-title">{pm('結果', 'Result')} <InfoHint label={pm('研究結果', 'Research Result')} body={outcomeDetail} /></div>
                 <div className="research-summary-kpi">{compressionLine}</div>
-                <div className="research-summary-meta">{pm(`${formatInteger(actualClusterCount)} 個家族 | ${formatInteger(plateauTopCount)} 個平台區`, `${formatInteger(actualClusterCount)} families | ${formatInteger(plateauTopCount)} plateau cells`)}</div>
+                <div className="research-summary-meta">{pm(`${formatInteger(actualClusterCount)} 個相似參數群組 | ${formatInteger(plateauTopCount)} 個平台區`, `${formatInteger(actualClusterCount)} similar parameter groups | ${formatInteger(plateauTopCount)} plateau cells`)}</div>
               </div>
               <div className="research-summary-block">
                 <div className="research-summary-title">{pm('後續檢查', 'Further review')} <InfoHint label={pm('後續檢查', 'Further review')} body={readinessDetail} /></div>
@@ -873,7 +873,7 @@ export function ParameterMatrixPage() {
           </tr>)}
         </tbody></table></div>
         {payload.rows.length>20?<div><button disabled={executedPage<=1} onClick={()=>setExecutedPage(value=>value-1)}>{pm('上一頁','Previous')}</button> {executedPage} / {Math.ceil(payload.rows.length/20)} <button disabled={executedPage*20>=payload.rows.length} onClick={()=>setExecutedPage(value=>value+1)}>{pm('下一頁','Next')}</button></div>:null}
-        {!shortlistRows.length && !isTableOnlyParameterReview?<p>{pm('沒有推薦短名單；上表仍保留已完成結果。缺少已平倉週期或評分資料時，不提供勝率或評分。','No recommendation shortlist; completed results remain in the table. Missing closed cycles or scoring data are not replaced with scores.')}</p>:null}
+        {!shortlistRows.length && !isTableOnlyParameterReview?<p>{pm('沒有推薦短名單；上表仍保留已完成結果。缺少已平倉交易或評分資料時，不提供勝率或評分。','No recommendation shortlist; completed results remain in the table. Win rates or scores are unavailable when completed trades or scoring data are missing.')}</p>:null}
       </SectionCard>
       {!isTableOnlyParameterReview && (
       <SectionCard captureId="parameter_matrix" title={t('parameterMatrix.heatmapDiagnostics')} subtitle={pm('比較相鄰參數組合的保存表現，檢查高分是否集中於孤立格點。', 'Check whether strong candidates sit inside stable local regions rather than isolated spikes.')}>

@@ -836,7 +836,7 @@ export function MetricsOverviewPage() {
           {!cashOverview && !nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
           {!cashOverview && <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />}
         </div>
-        {cashOverview && <p className="muted">{language==='zh-Hant'?'現金週期品質僅載入所選候選；不作全表週期篩選。':'Cash cycle quality loads only for the selected candidate; no table-wide cycle filter.'}</p>}
+        {cashOverview && <p className="muted">{language==='zh-Hant'?'交易品質只顯示目前選取的回測，不能用來篩選整張表。':'Trade quality is shown only for the selected backtest and cannot be used to filter the whole table.'}</p>}
         <div className="data-table-wrap">
           <table className="data-table overview-strategy-table">
             <thead>

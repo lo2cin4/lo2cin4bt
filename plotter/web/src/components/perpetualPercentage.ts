@@ -53,9 +53,9 @@ export function percentageReason(reason:string,language:'en'|'zh-Hant') {
     opening_evidence_unavailable:['開倉部分的成交或封存帳本來源缺失，或未通過核對。','Opening fills or sealed journal evidence is missing or failed verification.'],
     percentage_input_budget_exceeded:['保存來源超過分析讀取上限。','Saved evidence exceeds the analysis input limit.'],
     percentage_shape_invalid:["交易報酬資料未通過核對。","Trade-return data failed verification."],
-    fewer_than_five_completed_cycles:['少於五個已平倉週期。','Fewer than five completed cycles.'],
+    fewer_than_five_completed_cycles:['少於五筆已平倉交易。','Fewer than five completed trades.'],
     zero_variance:['全量交易報酬沒有變異。','The full trade-return sequence has zero variance.'],
-    no_completed_cycles:['沒有已平倉週期。','No completed cycles.'],
+    no_completed_cycles:['沒有已平倉交易。','No completed trades.'],
   }
   return (messages[reason]??['開倉部分來源或週期數量未通過核對。','Opening evidence or cycle quantities failed verification.'])[language==='zh-Hant'?0:1]
 }

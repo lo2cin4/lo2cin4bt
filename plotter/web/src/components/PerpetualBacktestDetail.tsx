@@ -197,7 +197,7 @@ function SelectedCycleFills({cycle,runId,candidateId,scales,currency,language,on
     <p data-testid="cycle-holding-duration" title={duration===null?undefined:duration+' ns'}>{text('持有時間','Holding duration')}: {cycle.completed!==true
       ? text('未平倉；尚無已完成持有時間','Open; no completed holding duration')
       : duration===null ? text('保存時間未提供或無效','Saved times missing or invalid') : readableRecoveryDuration(duration,language)}</p>
-    {query.isFetching ? <p>{text('載入週期成交…','Loading cycle fills…')}</p> : null}
+    {query.isFetching ? <p>{text('載入這筆交易的成交紀錄…','Loading fills for this trade…')}</p> : null}
     {!query.isFetching && !complete ? <p role="status" data-testid="cycle-fills-incomplete">{text('未完整列出：','Incomplete listing: ')}{data?.available===false ? data.reason : query.error || data && !valid
       ? text("成交紀錄未通過核對，請查看完整成交表。","Fill records failed verification; use the full fills table.")
       : text('尚有其他成交，請在完整成交表翻頁查看。','More fills may follow; browse the full fills table to view them.')}</p> : null}
@@ -937,7 +937,7 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
       {selected ? <div><TradeMarkerInfoPanel marker={null} language={language} nativeLines={Object.entries(selected).map(([key,value]) => `${key}: ${rowValue(key,value,scales)}`)} />
         {section==='perpetual_trade_cycles' && selected.cycle_id!==undefined ? <SelectedCycleFills key={String(selected.cycle_id)} cycle={selected} runId={runId} candidateId={candidateId} scales={scales} currency={currency} language={language}
           onFill={fillId=>{setSection('perpetual_fills');setFilter({fillId});setCursor(undefined);setSelected(null)}} /> : null}
-        {selected.cycle_id ? <button className="inline-action-button" onClick={() => { setSection('perpetual_fills'); setFilter({cycleId:String(selected.cycle_id)}); setCursor(undefined); setSelected(null) }}>{text('查看此週期所有成交','Show all fills in this cycle')}</button> : null}
+        {selected.cycle_id ? <button className="inline-action-button" onClick={() => { setSection('perpetual_fills'); setFilter({cycleId:String(selected.cycle_id)}); setCursor(undefined); setSelected(null) }}>{text('查看這筆交易的所有成交','Show all fills for this trade')}</button> : null}
         {selected.order_id ? <><button className="inline-action-button" onClick={() => {setSection('perpetual_orders');setFilter({orderId:String(selected.order_id)});setCursor(undefined);setSelected(null)}}>{text('查看相關訂單時間線','Related order timeline')}</button>
           <button className="inline-action-button" onClick={() => {setSection('perpetual_fills');setFilter({orderId:String(selected.order_id)});setCursor(undefined);setSelected(null)}}>{text('查看此訂單成交','Related order fills')}</button></> : null}
         {selected.fill_id && selected.event_time_ns ? <button className="inline-action-button" onClick={() => {setSection('perpetual_valuation_series');setFilter({timeNs:String(selected.event_time_ns)});setCursor(undefined);setSelected(null)}}>{text('查看此時估值','Valuation at this time')}</button> : null}

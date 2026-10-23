@@ -2213,7 +2213,7 @@ function CashNativeAnalysis({detail,overview,runId,candidateId,language}:{detail
   const account=(currency:string,money_scale:number)=>({identity:{base_currency:currency},scales:{money_scale,price_scale:0,quantity_scale:0}})
   return <div className="page-stack backtest-analysis-page" data-testid="cash-native-analysis">
     {formalValid && link?.available && 'run_id' in data.equity ? <NativeEquityReportCard cash query={{data:data.equity,isFetching:false,error:null}} account={account(data.equity.currency,data.equity.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('帳戶風險與月度分析','Account risk and monthly analysis')}><p title={data.equity.reason ?? undefined}>{text('正式估值分析來源未提供；回撤、恢復及月度圖不可用。','Formal valuation analysis source is missing; drawdown, recovery and monthly charts are unavailable.')}</p></SectionCard>}
-    {'run_id' in data.trade ? <NativeTradeReportCard cash verifiedSourceHashes={data.source_hashes.trade} query={{data:data.trade,isFetching:false,error:null}} account={account(data.trade.currency,data.trade.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('交易品質','Trade quality')}><p title={data.trade.reason}>{text('正式週期分析來源未提供；交易品質圖不可用。','Formal cycle analysis source is missing; trade quality charts are unavailable.')}</p></SectionCard>}
+    {'run_id' in data.trade ? <NativeTradeReportCard cash verifiedSourceHashes={data.source_hashes.trade} query={{data:data.trade,isFetching:false,error:null}} account={account(data.trade.currency,data.trade.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('交易品質','Trade quality')}><p title={data.trade.reason}>{text('缺少交易分析資料，暫無交易品質圖。','Trade analysis data is missing; trade quality charts are unavailable.')}</p></SectionCard>}
     <ResultSource label={text('現金分析、時間與年化來源','Cash analysis, time and annualization sources')} data={{analysis:data,strategy_summary:detail.strategy_summary,annualization:detail.annualization,performance_link:link}} />
   </div>
 }
@@ -2664,7 +2664,7 @@ export function BacktestsPage() {
       ? `${detail.summary.display_timing.effective_score_start} -> ${detail.summary.display_timing.effective_score_end}`
       : bt('未宣告；觀察期間見下方報告', 'Not declared; see observation window in the report below')],
     [bt('實際成交', 'Actual Fills'), nativeCount(detail.summary.actual_fills)],
-    [bt('已平倉週期', 'Closed Cycles'), nativeCount(nativeTradeSummary?.completed_count)],
+    [bt('已平倉交易', 'Completed trades'), nativeCount(nativeTradeSummary?.completed_count)],
     [bt('獲利週期', 'Winning Cycles'), nativeCount(nativeTradeSummary?.winning_count)],
   ] : []
   const benchmarkLabel = benchmarkDisplayLabel(
@@ -2761,7 +2761,7 @@ export function BacktestsPage() {
 
       <SectionCard
         title={t('backtests.contextPanels')}
-        actions={native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉週期與舊版交易次數的定義不同，不互相代填。市場價格參考不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and closed cycles do not substitute for legacy trade counts. Market price references are not buy-and-hold performance.')} /> : undefined}
+        actions={native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格參考不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : undefined}
       >
         {native ? <SelectedNativeAnalysis key={`${runId}:${backtestId}`} detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null}
         <div className="snapshot-context-grid">
