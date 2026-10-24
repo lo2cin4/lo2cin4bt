@@ -1,5 +1,6 @@
 import {AccountBenchmarkSummary,useNativeBenchmark,pairedAccountTraces} from '../components/AccountBenchmark'
 import {SelectedCashCycles} from '../components/SelectedCashCycles'
+import {publishedRanking,compareOverviewObjective} from '../components/selectedSummaryFields'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouterState } from '../routing'
 import { useQueries, useQuery } from '@tanstack/react-query'
@@ -686,11 +687,11 @@ export function MetricsOverviewPage() {
   useEffect(() => {
     setLoadAll((current) => (current ? false : current))
     setPage((current) => (current === 1 ? current : 1))
-  }, [effectiveCategory, runId])
+  }, [runId])
 
   const rows = overviewQuery.data?.rows || []
   const filteredRows = useMemo(() => {
-    const categoryIds = new Set(overviewQuery.data?.categories?.[effectiveCategory] || [])
+    const categoryIds = new Set(publishedRanking(overviewQuery.data,effectiveCategory))
     const objective = CATEGORY_OBJECTIVES[effectiveCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
     return rows
       .filter((row: any) => loadAll || categoryIds.has(row.backtest_id))
@@ -701,12 +702,7 @@ export function MetricsOverviewPage() {
       .filter((row: any) => (!nativeOverview || !minCycleWinPercent || (row.closed_cycle_win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minCycleWinPercent) / 100))
       .filter((row: any) => (cashOverview || nativeOverview || (minWinRate ? (row.win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minWinRate) : true)))
       .filter((row: any) => (cashOverview || (minTradeCount ? ((nativeOverview ? row.fill_count : row.trade_count) ?? Number.NEGATIVE_INFINITY) >= Number(minTradeCount) : true)))
-      .sort((left: any, right: any) => {
-        const lv = typeof left[objective.key] === 'number' ? left[objective.key] : Number.NEGATIVE_INFINITY
-        const rv = typeof right[objective.key] === 'number' ? right[objective.key] : Number.NEGATIVE_INFINITY
-        if (rv !== lv) return rv - lv
-        return String(left.label).localeCompare(String(right.label))
-      })
+      .sort((left:any,right:any)=>compareOverviewObjective(left,right,objective.key))
   }, [overviewQuery.data, rows, effectiveCategory, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minCycleWinPercent, minTradeCount, loadAll, nativeOverview, cashOverview])
 
   useEffect(() => {
@@ -839,6 +835,13 @@ export function MetricsOverviewPage() {
         title={t('metricsOverview.strategyTable')}
         actions={
           <div className="inline-actions">
+            {(['top_3_sharpe','top_3_sortino'] as const).map(category=>{
+              const available=publishedCategories.some(item=>item.id===category)
+              const label=metricLabel(language,category==='top_3_sharpe'?'Sharpe':'Sortino')
+              return <button type="button" key={category} className="ghost-button" aria-pressed={effectiveCategory===category}
+                disabled={!available} title={!available?(language==='zh-Hant'?'保存結果未提供可排名的數值。':'Saved results have no finite values for this ranking.'):undefined}
+                onClick={()=>setSelectedCategory(category)}>{label}</button>
+            })}
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
               {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{pageSizeText(language, size)}</option>)}
             </select>
@@ -990,10 +993,6 @@ export function MetricsOverviewPage() {
                   <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{labelText(language, 'Backtest Window')}</span>
                     <span className="snapshot-meta-value"><span className="overview-date-range"><time title={String(selectedRow.date_range_start ?? '')}>{formatOverviewUtc(selectedRow.date_range_start, language)}</time><time title={String(selectedRow.date_range_end ?? '')}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time></span></span>
-                  </div>
-                  <div className="snapshot-meta-pill">
-                    <span className="snapshot-meta-label">{labelText(language, 'Ranking Basis')}</span>
-                    <span className="snapshot-meta-value">{objectiveDisplay}</span>
                   </div>
                   {!cashOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Actual Fills') : labelText(language, 'Trades / Win Rate')}</span>

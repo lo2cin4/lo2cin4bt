@@ -1140,7 +1140,10 @@ class AppAPIService:
         canonical = AppPayloadService._load_json(self.registry.resolve_run_paths(run_id)['snapshot_dir']/'canonical_result_bundle.json', {})
         if canonical.get('artifact_type') == 'cash_spot_bundle':
             overview = self.metrics_overview(run_id)
-            payload['candidate_metadata'] = {item['backtest_id']: overview['candidate_metadata'][item['backtest_id']]
+            # Curves carry identity/policy context; the full audit remains in overview/detail.
+            payload['candidate_metadata'] = {item['backtest_id']: {
+                key: value for key, value in overview['candidate_metadata'][item['backtest_id']].items()
+                if key != 'rebalance_audit'}
                 for item in payload.get('series', [])}
         return payload
 

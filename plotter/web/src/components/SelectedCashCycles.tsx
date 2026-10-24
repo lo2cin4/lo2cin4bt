@@ -3,6 +3,8 @@ import {api} from '../api'
 import {validCashPerformanceContext,validCashAnalysisReports,validCashLedgerAnalysisContext} from './cashAnalysisContext'
 import {InfoHint} from './InfoHint'
 import {ResultSource} from './ResultSources'
+import {percentageAnalysis,percentageReason} from './perpetualPercentage'
+import {summaryMetric,summaryExposure,summaryMeanReturn,summaryDisplay} from './selectedSummaryFields'
 
 export function cashCycleValues(detail:any,overview:any,data:any,runId:string,candidateId:string) {
   if(!validCashPerformanceContext(detail,overview,runId,candidateId) || !validCashAnalysisReports(detail,overview,data,runId,candidateId) || !data.trade.available)return null
@@ -22,6 +24,18 @@ export function SelectedCashCycles({detailQuery,overview,runId,candidateId,langu
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const source:any=query.data
   const values=cashCycleValues(detail,overview,query.data,runId,candidateId)
+  const reportsValid=validCashAnalysisReports(detail,overview,source,runId,candidateId)
+  const percentage=reportsValid?percentageAnalysis(source.trade,source.source_hashes.trade):null
+  const extra=reportsValid?[
+    [text('恢復因子','Recovery factor'),summaryMetric(source.equity,'recovery_factor'),false],
+    [text('平均交易報酬','Average trade return'),summaryMeanReturn(source.trade,percentage?.available===true),true],
+    [text('持倉時間比例','Time in market'),summaryExposure(source.equity),true],
+  ] as const:[]
+  const help=[
+    text('區間報酬相對最大回撤；沒有回撤時不提供。','Period return relative to maximum drawdown; unavailable without drawdown.'),
+    text('已平倉交易的淨報酬平均，不是平均損益金額。','Mean net return of completed trades, not mean PnL amount.'),
+    text('有持倉時間佔評分期間的比例。','Time with a position as a share of the scored period.'),
+  ]
   const loading=detailQuery.isFetching || query.isFetching
   return <div className="kpi-panel" data-testid="selected-cash-cycles">
     <div className="kpi-panel-title">{text('已平倉交易品質','Completed-trade quality')} <InfoHint label={text('交易計算方式','Trade definition')} body={text("只計已平倉交易，不含未平倉交易；一筆交易可有多次成交。勝率與獲利因子使用保存的淨損益。","Completed trades only, excluding open trades; one trade can include several fills. Win rate and profit factor use saved net PnL.")} /></div>
@@ -33,7 +47,8 @@ export function SelectedCashCycles({detailQuery,overview,runId,candidateId,langu
           [text('已平倉交易勝率','Completed-trade win rate'),values.win===null?text('未提供','Unavailable'):(values.win*100).toFixed(2)+'%',values.win],
           [text('獲利因子','Profit factor'),values.pf===null?text('未提供','Unavailable'):values.pf.toFixed(2),values.pf],
         ] : []),
-      ].map(([label,value,exact])=><div className="kpi-compact-row" key={String(label)}><span>{label}{label===text('獲利因子','Profit factor') && <InfoHint label={text('獲利因子','Profit factor')} body={text('已平倉交易的盈利合計除以虧損合計的絕對值；缺少有效分母時不提供。','Total profits divided by absolute total losses across completed trades; unavailable without a valid denominator.')} />}</span><strong title={exact===null?undefined:String(exact)}>{value}</strong></div>)}</div>
+      ].map(([label,value,exact])=><div className="kpi-compact-row" key={String(label)}><span>{label}{label===text('獲利因子','Profit factor') && <InfoHint label={text('獲利因子','Profit factor')} body={text('已平倉交易的盈利合計除以虧損合計的絕對值；缺少有效分母時不提供。','Total profits divided by absolute total losses across completed trades; unavailable without a valid denominator.')} />}</span><strong title={exact===null?undefined:String(exact)}>{value}</strong></div>)}
+      {extra.map(([label,metric,percent],i)=><div className="kpi-compact-row" key={label}><span>{label} <InfoHint label={label} body={help[i]} /></span><strong title={metric.value===null?metric.reason||undefined:String(metric.value)}>{summaryDisplay(metric,percent,language,percentageReason)}</strong></div>)}</div>
       {values.count===0 && <p>{text('未有已平倉交易，勝率及交易報酬暫不適用。','There are no completed trades; win rate and trade returns do not apply yet.')}</p>}
       <ResultSource label={text('所選交易來源','Selected trade source')} data={{runId,candidateId,statistics:source?.trade.statistics,cycle_metrics:source?.trade.cycle_metrics,source_hashes:source?.source_hashes.trade}} /></>}
   </div>

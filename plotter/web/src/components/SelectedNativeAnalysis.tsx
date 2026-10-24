@@ -2,6 +2,7 @@ import { InfoHint } from './InfoHint'
 import { useQuery } from '@tanstack/react-query'
 import { api,type PerpetualDetail } from '../api'
 import {percentageAnalysis,percentageReason} from './perpetualPercentage'
+import {summaryExposure,summaryMeanReturn,summaryDisplay} from './selectedSummaryFields'
 
 export function useSelectedCandidateDetail(runId:string,candidateId:string,enabled:boolean) {
   return useQuery({queryKey:['backtest-detail',runId,candidateId],
@@ -20,9 +21,9 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
   const equity=useQuery({queryKey:['perpetual-equity-report',runId,candidateId],queryFn:({signal})=>api.perpetualEquityReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
   const trade=useQuery({queryKey:['perpetual-trade-report',runId,candidateId],queryFn:({signal})=>api.perpetualTradeReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
   const reasonText=(reason?:string|null)=>({
-    no_positive_running_peak:text('沒有正數歷史高點。','No positive running peak.'),
-    non_positive_opening_equity:text('期初淨值不是正數。','Opening equity is not positive.'),
-    no_negative_drawdown:text('期間內沒有回撤，因此不計算恢復因子。','There was no drawdown during this period, so the recovery factor is not calculated.'),
+    no_positive_running_peak:text('沒有正數歷史高點。','No positive peak.'),
+    non_positive_opening_equity:text('期初淨值不是正數。','Non-positive opening equity.'),
+    no_negative_drawdown:text('沒有回撤，恢復因子不適用。','No drawdown; recovery factor is undefined.'),
     no_positive_pnl:text('沒有已平倉盈利交易。','No completed winning trades.'),
     no_completed_cycles:text('沒有已平倉交易。','No completed trades.'),
     no_losing_pnl:text('沒有虧損金額可作分母。','No losing amount supplies a denominator.'),
@@ -51,26 +52,32 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
       return text('未提供：','Not provided: ')+reasonText(reason)
     return new Intl.NumberFormat(language,{minimumFractionDigits:field==='completed_count'?0:2,maximumFractionDigits:field==='completed_count'?0:2,...(percent?{style:'percent' as const}:{})}).format(n)
   }
+  const percentage=percentageAnalysis(trade.data)
+  const mean=summaryMeanReturn(trade.data,percentage.available),exposure=summaryExposure(equity.data)
+  const percentValue=(kind:'equity'|'trade',metric:{value:number|null;reason:string|null})=>reportIssue(kind) ?? summaryDisplay(metric,true,language,percentageReason)
   const fields=[
     ['average_drawdown',text('平均回撤','Average drawdown'),value('equity','average_drawdown',equity.data?.statistics?.average_drawdown_reason,true)],
     ['recovery_factor',text('恢復因子','Recovery factor'),value('equity','recovery_factor',equity.data?.statistics?.recovery_factor_reason)],
     ['completed_count',text('已平倉交易','Completed trades'),value('trade','completed_count')],
     ['profit_factor',text('獲利因子','Profit factor'),value('trade','profit_factor',trade.data?.statistics?.profit_factor_reason)],
     ['positive_gini',text('盈利吉尼係數（Gini）','Profit Gini'),value('trade','positive_gini',trade.data?.positive_lorenz_reason)],
+    ['mean_return',text('平均交易報酬','Average trade return'),percentValue('trade',mean)],
+    ['exposure',text('持倉時間比例','Time in market'),percentValue('equity',exposure)],
   ]
   const noCompletedCycles = !reportIssue('trade') && trade.data?.statistics?.completed_count === 0
-  const visibleFields = noCompletedCycles ? fields.filter(([key]) => key === 'completed_count'
+  const visibleFields = noCompletedCycles ? fields.filter(([key]) => ['completed_count','mean_return','exposure'].includes(key)
     || !reportIssue('equity') && ['average_drawdown','recovery_factor'].includes(key)
       && typeof (equity.data?.statistics as Record<string,unknown>|null)?.[key] === 'number'
       && Number.isFinite((equity.data?.statistics as Record<string,unknown>)[key])) : fields
   const help:Record<string,string>={
-    average_drawdown:text('每個回撤區間最深跌幅的平均，含未恢復區間，使用全部保存淨值；主摘要最大回撤按交易日收盤計算。','Mean deepest drawdown per episode, including unrecovered episodes, using all saved valuations. Headline maximum drawdown uses session closes.'),
-    recovery_factor:text('保存區間報酬與最大回撤的比值；缺少有效分母時不提供。','Saved-period return relative to maximum drawdown; unavailable without a valid denominator.'),
+    mean_return:text('已平倉交易的淨報酬平均，不是平均損益金額。','Mean net return of completed trades, not mean PnL amount.'),
+    exposure:text('有持倉時間佔評分期間的比例。','Time with a position as a share of the scored period.'),
+    average_drawdown:text('各回撤區間最深跌幅的平均，包含未恢復區間。','Mean episode drawdown, including unrecovered episodes.'),
+    recovery_factor:text('區間報酬除以最大回撤；無有效分母則不提供。','Period return divided by maximum drawdown; requires a valid denominator.'),
     completed_count:text("已完成開倉至平倉的交易數，不含未平倉部位。",'Count of completed entry-to-exit cycles, excluding open positions.'),
     profit_factor:text('盈利合計除以虧損合計的絕對值，以倍數表示。','Total profits divided by absolute total losses, shown as a multiple.'),
-    positive_gini:text('衡量盈利交易之間的盈利集中程度，值越高越集中；範圍為 0 至 1。','Profit concentration among winning trades, from 0 to 1; higher means more concentrated.'),
+    positive_gini:text('盈利集中程度，0至1，越高越集中。','Profit concentration, 0 to 1; higher means more concentrated.'),
   }
-  const percentage=percentageAnalysis(trade.data)
   const acfIssue=reportIssue('trade')
   const acfText=acfIssue ?? (!percentage.available ? text('未提供：','Not provided: ')+percentageReason(percentage.reason,language)
     : !percentage.acf.available ? text('未提供：','Not provided: ')+percentageReason(percentage.acf.reason,language)
@@ -78,7 +85,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
   return <div className="kpi-panel" data-testid="selected-native-analysis" data-run-id={runId} data-candidate-id={candidateId}>
     <div className="kpi-panel-title">{text('交易分析','Trade analysis')}</div>
     <div className="kpi-compact-list">{visibleFields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
-      <span className="kpi-compact-label">{label} <InfoHint label={label} body={help[key]} /></span><span className="kpi-compact-value" title={String(key==='positive_gini'?trade.data?.positive_gini:((key==='average_drawdown'||key==='recovery_factor'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key])} data-testid={'selected-native-'+key}>{display}</span>
+      <span className="kpi-compact-label">{label} {help[key] && <InfoHint label={label} body={help[key]} />}</span><span className="kpi-compact-value" title={String(key==='positive_gini'?trade.data?.positive_gini:((key==='average_drawdown'||key==='recovery_factor'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key])} data-testid={'selected-native-'+key}>{display}</span>
     </div>)}</div>
     {noCompletedCycles && <p>{text('未有已平倉交易，勝率及交易報酬暫不適用。','There are no completed trades; win rate and trade returns do not apply yet.')}</p>}
     {noCompletedCycles && reportIssue('equity') && <p role="status">{reportIssue('equity')}</p>}

@@ -12,6 +12,7 @@ from typing import Any
 
 import pyarrow.parquet as pq
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from backtester.PerpetualResult_backtester import VALIDATOR
 from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
@@ -21,6 +22,25 @@ from .candidate_detail_contract import CandidateDetailContractError
 
 
 class PerpetualDetailContractService:
+    @staticmethod
+    def _count_chart_bars(parquet, instrument, stream_id, window, has_sessions, start, end):
+        """Cheap filtered count only; the following full pass validates every included bar."""
+        count = 0
+        column = 'session_label' if has_sessions else 'event_timestamp'
+        for batch in parquet.iter_batches(batch_size=8192, columns=['symbol', 'execution_stream_id', column]):
+            selected = batch.filter(pc.and_(pc.equal(batch.column('symbol'), instrument),
+                                            pc.equal(batch.column('execution_stream_id'), stream_id)))
+            if has_sessions:
+                labels = selected.column(column)
+                for raw in pc.unique(labels).to_pylist():
+                    label = PerpetualDetailContractService._chart_session_label(raw)
+                    if window['start'] <= label <= window['end']:
+                        count += pc.sum(pc.cast(pc.equal(labels, raw), pa.int64())).as_py() or 0
+            else:
+                times = selected.column(column).cast(pa.timestamp('ns', tz='UTC')).cast(pa.int64())
+                count += pc.sum(pc.cast(pc.and_(pc.greater(times, start), pc.less_equal(times, end)), pa.int64())).as_py() or 0
+        return count
+
     SECTIONS = frozenset({'perpetual_account_history', 'perpetual_fills', 'perpetual_valuation_series', 'perpetual_orders', 'perpetual_trade_cycles'})
     MAX_PAGE_SIZE = 200
     MAX_RESPONSE_BYTES = 512 * 1024
@@ -936,25 +956,27 @@ class PerpetualDetailContractService:
                             raise ValueError('invalid execution OHLC')
                         previous = ns
                         yield ns, row
-            # Two streaming passes; no full frame or unbounded JSON price array.
-            count = 0
+            # Count only routing/window columns, then validate OHLC/time exactly once.
+            count = self._count_chart_bars(parquet, instrument, stream['stream_id'], window, sessions is not None, start, end)
             execution_start, execution_end = None, None
-            for _, row in bars():
-                if sessions is not None:
-                    if execution_start is None:
-                        execution_start = row['_open_ns']
-                    execution_end = row['_available_ns']
-                count += 1
             if count == 0:
                 raise ValueError('candidate window has no sealed execution bars')
             size = (count + self.MAX_CHART_BARS - 1) // self.MAX_CHART_BARS
             display = []
+            validated_count = 0
             for ns, row in bars():
+                validated_count += 1
+                if sessions is not None:
+                    if execution_start is None:
+                        execution_start = row['_open_ns']
+                    execution_end = row['_available_ns']
                 if not display or display[-1]['source_row_count'] == size:
                     display.append(dict(start_time_ns=str(ns), end_time_ns=str(ns), open=row['open'], high=row['high'], low=row['low'], close=row['close'], source_row_count=1))
                 else:
                     bar = display[-1]
                     bar.update(end_time_ns=str(ns), high=max(bar['high'], row['high']), low=min(bar['low'], row['low']), close=row['close'], source_row_count=bar['source_row_count'] + 1)
+            if validated_count != count:
+                raise ValueError('sealed execution rows changed during chart read')
             fill_record, fill_path = package.require_candidate_artifact(run_id, candidate_id, ('perpetual_fills.v1',))
             verified = package.verify_artifact_path(run_id, fill_path)
             if verified['content_hash'] != result['artifacts']['perpetual_fills']['sha256']:
