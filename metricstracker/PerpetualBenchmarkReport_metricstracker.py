@@ -19,13 +19,9 @@ def load_report(registry, run_id, candidate_id):
              and Path(r['relative_path']).name=='parent_relation.json']
     saved_relation = None
     if not matches:
-        from backtester.SavedBenchmark_backtester import relation_run_id
+        from backtester.SavedBenchmark_backtester import relation_run_id, saved_canonical_path
         _, primary_path = store.require_candidate_artifact(run_id,candidate_id,('perpetual_backtest_result.v1',))
-        primary_owner = Path(primary_path).parent
-        canonical_path = primary_owner/'canonical_result_bundle.json'
-        if not canonical_path.is_file():
-            canonical_path = primary_owner.parent/'canonical_result_bundle.json'
-        store.verify_artifact_path(run_id,canonical_path)
+        canonical_path = saved_canonical_path(registry,run_id)
         candidates = json.loads(Path(io_path(canonical_path)).read_text(encoding='utf-8'))['candidates']
         selected = [c for c in candidates if c['strategy_id']==candidate_id]
         if len(selected)!=1:raise ValueError('primary canonical candidate must be unique')
@@ -58,7 +54,8 @@ def load_report(registry, run_id, candidate_id):
             store.verify_artifact_path(account_run,owner/'bound_benchmark_request.json')
             report=read(owner/'mandatory_validation.json');request=read(owner/'bound_benchmark_request.json')
         else:
-            canonical_path=owner/'canonical_result_bundle.json';store.verify_artifact_path(run_id,canonical_path)
+            from backtester.SavedBenchmark_backtester import saved_canonical_path
+            canonical_path=saved_canonical_path(registry,run_id)
             candidates=read(canonical_path)['candidates']
             selected=[c for c in candidates if c['strategy_id']==candidate_id]
             if len(selected)!=1:raise ValueError('canonical primary owner differs')

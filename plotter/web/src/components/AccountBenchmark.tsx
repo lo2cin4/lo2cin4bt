@@ -38,7 +38,7 @@ export function AccountBenchmarkSummary({detail,runId,candidateId,language}:{det
   if(query.error)return <p data-testid="native-benchmark-error" role="alert" className="page-error">{text("帳戶比較核對失敗。","Account comparison verification failed.")}</p>
   const missingReason=report && !report.available ? report.reason : 'not_generated'
   if(!query.valid || !report?.available)return <p data-testid="native-benchmark-status" title={missingReason}>{text('未保存基準帳戶。','No saved benchmark account.')}</p>
-  const m=report.benchmark_metrics,e=report.excess,r=report.information_ratio
+  const m=report.benchmark_metrics,e=report.excess
   const items:Array<[string,number|null,'ratio'|'percent'|'pp',string|null]>=[
     [text('基準總報酬','Benchmark return'),m.total_return.value,'percent',m.total_return.reason],
     [text('基準年化報酬','Benchmark annual return'),m.cagr.value,'percent',m.cagr.reason],
@@ -46,11 +46,10 @@ export function AccountBenchmarkSummary({detail,runId,candidateId,language}:{det
     [text('基準卡瑪比率','Benchmark Calmar'),m.calmar.value,'ratio',m.calmar.reason],
     [text('總報酬差（百分點）','Total return gap (pp)'),e.total_return,'pp',e.reason],
     [text('年化報酬差（百分點）','Annual return gap (pp)'),e.cagr,'pp',e.reason],
-    [text('資訊比率（不年化）','Information ratio (not annualized)'),r.value,'ratio',r.reason],
   ]
-  return <div className="kpi-panel" data-testid="native-benchmark-summary">
-    <div className="kpi-panel-title">{text('基準帳戶比較','Benchmark account')} <InfoHint label={text('報酬差','Return gap')} body={text('同期間策略報酬減基準帳戶報酬，以百分點表示。','Strategy minus benchmark return, in percentage points.')} /></div>
-    <div className="kpi-compact-list">{items.map(([label,value,kind,reason])=><div className="kpi-compact-row" key={label}><span className="kpi-compact-label">{label}</span><strong className="kpi-compact-value" title={reason??undefined}>{nativeNumber(value,language,kind)}</strong></div>)}</div>
+  return <div className="kpi-panel" style={{gridColumn:'1 / -1',alignSelf:'stretch'}} data-testid="native-benchmark-summary">
+    <div className="kpi-panel-title">{text('基準帳戶比較','Benchmark account')} <InfoHint label={text('基準帳戶比較','Benchmark account')} body={text('首個合法時點投入後持有，沿原資金及成本。差額為策略減基準（百分點）；年化為複利年增長；夏普按總波動衡量回報；卡瑪為年化報酬除以最大回撤。','Invests at the first eligible time, then holds with the same cash and costs. Gaps are strategy minus benchmark (pp); annual return is compounded growth; Sharpe adjusts for volatility; Calmar is annual return / maximum drawdown.')} /></div>
+    <SummaryCards wide items={items.map(([label,value,kind,reason])=>[label,nativeNumber(value,language,kind),reason??String(value)])} />
     <ResultSource label={text('比較來源','Comparison source')} data={report} />
   </div>
 }

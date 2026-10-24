@@ -130,3 +130,41 @@ def test_fresh_config_post_publish_uses_saved_producer_and_admits_explicit_cash_
     config['data']['tradable_benchmark']={'kind':'buy_and_hold'}
     with pytest.raises(ValueError,match='weights'):
         validate_declaration(config)
+
+
+def test_saved_canonical_uses_unique_committed_locator_not_native_owner(tmp_path):
+    from app.runtime.result_package import ResultPackageStore
+    from backtester.SavedBenchmark_backtester import saved_canonical_path
+    store=ResultPackageStore(tmp_path)
+    snapshot=tmp_path/'run_snapshots/run'
+    formal=snapshot/'batch/canonical_result_bundle.json'
+    formal.parent.mkdir(parents=True)
+    formal.write_text('{"candidates":[]}')
+    store.publish(run_id='run',workflow='parameter_matrix',candidates=[{'candidate_id':'candidate'}],
+        artifacts=[{'path':formal,'artifact_type':'canonical_result_bundle_json','schema_version':'canonical_result_bundle.v1','row_count':1}])
+    registry=SimpleNamespace(result_packages=store,app_paths={'root':tmp_path},resolve_run_paths=lambda run:{'snapshot_dir':snapshot})
+    assert saved_canonical_path(registry,'run')==formal
+    # A file guessed under a candidate owner has no authority over this locator.
+    guessed=snapshot/'batch/candidate/canonical_result_bundle.json'
+    guessed.parent.mkdir()
+    guessed.write_text('{"wrong":true}')
+    assert saved_canonical_path(registry,'run')==formal
+
+
+def test_saved_prepare_rejects_profile_and_timer_before_native_dispatch(tmp_path, monkeypatch):
+    from backtester import SavedBenchmark_backtester as mod
+    from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+    monkeypatch.setattr(_ENGINE_SERVICE_CLIENT,'execute_engine_request',lambda *a,**k:pytest.fail('admission must precede engine'))
+    class Store:
+        def load_committed(self,*args):pytest.fail('admission must precede native derivation')
+    registry=SimpleNamespace(result_packages=Store(),resolve_run_paths=lambda run:{'snapshot_dir':tmp_path})
+    config={'platform':{'workflow_id':'parameter_matrix','strategy_profile_id':'calendar_event_portfolio'},
+        'universe':{'symbols':['BTCUSDT']},'data':{},'simulation':{'perpetual_execution_config':{}},
+        'fill_model':{'execution_model':'perpetual_ioc_bar_timeline.v2','position_policy':{'on_entry_signal_while_holding':'reset_timer'}}}
+    path=tmp_path/'run_config.json'
+    for profile,match in [('calendar_event_portfolio','native cash/perpetual'),('selection_timing_portfolio','timer')]:
+        config['platform']['strategy_profile_id']=profile
+        path.write_text(json.dumps(config))
+        before=path.read_bytes()
+        with pytest.raises(ValueError,match=match):mod.prepare_saved_benchmark(registry,'run','candidate')
+        assert path.read_bytes()==before

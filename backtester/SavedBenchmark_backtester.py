@@ -22,6 +22,18 @@ def relation_run_id(run_id, candidate_id, result_hash):
     return 'benchmark_relation_' + identity_hash([run_id, candidate_id, result_hash])
 
 
+def saved_canonical_path(registry, run_id):
+    store = registry.result_packages
+    records = [a for a in store.load_committed(run_id)['artifacts']
+               if a['artifact_type'] == 'canonical_result_bundle_json']
+    if len(records) != 1:
+        raise ValueError('saved benchmark: committed canonical must be unique')
+    path = registry.app_paths['root'] / records[0]['relative_path']
+    path.resolve().relative_to(registry.resolve_run_paths(run_id)['snapshot_dir'].resolve())
+    store.verify_artifact_path(run_id, path)
+    return path
+
+
 def financial_terms(request):
     simulation = request['simulation']
     terms = copy.deepcopy(simulation.get('perpetual_execution_spec') or simulation['cash_quantity_capability'])
@@ -44,7 +56,12 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
     from dataloader.market_data_bundle import MarketDataBundleV3
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_BIN
 
-    declaration = declaration or {'kind': 'buy_and_hold'}
+    declaration = {'kind': 'buy_and_hold'} if declaration is None else copy.deepcopy(declaration)
+    from backtester.PerpetualBenchmark_backtester import validate_declaration
+    config_path = registry.resolve_run_paths(run_id)['snapshot_dir'] / 'run_config.json'
+    admission_config = copy.deepcopy(json.loads(read_text(config_path, encoding='utf-8-sig')))
+    admission_config.setdefault('data', {})['tradable_benchmark'] = declaration
+    validate_declaration(admission_config)
     if any(a['artifact_type'] == 'cash_valuation_result.v1' and a.get('candidate_id') == candidate_id
            for a in registry.result_packages.load_committed(run_id)['artifacts']):
         return _prepare_saved_cash(registry, run_id, candidate_id, declaration)
@@ -58,8 +75,7 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
     if native.get('candidate_id') != candidate_id or native.get('result_materialization', 'full') != 'full':
         raise ValueError('saved benchmark: full primary identity required')
     snapshot = registry.resolve_run_paths(run_id)['snapshot_dir']
-    canonical_path = Path(native_path).parent / 'canonical_result_bundle.json'
-    store.verify_artifact_path(run_id, canonical_path)
+    canonical_path = saved_canonical_path(registry, run_id)
     canonical = json.loads(read_text(canonical_path, encoding='utf-8'))
     selected = [c for c in canonical['candidates'] if c['strategy_id'] == candidate_id]
     if len(selected) != 1:
