@@ -61,10 +61,44 @@ def execute_benchmark_account(request,manifest,bundle_root,output_root,client,*,
     """Shared native execution/validation; caller supplies a new account output root."""
     from backtester.PerpetualResult_backtester import validated_response
     from utils.filename_utils import artifact_run_id_from_canonical_id
-    root=Path(output_root);root.mkdir(parents=True,exist_ok=False)
+    root=Path(output_root)
     run=artifact_run_id_from_canonical_id(request['strategy']['strategy_id'])
-    envelope=client.execute_engine_request(request,manifest,market_data_bundle_root=str(bundle_root),timeout=None,
-        idle_heartbeat_timeout=idle_allowance,progress_callback=progress_callback,artifact_output_dir=str(root),artifact_run_id=run)
+    saved_envelope=Path(io_path(root/'benchmark_execution_envelope.json'))
+    cash='cash_quantity_capability' in request['simulation']
+    if cash and saved_envelope.is_file():
+        envelope=json.loads(saved_envelope.read_text(encoding='utf-8'))
+    else:
+        root.mkdir(parents=True,exist_ok=False)
+        envelope=client.execute_engine_request(request,manifest,market_data_bundle_root=str(bundle_root),timeout=None,
+            idle_heartbeat_timeout=idle_allowance,progress_callback=progress_callback,artifact_output_dir=str(root),artifact_run_id=run)
+    if 'cash_quantity_capability' in request['simulation']:
+        from dataloader.market_data_bundle import MarketDataBundleV3
+        from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+        from backtester.EngineRequest_backtester import strategy_run_from_engine_request
+        bundle=MarketDataBundleV3.open(io_path(Path(bundle_root)/'manifest.json'))
+        if not saved_envelope.is_file():
+            with saved_envelope.open('x',encoding='utf-8') as f:json.dump(envelope,f,indent=2)
+        # The existing adapter validates the supplied native result; it cannot
+        # execute another account because native_summary is explicitly supplied.
+        projected=UnifiedBacktestRunnerBacktester()._run_cash_ledger_only_v3(
+            market_data_bundle=bundle,engine_request=request,strategy_config=strategy_run_from_engine_request(request),
+            export_config={'output_dir':str(root),'rust_direct_artifacts':True},native_summary=envelope)
+        report=projected['cash_native_validation']
+        result=envelope['cash_valuation_result']
+        owner=_plain(envelope['cash_performance']['metrics']['Native_result_path']).parent
+        summary=Path(io_path(owner/'cash_valuation_result.v1.json'))
+        if not summary.is_file():
+            with summary.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
+        elif json.loads(summary.read_text(encoding='utf-8'))!=result:
+            raise ValueError('benchmark saved valuation differs')
+        for name,value in [('bound_benchmark_request.json',request),('mandatory_validation.json',report)]:
+            path=Path(io_path(owner/name))
+            if path.is_file():
+                if json.loads(path.read_text(encoding='utf-8'))!=value:raise ValueError('benchmark saved validation differs')
+            else:
+                with path.open('x',encoding='utf-8') as f:json.dump(value,f,indent=2)
+        files=[str(_plain(p)) for p in Path(io_path(root)).rglob('*') if p.is_file() and not p.name.endswith(('-wal','-shm'))]
+        return result,report,owner,files
     result,report,owner=validated_response(envelope,request,manifest,root,run)
     for name,value in [('bound_benchmark_request.json',request),('mandatory_validation.json',report)]:
         with Path(io_path(owner/name)).open('x',encoding='utf-8') as f:json.dump(value,f,indent=2)

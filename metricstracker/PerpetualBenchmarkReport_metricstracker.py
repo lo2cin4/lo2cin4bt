@@ -11,6 +11,8 @@ def load_report(registry, run_id, candidate_id):
     from runtime_transport.rust_core_bridge import run_perpetual_benchmark_report_via_cli
     store=registry.result_packages
     committed=store.load_committed(run_id)
+    if any(a['artifact_type']=='cash_valuation_result.v1' and a.get('candidate_id')==candidate_id for a in committed['artifacts']):
+        return _load_cash_report(registry,run_id,candidate_id)
     app_root=Path(registry.app_paths['root'])
     root=registry.resolve_run_paths(run_id)['snapshot_dir']/'managed_artifacts'
     matches=[r for r in committed['artifacts'] if r['artifact_type']=='tradable_benchmark_account_file.v1'
@@ -118,4 +120,89 @@ def load_report(registry, run_id, candidate_id):
         sample_basis='all_native_valuation_rows_including_opening_anchor')
     if len(json.dumps(response,allow_nan=False).encode())>512*1024:
         raise ValueError('benchmark report response budget exceeded')
+    return response
+
+
+def _load_cash_report(registry, run_id, candidate_id):
+    """Read exact saved cash NAVs; the existing Rust pair projector owns statistics."""
+    from backtester.SavedBenchmark_backtester import (_prepare_saved_cash, relation_run_id,
+        _verify_baseline, financial_terms, digest)
+    from runtime_transport.rust_core_bridge import run_perpetual_benchmark_report_via_cli
+    import pyarrow as pa
+    def read(path): return json.loads(Path(io_path(path)).read_text(encoding='utf-8'))
+    store=registry.result_packages
+    snapshot=registry.resolve_run_paths(run_id)['snapshot_dir']
+    canonical=snapshot/'canonical_result_bundle.json';store.verify_artifact_path(run_id,canonical)
+    selected=[c for c in read(canonical)['candidates'] if c['strategy_id']==candidate_id]
+    if len(selected)!=1:raise ValueError('cash benchmark primary must be unique')
+    result_hash=selected[0]['run_validation']['result_validation']['result_hash']
+    link=relation_run_id(run_id,candidate_id,result_hash)
+    if not store.commit_path(link).exists():
+        return dict(schema_version='perpetual_benchmark_report.v1',run_id=run_id,candidate_id=candidate_id,
+            available=False,reason='tradable_benchmark_not_requested',display_points=[],market_price_reference_is_tradable=False)
+    record,path=store.require_candidate_artifact(link,candidate_id,('tradable_benchmark_relation.v1',))
+    store.verify_artifact_path(link,path);relation=read(path)
+    plan=_prepare_saved_cash(registry,run_id,candidate_id,relation['declaration'])
+    if relation['primary']!=plan['primary'] or relation['window']!=plan['window']:
+        raise ValueError('cash benchmark primary relation differs')
+    binding=relation['benchmark'];owner=Path(binding['native_result_path']).parent
+    request_path=owner/'bound_benchmark_request.json';store.verify_artifact_path(binding['run_id'],request_path)
+    baseline_request=read(request_path)
+    plan.update(request=baseline_request,baseline_run_id=binding['run_id'],
+        output_root=str(registry.app_paths['root']/'run_snapshots'/binding['run_id']/'managed_artifacts'/'benchmark_accounts'))
+    _verify_baseline(registry,binding,plan)
+    accounts=[];cash_meta=[]
+    for side in ('primary','benchmark'):
+        bound=relation[side];account_run=bound['run_id'];native_path=Path(bound['native_result_path'])
+        store.verify_artifact_path(account_run,native_path);native=read(native_path)
+        if side=='primary':
+            request=plan['primary_request'];performance_path=Path(plan['primary_performance_path'])
+        else:
+            request=baseline_request
+            _,performance_path=store.require_candidate_artifact(account_run,bound['candidate_id'],('cash_performance.v1',))
+        store.verify_artifact_path(account_run,performance_path);performance=read(performance_path)
+        if (performance['result_hash']!=bound['result_hash'] or performance['request_hash']!=bound['request_hash']
+                or performance['source_content_hash']!=relation['source_content_hash']
+                or native['request_hash']!=bound['request_hash'] or native['candidate_id']!=bound['candidate_id']
+                or financial_terms(request)!=plan['terms']):raise ValueError('cash benchmark account binding differs')
+        curve_path=Path(performance['equity_curve']['path']);curve_record=store.verify_artifact_path(account_run,curve_path)
+        nav_hash=native['artifacts']['valuation_series']['sha256']
+        refs=[a for a in store.load_committed(account_run)['artifacts'] if a['content_hash'].removeprefix('sha256:')==nav_hash]
+        if len(refs)!=1 or performance['nav_source_sha256']!=nav_hash:raise ValueError('cash benchmark exact NAV source differs')
+        nav_path=registry.app_paths['root']/refs[0]['relative_path'];store.verify_artifact_path(account_run,nav_path)
+        if (performance.get('projection_policy')!='opening_cash_then_exact_raw_close_nav.v1'
+                or performance.get('opening_cash_atoms') is None):raise ValueError('cash benchmark formal opening anchor unavailable')
+        curve=pq.read_table(io_path(curve_path),columns=['Time','Session_label','Backtest_id'])
+        nav=pq.read_table(io_path(nav_path),columns=['event_time_ns','nav_atoms','currency'])
+        count=int(native['observed_mark_count'])
+        if curve.num_rows!=count+1 or nav.num_rows!=count or count+1>200000:raise ValueError('cash benchmark complete NAV count differs')
+        times=curve['Time'].cast(pa.timestamp('ns',tz='UTC')).cast(pa.int64()).to_pylist()
+        labels=curve['Session_label'].to_pylist()
+        if set(curve['Backtest_id'].to_pylist())!={bound['candidate_id']}:raise ValueError('cash curve candidate differs')
+        rows=[dict(observation_time_ns=str(times[0]),session_label=labels[0],opening_equity_anchor=True,equity_atoms=performance['opening_cash_atoms'])]
+        for i,row in enumerate(nav.to_pylist(),1):
+            if str(times[i])!=row['event_time_ns'] or row['currency']!=performance['currency']:raise ValueError('cash exact NAV timestamps differ')
+            rows.append(dict(observation_time_ns=row['event_time_ns'],session_label=labels[i],opening_equity_anchor=False,equity_atoms=row['nav_atoms']))
+        if rows[-1]['equity_atoms']!=native['final_nav_atoms']:raise ValueError('cash terminal NAV differs')
+        accounts.append(dict(candidate_id=bound['candidate_id'],request_hash=bound['request_hash'],result_hash=bound['result_hash'],
+            source_bundle_id=relation['source_bundle_id'],source_content_hash=relation['source_content_hash'],
+            terms=plan['terms'],window=relation['window'],performance=performance['metrics'],valuations=rows))
+        cash_meta.append(dict(currency=performance['currency'],money_scale=performance['money_scale']))
+    aligned=(len(accounts[0]['valuations'])==len(accounts[1]['valuations']) and all(
+        all(a[k]==b[k] for k in ('observation_time_ns','session_label','opening_equity_anchor'))
+        for a,b in zip(accounts[0]['valuations'],accounts[1]['valuations'])))
+    if not aligned:
+        return dict(schema_version='perpetual_benchmark_report.v1',run_id=run_id,candidate_id=candidate_id,
+            available=True,benchmark_kind='tradable_buy_and_hold_account',reason='relative_statistics_unavailable_valuation_alignment',
+            benchmark_metrics=accounts[1]['performance'],display_points=[],market_price_reference_is_tradable=False)
+    response=run_perpetual_benchmark_report_via_cli(dict(run_id=run_id,relation_hash=record['content_hash'],primary=accounts[0],benchmark=accounts[1]),timeout=30)
+    expected=dict(run_id=run_id,candidate_id=candidate_id,benchmark_candidate_id=binding['candidate_id'],
+        primary_request_hash=relation['primary']['request_hash'],benchmark_request_hash=binding['request_hash'],
+        primary_result_hash=result_hash,benchmark_result_hash=binding['result_hash'],relation_hash=record['content_hash'],
+        source_content_hash=relation['source_content_hash'],valuation_count=len(accounts[0]['valuations']))
+    if any(response.get(k)!=v for k,v in expected.items()) or len(json.dumps(response,allow_nan=False).encode())>512*1024:
+        raise ValueError('cash Rust benchmark response identity/budget differs')
+    response['pair_contract']=dict(**cash_meta[0],window=relation['window'],valuation_alignment='complete_one_for_one_no_interpolation',
+        validation='mandatory_native_reports_and_committed_file_sha_rechecked',benchmark_metrics_source='validated_native_cash_performance.metrics',
+        sample_basis='all_native_valuation_rows_including_opening_anchor')
     return response

@@ -23,14 +23,18 @@ def relation_run_id(run_id, candidate_id, result_hash):
 
 
 def financial_terms(request):
-    terms = copy.deepcopy(request['simulation']['perpetual_execution_spec'])
-    for key in ('candidate_id', 'execution_id', 'strategy_id'):
-        terms['account']['identity'].pop(key, None)
     simulation = request['simulation']
-    return dict(execution_spec=terms, fill_model=simulation['fill_model'],
+    terms = copy.deepcopy(simulation.get('perpetual_execution_spec') or simulation['cash_quantity_capability'])
+    if 'perpetual_execution_spec' in simulation:
+        for key in ('candidate_id', 'execution_id', 'strategy_id'):
+            terms['account']['identity'].pop(key, None)
+    result = dict(execution_spec=terms, fill_model=simulation['fill_model'],
                 account=simulation['account'], venue=simulation['venue'], clock=simulation['clock'],
                 risk_caps={k:v for k,v in simulation['risk'].items() if k not in ('allow_short','long_short')},
                 symbols=request['data_requirements']['symbols'], stream_binding=request['strategy']['stream_binding'])
+    if 'cash_quantity_capability' in simulation:
+        result['instrument_terms'] = simulation['instrument_terms']
+    return result
 
 
 def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
@@ -41,6 +45,9 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_BIN
 
     declaration = declaration or {'kind': 'buy_and_hold'}
+    if any(a['artifact_type'] == 'cash_valuation_result.v1' and a.get('candidate_id') == candidate_id
+           for a in registry.result_packages.load_committed(run_id)['artifacts']):
+        return _prepare_saved_cash(registry, run_id, candidate_id, declaration)
     if declaration != {'kind': 'buy_and_hold'}:
         raise ValueError('saved benchmark: unsupported declaration')
     store = registry.result_packages
@@ -133,6 +140,133 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
                 expected_execute_candidate_ids=[request['strategy']['strategy_id']], primary_execute=False)
 
 
+def _prepare_saved_cash(registry, run_id, candidate_id, declaration):
+    """Bind the saved native cash account before deriving a single hold request."""
+    from backtester.EngineRequest_backtester import build_engine_request, validate_engine_request
+    from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
+    from dataloader.market_data_bundle import MarketDataBundleV3
+    from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_BIN
+    if declaration.get('kind') != 'buy_and_hold' or set(declaration) - {'kind', 'weights'}:
+        raise ValueError('saved cash benchmark: unsupported declaration')
+    store = registry.result_packages
+    store.require_candidate(run_id, candidate_id)
+    _, native_path = store.require_candidate_artifact(run_id, candidate_id, ('cash_valuation_result.v1',))
+    native_record = store.verify_artifact_path(run_id, native_path)
+    native = json.loads(read_text(native_path, encoding='utf-8'))
+    snapshot = registry.resolve_run_paths(run_id)['snapshot_dir']
+    canonical_path, config_path = snapshot / 'canonical_result_bundle.json', snapshot / 'run_config.json'
+    store.verify_artifact_path(run_id, canonical_path)
+    canonical = json.loads(read_text(canonical_path, encoding='utf-8'))
+    selected = [c for c in canonical['candidates'] if c['strategy_id'] == candidate_id]
+    if len(selected) != 1 or native['candidate_id'] != candidate_id:
+        raise ValueError('saved cash benchmark: primary candidate binding differs')
+    report = selected[0]['run_validation']['result_validation']
+    performance_path = Path(selected[0]['table_paths']['equity_curve']).parent / 'cash_performance.v1.json'
+    store.verify_artifact_path(run_id, performance_path)
+    performance = json.loads(read_text(performance_path, encoding='utf-8'))
+    if performance['result_hash'] != report['result_hash']:
+        raise ValueError('saved cash benchmark: primary validation differs')
+    manifest_path = snapshot / 'market_data_bundle' / native['source_bundle_id'] / 'manifest.json'
+    bundle = MarketDataBundleV3.open(io_path(manifest_path))
+    manifest = bundle.read_manifest()
+    if manifest['bundle_id'] != native['source_bundle_id'] or manifest['seal']['content_hash'] != native['source_content_hash']:
+        raise ValueError('saved cash benchmark: sealed source differs')
+    collections = [a for a in store.load_committed(run_id)['artifacts'] if a['artifact_type'] == 'engine_request_collection.v2']
+    local = [a for a in collections if (registry.app_paths['root'] / a['relative_path']).parent == Path(native_path).parent]
+    chosen = local or collections
+    if collections:
+        if len(chosen) != 1:
+            raise ValueError('saved cash benchmark: request collection is not unique')
+        bound_path = registry.app_paths['root'] / chosen[0]['relative_path']
+        store.verify_artifact_path(run_id, bound_path)
+    else:
+        bound_path = snapshot / 'bound_engine_request.json'
+    bound_path.resolve().relative_to(snapshot.resolve())
+    if bound_path.is_symlink() or not Path(io_path(bound_path)).is_file() or Path(io_path(bound_path)).stat().st_size > 32 * 1024 * 1024:
+        raise ValueError('saved cash benchmark: invalid request path or budget')
+    saved = json.loads(read_text(bound_path, encoding='utf-8'))
+    candidates = saved if collections else [saved]
+    matches = [r for r in candidates if r['strategy']['strategy_id'] == candidate_id]
+    if len(matches) != 1:
+        raise ValueError('saved cash benchmark: primary request identity is not unique')
+    primary = matches[0]
+    original_hash = primary['request_hash']
+    if original_hash != native['request_hash']:
+        from backtester.EvaluationInterval_backtester import resolve_evaluation_interval, apply_evaluation_interval
+        interval = resolve_evaluation_interval(engine_request=primary, manifest=manifest,
+            execution_session_labels=bundle.load_execution_timeline()['session_label'].tolist())
+        primary = apply_evaluation_interval(primary, interval)
+    validate_engine_request(primary)
+    if primary['request_hash'] != native['request_hash']:
+        raise ValueError('saved cash benchmark: recomputed primary request hash differs')
+    window = primary['workflow']['window']
+    if window['start'] != native['window_start'] or window['end'] != native['window_end']:
+        raise ValueError('saved cash benchmark: formal native period differs')
+    config = copy.deepcopy(json.loads(read_text(config_path, encoding='utf-8-sig')))
+    config['data'].pop('tradable_benchmark', None)
+    config['data']['evaluation_policy'] = dict(contract_version='evaluation-policy.v1',
+        start_mode='prehistory' if window['history_start'] < window['start'] else 'cold_start')
+    config['simulation']['cash_quantity_capability'] = copy.deepcopy(primary['simulation']['cash_quantity_capability'])
+    config['simulation']['instrument_terms'] = copy.deepcopy(primary['simulation']['instrument_terms'])
+    config.get('combo_limits', {}).pop('execution_selection', None)
+    config['platform']['workflow_id'] = 'single_backtest'
+    config['data']['evaluation_window'] = dict(history_start=window['history_start'], score_start=window['start'], score_end=window['end'])
+    for field in ('start_date', 'end_date'):
+        config['data'][field] = config['data'][field].split('T')[0]
+    restored_history = window['history_start'] < config['data']['start_date']
+    config['data']['start_date'] = min(config['data']['start_date'], window['history_start'])
+    config['parameter_domains'] = {}
+    if len(config['universe']['symbols']) == 1:
+        if 'weights' in declaration:
+            raise ValueError('saved cash benchmark: unexpected single-symbol weights')
+        config['computed_fields'] = [dict(name='hold_decision', op='transform.where', source='close', condition='gt', value=0, true_value=1, false_value=1)]
+        config['signals'] = {'entry': dict(field='hold_decision', op='gt', value=0), 'exit': dict(field='hold_decision', op='lt', value=0)}
+    else:
+        weights = declaration.get('weights')
+        if (not isinstance(weights, dict) or set(weights) != set(config['universe']['symbols'])
+                or any(not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0 for v in weights.values())
+                or abs(sum(weights.values()) - 1) > 1e-12):
+            raise ValueError('saved cash benchmark: explicit fully invested initial weights required')
+        if config['allocation']['method'] != 'fixed_weights':
+            raise ValueError('saved cash benchmark: unsupported allocation recipe')
+        config['allocation']['weights'] = copy.deepcopy(weights)
+        config['computed_fields'], config['signals'] = [], {}
+        config['rebalance'] = {'trigger': {'op': 'calendar.first_session'}}
+    terms = financial_terms(primary)
+    engine_hash = digest(_ENGINE_SERVICE_BIN)
+    signature = identity_hash(dict(kind=declaration, source_bundle_id=native['source_bundle_id'],
+        source_content_hash=native['source_content_hash'], window=window, terms=terms, engine_sha256=engine_hash))
+    config['metadata']['strategy_id'] = 'benchmark_hold_' + signature[:24]
+    request = build_engine_request(config, request_id='benchmark_hold_' + signature[:24], run_scope='single', window=window)
+    # Preserve the sealed reference identity despite the authoring history bound.
+    if restored_history:
+        request['data_requirements'] = copy.deepcopy(primary['data_requirements'])
+        request['strategy']['stream_binding'] = copy.deepcopy(primary['strategy']['stream_binding'])
+    from backtester.EngineRequest_backtester import engine_request_hash
+    request['request_hash'] = engine_request_hash(request)
+    validate_engine_request(request)
+    if financial_terms(request) != terms:
+        changed = [k for k, v in terms.items() if financial_terms(request).get(k) != v]
+        raise ValueError('saved cash benchmark: derived financial terms differ: ' + ', '.join(changed))
+    preflight_execution_capability(request, candidate_count=1, requested_materialization='full')
+    baseline_run = 'benchmark_' + signature
+    entry = registry.load_registry_entry(run_id)
+    primary_binding = dict(run_id=run_id, candidate_id=candidate_id, request_hash=primary['request_hash'], result_hash=report['result_hash'],
+        native_result_path=str(native_path), native_file_sha256=native_record['content_hash'])
+    immutable = {str(p): digest(p) for p in (store.commit_path(run_id), native_path, bound_path, canonical_path, config_path, performance_path)}
+    return dict(schema_version='saved_benchmark_plan.v1', account_kind='cash', declaration=declaration,
+        signature=signature, baseline_run_id=baseline_run,
+        relation_run_id=relation_run_id(run_id, candidate_id, report['result_hash']), primary=primary_binding,
+        source_bundle_id=native['source_bundle_id'], source_content_hash=native['source_content_hash'],
+        manifest_path=str(manifest_path), manifest_sha256=digest(manifest_path), window=window,
+        terms=terms, engine_sha256=engine_hash, primary_engine_sha256=(entry.get('immutable_provenance') or {}).get('native_sha256'),
+        request=request, primary_request=primary, primary_performance_path=str(performance_path), config=config, immutable_primary_files=immutable,
+        primary_request_resolution=dict(saved_request_hash=original_hash, recomputed_request_hash=primary['request_hash'],
+            exact_native_match=primary['request_hash'] == native['request_hash']),
+        output_root=str(registry.app_paths['root'] / 'run_snapshots' / baseline_run / 'managed_artifacts' / 'benchmark_accounts'),
+        expected_execute_candidate_ids=[request['strategy']['strategy_id']], primary_execute=False)
+
+
 def _record(path, role, candidate_id=''):
     from app.runtime.result_package import ResultPackageStore
     path = Path(path)
@@ -153,16 +287,25 @@ def _execute_and_publish(registry, plan):
     if digest(manifest_path) != plan['manifest_sha256']:
         raise ValueError('saved benchmark: source binding changed')
     manifest = json.loads(read_text(manifest_path, encoding='utf-8'))
-    result, validation, owner, _ = execute_benchmark_account(plan['request'], manifest, manifest_path.parent,
+    result, validation, owner, files = execute_benchmark_account(plan['request'], manifest, manifest_path.parent,
         plan['output_root'], _ENGINE_SERVICE_CLIENT, idle_allowance=120)
-    candidate_id, entries = publication_artifacts(result, validation, Path(plan['output_root']))
-    records = [_record(path, role, candidate_id) for path, role in entries.items()]
-    records.extend([_record(owner / 'bound_benchmark_request.json', 'engine_request.v2'),
-                    _record(owner / 'mandatory_validation.json', 'mandatory_validation.v1')])
+    cash = plan.get('account_kind') == 'cash'
+    if cash:
+        candidate_id = result['candidate_id']
+        roles = {'cash_valuation_result.v1.json':'cash_valuation_result.v1',
+                 'cash_performance.v1.json':'cash_performance.v1',
+                 'bound_benchmark_request.json':'engine_request.v2', 'mandatory_validation.json':'mandatory_validation.v1'}
+        records = [_record(path, roles.get(Path(path).name, 'managed_artifact'),
+            candidate_id if Path(path).name in roles else '') for path in files]
+    else:
+        candidate_id, entries = publication_artifacts(result, validation, Path(plan['output_root']))
+        records = [_record(path, role, candidate_id) for path, role in entries.items()]
+        records.extend([_record(owner / 'bound_benchmark_request.json', 'engine_request.v2'),
+                        _record(owner / 'mandatory_validation.json', 'mandatory_validation.v1')])
     registry.result_packages.publish(run_id=plan['baseline_run_id'], workflow='single_backtest',
         candidates=[dict(candidate_id=candidate_id)], artifacts=records)
     return dict(run_id=plan['baseline_run_id'], candidate_id=candidate_id, request_hash=result['request_hash'],
-                result_hash=validation['result_hash'], native_result_path=str(owner / 'perpetual_backtest_result.v1.json'))
+                result_hash=validation['result_hash'], native_result_path=str(owner / ('cash_valuation_result.v1.json' if cash else 'perpetual_backtest_result.v1.json')))
 
 
 def _check_primary(plan):
@@ -188,7 +331,8 @@ def produce_prepared(registry, plan):
             _verify_baseline(registry, relation['benchmark'], plan)
             return dict(reused=True, relation_run_id=link, relation=relation)
         if store.commit_path(plan['baseline_run_id']).exists():
-            _, path = store.require_candidate_artifact(plan['baseline_run_id'], plan['request']['strategy']['strategy_id'], ('perpetual_backtest_result.v1',))
+            _, path = store.require_candidate_artifact(plan['baseline_run_id'], plan['request']['strategy']['strategy_id'],
+                ('cash_valuation_result.v1',) if plan.get('account_kind') == 'cash' else ('perpetual_backtest_result.v1',))
             store.verify_artifact_path(plan['baseline_run_id'], path)
             native = json.loads(read_text(path, encoding='utf-8'))
             validation_path = Path(path).parent / 'mandatory_validation.json'
@@ -205,6 +349,8 @@ def produce_prepared(registry, plan):
         relation = dict(schema_version='tradable_benchmark_relation.v1', kind='buy_and_hold', signature=plan['signature'],
                         primary=plan['primary'], benchmark=benchmark, source_bundle_id=plan['source_bundle_id'],
                         source_content_hash=plan['source_content_hash'], window=plan['window'], status='validated_account_saved')
+        if plan.get('account_kind') == 'cash':
+            relation.update(account_kind='cash', declaration=plan['declaration'])
         root = app_root / 'run_snapshots' / link / 'managed_artifacts' / 'benchmark_accounts'
         root.mkdir(parents=True, exist_ok=False)
         path = root / 'parent_relation.json'
@@ -224,7 +370,8 @@ def _verify_baseline(registry, binding, plan):
     native_path = Path(binding['native_result_path'])
     native_path.resolve().relative_to((registry.app_paths['root'] / 'run_snapshots' / binding['run_id']).resolve())
     record = store.verify_artifact_path(binding['run_id'], native_path)
-    if record['artifact_type'] != 'perpetual_backtest_result.v1':
+    cash = plan.get('account_kind') == 'cash'
+    if record['artifact_type'] != ('cash_valuation_result.v1' if cash else 'perpetual_backtest_result.v1'):
         raise ValueError('saved benchmark: native artifact binding differs')
     request_path, validation_path = native_path.parent / 'bound_benchmark_request.json', native_path.parent / 'mandatory_validation.json'
     store.verify_artifact_path(binding['run_id'], request_path)
@@ -235,9 +382,39 @@ def _verify_baseline(registry, binding, plan):
     if (request != plan['request'] or native['candidate_id'] != binding['candidate_id']
             or native['request_hash'] != binding['request_hash'] or validation['result_hash'] != binding['result_hash']
             or native['source_bundle_id'] != plan['source_bundle_id'] or native['source_content_hash'] != plan['source_content_hash']
-            or native['execution_spec'] != request['simulation']['perpetual_execution_spec']):
+            or (not cash and native['execution_spec'] != request['simulation']['perpetual_execution_spec'])):
         raise ValueError('saved benchmark: request/result/validation/source/terms binding differs')
-    publication_artifacts(native, validation, native_path.parent.parent)
+    if cash:
+        _verify_saved_cash(registry, binding['run_id'], native_path, request, validation, plan)
+    else:
+        publication_artifacts(native, validation, native_path.parent.parent)
+
+
+def _verify_saved_cash(registry, run_id, native_path, request, validation, plan):
+    """Recheck the saved native envelope with the existing validators, without execution."""
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    from backtester.BacktestResult_backtester import CashLedgerOnlyResult, CashValuationResult
+    from utils.filename_utils import artifact_run_id_from_canonical_id
+    store = registry.result_packages
+    root = Path(plan['output_root'])
+    for record in store.load_committed(run_id)['artifacts']:
+        store.verify_artifact_path(run_id, registry.app_paths['root'] / record['relative_path'])
+    envelope = json.loads(read_text(root / 'benchmark_execution_envelope.json', encoding='utf-8'))
+    if envelope['cash_native_validation'] != validation or validation['status'] != 'valid' or validation['errors']:
+        raise ValueError('saved cash benchmark: mandatory native validation differs')
+    performance = envelope['cash_performance']
+    if (performance['result_hash'] != validation['result_hash'] or performance['request_hash'] != request['request_hash']
+            or performance['source_content_hash'] != plan['source_content_hash']
+            or financial_terms(request) != plan['terms']):
+        raise ValueError('saved cash benchmark: native performance/terms differs')
+    cid = request['strategy']['strategy_id']
+    run = artifact_run_id_from_canonical_id(cid)
+    ledger = CashLedgerOnlyResult.from_rust_result(envelope['cash_ledger_result'], expected_candidate_id=cid)
+    valuation = CashValuationResult.from_rust_result(envelope['cash_valuation_result'], expected_candidate_id=cid,
+        expected_request_id=request['request_id'], expected_request_hash=request['request_hash'],
+        expected_source_bundle_id=plan['source_bundle_id'], expected_source_content_hash=plan['source_content_hash'])
+    UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=ledger, output_root=root, expected_run_id=run)
+    UnifiedBacktestRunnerBacktester._verify_cash_valuation_artifacts(result=valuation, output_root=root, expected_run_id=run)
 
 
 def main():

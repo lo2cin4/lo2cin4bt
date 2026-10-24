@@ -21,6 +21,13 @@ def test_saved_benchmark_only_dispatches_once_and_rejects_wrong_binding(tmp_path
     changed = copy.deepcopy(terms_request)
     changed['simulation']['risk']['allow_short'] = False
     assert mod.financial_terms(changed) == mod.financial_terms(terms_request)
+    cash = copy.deepcopy(terms_request)
+    cash['simulation'].pop('perpetual_execution_spec')
+    cash['simulation']['cash_quantity_capability'] = {'fee_bps':10, 'dividend_reinvestment':'none'}
+    cash['simulation']['instrument_terms'] = [{'symbol':'QQQ','currency':'USD'}]
+    changed = copy.deepcopy(cash)
+    changed['simulation']['cash_quantity_capability']['dividend_reinvestment'] = 'same_asset'
+    assert mod.financial_terms(changed) != mod.financial_terms(cash)
 
     store = ResultPackageStore(tmp_path)
     primary = tmp_path / 'primary.json'
@@ -70,3 +77,26 @@ def test_saved_benchmark_only_dispatches_once_and_rejects_wrong_binding(tmp_path
     with pytest.raises(ValueError, match='binding'):
         mod.produce_prepared(registry, wrong)
     assert calls == ['benchmark-candidate']
+
+
+def test_cash_benchmark_supplies_native_summary_without_second_execution(tmp_path, monkeypatch):
+    from backtester.PerpetualBenchmark_backtester import execute_benchmark_account
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    calls = []
+    envelope = {'cash_native_validation': {'status':'valid'}, 'cash_valuation_result':{'candidate_id':'baseline'},
+                'cash_performance':{'metrics':{'Native_result_path':str(tmp_path/'account/cash_performance.v1.json')}}}
+    class Client:
+        def execute_engine_request(self, request, manifest, **kwargs):
+            calls.append(request['strategy']['strategy_id'])
+            (Path(kwargs['artifact_output_dir'])/'cash_valuation_result.v1.json').write_text('{"candidate_id":"baseline"}')
+            return envelope
+    def validate(self, **kwargs):
+        assert kwargs['native_summary'] is envelope
+        assert kwargs['export_config']['rust_direct_artifacts']
+        return {'cash_native_validation':envelope['cash_native_validation']}
+    monkeypatch.setattr(UnifiedBacktestRunnerBacktester, '_run_cash_ledger_only_v3', validate)
+    monkeypatch.setattr('dataloader.market_data_bundle.MarketDataBundleV3.open', lambda *args: object())
+    monkeypatch.setattr('backtester.EngineRequest_backtester.strategy_run_from_engine_request', lambda r: {})
+    request = {'strategy':{'strategy_id':'baseline'},'simulation':{'cash_quantity_capability':{}}}
+    execute_benchmark_account(request, {}, tmp_path, tmp_path/'account', Client(), idle_allowance=10)
+    assert calls == ['baseline']
