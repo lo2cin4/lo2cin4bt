@@ -143,7 +143,6 @@ def test_five_asset_names_fit_deployed_windows_root():
 def test_saved_allocation_metadata_paths_stay_resolvable():
     # Exercise the production rename boundary in isolation, with a real file.
     import tempfile
-    import os
     from types import SimpleNamespace
     from app.runtime.runtime import AppRuntimeService
 

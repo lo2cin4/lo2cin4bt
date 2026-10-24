@@ -167,7 +167,14 @@ def _rows_from_frame(
         valid = finite & (values["volume"] >= 0)
         valid_positions = np.flatnonzero(valid)
         if valid_positions.size == 0:
-            if not reference and request.get("start_policy")=="common_available" and source_window_end and request.get("financial_start") and _parse_time(source_window_end)<=_parse_time(str(request["financial_start"])):
+            if (
+                not reference
+                and request.get("start_policy") == "common_available"
+                and source_window_end
+                and request.get("financial_start")
+                and _parse_time(source_window_end)
+                <= _parse_time(str(request["financial_start"]))
+            ):
                 continue  # No fabricated prehistory rows; finance-unit emptiness remains an error.
             raise MarketDataContractError(
                 "yfinance_no_valid_ohlcv",
@@ -177,26 +184,57 @@ def _rows_from_frame(
             )
         capability = request.get("cash_quantity_capability") or {}
         override = capability.get("instrument_policies", {}).get(symbol, {})
-        actions = override.get("corporate_actions", capability.get("corporate_actions", {}))
-        if not reference and actions.get("mode") == "disabled" and "Stock Splits" in frame.columns:
+        actions = override.get(
+            "corporate_actions", capability.get("corporate_actions", {})
+        )
+        if (
+            not reference
+            and actions.get("mode") == "disabled"
+            and "Stock Splits" in frame.columns
+        ):
             known_splits = _series(frame, "Stock Splits", symbol)
             if (known_splits.fillna(0) != 0).any():
-                raise MarketDataContractError("disabled_actions_known_split_unresolved", "disabled actions cannot bypass known share-unit changes", provider=PROVIDER_ID)
-        stock = override.get("stock_price_basis_policy", capability.get("stock_price_basis_policy"))
+                raise MarketDataContractError(
+                    "disabled_actions_known_split_unresolved",
+                    "disabled actions cannot bypass known share-unit changes",
+                    provider=PROVIDER_ID,
+                )
+        stock = override.get(
+            "stock_price_basis_policy", capability.get("stock_price_basis_policy")
+        )
         if isinstance(stock, Mapping) and not reference:
             names = ["Stock Splits"]
-            if stock["decision_basis"] != "raw": names.append("Adj Close")
+            if stock["decision_basis"] != "raw":
+                names.append("Adj Close")
             dividends = actions.get("dividends", {}).get("mode", actions.get("mode"))
-            if dividends == "source_required": names.append("Dividends")
-            fields.update({name:_series(frame,name,symbol) for name in names})
+            if dividends == "source_required":
+                names.append("Dividends")
+            fields.update({name: _series(frame, name, symbol) for name in names})
             if any(fields[name].iloc[valid_positions].isna().any() for name in names):
                 raise ValueError("stock required source fields contain unknown values")
-            if stock["provider_quote_basis"] == "provider_split_adjusted" and (fields["Stock Splits"].iloc[valid_positions] != 0).any() and not (stock.get("schema_version") in {"stock_price_basis_authoring.v2", "stock_price_basis_policy.v3"} and stock.get("execution_transform") == "restore_historical_share_units" and stock.get("source_unit_policy") == "split_adjusted_prices_dividends_volume_to_asof.v1" and stock.get("derived_price_normalization") == "simulation_price_grid_half_up.v1"):
+            if (
+                stock["provider_quote_basis"] == "provider_split_adjusted"
+                and (fields["Stock Splits"].iloc[valid_positions] != 0).any()
+                and not (
+                    stock.get("schema_version")
+                    in {"stock_price_basis_authoring.v2", "stock_price_basis_policy.v3"}
+                    and stock.get("execution_transform")
+                    == "restore_historical_share_units"
+                    and stock.get("source_unit_policy")
+                    == "split_adjusted_prices_dividends_volume_to_asof.v1"
+                    and stock.get("derived_price_normalization")
+                    == "simulation_price_grid_half_up.v1"
+                )
+            ):
                 raise ValueError("execution_basis_unresolved")
-            if actions.get("splits", {}).get("mode") == "verified_none" and (fields["Stock Splits"].iloc[valid_positions] != 0).any():
+            if (
+                actions.get("splits", {}).get("mode") == "verified_none"
+                and (fields["Stock Splits"].iloc[valid_positions] != 0).any()
+            ):
                 raise ValueError("split_verified_none_contradicted")
         prepared.append((symbol, fields, pd.Series(valid, index=frame.index)))
-    if not prepared:return []
+    if not prepared:
+        return []
     common_start = None
     if request.get("start_policy") == "common_available":
         common_start = max(
@@ -228,7 +266,9 @@ def _rows_from_frame(
                         "symbol": symbol,
                         "native_event_key": event_key,
                         "value": float(fields["Close"].loc[key]),
-                        "availability_evidence": reference_availability_evidence(request),
+                        "availability_evidence": reference_availability_evidence(
+                            request
+                        ),
                         "native_row_ordinal": ordinal,
                     }
                 )
@@ -247,16 +287,24 @@ def _rows_from_frame(
                         "native_row_ordinal": ordinal,
                     }
                 )
-    stock = (request.get("cash_quantity_capability") or {}).get("stock_price_basis_policy")
+    stock = (request.get("cash_quantity_capability") or {}).get(
+        "stock_price_basis_policy"
+    )
     if isinstance(stock, Mapping) and not reference:
         keys = {normalize_provider_event_key(key, request): key for key in frame.index}
         for row in rows:
             symbol = row["symbol"]
             key = keys[row["native_event_key"]]
-            row["stock_basis_action"] = {"adj_close": _optional_stock_value(frame, "Adj Close", symbol, key),
-                "dividends": _optional_stock_value(frame,"Dividends",symbol,key),
-                "stock_splits": _optional_stock_value(frame, "Stock Splits", symbol, key),
-                "source_input_sha256": str(frame.attrs.get("stock_source_sha256") or "")}
+            row["stock_basis_action"] = {
+                "adj_close": _optional_stock_value(frame, "Adj Close", symbol, key),
+                "dividends": _optional_stock_value(frame, "Dividends", symbol, key),
+                "stock_splits": _optional_stock_value(
+                    frame, "Stock Splits", symbol, key
+                ),
+                "source_input_sha256": str(
+                    frame.attrs.get("stock_source_sha256") or ""
+                ),
+            }
     return rows
 
 
@@ -318,10 +366,10 @@ def _download(
     stock = (request.get("cash_quantity_capability") or {}).get(
         "stock_price_basis_policy"
     )
-    if (
-        isinstance(stock, Mapping)
-        and stock.get("schema_version") not in {"stock_price_basis_authoring.v1", "stock_price_basis_authoring.v2"}
-    ):
+    if isinstance(stock, Mapping) and stock.get("schema_version") not in {
+        "stock_price_basis_authoring.v1",
+        "stock_price_basis_authoring.v2",
+    }:
 
         def cache_boundary(value):
             stamp = pd.Timestamp(value)
@@ -336,9 +384,7 @@ def _download(
                 unit["window"]["start"]
             ) and cache_boundary(
                 cached.get("window", {}).get("end_exclusive")
-            ) == cache_boundary(
-                unit["window"]["end_exclusive"]
-            ):
+            ) == cache_boundary(unit["window"]["end_exclusive"]):
                 path = Path(cached["path"]).resolve(strict=True)
                 if (
                     path.is_symlink()
@@ -354,10 +400,10 @@ def _download(
     actions = (request.get("cash_quantity_capability") or {}).get(
         "corporate_actions"
     ) or {}
-    stock_authoring = (
-        isinstance(stock, Mapping)
-        and stock.get("schema_version") in {"stock_price_basis_authoring.v1", "stock_price_basis_authoring.v2"}
-    )
+    stock_authoring = isinstance(stock, Mapping) and stock.get("schema_version") in {
+        "stock_price_basis_authoring.v1",
+        "stock_price_basis_authoring.v2",
+    }
     need_actions = (
         stock_authoring
         or actions.get("mode") == "source_required"
@@ -573,14 +619,19 @@ class _CashEvidenceTee:
                 provider=PROVIDER_ID,
             )
         if (
-            capability.get("schema_version") not in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+            capability.get("schema_version")
+            not in {
+                "cash_quantity_execution.v3",
+                "cash_quantity_execution.v4",
+                "cash_quantity_execution.v5",
+            }
             or capability.get("price_basis") != "raw_tradable"
-            or (request.get("price_basis") != "raw" and not isinstance(capability.get("stock_price_basis_policy"), Mapping))
-            or (capability.get("raw_price_source") or {}).get("basis")
-            != "raw_tradable"
-            or (capability.get("raw_price_source") or {}).get(
-                "corporate_action_policy"
+            or (
+                request.get("price_basis") != "raw"
+                and not isinstance(capability.get("stock_price_basis_policy"), Mapping)
             )
+            or (capability.get("raw_price_source") or {}).get("basis") != "raw_tradable"
+            or (capability.get("raw_price_source") or {}).get("corporate_action_policy")
             != "reject_if_unresolved"
             or (capability.get("capacity_policy") or {}).get("kind")
             != "prior_completed_bar"
@@ -593,8 +644,7 @@ class _CashEvidenceTee:
                 provider=PROVIDER_ID,
             )
         self.sessions = {
-            item["session_label"]: item
-            for item in _transport_session_windows(request)
+            item["session_label"]: item for item in _transport_session_windows(request)
         }
         self.previous: dict[str, dict[str, Any]] = {}
         self.path = output_root / "cash_execution_evidence.parquet"
@@ -607,7 +657,15 @@ class _CashEvidenceTee:
             )
         self.schema = pa.schema(
             [
-                pa.field(name, pa.string() if kind == "utf8" else pa.int64() if kind == "int64" else pa.timestamp("ns", tz="UTC"), nullable=False)
+                pa.field(
+                    name,
+                    pa.string()
+                    if kind == "utf8"
+                    else pa.int64()
+                    if kind == "int64"
+                    else pa.timestamp("ns", tz="UTC"),
+                    nullable=False,
+                )
                 for name, kind in _CASH_EVIDENCE_V3_SCHEMA
             ]
         )
@@ -646,15 +704,18 @@ class _CashEvidenceTee:
                 }
             )
         parent_frame = pd.DataFrame(canonical)
-        capacity_frame = pd.DataFrame(
-            [*self.previous.values(), *canonical]
-        )
+        capacity_frame = pd.DataFrame([*self.previous.values(), *canonical])
         try:
             evidence = materialize_cash_execution_evidence_v3(
                 parent_frame,
                 self.terms,
                 capacity_bars=capacity_frame,
-                defer_native_share_units=(self.request.get("cash_quantity_capability") or {}).get("stock_price_basis_policy", {}).get("execution_transform") == "restore_historical_share_units",
+                defer_native_share_units=(
+                    self.request.get("cash_quantity_capability") or {}
+                )
+                .get("stock_price_basis_policy", {})
+                .get("execution_transform")
+                == "restore_historical_share_units",
             )
             evidence = evidence.loc[:, [field.name for field in self.schema]]
             evidence["event_timestamp"] = pd.to_datetime(
@@ -666,7 +727,9 @@ class _CashEvidenceTee:
             evidence["capacity_completed_at"] = pd.to_datetime(
                 evidence["capacity_completed_at"], utc=True
             )
-            table = pa.Table.from_pandas(evidence, schema=self.schema, preserve_index=False)
+            table = pa.Table.from_pandas(
+                evidence, schema=self.schema, preserve_index=False
+            )
             estimated = max(1, table.nbytes)
             reservation = self.ledger.reserve("cash_evidence_batch", estimated)
             try:
@@ -711,7 +774,10 @@ class _CashEvidenceTee:
                 "expected_hash": digest.hexdigest(),
             },
             "connector_id": self.connector_id,
-            "source_identity": {"kind": "cash_execution_evidence", "id": self.source_id},
+            "source_identity": {
+                "kind": "cash_execution_evidence",
+                "id": self.source_id,
+            },
             "session_windows": _transport_session_windows(self.request),
             "calendar_rules_version": "runtime-v1",
             "row_count": self.rows,
@@ -762,22 +828,37 @@ _CASH_EVIDENCE_V3_SCHEMA = (
 
 
 def _optional_stock_value(frame, name, symbol, key):
-    if name not in frame.columns and not (isinstance(frame.columns,pd.MultiIndex) and name in frame.columns.get_level_values(0)):
+    if name not in frame.columns and not (
+        isinstance(frame.columns, pd.MultiIndex)
+        and name in frame.columns.get_level_values(0)
+    ):
         return None
-    value = _series(frame,name,symbol).loc[key]
+    value = _series(frame, name, symbol).loc[key]
     return None if pd.isna(value) else float(value)
+
 
 class _StockBasisActionTee:
     """Preserve accepted provider fields only; no decision/account calculation."""
+
     def __init__(self, request, output_root, ledger):
-        self.request, self.output_root, self.ledger = request, output_root.resolve(), ledger
-        self.policy = request["cash_quantity_capability"]["stock_price_basis_policy"]
-        self.authoring = (
-            self.policy.get("schema_version") in {"stock_price_basis_authoring.v1", "stock_price_basis_authoring.v2"}
+        self.request, self.output_root, self.ledger = (
+            request,
+            output_root.resolve(),
+            ledger,
         )
+        self.policy = request["cash_quantity_capability"]["stock_price_basis_policy"]
+        self.authoring = self.policy.get("schema_version") in {
+            "stock_price_basis_authoring.v1",
+            "stock_price_basis_authoring.v2",
+        }
         if (
             self.policy.get("schema_version")
-            in {"stock_price_basis_authoring.v1", "stock_price_basis_authoring.v2", "stock_price_basis_policy.v2", "stock_price_basis_policy.v3"}
+            in {
+                "stock_price_basis_authoring.v1",
+                "stock_price_basis_authoring.v2",
+                "stock_price_basis_policy.v2",
+                "stock_price_basis_policy.v3",
+            }
             and self.policy.get("provider_quote_basis") != "provider_split_adjusted"
         ):
             raise ValueError(
@@ -799,56 +880,191 @@ class _StockBasisActionTee:
         records = []
         for row in bars:
             action = row["stock_basis_action"]
-            records.append({"source_row_id": f"{row['source_unit_id']}:{row['native_row_ordinal']}",
-                "symbol": row["symbol"], "session_label": str(row["native_event_key"]),
-                "evidence_scope": scope, "source_basis": self.policy["provider_quote_basis"],
-                "quote_open": float(row["open"]), "quote_high": float(row["high"]),
-                "quote_low": float(row["low"]), "quote_close": float(row["close"]),
-                "quote_volume": float(row["volume"]), **action,
-                "basis_asof": self.basis_asof, "source_input_sha256": source_sha or action.get("source_input_sha256", "")})
-        if not records: return
-        schema = pa.schema([pa.field(name, pa.string(), nullable=False) for name in ['source_row_id', 'symbol', 'session_label', 'evidence_scope', 'source_basis']] + [pa.field(name, pa.float64(), nullable=name in {"adj_close","dividends","stock_splits"}) for name in ['quote_open', 'quote_high', 'quote_low', 'quote_close', 'quote_volume', 'adj_close', 'dividends', 'stock_splits']] + [pa.field(name, pa.string(), nullable=False) for name in ['basis_asof', 'source_input_sha256']])
+            records.append(
+                {
+                    "source_row_id": f"{row['source_unit_id']}:{row['native_row_ordinal']}",
+                    "symbol": row["symbol"],
+                    "session_label": str(row["native_event_key"]),
+                    "evidence_scope": scope,
+                    "source_basis": self.policy["provider_quote_basis"],
+                    "quote_open": float(row["open"]),
+                    "quote_high": float(row["high"]),
+                    "quote_low": float(row["low"]),
+                    "quote_close": float(row["close"]),
+                    "quote_volume": float(row["volume"]),
+                    **action,
+                    "basis_asof": self.basis_asof,
+                    "source_input_sha256": source_sha
+                    or action.get("source_input_sha256", ""),
+                }
+            )
+        if not records:
+            return
+        schema = pa.schema(
+            [
+                pa.field(name, pa.string(), nullable=False)
+                for name in [
+                    "source_row_id",
+                    "symbol",
+                    "session_label",
+                    "evidence_scope",
+                    "source_basis",
+                ]
+            ]
+            + [
+                pa.field(
+                    name,
+                    pa.float64(),
+                    nullable=name in {"adj_close", "dividends", "stock_splits"},
+                )
+                for name in [
+                    "quote_open",
+                    "quote_high",
+                    "quote_low",
+                    "quote_close",
+                    "quote_volume",
+                    "adj_close",
+                    "dividends",
+                    "stock_splits",
+                ]
+            ]
+            + [
+                pa.field(name, pa.string(), nullable=False)
+                for name in ["basis_asof", "source_input_sha256"]
+            ]
+        )
         table = pa.Table.from_pylist(records, schema=schema)
-        reservation = self.ledger.reserve("stock_basis_action_source", max(1, table.nbytes))
+        reservation = self.ledger.reserve(
+            "stock_basis_action_source", max(1, table.nbytes)
+        )
         try:
-            if self.writer is None: self.writer = pq.ParquetWriter(self.path, table.schema, compression="zstd")
+            if self.writer is None:
+                self.writer = pq.ParquetWriter(
+                    self.path, table.schema, compression="zstd"
+                )
             self.writer.write_table(table, row_group_size=PRODUCTION_BATCH_ROWS)
-        finally: self.ledger.release(reservation)
+        finally:
+            self.ledger.release(reservation)
         self.rows += len(records)
 
     def finish(self):
         if self.authoring:
-            tail_unit={"window":{"start":self.request["window"]["end_exclusive"],"end_exclusive":self.retrieved_at_utc},"symbols":self.request["symbols"]}
-            if pd.to_datetime(tail_unit["window"]["start"], utc=True) >= pd.to_datetime(tail_unit["window"]["end_exclusive"], utc=True):
-                raise ValueError("stock basis tail requires financial end before retrieval time")
-            _download(self.client,self.request,tail_unit,list(self.request["symbols"]))
-            receipt=self.request["stock_source_cache_receipts"].pop()
-            tail={"path":receipt["path"],"sha256":receipt["sha256"],"window":tail_unit["window"],"retrieved_at_utc":receipt["retrieved_at_utc"],"provider_parameters":receipt["provider_parameters"]}
-            self.bound_policy={"schema_version":"stock_price_basis_policy.v3" if self.policy["schema_version"]=="stock_price_basis_authoring.v2" else "stock_price_basis_policy.v2",**{key:self.policy[key] for key in ("provider_quote_basis","decision_basis","execution_transform","source_unit_policy","derived_price_normalization") if key in self.policy},"basis_asof":self.basis_asof,"source_cache_units":list(self.request["stock_source_cache_receipts"]),"basis_tail":tail}
+            tail_unit = {
+                "window": {
+                    "start": self.request["window"]["end_exclusive"],
+                    "end_exclusive": self.retrieved_at_utc,
+                },
+                "symbols": self.request["symbols"],
+            }
+            if pd.to_datetime(tail_unit["window"]["start"], utc=True) >= pd.to_datetime(
+                tail_unit["window"]["end_exclusive"], utc=True
+            ):
+                raise ValueError(
+                    "stock basis tail requires financial end before retrieval time"
+                )
+            _download(
+                self.client, self.request, tail_unit, list(self.request["symbols"])
+            )
+            receipt = self.request["stock_source_cache_receipts"].pop()
+            tail = {
+                "path": receipt["path"],
+                "sha256": receipt["sha256"],
+                "window": tail_unit["window"],
+                "retrieved_at_utc": receipt["retrieved_at_utc"],
+                "provider_parameters": receipt["provider_parameters"],
+            }
+            self.bound_policy = {
+                "schema_version": "stock_price_basis_policy.v3"
+                if self.policy["schema_version"] == "stock_price_basis_authoring.v2"
+                else "stock_price_basis_policy.v2",
+                **{
+                    key: self.policy[key]
+                    for key in (
+                        "provider_quote_basis",
+                        "decision_basis",
+                        "execution_transform",
+                        "source_unit_policy",
+                        "derived_price_normalization",
+                    )
+                    if key in self.policy
+                },
+                "basis_asof": self.basis_asof,
+                "source_cache_units": list(self.request["stock_source_cache_receipts"]),
+                "basis_tail": tail,
+            }
         else:
             tail = self.policy["basis_tail"]
         path = Path(tail["path"]).resolve(strict=True)
-        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != tail["sha256"]:
+        if (
+            path.is_symlink()
+            or hashlib.sha256(path.read_bytes()).hexdigest() != tail["sha256"]
+        ):
             raise ValueError("stock basis tail accepted source identity differs")
         frame = pd.read_parquet(path)
         bars = []
         for symbol in self.request["symbols"]:
             for ordinal, key in enumerate(frame.index):
-                bars.append({"source_unit_id": "stock-basis-tail:" + tail["sha256"] + ":" + symbol, "native_row_ordinal":ordinal+1,
-                    "symbol":symbol, "native_event_key":pd.Timestamp(key).strftime("%Y-%m-%d"),
-                    **{field.lower():float(_series(frame, field, symbol).loc[key]) for field in ("Open","High","Low","Close","Volume")},
-                    "stock_basis_action": {"adj_close":_optional_stock_value(frame,"Adj Close",symbol,key),
-                        "dividends":_optional_stock_value(frame,"Dividends",symbol,key), "stock_splits":_optional_stock_value(frame,"Stock Splits",symbol,key)}})
+                bars.append(
+                    {
+                        "source_unit_id": "stock-basis-tail:"
+                        + tail["sha256"]
+                        + ":"
+                        + symbol,
+                        "native_row_ordinal": ordinal + 1,
+                        "symbol": symbol,
+                        "native_event_key": pd.Timestamp(key).strftime("%Y-%m-%d"),
+                        **{
+                            field.lower(): float(_series(frame, field, symbol).loc[key])
+                            for field in ("Open", "High", "Low", "Close", "Volume")
+                        },
+                        "stock_basis_action": {
+                            "adj_close": _optional_stock_value(
+                                frame, "Adj Close", symbol, key
+                            ),
+                            "dividends": _optional_stock_value(
+                                frame, "Dividends", symbol, key
+                            ),
+                            "stock_splits": _optional_stock_value(
+                                frame, "Stock Splits", symbol, key
+                            ),
+                        },
+                    }
+                )
         self.append(bars, scope="basis_tail", source_sha=tail["sha256"])
-        if self.writer is None: raise ValueError("stock source evidence is empty")
+        if self.writer is None:
+            raise ValueError("stock source evidence is empty")
         self.writer.close()
         digest = hashlib.sha256(self.path.read_bytes()).hexdigest()
-        return {"feature_spec":{"stock_price_basis_policy":self.bound_policy if self.authoring else self.policy},**({"stock_price_basis_policy_binding":self.bound_policy} if self.authoring else {}),"evidence_schema_version":"stock_basis_action_evidence.v2", "artifact_root":str(self.output_root),
-            "artifact_relative_path":self.path.name, "content_hash":digest, "row_count":self.rows,
-            "capability":{**self.capability, "schema_version":"loader_artifact_capability.v1", "artifact_relative_path":self.path.name, "expected_hash":digest},
-            "connector_id":str(self.request["connector_id"]),
-            "source_identity":{"kind":"stock_basis_action_evidence.v2","id":str(self.request["canonical_source_id"])},
-            "session_windows":_transport_session_windows(self.request), "calendar_rules_version":"runtime-v1"}
+        return {
+            "feature_spec": {
+                "stock_price_basis_policy": self.bound_policy
+                if self.authoring
+                else self.policy
+            },
+            **(
+                {"stock_price_basis_policy_binding": self.bound_policy}
+                if self.authoring
+                else {}
+            ),
+            "evidence_schema_version": "stock_basis_action_evidence.v2",
+            "artifact_root": str(self.output_root),
+            "artifact_relative_path": self.path.name,
+            "content_hash": digest,
+            "row_count": self.rows,
+            "capability": {
+                **self.capability,
+                "schema_version": "loader_artifact_capability.v1",
+                "artifact_relative_path": self.path.name,
+                "expected_hash": digest,
+            },
+            "connector_id": str(self.request["connector_id"]),
+            "source_identity": {
+                "kind": "stock_basis_action_evidence.v2",
+                "id": str(self.request["canonical_source_id"]),
+            },
+            "session_windows": _transport_session_windows(self.request),
+            "calendar_rules_version": "runtime-v1",
+        }
 
 
 def produce_transport(
@@ -868,11 +1084,13 @@ def produce_transport(
     source_ordinal = 0
     cash_tee: _CashEvidenceTee | None = None
     stock_tee: _StockBasisActionTee | None = None
-    v3_cash = (
-        isinstance(request.get("cash_quantity_capability"), Mapping)
-        and request["cash_quantity_capability"].get("schema_version")
-        in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
-    )
+    v3_cash = isinstance(request.get("cash_quantity_capability"), Mapping) and request[
+        "cash_quantity_capability"
+    ].get("schema_version") in {
+        "cash_quantity_execution.v3",
+        "cash_quantity_execution.v4",
+        "cash_quantity_execution.v5",
+    }
     try:
         if v3_cash:
             if output_root is None:
@@ -889,8 +1107,13 @@ def produce_transport(
                     provider=PROVIDER_ID,
                 )
             cash_tee = _CashEvidenceTee(request, Path(str(cash_root)), ledger)
-            if isinstance(request["cash_quantity_capability"].get("stock_price_basis_policy"), Mapping):
-                stock_tee = _StockBasisActionTee(request, Path(request["stock_basis_output_root"]), ledger)
+            if isinstance(
+                request["cash_quantity_capability"].get("stock_price_basis_policy"),
+                Mapping,
+            ):
+                stock_tee = _StockBasisActionTee(
+                    request, Path(request["stock_basis_output_root"]), ledger
+                )
                 stock_tee.client = client
         for unit in plan_safe_request_units(request):
             if cancellation_check():
@@ -994,7 +1217,14 @@ def produce_transport(
                         if stock_tee is not None:
                             stock_tee.append(row_batch)
                         session.append_batch(
-                            [{key:value for key,value in row.items() if key != "stock_basis_action"} for row in row_batch],
+                            [
+                                {
+                                    key: value
+                                    for key, value in row.items()
+                                    if key != "stock_basis_action"
+                                }
+                                for row in row_batch
+                            ],
                             source_units=[
                                 {
                                     "source_unit_id": unit_id,

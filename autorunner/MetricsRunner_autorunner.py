@@ -32,8 +32,14 @@ from rich.table import Table
 
 from autorunner.utils import get_console
 from metricstracker.MetricConfig_metricstracker import resolve_metric_config
-from metricstracker.MetricsArtifactWriter_metricstracker import export_metrics_artifacts, export_perpetual_metrics_artifacts
-from runtime_contracts.windows_path_io import is_file as io_is_file, read_text as io_read_text
+from metricstracker.MetricsArtifactWriter_metricstracker import (
+    export_metrics_artifacts,
+    export_perpetual_metrics_artifacts,
+)
+from runtime_contracts.windows_path_io import (
+    is_file as io_is_file,
+    read_text as io_read_text,
+)
 from utils import show_error, show_info, show_success
 from utils.filename_utils import bounded_filename_stem
 
@@ -92,25 +98,74 @@ class MetricsRunnerAutorunner:
                 "enable_metrics_analysis must be true"
             )
 
-        cash_children=backtest_results.get("cash_matrix_results")
-        if isinstance(cash_children,list):
-            from metricstracker.MetricsArtifactWriter_metricstracker import export_cash_metrics_artifacts
-            resolved=resolve_metric_config(config);tasks=[]
+        cash_children = backtest_results.get("cash_matrix_results")
+        if isinstance(cash_children, list):
+            from metricstracker.MetricsArtifactWriter_metricstracker import (
+                export_cash_metrics_artifacts,
+            )
+
+            resolved = resolve_metric_config(config)
+            tasks = []
             for child in cash_children:
-                paths=export_cash_metrics_artifacts(child["cash_performance"],child["cash_native_validation"],child["cash_valuation_result"],
-                    time_unit=self._resolve_time_unit(resolved),risk_free_rate=self._resolve_risk_free_rate(resolved))
-                tasks.append({"source_path":child["cash_performance"]["equity_curve"]["path"],"output_path":paths["parquet_path"],"metadata_path":paths["metadata_path"],"status":"success","error":None})
-            self.summary={"enabled":True,"executed":True,"success":len(tasks),"failed":0,"result_type":"cash_spot","tasks":tasks}
+                paths = export_cash_metrics_artifacts(
+                    child["cash_performance"],
+                    child["cash_native_validation"],
+                    child["cash_valuation_result"],
+                    time_unit=self._resolve_time_unit(resolved),
+                    risk_free_rate=self._resolve_risk_free_rate(resolved),
+                )
+                tasks.append(
+                    {
+                        "source_path": child["cash_performance"]["equity_curve"][
+                            "path"
+                        ],
+                        "output_path": paths["parquet_path"],
+                        "metadata_path": paths["metadata_path"],
+                        "status": "success",
+                        "error": None,
+                    }
+                )
+            self.summary = {
+                "enabled": True,
+                "executed": True,
+                "success": len(tasks),
+                "failed": 0,
+                "result_type": "cash_spot",
+                "tasks": tasks,
+            }
             return self.summary
 
         if isinstance(backtest_results.get("cash_performance"), dict):
-            from metricstracker.MetricsArtifactWriter_metricstracker import export_cash_metrics_artifacts
+            from metricstracker.MetricsArtifactWriter_metricstracker import (
+                export_cash_metrics_artifacts,
+            )
+
             resolved = resolve_metric_config(config)
-            paths = export_cash_metrics_artifacts(backtest_results["cash_performance"], backtest_results["cash_native_validation"],
-                backtest_results["cash_valuation_result"], time_unit=self._resolve_time_unit(resolved), risk_free_rate=self._resolve_risk_free_rate(resolved))
-            self.summary = {"enabled":True,"executed":True,"success":1,"failed":0,"result_type":"cash_spot",
-                "tasks":[{"source_path":backtest_results["cash_performance"]["equity_curve"]["path"],
-                    "output_path":paths["parquet_path"],"metadata_path":paths["metadata_path"],"status":"success","error":None}]}
+            paths = export_cash_metrics_artifacts(
+                backtest_results["cash_performance"],
+                backtest_results["cash_native_validation"],
+                backtest_results["cash_valuation_result"],
+                time_unit=self._resolve_time_unit(resolved),
+                risk_free_rate=self._resolve_risk_free_rate(resolved),
+            )
+            self.summary = {
+                "enabled": True,
+                "executed": True,
+                "success": 1,
+                "failed": 0,
+                "result_type": "cash_spot",
+                "tasks": [
+                    {
+                        "source_path": backtest_results["cash_performance"][
+                            "equity_curve"
+                        ]["path"],
+                        "output_path": paths["parquet_path"],
+                        "metadata_path": paths["metadata_path"],
+                        "status": "success",
+                        "error": None,
+                    }
+                ],
+            }
             return self.summary
 
         canonical_bundle = self._load_validated_canonical_bundle(backtest_results)
@@ -126,21 +181,46 @@ class MetricsRunnerAutorunner:
         risk_free_rate = self._resolve_risk_free_rate(resolved_metrics)
         benchmark_path, benchmark_symbol = self._benchmark_context(metrics_context)
 
-        if backtest_results.get('result_type') == 'usdt_perpetual':
+        if backtest_results.get("result_type") == "usdt_perpetual":
             from backtester.PerpetualResult_backtester import publication_contexts
+
             # Each native result owns its table; no aggregate finance is computed here.
-            root = Path(backtest_results['validated_canonical_bundle_path']).resolve().parent.parent
+            root = (
+                Path(backtest_results["validated_canonical_bundle_path"])
+                .resolve()
+                .parent.parent
+            )
             contexts = publication_contexts(backtest_results, root)
-            results = [result for result,_,_ in contexts]
-            reports = [report for _,report,_ in contexts]
+            results = [result for result, _, _ in contexts]
+            reports = [report for _, report, _ in contexts]
             paths = export_perpetual_metrics_artifacts(
-                results if len(results) > 1 else results[0], reports if len(reports) > 1 else reports[0], canonical_bundle,
-                time_unit=time_unit, risk_free_rate=risk_free_rate, benchmark_parquet_path=benchmark_path)
-            self.summary = {'enabled':True, 'executed':True, 'success':1, 'failed':0,
-                'result_type':'usdt_perpetual', 'tasks':[{
-                    'source_path':results[0].get('artifacts', {}).get('execution_equity_curve', {}).get('path') or backtest_results['validated_canonical_bundle_path'],
-                    'output_path':paths['parquet_path'], 'metadata_path':paths['metadata_path'],
-                    'status':'success', 'error':None}]}
+                results if len(results) > 1 else results[0],
+                reports if len(reports) > 1 else reports[0],
+                canonical_bundle,
+                time_unit=time_unit,
+                risk_free_rate=risk_free_rate,
+                benchmark_parquet_path=benchmark_path,
+            )
+            self.summary = {
+                "enabled": True,
+                "executed": True,
+                "success": 1,
+                "failed": 0,
+                "result_type": "usdt_perpetual",
+                "tasks": [
+                    {
+                        "source_path": results[0]
+                        .get("artifacts", {})
+                        .get("execution_equity_curve", {})
+                        .get("path")
+                        or backtest_results["validated_canonical_bundle_path"],
+                        "output_path": paths["parquet_path"],
+                        "metadata_path": paths["metadata_path"],
+                        "status": "success",
+                        "error": None,
+                    }
+                ],
+            }
             return self.summary
 
         if not target_files:
@@ -225,23 +305,21 @@ class MetricsRunnerAutorunner:
         ):
             raise ValueError("canonical result bundle validation contract is invalid")
         for candidate in candidates:
-                run_validation = (
-                    candidate.get("run_validation")
-                    if isinstance(candidate, dict)
-                    else None
-                )
-                report = (
-                    run_validation.get("result_validation")
-                    if isinstance(run_validation, dict)
-                    else None
-                )
-                if (
-                    not isinstance(report, dict)
-                    or report.get("schema_version") != "result_validation_report.v1"
-                    or report.get("status") != "valid"
-                    or report.get("result_hash") not in result_hashes
-                ):
-                    raise ValueError("canonical result candidate is not validated")
+            run_validation = (
+                candidate.get("run_validation") if isinstance(candidate, dict) else None
+            )
+            report = (
+                run_validation.get("result_validation")
+                if isinstance(run_validation, dict)
+                else None
+            )
+            if (
+                not isinstance(report, dict)
+                or report.get("schema_version") != "result_validation_report.v1"
+                or report.get("status") != "valid"
+                or report.get("result_hash") not in result_hashes
+            ):
+                raise ValueError("canonical result candidate is not validated")
         bundle_paths = payload.get("bundle_paths")
         if not isinstance(bundle_paths, dict):
             raise ValueError("canonical result bundle_paths is invalid")

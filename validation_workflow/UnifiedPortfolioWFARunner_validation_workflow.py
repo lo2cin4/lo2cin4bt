@@ -609,7 +609,6 @@ class UnifiedPortfolioWFARunner:
         if selected.get("train_result") is not None:
             return selected
         if selected.get('native_summary_only'):
-            from types import SimpleNamespace
             materialized = dict(selected)
             materialized['train_result'] = selected['summary_adapter']
             return materialized

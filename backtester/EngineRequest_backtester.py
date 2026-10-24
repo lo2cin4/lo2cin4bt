@@ -98,12 +98,17 @@ def build_engine_request(
     """Compile a canonical strategy config into one engine-neutral request."""
 
     if "tradable_benchmark" in _dict(raw_config.get("data")):
-        from backtester.PerpetualBenchmark_backtester import validate_declaration, primary_config
+        from backtester.PerpetualBenchmark_backtester import (
+            validate_declaration,
+            primary_config,
+        )
+
         validate_declaration(raw_config)
         raw_config = primary_config(raw_config)
 
     raw_data = _dict(raw_config.get("data"))
     from backtester.PerpetualConfig_backtester import validate_authoring
+
     validate_authoring(raw_config)
     _reject_legacy_time_fields(raw_data)
     bar_time = _dict(raw_data.get("bar_time"))
@@ -138,9 +143,13 @@ def build_engine_request(
     configured_evaluation_window = data.get("evaluation_window")
     resolved_window = window
     if configured_evaluation_window is not None:
-        supported_window = (workflow_id == "single_backtest" and resolved_scope == "single") or (
-            workflow_id == "parameter_matrix" and resolved_scope == "matrix_batch"
-            and "perpetual_execution_config" in simulation)
+        supported_window = (
+            workflow_id == "single_backtest" and resolved_scope == "single"
+        ) or (
+            workflow_id == "parameter_matrix"
+            and resolved_scope == "matrix_batch"
+            and "perpetual_execution_config" in simulation
+        )
         if not supported_window:
             raise ValueError(
                 "data.evaluation_window requires an integrated single or perpetual Matrix workflow; "
@@ -267,14 +276,27 @@ def build_engine_request(
         )
     if "perpetual_execution_config" in simulation:
         from backtester.PerpetualConfig_backtester import bind_model
+
         symbols = request["data_requirements"]["symbols"]
         if len(symbols) != 1:
             raise ValueError("perpetual_config: one instrument per account required")
         model = simulation["perpetual_execution_config"]
         account = request["simulation"]["account"]
-        wallet = _starting_balance_atoms(_dict(_dict(raw_config.get("simulation")).get("account")).get("starting_balance"), model["account"]["scales"]["money_scale"])
+        wallet = _starting_balance_atoms(
+            _dict(_dict(raw_config.get("simulation")).get("account")).get(
+                "starting_balance"
+            ),
+            model["account"]["scales"]["money_scale"],
+        )
         account["starting_balance_atoms"] = wallet
-        request["simulation"]["perpetual_execution_spec"] = bind_model(model, resolved_request_id, strategy_id, account["base_currency"], symbols[0], wallet)
+        request["simulation"]["perpetual_execution_spec"] = bind_model(
+            model,
+            resolved_request_id,
+            strategy_id,
+            account["base_currency"],
+            symbols[0],
+            wallet,
+        )
     if data.get("request_coverage") is not None:
         request["data_requirements"]["request_coverage"] = deepcopy(
             data["request_coverage"]
@@ -297,7 +319,12 @@ def _starting_balance_atoms(starting_balance: Any, money_scale: Any) -> str:
         raise ValueError(
             "cash starting_balance and money_scale must be exact decimal values"
         ) from exc
-    if isinstance(money_scale, bool) or scale < 0 or scale > 9 or not amount.is_finite():
+    if (
+        isinstance(money_scale, bool)
+        or scale < 0
+        or scale > 9
+        or not amount.is_finite()
+    ):
         raise ValueError("cash starting_balance or money_scale is invalid")
     atoms = amount * (Decimal(10) ** scale)
     integral_atoms = atoms.to_integral_value()
@@ -307,7 +334,9 @@ def _starting_balance_atoms(starting_balance: Any, money_scale: Any) -> str:
         )
     atom_value = int(integral_atoms)
     if atom_value <= 0 or atom_value > 9_223_372_036_854_775_807:
-        raise ValueError("cash starting_balance_atoms is outside the supported integer range")
+        raise ValueError(
+            "cash starting_balance_atoms is outside the supported integer range"
+        )
     return str(atom_value)
 
 
@@ -456,7 +485,9 @@ def _benchmark_reference_availability(
     try:
         step = int(bar_spec.get("step"))
     except (TypeError, ValueError) as error:
-        raise ValueError("external benchmark bar_spec.step must be a positive integer") from error
+        raise ValueError(
+            "external benchmark bar_spec.step must be a positive integer"
+        ) from error
     if step <= 0:
         raise ValueError("external benchmark bar_spec.step must be a positive integer")
     if unit == "minute":
@@ -756,6 +787,7 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
         )
     _validate_simulation_request(_dict(payload.get("simulation")))
     from backtester.PerpetualConfig_backtester import validate_request_binding
+
     validate_request_binding(payload)
     decision_plan = _dict(strategy.get("decision_plan"))
     if _dict(decision_plan.get("factor_pipeline")):
@@ -966,15 +998,25 @@ def strategy_run_from_engine_request(request: Mapping[str, Any]) -> Dict[str, An
         )
     if "perpetual_execution_spec" in simulation:
         from backtester.PerpetualConfig_backtester import authoring_model
-        config["simulation"]["perpetual_execution_config"] = authoring_model(simulation["perpetual_execution_spec"])
+
+        config["simulation"]["perpetual_execution_config"] = authoring_model(
+            simulation["perpetual_execution_spec"]
+        )
     config["data"]["bar_time"] = deepcopy(_dict(data_requirements.get("bar_time")))
     config["data"]["stream_binding"] = deepcopy(_dict(strategy.get("stream_binding")))
     resolved_parameters = _dict(workflow.get("resolved_parameters"))
     if resolved_parameters:
         config = _replace_parameter_refs(config, resolved_parameters)
-        if not (workflow.get("workflow_id") == "parameter_matrix"
-                and (simulation.get("cash_quantity_capability") is not None
-                     or _dict(simulation.get("perpetual_execution_spec")).get("schema_version") == "perpetual_execution_request.v2")):
+        if not (
+            workflow.get("workflow_id") == "parameter_matrix"
+            and (
+                simulation.get("cash_quantity_capability") is not None
+                or _dict(simulation.get("perpetual_execution_spec")).get(
+                    "schema_version"
+                )
+                == "perpetual_execution_request.v2"
+            )
+        ):
             config["parameter_domains"] = {}
     window = workflow.get("window")
     if isinstance(window, Mapping):
@@ -987,14 +1029,20 @@ def _validate_cash_v3_instrument_terms(
     simulation: Mapping[str, Any], symbols: Any
 ) -> None:
     capability = _dict(simulation.get("cash_quantity_capability"))
-    if capability.get("schema_version") not in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}:
+    if capability.get("schema_version") not in {
+        "cash_quantity_execution.v3",
+        "cash_quantity_execution.v4",
+        "cash_quantity_execution.v5",
+    }:
         return
     terms = simulation.get("instrument_terms")
     if terms is None:
         raise ValueError(
             "EngineRequest simulation.instrument_terms is required for cash v3"
         )
-    if not isinstance(terms, list) or any(not isinstance(item, Mapping) for item in terms):
+    if not isinstance(terms, list) or any(
+        not isinstance(item, Mapping) for item in terms
+    ):
         raise ValueError(
             "EngineRequest simulation.instrument_terms must be an array of objects for cash v3"
         )
@@ -1066,31 +1114,65 @@ def _validate_simulation_request(simulation: Mapping[str, Any]) -> None:
         )
     account = _dict(simulation.get("account"))
     policy = account.get("dividend_settlement_policy")
-    actions = _dict(_dict(simulation.get("cash_quantity_capability")).get("corporate_actions"))
-    from backtester.StockPriceBasisConfig_backtester import dividends_required as any_required_dividends
-    dividends_required = any_required_dividends(_dict(simulation.get("cash_quantity_capability")))
+    _unused_actions = _dict(
+        _dict(simulation.get("cash_quantity_capability")).get("corporate_actions")
+    )
+    from backtester.StockPriceBasisConfig_backtester import (
+        dividends_required as any_required_dividends,
+    )
+
+    dividends_required = any_required_dividends(
+        _dict(simulation.get("cash_quantity_capability"))
+    )
     if not dividends_required and policy is not None:
         raise ValueError("disabled corporate actions cannot settle dividends")
     if dividends_required and policy is None:
-        raise ValueError("stock cash requires materialized account dividend settlement policy")
+        raise ValueError(
+            "stock cash requires materialized account dividend settlement policy"
+        )
     if policy is not None:
-        schema = json.loads(_ENGINE_REQUEST_SCHEMA_PATH.read_text(encoding="utf-8"))["$defs"]["dividendSettlementPolicy"]
+        schema = json.loads(_ENGINE_REQUEST_SCHEMA_PATH.read_text(encoding="utf-8"))[
+            "$defs"
+        ]["dividendSettlementPolicy"]
         Draft202012Validator(schema).validate(policy)
-        if account.get("account_type") != "cash" and not (account.get("account_type")=="margin" and _dict(simulation.get("cash_quantity_capability")).get("schema_version")=="cash_quantity_execution.v5"):
-            raise ValueError("dividend settlement policy requires cash or explicit stock margin")
+        if account.get("account_type") != "cash" and not (
+            account.get("account_type") == "margin"
+            and _dict(simulation.get("cash_quantity_capability")).get("schema_version")
+            == "cash_quantity_execution.v5"
+        ):
+            raise ValueError(
+                "dividend settlement policy requires cash or explicit stock margin"
+            )
     reinvestment = account.get("dividend_reinvestment_policy")
     if "cash_quantity_capability" in simulation or reinvestment is not None:
-        if reinvestment is None or not isinstance(reinvestment,dict) or set(reinvestment) != {"schema_version","mode"} or reinvestment.get("schema_version") != "dividend_reinvestment_policy.v1" or reinvestment.get("mode") not in {"none","simulated_same_asset"}:
-            raise ValueError("cash request requires materialized dividend_reinvestment_policy.v1")
-        if reinvestment["mode"] == "simulated_same_asset" and (not dividends_required or account.get("account_type") != "cash" or not policy or policy.get("kind") != "simulated_after_ex_date"):
-            raise ValueError("simulated_same_asset requires source_required dividends and simulated settlement")
+        if (
+            reinvestment is None
+            or not isinstance(reinvestment, dict)
+            or set(reinvestment) != {"schema_version", "mode"}
+            or reinvestment.get("schema_version") != "dividend_reinvestment_policy.v1"
+            or reinvestment.get("mode") not in {"none", "simulated_same_asset"}
+        ):
+            raise ValueError(
+                "cash request requires materialized dividend_reinvestment_policy.v1"
+            )
+        if reinvestment["mode"] == "simulated_same_asset" and (
+            not dividends_required
+            or account.get("account_type") != "cash"
+            or not policy
+            or policy.get("kind") != "simulated_after_ex_date"
+        ):
+            raise ValueError(
+                "simulated_same_asset requires source_required dividends and simulated settlement"
+            )
     venue = _dict(simulation.get("venue"))
     clock = _dict(simulation.get("clock"))
     fill_model = _dict(simulation.get("fill_model"))
     risk = _dict(simulation.get("risk"))
     if "cash_quantity_capability" in simulation:
         if "perpetual_execution_spec" in simulation:
-            raise ValueError("cash quantity and perpetual models are mutually exclusive")
+            raise ValueError(
+                "cash quantity and perpetual models are mutually exclusive"
+            )
         capability = simulation["cash_quantity_capability"]
         errors = list(_CASH_QUANTITY_CAPABILITY_VALIDATOR.iter_errors(capability))
         if errors:
@@ -1102,7 +1184,11 @@ def _validate_simulation_request(simulation: Mapping[str, Any]) -> None:
     capability_version = str(
         _dict(simulation.get("cash_quantity_capability")).get("schema_version") or ""
     )
-    if capability_version in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}:
+    if capability_version in {
+        "cash_quantity_execution.v3",
+        "cash_quantity_execution.v4",
+        "cash_quantity_execution.v5",
+    }:
         if "instrument_terms" not in simulation:
             raise ValueError(
                 "EngineRequest simulation.instrument_terms is required for cash v3"
@@ -1127,6 +1213,7 @@ def _validate_simulation_request(simulation: Mapping[str, Any]) -> None:
         raise ValueError("EngineRequest simulation.clock semantics are invalid")
     if "perpetual_execution_spec" in simulation:
         from backtester.PerpetualConfig_backtester import validate_fill
+
         validate_fill(fill_model)
         return
     if account.get("account_type") == "usdt_perpetual":
@@ -1468,7 +1555,6 @@ def _stable_hash(value: Mapping[str, Any]) -> str:
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
 
 
 def _dict(value: Any) -> Dict[str, Any]:

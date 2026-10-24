@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import tempfile
 
-import pandas as pd
 import pytest
 
 from tests.test_engine_request_rust_runtime import (
@@ -61,11 +60,9 @@ def test_resume_a_wfa_sealed_asof_two_candidates_and_oos(
         {"signal": "exit", "offset_bars": 1, "price": "open", "action": "exit"},
     ]
     config["parameter_domains"] = {"threshold": [100, 101]}
-    config["metadata"]["strategy_id"] = (
-        "resume_a_wfa_sealed_asof_two_candidate_actual"
-    )
+    config["metadata"]["strategy_id"] = "resume_a_wfa_sealed_asof_two_candidate_actual"
     strategy_config = _canonical_strategy_config(config)
-    request = request_mod.build_engine_request(
+    _unused_request = request_mod.build_engine_request(
         strategy_config, request_id="test:resume_a:sealed-asof", run_scope="single"
     )
     manifest, bundle_root = _seal_kospi_sndk_reference_bundle(

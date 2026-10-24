@@ -148,7 +148,7 @@ def build_matrix_workload_plan(
     )
 
     policy = _policy_snapshot()
-    context = {
+    _unused_context = {
         **counts,
         "route": route_value,
         "result_materialization": result_materialization,

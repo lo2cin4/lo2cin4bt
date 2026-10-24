@@ -188,7 +188,9 @@ def test_command_center_exposes_all_successful_runs_not_only_recent_summary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
     service = AppAPIService(tmp_path)
     for index in range(12):
         service.registry.write_registry_entry(
@@ -211,9 +213,7 @@ def test_command_center_exposes_all_successful_runs_not_only_recent_summary(
 
 def test_autorunner_loader_uses_current_provider_capability_preflight() -> None:
     source = (
-        Path(__file__).resolve().parents[1]
-        / "autorunner"
-        / "DataLoader_autorunner.py"
+        Path(__file__).resolve().parents[1] / "autorunner" / "DataLoader_autorunner.py"
     ).read_text(encoding="utf-8")
     assert "provider_timeframe_capability(spec)" in source
     assert "_validate_provider_request" not in source
@@ -976,7 +976,9 @@ def test_candidate_detail_uses_persisted_matrix_without_forced_rebuild() -> None
 def test_candidate_detail_raw_route_streams_original_bytes_with_identity_headers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
     app = create_app(tmp_path)
     service: AppAPIService = app.state.app_service
     artifact_path = tmp_path / "candidate-detail.json"
@@ -1009,9 +1011,12 @@ def test_candidate_detail_raw_route_streams_original_bytes_with_identity_headers
 def test_candidate_detail_raw_route_maps_metadata_corruption_to_typed_409(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
     app = create_app(tmp_path)
     service: AppAPIService = app.state.app_service
+
     def raise_metadata_error(_run_id: str, _candidate_id: str):
         raise CandidateDetailContractError(
             "artifact_metadata_mismatch",
@@ -1040,7 +1045,9 @@ def test_candidate_detail_raw_route_maps_metadata_corruption_to_typed_409(
 def test_backtest_detail_route_preserves_typed_unavailable_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
     app = create_app(tmp_path)
     monkeypatch.setattr(
         app.state.app_service,
@@ -1269,18 +1276,18 @@ def test_scheduler_does_not_reorder_aged_jobs(tmp_path: Path) -> None:
     with service.scheduler._lock:  # noqa: SLF001 - scheduler policy regression guard.
         batch_id = "fairness-test"
         jobs = [
-                {
-                    "job_id": "light",
-                    "module": "autorunner",
-                    "status": "queued",
+            {
+                "job_id": "light",
+                "module": "autorunner",
+                "status": "queued",
                 "weight": 1,
                 "created_at": "2026-07-11T00:00:00+08:00",
                 "queued_monotonic": time.monotonic(),
             },
-                {
-                    "job_id": "heavy",
-                    "module": "wfa",
-                    "status": "queued",
+            {
+                "job_id": "heavy",
+                "module": "wfa",
+                "status": "queued",
                 "weight": 3,
                 "created_at": "2026-07-11T00:00:01+08:00",
                 "queued_monotonic": 0.0,
@@ -1338,7 +1345,9 @@ def test_frontend_static_assets_can_appear_after_app_start(tmp_path: Path) -> No
     assert "window.__lo2cin4bt_test" in asset.text
 
 
-@pytest.mark.parametrize('result_type', ['portfolio', 'single_asset', 'cash_spot', 'cash_ledger_only'])
+@pytest.mark.parametrize(
+    "result_type", ["portfolio", "single_asset", "cash_spot", "cash_ledger_only"]
+)
 def test_screenshot_bundle_uses_run_scoped_output_and_requires_all_pngs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result_type: str
 ) -> None:
@@ -1347,9 +1356,18 @@ def test_screenshot_bundle_uses_run_scoped_output_and_requires_all_pngs(
     )
     service = AppAPIService(tmp_path)
     run_id = "20260714_capture123"
-    monkeypatch.setattr(service, '_canonical_backtest_id', lambda run, candidate: candidate)
-    monkeypatch.setattr(service, 'backtest_detail', lambda run, candidate: {
-        'result_type': result_type, 'run_id': run, 'backtest_id': candidate})
+    monkeypatch.setattr(
+        service, "_canonical_backtest_id", lambda run, candidate: candidate
+    )
+    monkeypatch.setattr(
+        service,
+        "backtest_detail",
+        lambda run, candidate: {
+            "result_type": result_type,
+            "run_id": run,
+            "backtest_id": candidate,
+        },
+    )
     service.registry.write_registry_entry(
         {
             "run_id": run_id,
@@ -1383,7 +1401,7 @@ def test_screenshot_bundle_uses_run_scoped_output_and_requires_all_pngs(
     }
 
     def fake_run(command, **kwargs):
-        assert '--capture-plan' not in command
+        assert "--capture-plan" not in command
         output_dir = Path(command[command.index("--output-dir") + 1])
         output_dir.mkdir(parents=True, exist_ok=True)
         for filename in expected_names:
@@ -1416,142 +1434,281 @@ def test_screenshot_bundle_uses_run_scoped_output_and_requires_all_pngs(
 @pytest.fixture
 def native_screenshot_case(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
     service = object.__new__(AppAPIService)
     service.repo_root = tmp_path
     service.product_root = tmp_path
-    root = tmp_path / 'screenshots' / 'run'
-    service.registry = SimpleNamespace(load_registry_entry=lambda run: {'run_id': run},
-        build_run_paths=lambda run: {'screenshot_dir': root})
-    service._canonical_backtest_id = lambda run, candidate: '通用:matrix:candidate'
-    state = SimpleNamespace(materialization='full', fault=None, commands=[], plans=[], root=root)
-    service.backtest_detail = lambda run, candidate: dict(result_type='usdt_perpetual', run_id=run,
-        backtest_id=candidate, result_materialization=state.materialization)
-    contract = tmp_path / 'app/contracts/perpetual-screenshot-bundle-v1.contract.json'
+    root = tmp_path / "screenshots" / "run"
+    service.registry = SimpleNamespace(
+        load_registry_entry=lambda run: {"run_id": run},
+        build_run_paths=lambda run: {"screenshot_dir": root},
+    )
+    service._canonical_backtest_id = lambda run, candidate: "通用:matrix:candidate"
+    state = SimpleNamespace(
+        materialization="full", fault=None, commands=[], plans=[], root=root
+    )
+    service.backtest_detail = lambda run, candidate: dict(
+        result_type="usdt_perpetual",
+        run_id=run,
+        backtest_id=candidate,
+        result_materialization=state.materialization,
+    )
+    contract = tmp_path / "app/contracts/perpetual-screenshot-bundle-v1.contract.json"
     contract.parent.mkdir(parents=True)
-    contract.write_bytes((REPO_ROOT / 'app/contracts/perpetual-screenshot-bundle-v1.contract.json').read_bytes())
-    runner = tmp_path / 'scripts/capture_screenshot_bundle.mjs'
-    runner.parent.mkdir(); runner.write_text('mock runner')
-    monkeypatch.setattr('app.api.service.shutil.which', lambda name: 'node')
+    contract.write_bytes(
+        (
+            REPO_ROOT / "app/contracts/perpetual-screenshot-bundle-v1.contract.json"
+        ).read_bytes()
+    )
+    runner = tmp_path / "scripts/capture_screenshot_bundle.mjs"
+    runner.parent.mkdir()
+    runner.write_text("mock runner")
+    monkeypatch.setattr("app.api.service.shutil.which", lambda name: "node")
+
     def fake_run(command, **kwargs):
         state.commands.append(command)
-        out = Path(command[command.index('--output-dir') + 1])
-        plan = json.loads(Path(command[command.index('--capture-plan') + 1]).read_text(encoding='utf8'))
+        out = Path(command[command.index("--output-dir") + 1])
+        plan = json.loads(
+            Path(command[command.index("--capture-plan") + 1]).read_text(
+                encoding="utf8"
+            )
+        )
         state.plans.append(plan)
         captured, skipped = [], []
-        for item in plan['captures']:
-            if item['sections'] == ['perpetual_price']:
-                skipped.append(dict(filename=item['filename'], state='unavailable', reason='sealed_source_not_generated'))
+        for item in plan["captures"]:
+            if item["sections"] == ["perpetual_price"]:
+                skipped.append(
+                    dict(
+                        filename=item["filename"],
+                        state="unavailable",
+                        reason="sealed_source_not_generated",
+                    )
+                )
             else:
-                captured.append(item['filename']); (out / item['filename']).write_bytes(b'fixture-not-real-png')
-        result = dict(schema_version='screenshot_capture_result.v1', run_id=plan['run_id'], backtest_id=plan['backtest_id'],
-            contract_schema_version=plan['contract_schema_version'], captured=captured, skipped=skipped)
-        if state.fault == 'identity': result['backtest_id'] = 'foreign'
-        if state.fault == 'duplicate': captured.append(captured[0])
-        if state.fault == 'missing_file': (out / captured[0]).write_bytes(b'')
-        if state.fault == 'extra_file': (out / 'unplanned.png').write_bytes(b'not-real')
-        if state.fault == 'required_skip':
-            filename=captured.pop(0); skipped.append(dict(filename=filename,state='unavailable',reason='missing_required'))
-        if state.fault == 'error_skip': skipped[0]['state']='error'
-        if state.fault == 'runner_failure': return SimpleNamespace(returncode=1,stdout='',stderr='fixture failure')
-        return SimpleNamespace(returncode=0,stdout=json.dumps(result),stderr='')
-    monkeypatch.setattr('app.api.service.subprocess.run', fake_run)
-    state.capture = lambda: service.capture_screenshot_bundle(run_id='run', backtest_id='legacy', base_url='http://127.0.0.1:5173', mosaic=True)
+                captured.append(item["filename"])
+                (out / item["filename"]).write_bytes(b"fixture-not-real-png")
+        result = dict(
+            schema_version="screenshot_capture_result.v1",
+            run_id=plan["run_id"],
+            backtest_id=plan["backtest_id"],
+            contract_schema_version=plan["contract_schema_version"],
+            captured=captured,
+            skipped=skipped,
+        )
+        if state.fault == "identity":
+            result["backtest_id"] = "foreign"
+        if state.fault == "duplicate":
+            captured.append(captured[0])
+        if state.fault == "missing_file":
+            (out / captured[0]).write_bytes(b"")
+        if state.fault == "extra_file":
+            (out / "unplanned.png").write_bytes(b"not-real")
+        if state.fault == "required_skip":
+            filename = captured.pop(0)
+            skipped.append(
+                dict(filename=filename, state="unavailable", reason="missing_required")
+            )
+        if state.fault == "error_skip":
+            skipped[0]["state"] = "error"
+        if state.fault == "runner_failure":
+            return SimpleNamespace(returncode=1, stdout="", stderr="fixture failure")
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result), stderr="")
+
+    monkeypatch.setattr("app.api.service.subprocess.run", fake_run)
+    state.capture = lambda: service.capture_screenshot_bundle(
+        run_id="run",
+        backtest_id="legacy",
+        base_url="http://127.0.0.1:5173",
+        mosaic=True,
+    )
     return state
 
 
-def test_screenshot_bundle_explicit_product_root_keeps_state_output(tmp_path, monkeypatch):
+def test_screenshot_bundle_explicit_product_root_keeps_state_output(
+    tmp_path, monkeypatch
+):
     from types import SimpleNamespace
-    monkeypatch.setattr(AppAPIService, '_prewarm_rust_batch_services', lambda self: None)
-    state, product = tmp_path / 'state', tmp_path / 'product'
-    dist = product / 'plotter/web/dist'
+
+    monkeypatch.setattr(
+        AppAPIService, "_prewarm_rust_batch_services", lambda self: None
+    )
+    state, product = tmp_path / "state", tmp_path / "product"
+    dist = product / "plotter/web/dist"
     dist.mkdir(parents=True)
-    (dist / 'index.html').write_text('<html>product-static-sentinel</html>')
-    contract = product / 'app/contracts/perpetual-screenshot-bundle-v1.contract.json'
+    (dist / "index.html").write_text("<html>product-static-sentinel</html>")
+    contract = product / "app/contracts/perpetual-screenshot-bundle-v1.contract.json"
     contract.parent.mkdir(parents=True)
-    contract.write_bytes((REPO_ROOT / 'app/contracts/perpetual-screenshot-bundle-v1.contract.json').read_bytes())
-    runner = product / 'scripts/capture_screenshot_bundle.mjs'
-    runner.parent.mkdir(); runner.write_text('fixture')
+    contract.write_bytes(
+        (
+            REPO_ROOT / "app/contracts/perpetual-screenshot-bundle-v1.contract.json"
+        ).read_bytes()
+    )
+    runner = product / "scripts/capture_screenshot_bundle.mjs"
+    runner.parent.mkdir()
+    runner.write_text("fixture")
     app = create_app(state, product_root=product)
     service = app.state.app_service
-    assert service.repo_root == state.resolve() and service.product_root == product.resolve()
-    service.registry.write_registry_entry(dict(run_id='fixture', module='autorunner', status='completed'))
-    monkeypatch.setattr(service, '_canonical_backtest_id', lambda run, candidate: candidate)
-    monkeypatch.setattr(service, 'backtest_detail', lambda run, candidate: dict(result_type='usdt_perpetual',
-        run_id=run, backtest_id=candidate, result_materialization='summary_only'))
-    monkeypatch.setattr('app.api.service.shutil.which', lambda name: 'node')
+    assert (
+        service.repo_root == state.resolve()
+        and service.product_root == product.resolve()
+    )
+    service.registry.write_registry_entry(
+        dict(run_id="fixture", module="autorunner", status="completed")
+    )
+    monkeypatch.setattr(
+        service, "_canonical_backtest_id", lambda run, candidate: candidate
+    )
+    monkeypatch.setattr(
+        service,
+        "backtest_detail",
+        lambda run, candidate: dict(
+            result_type="usdt_perpetual",
+            run_id=run,
+            backtest_id=candidate,
+            result_materialization="summary_only",
+        ),
+    )
+    monkeypatch.setattr("app.api.service.shutil.which", lambda name: "node")
+
     def fake_run(command, **kwargs):
         assert Path(command[1]) == runner
-        out = Path(command[command.index('--output-dir')+1])
+        out = Path(command[command.index("--output-dir") + 1])
         assert out.is_relative_to(state)
-        plan = json.loads(Path(command[command.index('--capture-plan')+1]).read_text())
-        names = [item['filename'] for item in plan['captures']]
-        for name in names: (out/name).write_bytes(b'fixture-png')
-        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps(dict(
-            schema_version='screenshot_capture_result.v1',run_id='fixture',backtest_id='generic',
-            contract_schema_version=plan['contract_schema_version'],captured=names,skipped=[])))
-    monkeypatch.setattr('app.api.service.subprocess.run', fake_run)
+        plan = json.loads(
+            Path(command[command.index("--capture-plan") + 1]).read_text()
+        )
+        names = [item["filename"] for item in plan["captures"]]
+        for name in names:
+            (out / name).write_bytes(b"fixture-png")
+        return SimpleNamespace(
+            returncode=0,
+            stderr="",
+            stdout=json.dumps(
+                dict(
+                    schema_version="screenshot_capture_result.v1",
+                    run_id="fixture",
+                    backtest_id="generic",
+                    contract_schema_version=plan["contract_schema_version"],
+                    captured=names,
+                    skipped=[],
+                )
+            ),
+        )
+
+    monkeypatch.setattr("app.api.service.subprocess.run", fake_run)
     client = TestClient(app)
-    assert 'product-static-sentinel' in client.get('/metrics/backtests').text
-    response = client.post('/api/app/screenshots', json=dict(run_id='fixture',backtest_id='generic',mosaic=True))
+    assert "product-static-sentinel" in client.get("/metrics/backtests").text
+    response = client.post(
+        "/api/app/screenshots",
+        json=dict(run_id="fixture", backtest_id="generic", mosaic=True),
+    )
     assert response.status_code == 200, response.text
     result = response.json()
-    assert Path(result['output_dir']).is_relative_to(state)
-    assert len(result['files']) == 1 and all(Path(name).is_file() for name in result['files'])
+    assert Path(result["output_dir"]).is_relative_to(state)
+    assert len(result["files"]) == 1 and all(
+        Path(name).is_file() for name in result["files"]
+    )
 
 
-@pytest.mark.parametrize('materialization,count', [('full',6),('summary_only',1)])
-def test_screenshot_bundle_native_plan_and_actual_manifest(native_screenshot_case, materialization, count):
-    case=native_screenshot_case;case.materialization=materialization
-    result=case.capture();manifest=json.loads((Path(result['output_dir'])/'manifest.json').read_text(encoding='utf8'))
-    assert result['backtest_id']=='通用:matrix:candidate'
-    assert len(result['files'])==count==len(manifest['files'])
-    assert all(Path(file).is_file() for file in result['files'])
-    assert case.plans[0]['run_id']=='run' and case.plans[0]['backtest_id']==result['backtest_id']
-    assert case.plans[0]['result_materialization']==materialization
-    if materialization=='full':
-        assert len(manifest['captures'])==7
-        assert manifest['skipped']==[dict(filename='perpetual_price.png',state='unavailable',reason='sealed_source_not_generated')]
-        assert not (Path(result['output_dir'])/'perpetual_price.png').exists()
+@pytest.mark.parametrize("materialization,count", [("full", 6), ("summary_only", 1)])
+def test_screenshot_bundle_native_plan_and_actual_manifest(
+    native_screenshot_case, materialization, count
+):
+    case = native_screenshot_case
+    case.materialization = materialization
+    result = case.capture()
+    manifest = json.loads(
+        (Path(result["output_dir"]) / "manifest.json").read_text(encoding="utf8")
+    )
+    assert result["backtest_id"] == "通用:matrix:candidate"
+    assert len(result["files"]) == count == len(manifest["files"])
+    assert all(Path(file).is_file() for file in result["files"])
+    assert (
+        case.plans[0]["run_id"] == "run"
+        and case.plans[0]["backtest_id"] == result["backtest_id"]
+    )
+    assert case.plans[0]["result_materialization"] == materialization
+    if materialization == "full":
+        assert len(manifest["captures"]) == 7
+        assert manifest["skipped"] == [
+            dict(
+                filename="perpetual_price.png",
+                state="unavailable",
+                reason="sealed_source_not_generated",
+            )
+        ]
+        assert not (Path(result["output_dir"]) / "perpetual_price.png").exists()
     else:
-        assert manifest['skipped']==[]
-        assert [item['sections'] for item in case.plans[0]['captures']]==[['perpetual_summary_replay']]
-        assert manifest['files']==['perpetual_summary_replay.png']
+        assert manifest["skipped"] == []
+        assert [item["sections"] for item in case.plans[0]["captures"]] == [
+            ["perpetual_summary_replay"]
+        ]
+        assert manifest["files"] == ["perpetual_summary_replay.png"]
 
 
-@pytest.mark.parametrize('fault',['identity','duplicate','missing_file','extra_file','required_skip','error_skip','runner_failure'])
-def test_screenshot_bundle_native_fail_closed_preserves_staging(native_screenshot_case, fault):
-    case=native_screenshot_case;case.fault=fault
-    with pytest.raises(RuntimeError) as error: case.capture()
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "identity",
+        "duplicate",
+        "missing_file",
+        "extra_file",
+        "required_skip",
+        "error_skip",
+        "runner_failure",
+    ],
+)
+def test_screenshot_bundle_native_fail_closed_preserves_staging(
+    native_screenshot_case, fault
+):
+    case = native_screenshot_case
+    case.fault = fault
+    with pytest.raises(RuntimeError) as error:
+        case.capture()
     # Outside Company, portable fixtures preserve failures in a sibling folder.
-    saved=list(case.root.glob('.failed-*'))
-    assert len(saved)==1 and (saved[0]/'capture-plan.json').is_file()
-    assert any('Screenshot staging recovery:' in note for note in error.value.__notes__)
-    assert not list(case.root.glob('*/manifest.json'))
+    saved = list(case.root.glob(".failed-*"))
+    assert len(saved) == 1 and (saved[0] / "capture-plan.json").is_file()
+    assert any("Screenshot staging recovery:" in note for note in error.value.__notes__)
+    assert not list(case.root.glob("*/manifest.json"))
 
 
 def test_screenshot_bundle_staging_recovery_rejects_unrelated_path(tmp_path):
-    unrelated=tmp_path/'outside.tmp';unrelated.mkdir()
-    with pytest.raises(ValueError): AppAPIService._preserve_screenshot_staging(unrelated,tmp_path/'expected')
+    unrelated = tmp_path / "outside.tmp"
+    unrelated.mkdir()
+    with pytest.raises(ValueError):
+        AppAPIService._preserve_screenshot_staging(unrelated, tmp_path / "expected")
     assert unrelated.is_dir()
 
 
 def test_screenshot_bundle_company_trash_millisecond_collision(tmp_path, monkeypatch):
     from datetime import datetime
     import app.api.service as module
-    company=tmp_path/'company';run_root=company/'outputs/screenshots/run'
-    staging=run_root/'.capture.tmp';staging.mkdir(parents=True)
-    (staging/'evidence.txt').write_text('preserve')
-    occupied=company/'.trash/20261016-120000123';occupied.mkdir(parents=True)
-    (occupied/'existing.txt').write_text('untouched')
+
+    company = tmp_path / "company"
+    run_root = company / "outputs/screenshots/run"
+    staging = run_root / ".capture.tmp"
+    staging.mkdir(parents=True)
+    (staging / "evidence.txt").write_text("preserve")
+    occupied = company / ".trash/20261016-120000123"
+    occupied.mkdir(parents=True)
+    (occupied / "existing.txt").write_text("untouched")
+
     class FixedDatetime(datetime):
         @classmethod
-        def now(cls): return cls(2026,10,16,12,0,0,123999)
-    monkeypatch.setattr(module,'datetime',FixedDatetime)
-    monkeypatch.setattr(module,'Path',lambda value: company if value=='C:/Company' else Path(value))
-    target=AppAPIService._preserve_screenshot_staging(staging,run_root)
-    assert target==company/'.trash/20261016-120000124/outputs/screenshots/run/.capture.tmp'
-    assert (target/'evidence.txt').read_text()=='preserve'
-    assert (occupied/'existing.txt').read_text()=='untouched'
+        def now(cls):
+            return cls(2026, 10, 16, 12, 0, 0, 123999)
+
+    monkeypatch.setattr(module, "datetime", FixedDatetime)
+    monkeypatch.setattr(
+        module, "Path", lambda value: company if value == "C:/Company" else Path(value)
+    )
+    target = AppAPIService._preserve_screenshot_staging(staging, run_root)
+    assert (
+        target
+        == company / ".trash/20261016-120000124/outputs/screenshots/run/.capture.tmp"
+    )
+    assert (target / "evidence.txt").read_text() == "preserve"
+    assert (occupied / "existing.txt").read_text() == "untouched"
     assert not staging.exists()
 
 

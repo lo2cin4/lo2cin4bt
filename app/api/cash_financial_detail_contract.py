@@ -87,9 +87,12 @@ class CashFinancialDetailContractService:
             verified = package.verify_artifact_path(run_id, path)
         except Exception as exc:
             raise CashFinancialDetailError(
-                "artifact_invalid", "committed cash financial artifact failed verification"
+                "artifact_invalid",
+                "committed cash financial artifact failed verification",
             ) from exc
-        artifact_hash = str(verified.get("content_hash") or record.get("content_hash") or "")
+        artifact_hash = str(
+            verified.get("content_hash") or record.get("content_hash") or ""
+        )
         if not artifact_hash:
             raise CashFinancialDetailError(
                 "artifact_identity", "committed cash artifact has no content hash"
@@ -124,7 +127,8 @@ class CashFinancialDetailContractService:
         missing = [column for column in self.REQUIRED_COLUMNS if column not in names]
         if missing:
             raise CashFinancialDetailError(
-                "artifact_schema", f"cash financial artifact is missing columns: {missing}"
+                "artifact_schema",
+                f"cash financial artifact is missing columns: {missing}",
             )
         metadata_rows = int(parquet_file.metadata.num_rows)
         expected_rows = record.get("row_count")
@@ -161,10 +165,13 @@ class CashFinancialDetailContractService:
                 if family is not None:
                     family_counts[family] += 1
                     if family == "fills":
-                        fill_id = str(payload.get("fill_id") or base.get("fill_id") or "")
+                        fill_id = str(
+                            payload.get("fill_id") or base.get("fill_id") or ""
+                        )
                         if not fill_id or fill_id in all_fill_ids:
                             raise CashFinancialDetailError(
-                                "artifact_identity", "fill IDs must be present and unique"
+                                "artifact_identity",
+                                "fill IDs must be present and unique",
                             )
                         all_fill_ids.add(fill_id)
                 self._exact_payload_fields(payload)
@@ -243,88 +250,182 @@ class CashFinancialDetailContractService:
             },
         }
 
-    def load_projection_page(self, run_id: str, candidate_id: str, *, family: str,
-                             offset: int = 0, page_size: int = DEFAULT_PAGE_SIZE) -> dict[str, Any]:
+    def load_projection_page(
+        self,
+        run_id: str,
+        candidate_id: str,
+        *,
+        family: str,
+        offset: int = 0,
+        page_size: int = DEFAULT_PAGE_SIZE,
+    ) -> dict[str, Any]:
         """Read the native keyed display projection; never derive orders/cycles from fills."""
         self._validate_page_size(page_size)
-        if family not in {"orders", "fills", "trade_cycles"} or isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-            raise CashFinancialDetailError("projection_page", "invalid native projection family/offset")
+        if (
+            family not in {"orders", "fills", "trade_cycles"}
+            or isinstance(offset, bool)
+            or not isinstance(offset, int)
+            or offset < 0
+        ):
+            raise CashFinancialDetailError(
+                "projection_page", "invalid native projection family/offset"
+            )
         package = self.registry.result_packages
         try:
-            record, path = package.require_candidate_artifact(run_id, candidate_id, ("cash_execution_projection.v1",))
+            record, path = package.require_candidate_artifact(
+                run_id, candidate_id, ("cash_execution_projection.v1",)
+            )
         except ResultPackageError as exc:
             if exc.code == "artifact_locator":
-                return dict(available=False, reason="original_reducer_projection_unavailable", rows=[])
+                return dict(
+                    available=False,
+                    reason="original_reducer_projection_unavailable",
+                    rows=[],
+                )
             raise
         try:
             verified = package.verify_artifact_path(run_id, path)
-            _, manifest_path = package.require_candidate_artifact(run_id, candidate_id, ("cash_execution_projection_manifest.v1",))
+            _, manifest_path = package.require_candidate_artifact(
+                run_id, candidate_id, ("cash_execution_projection_manifest.v1",)
+            )
             package.verify_artifact_path(run_id, manifest_path)
-            financial_record, financial_path = package.require_candidate_artifact(run_id, candidate_id, (self.ARTIFACT_TYPE,))
+            financial_record, financial_path = package.require_candidate_artifact(
+                run_id, candidate_id, (self.ARTIFACT_TYPE,)
+            )
             financial = package.verify_artifact_path(run_id, financial_path)
             manifest = json.loads(io_read_bytes(manifest_path))
             table = pq.ParquetFile(io_path(path))
-            expected = {"Backtest_id", "record_order", "record_kind", "event_id", "order_id", "fill_id", "cycle_id", "projection_json"}
-            if (set(table.schema_arrow.names) != expected
-                    or manifest.get("schema_version") != "cash_execution_projection.v1"
-                    or manifest.get("run_id") != artifact_run_id_from_canonical_id(candidate_id)
-                    or manifest.get("candidate_id") != candidate_id
-                    or manifest.get("artifact_file_sha256") != str(verified["content_hash"]).removeprefix("sha256:")
-                    or manifest.get("financial_artifact_sha256") != str(financial["content_hash"]).removeprefix("sha256:")
-                    or manifest.get("row_count") != table.metadata.num_rows
-                    or record.get("row_count") != table.metadata.num_rows):
+            expected = {
+                "Backtest_id",
+                "record_order",
+                "record_kind",
+                "event_id",
+                "order_id",
+                "fill_id",
+                "cycle_id",
+                "projection_json",
+            }
+            if (
+                set(table.schema_arrow.names) != expected
+                or manifest.get("schema_version") != "cash_execution_projection.v1"
+                or manifest.get("run_id")
+                != artifact_run_id_from_canonical_id(candidate_id)
+                or manifest.get("candidate_id") != candidate_id
+                or manifest.get("artifact_file_sha256")
+                != str(verified["content_hash"]).removeprefix("sha256:")
+                or manifest.get("financial_artifact_sha256")
+                != str(financial["content_hash"]).removeprefix("sha256:")
+                or manifest.get("row_count") != table.metadata.num_rows
+                or record.get("row_count") != table.metadata.num_rows
+            ):
                 raise ValueError("native projection binding differs")
-            kinds = {"orders": {"order"}, "fills": {"fill"}, "trade_cycles": {"completed_cycle", "open_cycle"}}[family]
-            rows = []; count = 0; previous = 0
+            kinds = {
+                "orders": {"order"},
+                "fills": {"fill"},
+                "trade_cycles": {"completed_cycle", "open_cycle"},
+            }[family]
+            rows = []
+            count = 0
+            previous = 0
             for batch in table.iter_batches(batch_size=self.MAX_PAGE_SIZE):
                 for row in batch.to_pylist():
-                    if row["Backtest_id"] != candidate_id or row["record_order"] != previous + 1:
+                    if (
+                        row["Backtest_id"] != candidate_id
+                        or row["record_order"] != previous + 1
+                    ):
                         raise ValueError("native projection identity/order differs")
                     previous += 1
                     payload = json.loads(row["projection_json"])
                     if row["record_kind"] in kinds:
                         if offset <= count < offset + page_size:
-                            rows.append(dict(record_kind=row["record_kind"], record_order=row['record_order'], **payload))
+                            rows.append(
+                                dict(
+                                    record_kind=row["record_kind"],
+                                    record_order=row["record_order"],
+                                    **payload,
+                                )
+                            )
                         count += 1
-            return dict(available=True, family=family, rows=rows, trade_summary=manifest["trade_summary"],
-                        pagination=dict(offset=offset, page_size=page_size, row_count=count, has_next=offset+len(rows)<count),
-                        source=dict(artifact_hash=verified["content_hash"], financial_hash=financial["content_hash"]))
+            return dict(
+                available=True,
+                family=family,
+                rows=rows,
+                trade_summary=manifest["trade_summary"],
+                pagination=dict(
+                    offset=offset,
+                    page_size=page_size,
+                    row_count=count,
+                    has_next=offset + len(rows) < count,
+                ),
+                source=dict(
+                    artifact_hash=verified["content_hash"],
+                    financial_hash=financial["content_hash"],
+                ),
+            )
         except (ValueError, KeyError, OSError, TypeError) as exc:
-            raise CashFinancialDetailError("projection_invalid", "committed native projection failed verification") from exc
+            raise CashFinancialDetailError(
+                "projection_invalid", "committed native projection failed verification"
+            ) from exc
 
-    def _no_trade_page(self, run_id: str, candidate_id: str, page_size: int) -> dict[str, Any]:
+    def _no_trade_page(
+        self, run_id: str, candidate_id: str, page_size: int
+    ) -> dict[str, Any]:
         # Only a committed runtime attestation can distinguish no trading from missing files.
         from .cash_valuation_detail_contract import CashValuationDetailContractService
 
         valuation = CashValuationDetailContractService(self.registry).load_page(
-            run_id, candidate_id, page_size=1,
+            run_id,
+            candidate_id,
+            page_size=1,
         )
         proof = valuation.get("no_trade_attestation")
         if proof is None:
             raise CashFinancialDetailError(
-                "detail_unavailable", "missing financial events have no verified no-trade proof"
+                "detail_unavailable",
+                "missing financial events have no verified no-trade proof",
             )
         return {
-            "schema_version": self.CONTRACT_SCHEMA, "contract_id": self.CONTRACT_ID,
-            "run_id": run_id, "candidate_id": candidate_id, "section": self.SECTION,
-            "status": "no_trade", "reason": proof["reason"],
-            "detail_availability": "full", "unavailable_reason": None,
+            "schema_version": self.CONTRACT_SCHEMA,
+            "contract_id": self.CONTRACT_ID,
+            "run_id": run_id,
+            "candidate_id": candidate_id,
+            "section": self.SECTION,
+            "status": "no_trade",
+            "reason": proof["reason"],
+            "detail_availability": "full",
+            "unavailable_reason": None,
             "family_availability": {
                 family: {"available": False, "reason": "no_entry_signal", "count": "0"}
                 for family in self.FAMILY_NAMES
             },
             "retention": {
-                "mode": "full", "event_count": "0", "order_count": "0",
-                "fill_count": "0", "mark_count": "0",
+                "mode": "full",
+                "event_count": "0",
+                "order_count": "0",
+                "fill_count": "0",
+                "mark_count": "0",
                 "financial_digest": None,
-                "artifact": {"schema": None, "relative_path": None, "sha256": None,
-                             "row_count": None, "byte_count": None},
+                "artifact": {
+                    "schema": None,
+                    "relative_path": None,
+                    "sha256": None,
+                    "row_count": None,
+                    "byte_count": None,
+                },
             },
             "rows": {family: [] for family in self.FAMILY_NAMES},
-            "lineage": {"schema_version": None, "availability": "unavailable",
-                        "reason": "no_entry_signal"},
-            "pagination": {"cursor": None, "next_cursor": None, "page_size": page_size,
-                           "has_next": False, "stable_order": "committed_event_order"},
+            "lineage": {
+                "schema_version": None,
+                "availability": "unavailable",
+                "reason": "no_entry_signal",
+            },
+            "pagination": {
+                "cursor": None,
+                "next_cursor": None,
+                "page_size": page_size,
+                "has_next": False,
+                "stable_order": "committed_event_order",
+            },
         }
 
     @classmethod
@@ -356,16 +457,18 @@ class CashFinancialDetailContractService:
         if (
             not isinstance(manifest, Mapping)
             or manifest.get("schema_version") != cls.LINEAGE_SCHEMA
-            or manifest.get("run_id")
-            != artifact_run_id_from_canonical_id(candidate_id)
+            or manifest.get("run_id") != artifact_run_id_from_canonical_id(candidate_id)
             or manifest.get("candidate_id") != candidate_id
         ):
             raise CashFinancialDetailError(
                 "lineage_identity", "cash lineage manifest identity is invalid"
             )
-        if manifest.get("financial_artifact_sha256") != financial_hash.removeprefix("sha256:"):
+        if manifest.get("financial_artifact_sha256") != financial_hash.removeprefix(
+            "sha256:"
+        ):
             raise CashFinancialDetailError(
-                "lineage_identity", "cash lineage is not bound to this financial artifact"
+                "lineage_identity",
+                "cash lineage is not bound to this financial artifact",
             )
         if not lineage_path.is_file():
             raise CashFinancialDetailError(
@@ -382,13 +485,13 @@ class CashFinancialDetailContractService:
             missing = [name for name in cls.LINEAGE_COLUMNS if name not in names]
             if missing:
                 raise CashFinancialDetailError(
-                    "lineage_schema", f"cash lineage sidecar is missing columns: {missing}"
+                    "lineage_schema",
+                    f"cash lineage sidecar is missing columns: {missing}",
                 )
             actual_count = int(parquet_file.metadata.num_rows)
-            if (
-                int(manifest.get("row_count", -1)) != actual_count
-                or actual_count != len(expected_fill_ids)
-            ):
+            if int(
+                manifest.get("row_count", -1)
+            ) != actual_count or actual_count != len(expected_fill_ids):
                 raise CashFinancialDetailError(
                     "lineage_row_count", "cash lineage rows do not cover every fill"
                 )
@@ -402,10 +505,14 @@ class CashFinancialDetailContractService:
                         or not fill_id
                         or fill_id in lineage_by_fill
                         or fill_id not in expected_fill_ids
-                        or any(not isinstance(value, str) or not value for value in values.values())
+                        or any(
+                            not isinstance(value, str) or not value
+                            for value in values.values()
+                        )
                     ):
                         raise CashFinancialDetailError(
-                            "lineage_identity", "cash lineage fill IDs or row identities are invalid"
+                            "lineage_identity",
+                            "cash lineage fill IDs or row identities are invalid",
                         )
                     lineage_by_fill[fill_id] = values
         except CashFinancialDetailError:
@@ -436,14 +543,14 @@ class CashFinancialDetailContractService:
         cursor: str | None = None,
         page_size: int = DEFAULT_PAGE_SIZE,
     ) -> dict[str, Any]:
-        return self.load_page(
-            run_id, candidate_id, cursor=cursor, page_size=page_size
-        )
+        return self.load_page(run_id, candidate_id, cursor=cursor, page_size=page_size)
 
     @classmethod
     def _validate_page_size(cls, page_size: int) -> None:
         if isinstance(page_size, bool) or not isinstance(page_size, int):
-            raise CashFinancialDetailError("page_size_invalid", "page_size must be an integer")
+            raise CashFinancialDetailError(
+                "page_size_invalid", "page_size must be an integer"
+            )
         if page_size < 1 or page_size > cls.MAX_PAGE_SIZE:
             raise CashFinancialDetailError(
                 "page_size_exceeded",
@@ -453,23 +560,36 @@ class CashFinancialDetailContractService:
     @staticmethod
     def _positive_int(value: Any, field: str) -> int:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise CashFinancialDetailError("artifact_schema", f"{field} must be a positive integer")
+            raise CashFinancialDetailError(
+                "artifact_schema", f"{field} must be a positive integer"
+            )
         return value
 
-    def _validated_row(self, row: Mapping[str, Any]) -> tuple[dict[str, Any], Mapping[str, Any]]:
+    def _validated_row(
+        self, row: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], Mapping[str, Any]]:
         stable_event_id = row.get("stable_event_id")
         event_kind = row.get("event_kind")
         sequence = row.get("sequence_decimal")
         effective_time = row.get("effective_time_decimal")
         canonical_payload = row.get("canonical_payload")
-        if not all(isinstance(value, str) and value for value in (stable_event_id, event_kind, sequence, effective_time)):
-            raise CashFinancialDetailError("artifact_schema", "cash event identity fields must be strings")
+        if not all(
+            isinstance(value, str) and value
+            for value in (stable_event_id, event_kind, sequence, effective_time)
+        ):
+            raise CashFinancialDetailError(
+                "artifact_schema", "cash event identity fields must be strings"
+            )
         if not isinstance(canonical_payload, str):
-            raise CashFinancialDetailError("payload_invalid", "canonical_payload must be UTF-8 text")
+            raise CashFinancialDetailError(
+                "payload_invalid", "canonical_payload must be UTF-8 text"
+            )
         try:
             payload = json.loads(canonical_payload)
         except (UnicodeError, json.JSONDecodeError) as exc:
-            raise CashFinancialDetailError("payload_invalid", str(stable_event_id)) from exc
+            raise CashFinancialDetailError(
+                "payload_invalid", str(stable_event_id)
+            ) from exc
         if not isinstance(payload, Mapping):
             raise CashFinancialDetailError("payload_invalid", str(stable_event_id))
         if payload.get("event_id") not in (None, stable_event_id):
@@ -514,7 +634,9 @@ class CashFinancialDetailContractService:
                 if value == "":
                     continue  # Marks and older records carry an empty side.
                 if value not in ("Buy", "Sell"):
-                    raise CashFinancialDetailError("financial_field_invalid", "unknown order side")
+                    raise CashFinancialDetailError(
+                        "financial_field_invalid", "unknown order side"
+                    )
                 result[key] = value
             elif key.endswith(self.EXACT_DECIMAL_SUFFIXES):
                 if not isinstance(value, str):
@@ -531,7 +653,9 @@ class CashFinancialDetailContractService:
         return result
 
     @staticmethod
-    def _artifact_locator(record: Mapping[str, Any], artifact_hash: str) -> dict[str, Any]:
+    def _artifact_locator(
+        record: Mapping[str, Any], artifact_hash: str
+    ) -> dict[str, Any]:
         return {
             "schema": record.get("schema_version"),
             "relative_path": record.get("relative_path"),
@@ -664,7 +788,9 @@ class CashFinancialDetailContractService:
             padded = cursor + "=" * (-len(cursor) % 4)
             body = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
         except (ValueError, UnicodeError, json.JSONDecodeError) as exc:
-            raise CashFinancialDetailError("cursor_invalid", "cursor is not valid") from exc
+            raise CashFinancialDetailError(
+                "cursor_invalid", "cursor is not valid"
+            ) from exc
         if not isinstance(body, dict):
             raise CashFinancialDetailError("cursor_invalid", "cursor is not an object")
         expected_keys = {
@@ -679,7 +805,9 @@ class CashFinancialDetailContractService:
             "binding_digest",
         }
         if set(body) != expected_keys:
-            raise CashFinancialDetailError("cursor_invalid", "cursor fields are invalid")
+            raise CashFinancialDetailError(
+                "cursor_invalid", "cursor fields are invalid"
+            )
         identity = {key: body[key] for key in expected_keys if key != "binding_digest"}
         expected = {
             "version": 1,
@@ -694,10 +822,18 @@ class CashFinancialDetailContractService:
             if identity.get(key) != value:
                 raise CashFinancialDetailError("cursor_identity_mismatch", key)
         if body.get("binding_digest") != self._binding_digest(identity):
-            raise CashFinancialDetailError("cursor_invalid", "cursor binding digest mismatch")
+            raise CashFinancialDetailError(
+                "cursor_invalid", "cursor binding digest mismatch"
+            )
         after_order = identity.get("after_event_order")
-        if isinstance(after_order, bool) or not isinstance(after_order, int) or after_order < 0:
-            raise CashFinancialDetailError("cursor_invalid", "cursor event order is invalid")
+        if (
+            isinstance(after_order, bool)
+            or not isinstance(after_order, int)
+            or after_order < 0
+        ):
+            raise CashFinancialDetailError(
+                "cursor_invalid", "cursor event order is invalid"
+            )
         return after_order
 
     @staticmethod

@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -6,165 +5,351 @@ from types import SimpleNamespace
 import pytest
 
 
-def test_saved_benchmark_only_dispatches_once_and_rejects_wrong_binding(tmp_path, monkeypatch):
+def test_saved_benchmark_only_dispatches_once_and_rejects_wrong_binding(
+    tmp_path, monkeypatch
+):
     from app.runtime.result_package import ResultPackageStore
     from backtester import SavedBenchmark_backtester as mod
 
     import copy
-    terms_request = {'strategy': {'stream_binding': {}}, 'data_requirements': {'symbols': ['BTCUSDT']},
-                     'simulation': {'perpetual_execution_spec': {'account': {'identity': {'candidate_id':'a'}}},
-                         'fill_model': {}, 'account': {'leverage_limit': 1}, 'venue': {'venue_id':'SIM'},
-                         'clock': {'mode':'historical'}, 'risk': {'max_positions':1,'max_gross_exposure':1,'allow_short':True}}}
+
+    terms_request = {
+        "strategy": {"stream_binding": {}},
+        "data_requirements": {"symbols": ["BTCUSDT"]},
+        "simulation": {
+            "perpetual_execution_spec": {
+                "account": {"identity": {"candidate_id": "a"}}
+            },
+            "fill_model": {},
+            "account": {"leverage_limit": 1},
+            "venue": {"venue_id": "SIM"},
+            "clock": {"mode": "historical"},
+            "risk": {"max_positions": 1, "max_gross_exposure": 1, "allow_short": True},
+        },
+    }
     changed = copy.deepcopy(terms_request)
-    changed['simulation']['account']['leverage_limit'] = 2
+    changed["simulation"]["account"]["leverage_limit"] = 2
     assert mod.financial_terms(changed) != mod.financial_terms(terms_request)
     changed = copy.deepcopy(terms_request)
-    changed['simulation']['risk']['allow_short'] = False
+    changed["simulation"]["risk"]["allow_short"] = False
     assert mod.financial_terms(changed) == mod.financial_terms(terms_request)
     cash = copy.deepcopy(terms_request)
-    cash['simulation'].pop('perpetual_execution_spec')
-    cash['simulation']['cash_quantity_capability'] = {'fee_bps':10, 'dividend_reinvestment':'none'}
-    cash['simulation']['instrument_terms'] = [{'symbol':'QQQ','currency':'USD'}]
+    cash["simulation"].pop("perpetual_execution_spec")
+    cash["simulation"]["cash_quantity_capability"] = {
+        "fee_bps": 10,
+        "dividend_reinvestment": "none",
+    }
+    cash["simulation"]["instrument_terms"] = [{"symbol": "QQQ", "currency": "USD"}]
     changed = copy.deepcopy(cash)
-    changed['simulation']['cash_quantity_capability']['dividend_reinvestment'] = 'same_asset'
+    changed["simulation"]["cash_quantity_capability"]["dividend_reinvestment"] = (
+        "same_asset"
+    )
     assert mod.financial_terms(changed) != mod.financial_terms(cash)
 
     store = ResultPackageStore(tmp_path)
-    primary = tmp_path / 'primary.json'
+    primary = tmp_path / "primary.json"
     primary.write_text('{"schema_version":"primary.v1","value":17}')
-    store.publish(run_id='primary', workflow='single_backtest',
-                  candidates=[{'candidate_id': 'primary-candidate'}], artifacts=[{
-                      'path': primary, 'artifact_type': 'primary.v1', 'schema_version': 'primary.v1',
-                      'candidate_id': 'primary-candidate', 'row_count': 1}])
-    original = {p: p.read_bytes() for p in (primary, store.commit_path('primary'))}
-    registry = SimpleNamespace(app_paths={'root': tmp_path}, result_packages=store)
-    plan = {'baseline_run_id': 'benchmark-test', 'relation_run_id': 'benchmark-relation-test',
-            'signature': 'a' * 64, 'primary': {'run_id': 'primary', 'candidate_id': 'primary-candidate',
-                'request_hash': 'p-request', 'result_hash': 'p-result'},
-            'request': {'strategy': {'strategy_id': 'benchmark-candidate'}, 'request_hash': 'b-request',
-                        'simulation': {'perpetual_execution_spec': {'account': 'same-terms'}}},
-            'source_bundle_id': 'source', 'source_content_hash': 'sealed', 'window': {'start': '2026-06-01', 'end': '2026-06-30'}}
+    store.publish(
+        run_id="primary",
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "primary-candidate"}],
+        artifacts=[
+            {
+                "path": primary,
+                "artifact_type": "primary.v1",
+                "schema_version": "primary.v1",
+                "candidate_id": "primary-candidate",
+                "row_count": 1,
+            }
+        ],
+    )
+    original = {p: p.read_bytes() for p in (primary, store.commit_path("primary"))}
+    registry = SimpleNamespace(app_paths={"root": tmp_path}, result_packages=store)
+    plan = {
+        "baseline_run_id": "benchmark-test",
+        "relation_run_id": "benchmark-relation-test",
+        "signature": "a" * 64,
+        "primary": {
+            "run_id": "primary",
+            "candidate_id": "primary-candidate",
+            "request_hash": "p-request",
+            "result_hash": "p-result",
+        },
+        "request": {
+            "strategy": {"strategy_id": "benchmark-candidate"},
+            "request_hash": "b-request",
+            "simulation": {"perpetual_execution_spec": {"account": "same-terms"}},
+        },
+        "source_bundle_id": "source",
+        "source_content_hash": "sealed",
+        "window": {"start": "2026-06-01", "end": "2026-06-30"},
+    }
     calls = []
-    monkeypatch.setattr('backtester.PerpetualResult_backtester.publication_artifacts', lambda *args: None)
+    monkeypatch.setattr(
+        "backtester.PerpetualResult_backtester.publication_artifacts",
+        lambda *args: None,
+    )
 
     def execute(registry, supplied):
-        calls.append(supplied['request']['strategy']['strategy_id'])
-        assert supplied['request']['strategy']['strategy_id'] != supplied['primary']['candidate_id']
-        owner = tmp_path / 'run_snapshots/benchmark-test/managed_artifacts/account'
+        calls.append(supplied["request"]["strategy"]["strategy_id"])
+        assert (
+            supplied["request"]["strategy"]["strategy_id"]
+            != supplied["primary"]["candidate_id"]
+        )
+        owner = tmp_path / "run_snapshots/benchmark-test/managed_artifacts/account"
         owner.mkdir(parents=True)
-        path = owner / 'perpetual_backtest_result.v1.json'
-        path.write_text(json.dumps({'schema_version': 'perpetual_backtest_result.v1', 'candidate_id': 'benchmark-candidate',
-            'request_hash': 'b-request', 'source_bundle_id': 'source', 'source_content_hash': 'sealed',
-            'execution_spec': supplied['request']['simulation']['perpetual_execution_spec']}))
-        (owner/'bound_benchmark_request.json').write_text(json.dumps(supplied['request']))
-        (owner/'mandatory_validation.json').write_text(json.dumps({'result_hash': 'b-result'}))
-        store.publish(run_id='benchmark-test', workflow='single_backtest',
-                      candidates=[{'candidate_id': 'benchmark-candidate'}], artifacts=[{
-                          'path': path, 'artifact_type': 'perpetual_backtest_result.v1', 'schema_version': 'perpetual_backtest_result.v1',
-                          'candidate_id': 'benchmark-candidate', 'row_count': 1},
-                          {'path': owner/'bound_benchmark_request.json', 'artifact_type': 'engine_request.v2', 'schema_version': 'engine_request.v2','row_count':1},
-                          {'path': owner/'mandatory_validation.json', 'artifact_type': 'mandatory_validation.v1', 'schema_version': 'mandatory_validation.v1','row_count':1}])
-        return {'run_id': 'benchmark-test', 'candidate_id': 'benchmark-candidate',
-                'request_hash': 'b-request', 'result_hash': 'b-result', 'native_result_path': str(path)}
+        path = owner / "perpetual_backtest_result.v1.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "perpetual_backtest_result.v1",
+                    "candidate_id": "benchmark-candidate",
+                    "request_hash": "b-request",
+                    "source_bundle_id": "source",
+                    "source_content_hash": "sealed",
+                    "execution_spec": supplied["request"]["simulation"][
+                        "perpetual_execution_spec"
+                    ],
+                }
+            )
+        )
+        (owner / "bound_benchmark_request.json").write_text(
+            json.dumps(supplied["request"])
+        )
+        (owner / "mandatory_validation.json").write_text(
+            json.dumps({"result_hash": "b-result"})
+        )
+        store.publish(
+            run_id="benchmark-test",
+            workflow="single_backtest",
+            candidates=[{"candidate_id": "benchmark-candidate"}],
+            artifacts=[
+                {
+                    "path": path,
+                    "artifact_type": "perpetual_backtest_result.v1",
+                    "schema_version": "perpetual_backtest_result.v1",
+                    "candidate_id": "benchmark-candidate",
+                    "row_count": 1,
+                },
+                {
+                    "path": owner / "bound_benchmark_request.json",
+                    "artifact_type": "engine_request.v2",
+                    "schema_version": "engine_request.v2",
+                    "row_count": 1,
+                },
+                {
+                    "path": owner / "mandatory_validation.json",
+                    "artifact_type": "mandatory_validation.v1",
+                    "schema_version": "mandatory_validation.v1",
+                    "row_count": 1,
+                },
+            ],
+        )
+        return {
+            "run_id": "benchmark-test",
+            "candidate_id": "benchmark-candidate",
+            "request_hash": "b-request",
+            "result_hash": "b-result",
+            "native_result_path": str(path),
+        }
 
-    monkeypatch.setattr(mod, '_execute_and_publish', execute)
+    monkeypatch.setattr(mod, "_execute_and_publish", execute)
     first = mod.produce_prepared(registry, plan)
     second = mod.produce_prepared(registry, plan)
-    assert not first['reused'] and second['reused']
-    assert calls == ['benchmark-candidate']
+    assert not first["reused"] and second["reused"]
+    assert calls == ["benchmark-candidate"]
     assert all(p.read_bytes() == value for p, value in original.items())
-    wrong = dict(plan, primary=dict(plan['primary'], result_hash='wrong-primary'))
-    with pytest.raises(ValueError, match='binding'):
+    wrong = dict(plan, primary=dict(plan["primary"], result_hash="wrong-primary"))
+    with pytest.raises(ValueError, match="binding"):
         mod.produce_prepared(registry, wrong)
-    assert calls == ['benchmark-candidate']
+    assert calls == ["benchmark-candidate"]
 
 
-def test_cash_benchmark_supplies_native_summary_without_second_execution(tmp_path, monkeypatch):
+def test_cash_benchmark_supplies_native_summary_without_second_execution(
+    tmp_path, monkeypatch
+):
     from backtester.PerpetualBenchmark_backtester import execute_benchmark_account
-    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    from backtester.UnifiedBacktestRunner_backtester import (
+        UnifiedBacktestRunnerBacktester,
+    )
+
     calls = []
-    envelope = {'cash_native_validation': {'status':'valid'}, 'cash_valuation_result':{'candidate_id':'baseline'},
-                'cash_performance':{'metrics':{'Native_result_path':str(tmp_path/'account/cash_performance.v1.json')}}}
+    envelope = {
+        "cash_native_validation": {"status": "valid"},
+        "cash_valuation_result": {"candidate_id": "baseline"},
+        "cash_performance": {
+            "metrics": {
+                "Native_result_path": str(tmp_path / "account/cash_performance.v1.json")
+            }
+        },
+    }
+
     class Client:
         def execute_engine_request(self, request, manifest, **kwargs):
-            calls.append(request['strategy']['strategy_id'])
-            (Path(kwargs['artifact_output_dir'])/'cash_valuation_result.v1.json').write_text('{"candidate_id":"baseline"}')
+            calls.append(request["strategy"]["strategy_id"])
+            (
+                Path(kwargs["artifact_output_dir"]) / "cash_valuation_result.v1.json"
+            ).write_text('{"candidate_id":"baseline"}')
             return envelope
+
     def validate(self, **kwargs):
-        assert kwargs['native_summary'] is envelope
-        assert kwargs['export_config']['rust_direct_artifacts']
-        return {'cash_native_validation':envelope['cash_native_validation']}
-    monkeypatch.setattr(UnifiedBacktestRunnerBacktester, '_run_cash_ledger_only_v3', validate)
-    monkeypatch.setattr('dataloader.market_data_bundle.MarketDataBundleV3.open', lambda *args: object())
-    monkeypatch.setattr('backtester.EngineRequest_backtester.strategy_run_from_engine_request', lambda r: {})
-    request = {'strategy':{'strategy_id':'baseline'},'simulation':{'cash_quantity_capability':{}}}
-    execute_benchmark_account(request, {}, tmp_path, tmp_path/'account', Client(), idle_allowance=10)
-    assert calls == ['baseline']
+        assert kwargs["native_summary"] is envelope
+        assert kwargs["export_config"]["rust_direct_artifacts"]
+        return {"cash_native_validation": envelope["cash_native_validation"]}
+
+    monkeypatch.setattr(
+        UnifiedBacktestRunnerBacktester, "_run_cash_ledger_only_v3", validate
+    )
+    monkeypatch.setattr(
+        "dataloader.market_data_bundle.MarketDataBundleV3.open", lambda *args: object()
+    )
+    monkeypatch.setattr(
+        "backtester.EngineRequest_backtester.strategy_run_from_engine_request",
+        lambda r: {},
+    )
+    request = {
+        "strategy": {"strategy_id": "baseline"},
+        "simulation": {"cash_quantity_capability": {}},
+    }
+    execute_benchmark_account(
+        request, {}, tmp_path, tmp_path / "account", Client(), idle_allowance=10
+    )
+    assert calls == ["baseline"]
 
 
-def test_fresh_config_post_publish_uses_saved_producer_and_admits_explicit_cash_weights(monkeypatch):
+def test_fresh_config_post_publish_uses_saved_producer_and_admits_explicit_cash_weights(
+    monkeypatch,
+):
     from backtester import SavedBenchmark_backtester as mod
     from backtester.PerpetualBenchmark_backtester import validate_declaration
-    config={'platform':{'workflow_id':'single_backtest','strategy_profile_id':'allocation_portfolio'},
-        'simulation':{'cash_quantity_capability':{}},'universe':{'symbols':['A','B']},
-        'data':{'tradable_benchmark':{'kind':'buy_and_hold','weights':{'A':.3,'B':.7}}},
-        'allocation':{'method':'fixed_weights'}}
+
+    config = {
+        "platform": {
+            "workflow_id": "single_backtest",
+            "strategy_profile_id": "allocation_portfolio",
+        },
+        "simulation": {"cash_quantity_capability": {}},
+        "universe": {"symbols": ["A", "B"]},
+        "data": {
+            "tradable_benchmark": {
+                "kind": "buy_and_hold",
+                "weights": {"A": 0.3, "B": 0.7},
+            }
+        },
+        "allocation": {"method": "fixed_weights"},
+    }
     validate_declaration(config)
-    calls=[]
+    calls = []
+
     class Store:
-        def load_committed(self,run):
-            calls.append(('committed',run))
-            return {'artifacts':[{'artifact_type':'cash_valuation_result.v1','candidate_id':'primary'}]}
-    registry=SimpleNamespace(result_packages=Store())
-    plan={'only':'benchmark'}
-    def prepare(r,run,cid,declaration):
-        assert calls==[('committed','run')]
-        assert declaration==config['data']['tradable_benchmark'] and cid=='primary'
+        def load_committed(self, run):
+            calls.append(("committed", run))
+            return {
+                "artifacts": [
+                    {
+                        "artifact_type": "cash_valuation_result.v1",
+                        "candidate_id": "primary",
+                    }
+                ]
+            }
+
+    registry = SimpleNamespace(result_packages=Store())
+    plan = {"only": "benchmark"}
+
+    def prepare(r, run, cid, declaration):
+        assert calls == [("committed", "run")]
+        assert declaration == config["data"]["tradable_benchmark"] and cid == "primary"
         return plan
-    def produce(r,p):
+
+    def produce(r, p):
         assert p is plan
-        calls.append(('saved-producer',p));return {'reused':True}
-    monkeypatch.setattr(mod,'prepare_saved_benchmark',prepare)
-    monkeypatch.setattr(mod,'produce_prepared',produce)
-    assert mod.produce_config_benchmarks(registry,'run',config)==[{'reused':True}]
-    config['data']['tradable_benchmark']={'kind':'buy_and_hold'}
-    with pytest.raises(ValueError,match='weights'):
+        calls.append(("saved-producer", p))
+        return {"reused": True}
+
+    monkeypatch.setattr(mod, "prepare_saved_benchmark", prepare)
+    monkeypatch.setattr(mod, "produce_prepared", produce)
+    assert mod.produce_config_benchmarks(registry, "run", config) == [{"reused": True}]
+    config["data"]["tradable_benchmark"] = {"kind": "buy_and_hold"}
+    with pytest.raises(ValueError, match="weights"):
         validate_declaration(config)
 
 
 def test_saved_canonical_uses_unique_committed_locator_not_native_owner(tmp_path):
     from app.runtime.result_package import ResultPackageStore
     from backtester.SavedBenchmark_backtester import saved_canonical_path
-    store=ResultPackageStore(tmp_path)
-    snapshot=tmp_path/'run_snapshots/run'
-    formal=snapshot/'batch/canonical_result_bundle.json'
+
+    store = ResultPackageStore(tmp_path)
+    snapshot = tmp_path / "run_snapshots/run"
+    formal = snapshot / "batch/canonical_result_bundle.json"
     formal.parent.mkdir(parents=True)
     formal.write_text('{"candidates":[]}')
-    store.publish(run_id='run',workflow='parameter_matrix',candidates=[{'candidate_id':'candidate'}],
-        artifacts=[{'path':formal,'artifact_type':'canonical_result_bundle_json','schema_version':'canonical_result_bundle.v1','row_count':1}])
-    registry=SimpleNamespace(result_packages=store,app_paths={'root':tmp_path},resolve_run_paths=lambda run:{'snapshot_dir':snapshot})
-    assert saved_canonical_path(registry,'run')==formal
+    store.publish(
+        run_id="run",
+        workflow="parameter_matrix",
+        candidates=[{"candidate_id": "candidate"}],
+        artifacts=[
+            {
+                "path": formal,
+                "artifact_type": "canonical_result_bundle_json",
+                "schema_version": "canonical_result_bundle.v1",
+                "row_count": 1,
+            }
+        ],
+    )
+    registry = SimpleNamespace(
+        result_packages=store,
+        app_paths={"root": tmp_path},
+        resolve_run_paths=lambda run: {"snapshot_dir": snapshot},
+    )
+    assert saved_canonical_path(registry, "run") == formal
     # A file guessed under a candidate owner has no authority over this locator.
-    guessed=snapshot/'batch/candidate/canonical_result_bundle.json'
+    guessed = snapshot / "batch/candidate/canonical_result_bundle.json"
     guessed.parent.mkdir()
     guessed.write_text('{"wrong":true}')
-    assert saved_canonical_path(registry,'run')==formal
+    assert saved_canonical_path(registry, "run") == formal
 
 
-def test_saved_prepare_rejects_profile_and_timer_before_native_dispatch(tmp_path, monkeypatch):
+def test_saved_prepare_rejects_profile_and_timer_before_native_dispatch(
+    tmp_path, monkeypatch
+):
     from backtester import SavedBenchmark_backtester as mod
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
-    monkeypatch.setattr(_ENGINE_SERVICE_CLIENT,'execute_engine_request',lambda *a,**k:pytest.fail('admission must precede engine'))
+
+    monkeypatch.setattr(
+        _ENGINE_SERVICE_CLIENT,
+        "execute_engine_request",
+        lambda *a, **k: pytest.fail("admission must precede engine"),
+    )
+
     class Store:
-        def load_committed(self,*args):pytest.fail('admission must precede native derivation')
-    registry=SimpleNamespace(result_packages=Store(),resolve_run_paths=lambda run:{'snapshot_dir':tmp_path})
-    config={'platform':{'workflow_id':'parameter_matrix','strategy_profile_id':'calendar_event_portfolio'},
-        'universe':{'symbols':['BTCUSDT']},'data':{},'simulation':{'perpetual_execution_config':{}},
-        'fill_model':{'execution_model':'perpetual_ioc_bar_timeline.v2','position_policy':{'on_entry_signal_while_holding':'reset_timer'}}}
-    path=tmp_path/'run_config.json'
-    for profile,match in [('calendar_event_portfolio','native cash/perpetual'),('selection_timing_portfolio','timer')]:
-        config['platform']['strategy_profile_id']=profile
+        def load_committed(self, *args):
+            pytest.fail("admission must precede native derivation")
+
+    registry = SimpleNamespace(
+        result_packages=Store(),
+        resolve_run_paths=lambda run: {"snapshot_dir": tmp_path},
+    )
+    config = {
+        "platform": {
+            "workflow_id": "parameter_matrix",
+            "strategy_profile_id": "calendar_event_portfolio",
+        },
+        "universe": {"symbols": ["BTCUSDT"]},
+        "data": {},
+        "simulation": {"perpetual_execution_config": {}},
+        "fill_model": {
+            "execution_model": "perpetual_ioc_bar_timeline.v2",
+            "position_policy": {"on_entry_signal_while_holding": "reset_timer"},
+        },
+    }
+    path = tmp_path / "run_config.json"
+    for profile, match in [
+        ("calendar_event_portfolio", "native cash/perpetual"),
+        ("selection_timing_portfolio", "timer"),
+    ]:
+        config["platform"]["strategy_profile_id"] = profile
         path.write_text(json.dumps(config))
-        before=path.read_bytes()
-        with pytest.raises(ValueError,match=match):mod.prepare_saved_benchmark(registry,'run','candidate')
-        assert path.read_bytes()==before
+        before = path.read_bytes()
+        with pytest.raises(ValueError, match=match):
+            mod.prepare_saved_benchmark(registry, "run", "candidate")
+        assert path.read_bytes() == before

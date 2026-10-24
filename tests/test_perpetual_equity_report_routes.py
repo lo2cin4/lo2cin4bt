@@ -14,60 +14,117 @@ from app.runtime.registry import AppRegistry
 
 @pytest.fixture
 def route_case(tmp_path, monkeypatch):
-    snapshot=tmp_path/'snapshot';snapshot.mkdir()
-    index=snapshot/'backtest_result_index.json'
-    rows=[{'backtest_id':'arbitrary:parameter_matrix:candidate','result_type':'usdt_perpetual'}]
-    index.write_text(json.dumps({'backtests':rows}))
-    api=object.__new__(AppAPIService);api.registry=AppRegistry(tmp_path)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    index = snapshot / "backtest_result_index.json"
+    rows = [
+        {
+            "backtest_id": "arbitrary:parameter_matrix:candidate",
+            "result_type": "usdt_perpetual",
+        }
+    ]
+    index.write_text(json.dumps({"backtests": rows}))
+    api = object.__new__(AppAPIService)
+    api.registry = AppRegistry(tmp_path)
+
     def paths(run):
-        if run!='run':raise FileNotFoundError('run not found')
-        return {'snapshot_dir':snapshot}
-    api.registry.resolve_run_paths=paths
-    canonical=[]
-    def canonicalize(run,candidate):
-        canonical.append((run,candidate));return rows[0]['backtest_id'] if candidate=='legacy' else candidate
-    api._canonical_backtest_id=canonicalize
-    metadata={'schema_version':'shared_matrix_artifact_metadata.v2','index_path':'verified-index'}
-    api.payloads=SimpleNamespace(load_committed_candidate_index_metadata=lambda run:metadata)
-    state=SimpleNamespace(calls=[],rows=rows,index=index,error=None,response={'schema_version':'perpetual_equity_report.v1','available':True},canonical=canonical,metadata=metadata)
-    def report(*args,**kwargs):
-        state.calls.append((args,kwargs))
-        if state.error:raise state.error
+        if run != "run":
+            raise FileNotFoundError("run not found")
+        return {"snapshot_dir": snapshot}
+
+    api.registry.resolve_run_paths = paths
+    canonical = []
+
+    def canonicalize(run, candidate):
+        canonical.append((run, candidate))
+        return rows[0]["backtest_id"] if candidate == "legacy" else candidate
+
+    api._canonical_backtest_id = canonicalize
+    metadata = {
+        "schema_version": "shared_matrix_artifact_metadata.v2",
+        "index_path": "verified-index",
+    }
+    api.payloads = SimpleNamespace(
+        load_committed_candidate_index_metadata=lambda run: metadata
+    )
+    state = SimpleNamespace(
+        calls=[],
+        rows=rows,
+        index=index,
+        error=None,
+        response={"schema_version": "perpetual_equity_report.v1", "available": True},
+        canonical=canonical,
+        metadata=metadata,
+    )
+
+    def report(*args, **kwargs):
+        state.calls.append((args, kwargs))
+        if state.error:
+            raise state.error
         return state.response
-    api.perpetual_detail_contract=SimpleNamespace(load_equity_report=report)
-    monkeypatch.setattr('app.api.app.AppAPIService',lambda root:api)
-    state.client=TestClient(create_app(tmp_path),base_url='http://127.0.0.1')
-    state.get=lambda run='run',candidate='legacy':state.client.get(f'/api/app/backtests/{run}/{candidate}/perpetual-equity-report')
+
+    api.perpetual_detail_contract = SimpleNamespace(load_equity_report=report)
+    monkeypatch.setattr("app.api.app.AppAPIService", lambda root: api)
+    state.client = TestClient(create_app(tmp_path), base_url="http://127.0.0.1")
+    state.get = lambda run="run", candidate="legacy": state.client.get(
+        f"/api/app/backtests/{run}/{candidate}/perpetual-equity-report"
+    )
     return state
 
 
 def test_lazy_route_forwards_only_canonical_candidate_and_metadata(route_case):
-    r=route_case
+    r = route_case
     assert not r.calls
-    assert r.get().status_code==200
-    assert r.canonical==[('run','legacy')]
-    assert r.calls==[(('run','arbitrary:parameter_matrix:candidate'),{'metadata':r.metadata})]
+    assert r.get().status_code == 200
+    assert r.canonical == [("run", "legacy")]
+    assert r.calls == [
+        (("run", "arbitrary:parameter_matrix:candidate"), {"metadata": r.metadata})
+    ]
 
 
-@pytest.mark.parametrize('error,code',[
-    (CashFinancialDetailError('artifact_hash','changed bytes'),'artifact_hash'),
-    (CandidateDetailContractError('summary_mismatch','saved summary differs'),'summary_mismatch'),
-    (BacktestDetailUnavailableError.for_contract('detail_unavailable','not available'),'detail_unavailable'),
-])
-def test_contract_failures_remain_typed_409(route_case,error,code):
-    r=route_case;r.error=error;response=r.get()
-    assert response.status_code==409 and response.json()['error']['code']==code
+@pytest.mark.parametrize(
+    "error,code",
+    [
+        (CashFinancialDetailError("artifact_hash", "changed bytes"), "artifact_hash"),
+        (
+            CandidateDetailContractError("summary_mismatch", "saved summary differs"),
+            "summary_mismatch",
+        ),
+        (
+            BacktestDetailUnavailableError.for_contract(
+                "detail_unavailable", "not available"
+            ),
+            "detail_unavailable",
+        ),
+    ],
+)
+def test_contract_failures_remain_typed_409(route_case, error, code):
+    r = route_case
+    r.error = error
+    response = r.get()
+    assert response.status_code == 409 and response.json()["error"]["code"] == code
 
 
-@pytest.mark.parametrize('reason',['summary_only_replay_required','no_valuations','valuation_budget_exceeded'])
-def test_unavailable_is_200_without_fabricated_statistics(route_case,reason):
-    r=route_case;r.response={'schema_version':'perpetual_equity_report.v1','available':False,'reason':reason,'statistics':None}
-    response=r.get();assert response.status_code==200 and response.json()==r.response
+@pytest.mark.parametrize(
+    "reason",
+    ["summary_only_replay_required", "no_valuations", "valuation_budget_exceeded"],
+)
+def test_unavailable_is_200_without_fabricated_statistics(route_case, reason):
+    r = route_case
+    r.response = {
+        "schema_version": "perpetual_equity_report.v1",
+        "available": False,
+        "reason": reason,
+        "statistics": None,
+    }
+    response = r.get()
+    assert response.status_code == 200 and response.json() == r.response
 
 
 def test_missing_run_or_candidate_and_wrong_type_are_explicit(route_case):
-    r=route_case
-    assert r.get(run='absent').status_code==404
-    assert r.get(candidate='missing').status_code==409
-    r.rows[0]['result_type']='cash_spot';r.index.write_text(json.dumps({'backtests':r.rows}))
-    assert r.get().status_code==409 and not r.calls
+    r = route_case
+    assert r.get(run="absent").status_code == 404
+    assert r.get(candidate="missing").status_code == 409
+    r.rows[0]["result_type"] = "cash_spot"
+    r.index.write_text(json.dumps({"backtests": r.rows}))
+    assert r.get().status_code == 409 and not r.calls

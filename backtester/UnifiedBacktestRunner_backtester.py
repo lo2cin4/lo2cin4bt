@@ -384,13 +384,13 @@ class UnifiedBacktestRunnerBacktester:
             managed_root=output_root, expected_candidate_ids={result["candidate_id"] for result in native_results})
         with open(io_path(result_root / "locator_recovery.json"), "x", encoding="utf-8") as stream:
             json.dump(recovery, stream, ensure_ascii=False, indent=2)
-        rows, candidates, result_rows, exported = [], [], [], [metadata["index_path"]]
+        matrix_rows, candidates, result_rows, exported = [], [], [], [metadata["index_path"]]
         for request, result, report in zip(requests, native_results, reports, strict=True):
             owner = result["candidate_id"]
             paths = {role:ref["path"] for role,ref in result["artifacts"].items()}
             row = matrix_row(result, report, strategy_config)
             row["semantic_combo"] = dict(request["workflow"].get("resolved_parameters") or {})
-            rows.append(row)
+            matrix_rows.append(row)
             validation = {"status":"valid","result_validation":report,"accounting_backend":"rust_perpetual_account"}
             candidates.append({"strategy_id":owner,"run_validation":validation,"table_paths":paths})
             owner_root = Path(result['locator_path']).parent
@@ -409,8 +409,8 @@ class UnifiedBacktestRunnerBacktester:
             json.dump(canonical, stream, ensure_ascii=False, indent=2)
         exported.append(str(canonical_path))
         payload = {"success":True,"strategy_mode":"perpetual_account","result_type":"usdt_perpetual",
-            "portfolio_matrix_summary":{"schema_version":"portfolio_matrix_summary.v1","rows":rows,
-                "row_count":len(rows),"variant_count":len(rows),"retained_result_count":0,"compact_result_count":len(rows),
+            "portfolio_matrix_summary":{"schema_version":"portfolio_matrix_summary.v1","rows":matrix_rows,
+                "row_count":len(matrix_rows),"variant_count":len(matrix_rows),"retained_result_count":0,"compact_result_count":len(matrix_rows),
                 "shared_artifact_metadata":metadata},
             "shared_artifact_metadata":metadata,"validated_canonical_bundle_path":str(canonical_path),
             "results":result_rows,"portfolio_results":[],"config":strategy_config,"export_config":export_config,
@@ -1401,7 +1401,7 @@ class UnifiedBacktestRunnerBacktester:
     ):
         """Read verified native retention without manufacturing Full result objects."""
         from types import SimpleNamespace
-        import pyarrow.parquet as pq
+        import pyarrow.parquet as pq  # type: ignore[import-untyped]  # Upstream lacks stubs/py.typed.
         from backtester.PerpetualResult_backtester import validated_batch_response, preserve_locator, matrix_row, publication_artifacts
         from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
         workflow = engine_request["workflow"]
@@ -1936,7 +1936,6 @@ class UnifiedBacktestRunnerBacktester:
             if not summary_only:
                 if not artifact_bundle:
                     return None
-                producer_fields: Dict[str, Any]
                 if shape == "daily_rank":
                     fast_path = "daily_rank_rust_engine_request_batch"
                     backend = "rust_daily_rank"

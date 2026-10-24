@@ -71,7 +71,9 @@ class ExecutionCapabilityPreflightResult:
             "output_capability_id": self.output_capability_id,
             "route_authority": dict(self.route_authority),
             "detail_index_contract": dict(self.detail_index_contract),
-            "building_block_usages": [dict(item) for item in self.building_block_usages],
+            "building_block_usages": [
+                dict(item) for item in self.building_block_usages
+            ],
         }
 
 
@@ -86,18 +88,34 @@ def preflight_execution_capability(
     """Validate static capability declarations before data or engine work."""
 
     simulation = _mapping(engine_request.get("simulation"))
-    account_model = ("usdt_perpetual" if "perpetual_execution_spec" in simulation else
-        "stock_margin" if _mapping(simulation.get("cash_quantity_capability")).get("schema_version")=="cash_quantity_execution.v5" else
-        "cash_spot" if "cash_quantity_capability" in simulation else "legacy")
-    if account_model in {"cash_spot","stock_margin"}:
-        cash = _mapping(simulation.get("cash_quantity_capability"))
+    account_model = (
+        "usdt_perpetual"
+        if "perpetual_execution_spec" in simulation
+        else "stock_margin"
+        if _mapping(simulation.get("cash_quantity_capability")).get("schema_version")
+        == "cash_quantity_execution.v5"
+        else "cash_spot"
+        if "cash_quantity_capability" in simulation
+        else "legacy"
+    )
+    if account_model in {"cash_spot", "stock_margin"}:
+        _unused_cash = _mapping(simulation.get("cash_quantity_capability"))
         workflow = _mapping(engine_request.get("workflow"))
-        admitted = (workflow.get("workflow_id") == "single_backtest" and workflow.get("run_scope") == "single") or (
-            workflow.get("workflow_id") == "parameter_matrix" and workflow.get("run_scope") in {"matrix_batch", "single"})
+        admitted = (
+            workflow.get("workflow_id") == "single_backtest"
+            and workflow.get("run_scope") == "single"
+        ) or (
+            workflow.get("workflow_id") == "parameter_matrix"
+            and workflow.get("run_scope") in {"matrix_batch", "single"}
+        )
         if not admitted or requested_materialization not in (None, "full"):
-            _reject("cash_output_not_admitted", "cash supports single or parameter matrix with retained Full artifacts")
+            _reject(
+                "cash_output_not_admitted",
+                "cash supports single or parameter matrix with retained Full artifacts",
+            )
     if account_model == "usdt_perpetual":
         from backtester.PerpetualConfig_backtester import validate_request_binding
+
         validate_request_binding(engine_request)
 
     authority = _load_authority(authority_path)
@@ -128,19 +146,46 @@ def preflight_execution_capability(
 
     count = _candidate_count(candidate_count, workflow)
     if account_model == "usdt_perpetual":
-        metrics = _mapping(_mapping(engine_request.get("outputs")).get("metricstracker"))
-        shape_supported = (workflow_id == "single_backtest" and workflow.get("run_scope") == "single" and count == 1) or (
-            workflow_id == "parameter_matrix" and workflow.get("run_scope") == "matrix_batch" and count >= 1) or (
-            workflow_id in {"walk_forward_analysis", "rolling_validation"}
-            and workflow.get("run_scope") in {"validation_train_window", "validation_test_window"} and count >= 1)
-        summary_scope = workflow.get('run_scope') in {'matrix_batch', 'validation_train_window'}
-        if (not shape_supported or requested_materialization not in {None, "full", "summary_only"}
-                or (requested_materialization == 'summary_only' and not summary_scope)
-                or metrics.get("benchmark_symbol") or metrics.get("benchmark_parquet_path")):
-            _reject("execution_capability_unsupported_account_model_combination",
-                    "perpetual workflow/materialization/benchmark has no completed native output integration",
-                    account_model=account_model, workflow_id=workflow_id, candidate_count=count,
-                    materialization=requested_materialization)
+        metrics = _mapping(
+            _mapping(engine_request.get("outputs")).get("metricstracker")
+        )
+        shape_supported = (
+            (
+                workflow_id == "single_backtest"
+                and workflow.get("run_scope") == "single"
+                and count == 1
+            )
+            or (
+                workflow_id == "parameter_matrix"
+                and workflow.get("run_scope") == "matrix_batch"
+                and count >= 1
+            )
+            or (
+                workflow_id in {"walk_forward_analysis", "rolling_validation"}
+                and workflow.get("run_scope")
+                in {"validation_train_window", "validation_test_window"}
+                and count >= 1
+            )
+        )
+        summary_scope = workflow.get("run_scope") in {
+            "matrix_batch",
+            "validation_train_window",
+        }
+        if (
+            not shape_supported
+            or requested_materialization not in {None, "full", "summary_only"}
+            or (requested_materialization == "summary_only" and not summary_scope)
+            or metrics.get("benchmark_symbol")
+            or metrics.get("benchmark_parquet_path")
+        ):
+            _reject(
+                "execution_capability_unsupported_account_model_combination",
+                "perpetual workflow/materialization/benchmark has no completed native output integration",
+                account_model=account_model,
+                workflow_id=workflow_id,
+                candidate_count=count,
+                materialization=requested_materialization,
+            )
     usages = _validate_building_block_usages(decision_plan, authority)
     _validate_actions(decision_plan, profile, profile_id)
     selected = _select_materialization(
@@ -151,7 +196,20 @@ def preflight_execution_capability(
         engine_request=engine_request,
         candidate_count=count,
         direct_artifacts_enabled=bool(direct_artifacts_enabled),
-        requested_materialization=(requested_materialization or ('summary_only' if summary_scope and _mapping(simulation.get('perpetual_execution_spec')).get('schema_version') != 'perpetual_execution_request.v2' else 'full')) if account_model == "usdt_perpetual" else requested_materialization,
+        requested_materialization=(
+            requested_materialization
+            or (
+                "summary_only"
+                if summary_scope
+                and _mapping(simulation.get("perpetual_execution_spec")).get(
+                    "schema_version"
+                )
+                != "perpetual_execution_request.v2"
+                else "full"
+            )
+        )
+        if account_model == "usdt_perpetual"
+        else requested_materialization,
     )
     detail_contract = dict(_mapping(authority.get("candidate_detail_contract")))
     if selected not in set(detail_contract.get("required_for_materializations") or []):
@@ -184,7 +242,9 @@ def preflight_execution_capability(
 
 
 def _load_authority(authority_path: Path | str | None) -> dict[str, Any]:
-    path = Path(authority_path) if authority_path is not None else DEFAULT_AUTHORITY_PATH
+    path = (
+        Path(authority_path) if authority_path is not None else DEFAULT_AUTHORITY_PATH
+    )
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -272,7 +332,12 @@ def _validate_authority_contract(authority: Mapping[str, Any]) -> None:
         )
     readers = detail.get("reader_evidence")
     writers = detail.get("writer_evidence")
-    if not isinstance(readers, list) or not readers or not isinstance(writers, list) or not writers:
+    if (
+        not isinstance(readers, list)
+        or not readers
+        or not isinstance(writers, list)
+        or not writers
+    ):
         _reject(
             "execution_capability_missing_reader_writer_evidence",
             "candidate-detail contract requires reader and writer evidence",
@@ -281,7 +346,9 @@ def _validate_authority_contract(authority: Mapping[str, Any]) -> None:
         )
     for evidence in [*readers, *writers]:
         item = _mapping(evidence)
-        _require_evidence_path(str(item.get("path") or ""), str(item.get("symbol") or ""))
+        _require_evidence_path(
+            str(item.get("path") or ""), str(item.get("symbol") or "")
+        )
     tests = detail.get("acceptance_tests")
     if not isinstance(tests, list) or not tests:
         _reject(
@@ -354,7 +421,9 @@ def _validate_alignment_policy_authority(authority: Mapping[str, Any]) -> None:
                 "execution_capability_alignment_authority_invalid",
                 "reference alignment policy declaration is malformed",
                 policy=policy_name,
-                declaration=dict(declaration) if isinstance(declaration, Mapping) else declaration,
+                declaration=dict(declaration)
+                if isinstance(declaration, Mapping)
+                else declaration,
                 required=required,
             )
 
@@ -363,7 +432,9 @@ def _validate_reference_alignment_policies(
     authority: Mapping[str, Any], engine_request: Mapping[str, Any]
 ) -> None:
     declarations = authority["reference_alignment_policies"]
-    raw_features = _mapping(engine_request.get("data_requirements")).get("external_features")
+    raw_features = _mapping(engine_request.get("data_requirements")).get(
+        "external_features"
+    )
     if raw_features in (None, []):
         return
     if not isinstance(raw_features, list):
@@ -515,10 +586,12 @@ def _validate_sealed_v3_route_context(
     evaluation_policy = _mapping(
         _mapping(engine_request.get("data_requirements")).get("evaluation_policy")
     )
-    if (
-        evaluation_policy.get("contract_version") != "evaluation-policy.v1"
-        or evaluation_policy.get("start_mode") not in {"cold_start", "prehistory"}
-    ):
+    if evaluation_policy.get(
+        "contract_version"
+    ) != "evaluation-policy.v1" or evaluation_policy.get("start_mode") not in {
+        "cold_start",
+        "prehistory",
+    }:
         _reject(
             "execution_capability_sealed_v3_context_invalid",
             "sealed v3 route requires the supported evaluation-policy request shape",
@@ -564,14 +637,18 @@ def _candidate_count(value: Any, workflow: Mapping[str, Any]) -> int:
     raw = value
     if raw is None:
         combo_guard = _mapping(workflow.get("combo_guard"))
-        estimated = combo_guard.get("selected_count", combo_guard.get("estimated_total_combos"))
+        estimated = combo_guard.get(
+            "selected_count", combo_guard.get("estimated_total_combos")
+        )
         raw = estimated if estimated not in (None, 0, "") else 1
     if type(raw) is not int or raw < 1:
         _reject(
             "execution_capability_invalid_candidate_count",
             "candidate_count must be a positive integer",
             candidate_count=(
-                raw if isinstance(raw, (str, int, float, bool, type(None))) else repr(raw)
+                raw
+                if isinstance(raw, (str, int, float, bool, type(None)))
+                else repr(raw)
             ),
             candidate_count_type=type(raw).__name__,
         )
@@ -580,9 +657,7 @@ def _candidate_count(value: Any, workflow: Mapping[str, Any]) -> int:
 
 def _validate_operation_usage_authority(authority: Mapping[str, Any]) -> None:
     allowed_sites = set(
-        _mapping(authority.get("building_block_authority")).get(
-            "allowed_usage_sites"
-        )
+        _mapping(authority.get("building_block_authority")).get("allowed_usage_sites")
         or []
     )
     declaration = _mapping(authority.get("operation_usage_capabilities"))
@@ -617,8 +692,10 @@ def _validate_operation_usage_authority(authority: Mapping[str, Any]) -> None:
 
     declared_pairs_list: list[tuple[str, str]] = []
     for site, operations in by_site.items():
-        if not isinstance(operations, list) or not operations or not all(
-            isinstance(op, str) and op.strip() for op in operations
+        if (
+            not isinstance(operations, list)
+            or not operations
+            or not all(isinstance(op, str) and op.strip() for op in operations)
         ):
             _reject(
                 "execution_capability_authority_invalid",
@@ -654,8 +731,7 @@ def _registry_supported_operation_usage_pairs(
         (str(spec.get("canonical_id") or ""), str(usage.get("site") or ""))
         for spec in registry.all_ops()
         for usage in spec.get("usage_sites", [])
-        if usage.get("site") in allowed_sites
-        and usage.get("support") == "supported"
+        if usage.get("site") in allowed_sites and usage.get("support") == "supported"
     }
 
 
@@ -721,8 +797,12 @@ def _validate_building_block_usages(
             )
         observed_ops.add(canonical)
         observed_ops.add(op)
-        usages.append({"op": canonical, "usage_site": usage_site, "path": ".".join(path)})
-    required = {str(item) for item in list(decision_plan.get("required_operations") or [])}
+        usages.append(
+            {"op": canonical, "usage_site": usage_site, "path": ".".join(path)}
+        )
+    required = {
+        str(item) for item in list(decision_plan.get("required_operations") or [])
+    }
     missing_nodes = sorted(required - observed_ops)
     if missing_nodes:
         _reject(
@@ -733,7 +813,9 @@ def _validate_building_block_usages(
     return usages
 
 
-def _operation_nodes(value: Any, path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], str]]:
+def _operation_nodes(
+    value: Any, path: tuple[str, ...] = ()
+) -> list[tuple[tuple[str, ...], str]]:
     found: list[tuple[tuple[str, ...], str]] = []
     if isinstance(value, Mapping):
         op = value.get("op")
@@ -787,15 +869,19 @@ def _validate_output_combination(
     materialization: str,
 ) -> Mapping[str, Any]:
     capabilities = authority.get("output_capabilities")
-    matches = [
-        item
-        for item in capabilities
-        if isinstance(item, Mapping)
-        and account_model in set(item.get("account_models") or ["legacy"])
-        and profile_id in set(item.get("profile_ids") or [])
-        and workflow_id in set(item.get("workflow_ids") or [])
-        and item.get("materialization") == materialization
-    ] if isinstance(capabilities, list) else []
+    matches = (
+        [
+            item
+            for item in capabilities
+            if isinstance(item, Mapping)
+            and account_model in set(item.get("account_models") or ["legacy"])
+            and profile_id in set(item.get("profile_ids") or [])
+            and workflow_id in set(item.get("workflow_ids") or [])
+            and item.get("materialization") == materialization
+        ]
+        if isinstance(capabilities, list)
+        else []
+    )
     if len(matches) != 1:
         _reject(
             "execution_capability_missing_output_combination_evidence",
@@ -807,10 +893,9 @@ def _validate_output_combination(
         )
     capability = matches[0]
     capability_id = str(capability.get("capability_id") or "")
-    if (
-        not capability_id
-        or capability.get("artifact_contract_id") != detail_contract.get("contract_id")
-    ):
+    if not capability_id or capability.get(
+        "artifact_contract_id"
+    ) != detail_contract.get("contract_id"):
         _reject(
             "execution_capability_missing_output_combination_evidence",
             "selected output capability is not bound to the canonical detail contract",
@@ -829,11 +914,17 @@ def _validate_output_combination(
             capability.get("validator_evidence"),
             code="execution_capability_missing_output_validator_evidence",
             message="perpetual output requires complete native source and financial validator evidence",
-            symbol_field="symbol", capability_id=capability_id,
+            symbol_field="symbol",
+            capability_id=capability_id,
         )
     readers = capability.get("reader_evidence")
     writers = capability.get("writer_evidence")
-    if not isinstance(readers, list) or not readers or not isinstance(writers, list) or not writers:
+    if (
+        not isinstance(readers, list)
+        or not readers
+        or not isinstance(writers, list)
+        or not writers
+    ):
         _reject(
             "execution_capability_missing_output_reader_writer_evidence",
             "selected output combination requires reader and writer evidence",
@@ -892,26 +983,40 @@ def _select_materialization(
     decision = _mapping(_mapping(engine_request.get("strategy")).get("decision_plan"))
     signals = _mapping(decision.get("signals"))
     allocation = _mapping(decision.get("allocation"))
-    symbols = list(_mapping(engine_request.get("data_requirements")).get("symbols") or [])
+    symbols = list(
+        _mapping(engine_request.get("data_requirements")).get("symbols") or []
+    )
     summary_supported = (
         profile_id == summary.get("profile_id")
         and workflow_id in set(summary.get("workflow_ids") or [])
         and candidate_count >= int(summary.get("minimum_candidate_count") or 0)
         and len(symbols) == int(summary.get("symbol_count") or 0)
         and allocation.get("method") == summary.get("allocation_method")
-        and all(isinstance(signals.get(name), Mapping) for name in summary.get("required_signal_nodes") or [])
+        and all(
+            isinstance(signals.get(name), Mapping)
+            for name in summary.get("required_signal_nodes") or []
+        )
         and (direct_artifacts_enabled or not summary.get("requires_direct_artifacts"))
     )
-    if 'perpetual_execution_spec' in _mapping(engine_request.get('simulation')):
-        model = _mapping(_mapping(engine_request.get('simulation')).get('perpetual_execution_spec'))
-        summary_supported = (model.get('schema_version') != 'perpetual_execution_request.v2'
-            and profile_id == 'selection_timing_portfolio'
-            and _mapping(engine_request.get('workflow')).get('run_scope') in {'matrix_batch', 'validation_train_window'}
-            and workflow_id in {'parameter_matrix', 'walk_forward_analysis', 'rolling_validation'}
-            and candidate_count >= 1 and direct_artifacts_enabled)
+    if "perpetual_execution_spec" in _mapping(engine_request.get("simulation")):
+        model = _mapping(
+            _mapping(engine_request.get("simulation")).get("perpetual_execution_spec")
+        )
+        summary_supported = (
+            model.get("schema_version") != "perpetual_execution_request.v2"
+            and profile_id == "selection_timing_portfolio"
+            and _mapping(engine_request.get("workflow")).get("run_scope")
+            in {"matrix_batch", "validation_train_window"}
+            and workflow_id
+            in {"parameter_matrix", "walk_forward_analysis", "rolling_validation"}
+            and candidate_count >= 1
+            and direct_artifacts_enabled
+        )
     if "cash_quantity_capability" in _mapping(engine_request.get("simulation")):
         summary_supported = False
-    selected = requested_materialization or ("summary_only" if summary_supported else "full")
+    selected = requested_materialization or (
+        "summary_only" if summary_supported else "full"
+    )
     if selected not in {"full", "summary_only"}:
         _reject(
             "execution_capability_unknown_materialization",

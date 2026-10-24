@@ -61,7 +61,11 @@ def _cash_execution_terms_from_spec(
             "cash v3 loading requires an explicit cash_quantity_capability",
             provider="market_data",
         )
-    if capability.get("schema_version") not in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}:
+    if capability.get("schema_version") not in {
+        "cash_quantity_execution.v3",
+        "cash_quantity_execution.v4",
+        "cash_quantity_execution.v5",
+    }:
         if raw_terms is not None:
             raise MarketDataContractError(
                 "cash_execution_evidence_version_mismatch",
@@ -70,7 +74,12 @@ def _cash_execution_terms_from_spec(
             )
         return capability, []
     timing = capability.get("execution_timing")
-    expected_timing = "scheduled_bar_proxy" if capability.get("schema_version") in {"cash_quantity_execution.v4","cash_quantity_execution.v5"} else "next_bar_open_proxy"
+    expected_timing = (
+        "scheduled_bar_proxy"
+        if capability.get("schema_version")
+        in {"cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+        else "next_bar_open_proxy"
+    )
     if not isinstance(timing, Mapping) or timing.get("mode") != expected_timing:
         raise MarketDataContractError(
             "cash_execution_evidence_timing_invalid",
@@ -113,7 +122,10 @@ def _cash_execution_terms_from_spec(
     if (
         declared_basis != "raw_tradable"
         or source_basis != declared_basis
-        or (str(spec.get("adjustment_policy") or "") != "raw" and not isinstance(capability.get("stock_price_basis_policy"), Mapping))
+        or (
+            str(spec.get("adjustment_policy") or "") != "raw"
+            and not isinstance(capability.get("stock_price_basis_policy"), Mapping)
+        )
         or raw_price.get("corporate_action_policy") != "reject_if_unresolved"
     ):
         raise MarketDataContractError(
@@ -151,9 +163,7 @@ def _cash_execution_terms_from_spec(
                 money_scale=capability["money_scale"],
                 money_increment=capability["money_increment"],
                 price_basis=declared_basis,
-                corporate_action_status=str(
-                    item.get("corporate_action_status") or ""
-                ),
+                corporate_action_status=str(item.get("corporate_action_status") or ""),
                 raw_price_source_identity=raw_identity,
                 capacity_source_identity=raw_identity,
                 currency_source_identity=currency_identity,
@@ -213,15 +223,28 @@ class _BundleLoaderMixin:
                     connector_id=str(authority["connector_id"]),
                 )
                 if cash_capability is not None and cash_terms:
-                    if cash_capability.get("execution_timing", {}).get("reference_policy") in {"previous_completed_close", "decision_completed_close"}:
+                    if cash_capability.get("execution_timing", {}).get(
+                        "reference_policy"
+                    ) in {"previous_completed_close", "decision_completed_close"}:
                         import pandas as pd
-                        original_start=pd.Timestamp(execution_request["window"]["start"])
-                        history_months=spec.get("completed_month_history",0)
+
+                        original_start = pd.Timestamp(
+                            execution_request["window"]["start"]
+                        )
+                        history_months = spec.get("completed_month_history", 0)
                         if history_months:
-                            source_start=original_start.replace(day=1)-pd.DateOffset(months=history_months)
-                            execution_request["financial_start"]=original_start.isoformat().replace("+00:00","Z")
-                        else:source_start=original_start-pd.Timedelta(days=8)
-                        execution_request["window"] = {**execution_request["window"], "start": source_start.isoformat().replace("+00:00", "Z")}
+                            source_start = original_start.replace(
+                                day=1
+                            ) - pd.DateOffset(months=history_months)
+                            execution_request["financial_start"] = (
+                                original_start.isoformat().replace("+00:00", "Z")
+                            )
+                        else:
+                            source_start = original_start - pd.Timedelta(days=8)
+                        execution_request["window"] = {
+                            **execution_request["window"],
+                            "start": source_start.isoformat().replace("+00:00", "Z"),
+                        }
                     execution_request["cash_quantity_capability"] = dict(
                         cash_capability
                     )
@@ -277,10 +300,19 @@ class _BundleLoaderMixin:
                 source = dict(feature.get("source") or {})
                 if source.get("kind") == "provider_bars":
                     request = self._provider_reference_request(feature)
-                    if (cash_capability is not None
-                        and cash_capability.get("execution_timing", {}).get("reference_policy") in {"previous_completed_close", "decision_completed_close"}
-                        and request.get("source_calendar_id") == execution_request.get("source_calendar_id")):
-                        request["window"] = {**request["window"], "start": execution_request["window"]["start"]}
+                    if (
+                        cash_capability is not None
+                        and cash_capability.get("execution_timing", {}).get(
+                            "reference_policy"
+                        )
+                        in {"previous_completed_close", "decision_completed_close"}
+                        and request.get("source_calendar_id")
+                        == execution_request.get("source_calendar_id")
+                    ):
+                        request["window"] = {
+                            **request["window"],
+                            "start": execution_request["window"]["start"],
+                        }
                     references.append(
                         self._collect_v3_provider_descriptor(
                             request=request,
@@ -299,7 +331,8 @@ class _BundleLoaderMixin:
                             config_file_path=config_file_path,
                             window=execution_window,
                             execution_calendar_id=str(
-                                (spec.get("session_model") or {}).get("calendar_id") or ""
+                                (spec.get("session_model") or {}).get("calendar_id")
+                                or ""
                             ),
                             execution_session_windows=list(
                                 execution.get("session_windows") or []
@@ -317,7 +350,9 @@ class _BundleLoaderMixin:
                         provider="external_feature",
                     )
             if progress_callback is not None:
-                progress_callback({"kind": "bundle_prepare", "subject": "market_data_bundle"})
+                progress_callback(
+                    {"kind": "bundle_prepare", "subject": "market_data_bundle"}
+                )
             if cancellation_check():
                 raise MarketDataContractError(
                     "canceled_before_bundle_seal",
@@ -326,8 +361,20 @@ class _BundleLoaderMixin:
                 )
             cash_artifact = execution.pop("cash_execution_evidence_artifact", None)
             stock_artifact = execution.pop("stock_basis_action_evidence_artifact", None)
-            if isinstance(cash_capability, Mapping) and (isinstance(cash_capability.get("stock_price_basis_policy"), Mapping) or cash_capability.get("corporate_actions", {}).get("mode") == "source_required") and not isinstance(stock_artifact, Mapping):
-                raise MarketDataContractError("stock_basis_action_evidence_missing", "stock policy requires source-neutral evidence", provider="market_data")
+            if (
+                isinstance(cash_capability, Mapping)
+                and (
+                    isinstance(cash_capability.get("stock_price_basis_policy"), Mapping)
+                    or cash_capability.get("corporate_actions", {}).get("mode")
+                    == "source_required"
+                )
+                and not isinstance(stock_artifact, Mapping)
+            ):
+                raise MarketDataContractError(
+                    "stock_basis_action_evidence_missing",
+                    "stock policy requires source-neutral evidence",
+                    provider="market_data",
+                )
             if cash_capability is not None and cash_terms and cash_artifact is None:
                 raise MarketDataContractError(
                     "cash_execution_evidence_artifact_missing",
@@ -341,14 +388,34 @@ class _BundleLoaderMixin:
                 "aggregate_metadata": {
                     "reserved_rows": sum(
                         int(item["metadata_accounting"]["reserved_rows"])
-                        for item in [execution, *references, *([stock_artifact] if isinstance(stock_artifact, Mapping) else [])]
+                        for item in [
+                            execution,
+                            *references,
+                            *(
+                                [stock_artifact]
+                                if isinstance(stock_artifact, Mapping)
+                                else []
+                            ),
+                        ]
                     ),
                     "reserved_encoded_bytes": sum(
                         int(item["metadata_accounting"]["reserved_encoded_bytes"])
-                        for item in [execution, *references, *([stock_artifact] if isinstance(stock_artifact, Mapping) else [])]
+                        for item in [
+                            execution,
+                            *references,
+                            *(
+                                [stock_artifact]
+                                if isinstance(stock_artifact, Mapping)
+                                else []
+                            ),
+                        ]
                     )
                     + (
-                        int(cash_artifact["metadata_accounting"]["reserved_encoded_bytes"])
+                        int(
+                            cash_artifact["metadata_accounting"][
+                                "reserved_encoded_bytes"
+                            ]
+                        )
                         if isinstance(cash_artifact, Mapping)
                         else 0
                     ),
@@ -360,25 +427,43 @@ class _BundleLoaderMixin:
             if isinstance(cash_artifact, Mapping):
                 raw_request["cash_evidence_artifact"] = dict(cash_artifact)
             if isinstance(stock_artifact, Mapping):
-                raw_request["stock_basis_action_evidence_artifact"] = dict(stock_artifact)
+                raw_request["stock_basis_action_evidence_artifact"] = dict(
+                    stock_artifact
+                )
             request = build_v3_atomic_ingress_seal_request(raw_request)
             materialized = materialize_v3_atomic_ingress_seal_request(request)
             if progress_callback is not None:
-                progress_callback({"kind": "bundle_prepare_completed", "subject": "market_data_bundle"})
-                progress_callback({"kind": "bundle_validate", "subject": "market_data_bundle"})
+                progress_callback(
+                    {
+                        "kind": "bundle_prepare_completed",
+                        "subject": "market_data_bundle",
+                    }
+                )
+                progress_callback(
+                    {"kind": "bundle_validate", "subject": "market_data_bundle"}
+                )
             payload_valid = True
             try:
                 _validate_v3_atomic_ingress_payload(materialized)
             except ValidationError as exc:
                 raise MarketDataContractError(
-                    "v3_atomic_handoff_schema_invalid", exc.message,
+                    "v3_atomic_handoff_schema_invalid",
+                    exc.message,
                     provider="market_data",
-                    details={"path":list(exc.absolute_path),"schema_path":list(exc.absolute_schema_path)},
+                    details={
+                        "path": list(exc.absolute_path),
+                        "schema_path": list(exc.absolute_schema_path),
+                    },
                 ) from exc
             else:
                 draft_manifest = build_v3_atomic_draft_manifest(spec, materialized)
             if progress_callback is not None and payload_valid:
-                progress_callback({"kind": "bundle_validate_completed", "subject": "market_data_bundle"})
+                progress_callback(
+                    {
+                        "kind": "bundle_validate_completed",
+                        "subject": "market_data_bundle",
+                    }
+                )
             from runtime_transport import rust_core_bridge as rust_bridge
 
             if progress_callback is not None:
@@ -389,10 +474,12 @@ class _BundleLoaderMixin:
                     }
                 )
             try:
-                sealed = rust_bridge.run_market_data_bundle_v3_atomic_ingress_seal_via_cli(
-                    materialized,
-                    draft_manifest=draft_manifest,
-                    output_root=output_root,
+                sealed = (
+                    rust_bridge.run_market_data_bundle_v3_atomic_ingress_seal_via_cli(
+                        materialized,
+                        draft_manifest=draft_manifest,
+                        output_root=output_root,
+                    )
                 )
             except Exception as exc:
                 if progress_callback is not None:
@@ -422,7 +509,12 @@ class _BundleLoaderMixin:
                 )
             bundle = MarketDataBundleV3.open(manifest_path)
             if progress_callback is not None:
-                progress_callback({"kind": "bundle_sealed", "subject": str(sealed.get("bundle_id") or "market_data_bundle")})
+                progress_callback(
+                    {
+                        "kind": "bundle_sealed",
+                        "subject": str(sealed.get("bundle_id") or "market_data_bundle"),
+                    }
+                )
             return bundle
         finally:
             self._cleanup_v3_ingress_roots(owned_roots)

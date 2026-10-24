@@ -26,94 +26,248 @@ def _summary_contract_locator(tmp_path):
     import hashlib
     from backtester.PerpetualResult_backtester import CHECKS, _validate_native_report
     from backtester.PerpetualConfig_backtester import bind_model
-    candidate = 'generic:parameter_matrix:fixed'
-    config = json.loads((REPO_ROOT/'tests/fixtures/perpetual/strategy-run-config-binding.json').read_text(encoding='utf-8'))
-    model = bind_model(config['simulation']['perpetual_execution_config'], candidate, candidate, 'USDT', 'BTCUSDT', '100000000000')
-    terminal = dict.fromkeys(('wallet','quantity','entry_basis','realized_pnl','fees','funding_net',
-                             'unrealized_pnl','equity','initial_margin','maintenance_margin',
-                             'available_after_position_margin','reserved_margin','available_margin'), '0')
-    terminal.update(wallet='100000000000', equity='100000000000', mark=None, liquidation_required=False)
-    account = dict(schema_version='perpetual_account_result_receipt.v1', result_type='perpetual_account_checkpoint',
-                   request_hash='a'*64,source_binding_sha256='b'*64,execution_context_sha256='c'*64,
-                   journal_head=dict(count=0,digest='d'*64,payload_bytes=0),financial_snapshot=terminal)
-    receipt = dict(schema_version='perpetual_execution_receipt.v1',result_type='perpetual_period_checkpoint',
-                   execution_contract_sha256='e'*64,market_source_binding_sha256='b'*64,
-                   execution_frames=0,account_inputs=0,terminal_decisions=0,delayed_open_decisions=0,
-                   held_same_target=0,actual_fills=0,account_receipt=account)
-    summary = dict(terminal=terminal,actual_fills=0,account_inputs=0,execution_frames=0,
-                   terminal_decisions=0,delayed_open_decisions=0,valuation_count=0,journal_count=0,
-                   performance=None,final_equity=1000.0,closed_trade_statistics_available=True,
-                   trade_summary=dict(available=True,completed_count=0,open_count=0,winning_count=0,completed_net_realized_atoms='0'))
-    result = dict(schema_version='perpetual_backtest_result.v1',status='complete',run_id='summary_contract',
-                  candidate_id=candidate,request_id=candidate,request_hash='a'*64,source_bundle_id='contract-fixture',
-                  source_content_hash='b'*64,execution_spec=model,receipt=receipt,summary=summary,artifacts={},
-                  locator_path=str(tmp_path/'candidate_detail_locator.json'),
-                  result_materialization='summary_only',detail_available=False,
-                  table_row_counts=dict.fromkeys(('execution_equity_curve','perpetual_account_history','perpetual_fills','perpetual_valuation_series','perpetual_orders','perpetual_trade_cycles'),0),
-                  validator='sealed_perpetual_source_journal_and_tables.v1')
-    report = dict(schema_version='result_validation_report.v1',status='valid',result_schema_version='perpetual_backtest_result.v1',
-                  result_hash='f'*64,errors=[],table_row_counts=result['table_row_counts'],
-                  checks=[dict(check_id=check,status='passed') for check in sorted(CHECKS)])
-    _validate_native_report(result,report)
-    path = tmp_path/'perpetual_backtest_result.v1.json'
+
+    candidate = "generic:parameter_matrix:fixed"
+    config = json.loads(
+        (
+            REPO_ROOT / "tests/fixtures/perpetual/strategy-run-config-binding.json"
+        ).read_text(encoding="utf-8")
+    )
+    model = bind_model(
+        config["simulation"]["perpetual_execution_config"],
+        candidate,
+        candidate,
+        "USDT",
+        "BTCUSDT",
+        "100000000000",
+    )
+    terminal = dict.fromkeys(
+        (
+            "wallet",
+            "quantity",
+            "entry_basis",
+            "realized_pnl",
+            "fees",
+            "funding_net",
+            "unrealized_pnl",
+            "equity",
+            "initial_margin",
+            "maintenance_margin",
+            "available_after_position_margin",
+            "reserved_margin",
+            "available_margin",
+        ),
+        "0",
+    )
+    terminal.update(
+        wallet="100000000000",
+        equity="100000000000",
+        mark=None,
+        liquidation_required=False,
+    )
+    account = dict(
+        schema_version="perpetual_account_result_receipt.v1",
+        result_type="perpetual_account_checkpoint",
+        request_hash="a" * 64,
+        source_binding_sha256="b" * 64,
+        execution_context_sha256="c" * 64,
+        journal_head=dict(count=0, digest="d" * 64, payload_bytes=0),
+        financial_snapshot=terminal,
+    )
+    receipt = dict(
+        schema_version="perpetual_execution_receipt.v1",
+        result_type="perpetual_period_checkpoint",
+        execution_contract_sha256="e" * 64,
+        market_source_binding_sha256="b" * 64,
+        execution_frames=0,
+        account_inputs=0,
+        terminal_decisions=0,
+        delayed_open_decisions=0,
+        held_same_target=0,
+        actual_fills=0,
+        account_receipt=account,
+    )
+    summary = dict(
+        terminal=terminal,
+        actual_fills=0,
+        account_inputs=0,
+        execution_frames=0,
+        terminal_decisions=0,
+        delayed_open_decisions=0,
+        valuation_count=0,
+        journal_count=0,
+        performance=None,
+        final_equity=1000.0,
+        closed_trade_statistics_available=True,
+        trade_summary=dict(
+            available=True,
+            completed_count=0,
+            open_count=0,
+            winning_count=0,
+            completed_net_realized_atoms="0",
+        ),
+    )
+    result = dict(
+        schema_version="perpetual_backtest_result.v1",
+        status="complete",
+        run_id="summary_contract",
+        candidate_id=candidate,
+        request_id=candidate,
+        request_hash="a" * 64,
+        source_bundle_id="contract-fixture",
+        source_content_hash="b" * 64,
+        execution_spec=model,
+        receipt=receipt,
+        summary=summary,
+        artifacts={},
+        locator_path=str(tmp_path / "candidate_detail_locator.json"),
+        result_materialization="summary_only",
+        detail_available=False,
+        table_row_counts=dict.fromkeys(
+            (
+                "execution_equity_curve",
+                "perpetual_account_history",
+                "perpetual_fills",
+                "perpetual_valuation_series",
+                "perpetual_orders",
+                "perpetual_trade_cycles",
+            ),
+            0,
+        ),
+        validator="sealed_perpetual_source_journal_and_tables.v1",
+    )
+    report = dict(
+        schema_version="result_validation_report.v1",
+        status="valid",
+        result_schema_version="perpetual_backtest_result.v1",
+        result_hash="f" * 64,
+        errors=[],
+        table_row_counts=result["table_row_counts"],
+        checks=[dict(check_id=check, status="passed") for check in sorted(CHECKS)],
+    )
+    _validate_native_report(result, report)
+    path = tmp_path / "perpetual_backtest_result.v1.json"
     path.write_text(json.dumps(result))
-    (tmp_path/'normal_execution_result.json').write_text(json.dumps(dict(perpetual_backtest_result=result,result_validation=report)))
-    ref = dict(candidate_id=candidate,candidate_index=0,tables={},result_materialization='summary_only',detail_available=False,
-               summary_path=str(path),summary_sha256='sha256:'+hashlib.sha256(path.read_bytes()).hexdigest(),
-               request_hash=result['request_hash'],source_content_hash=result['source_content_hash'],execution_spec=model)
-    locator=tmp_path/'candidate_detail_locator.json'
-    locator.write_text(json.dumps(dict(schema_version='candidate_detail_locator_manifest.v1',run_id='summary_contract',
-                                      candidate_count=1,table_paths={},candidates=[ref])))
-    return candidate,ref,locator
+    (tmp_path / "normal_execution_result.json").write_text(
+        json.dumps(dict(perpetual_backtest_result=result, result_validation=report))
+    )
+    ref = dict(
+        candidate_id=candidate,
+        candidate_index=0,
+        tables={},
+        result_materialization="summary_only",
+        detail_available=False,
+        summary_path=str(path),
+        summary_sha256="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
+        request_hash=result["request_hash"],
+        source_content_hash=result["source_content_hash"],
+        execution_spec=model,
+    )
+    locator = tmp_path / "candidate_detail_locator.json"
+    locator.write_text(
+        json.dumps(
+            dict(
+                schema_version="candidate_detail_locator_manifest.v1",
+                run_id="summary_contract",
+                candidate_count=1,
+                table_paths={},
+                candidates=[ref],
+            )
+        )
+    )
+    return candidate, ref, locator
 
 
 def test_verified_summary_uses_same_index_without_full_curve(tmp_path):
-    from runtime_contracts.candidate_detail_locator import load_validated_shared_locator, write_candidate_detail_index
-    candidate,ref,locator=_summary_contract_locator(tmp_path)
-    context=load_validated_shared_locator(locator,managed_root=tmp_path,expected_run_id='summary_contract',expected_candidate_count=1)
-    metadata=write_candidate_detail_index(context,managed_root=tmp_path)
-    assert metadata['candidate_count']==1
-    index=load_candidate_detail_index(metadata,managed_root=tmp_path,candidate_id=candidate)
-    assert index['detail_available'] is False
-    assert index['tables']=={}
-    assert index['summary_refs'][candidate]['request_hash']==ref['request_hash']
-    assert index['summary_refs'][candidate]['execution_spec']==ref['execution_spec']
+    from runtime_contracts.candidate_detail_locator import (
+        load_validated_shared_locator,
+        write_candidate_detail_index,
+    )
+
+    candidate, ref, locator = _summary_contract_locator(tmp_path)
+    context = load_validated_shared_locator(
+        locator,
+        managed_root=tmp_path,
+        expected_run_id="summary_contract",
+        expected_candidate_count=1,
+    )
+    metadata = write_candidate_detail_index(context, managed_root=tmp_path)
+    assert metadata["candidate_count"] == 1
+    index = load_candidate_detail_index(
+        metadata, managed_root=tmp_path, candidate_id=candidate
+    )
+    assert index["detail_available"] is False
+    assert index["tables"] == {}
+    assert index["summary_refs"][candidate]["request_hash"] == ref["request_hash"]
+    assert index["summary_refs"][candidate]["execution_spec"] == ref["execution_spec"]
 
 
-@pytest.mark.parametrize('mutation',['mode','digest','request','model','checks'])
-def test_summary_index_rejects_unverified_identity(tmp_path,mutation):
+@pytest.mark.parametrize("mutation", ["mode", "digest", "request", "model", "checks"])
+def test_summary_index_rejects_unverified_identity(tmp_path, mutation):
     from runtime_contracts.candidate_detail_locator import load_validated_shared_locator
-    candidate,ref,locator=_summary_contract_locator(tmp_path)
-    payload=json.loads(locator.read_text())
-    if mutation=='mode': payload['candidates'][0]['result_materialization']='full'
-    elif mutation=='digest': payload['candidates'][0]['summary_sha256']='sha256:'+'0'*64
-    elif mutation=='request': payload['candidates'][0]['request_hash']='0'*64
-    elif mutation=='model': payload['candidates'][0]['execution_spec']['account']['initial_wallet']=1
+
+    candidate, ref, locator = _summary_contract_locator(tmp_path)
+    payload = json.loads(locator.read_text())
+    if mutation == "mode":
+        payload["candidates"][0]["result_materialization"] = "full"
+    elif mutation == "digest":
+        payload["candidates"][0]["summary_sha256"] = "sha256:" + "0" * 64
+    elif mutation == "request":
+        payload["candidates"][0]["request_hash"] = "0" * 64
+    elif mutation == "model":
+        payload["candidates"][0]["execution_spec"]["account"]["initial_wallet"] = 1
     else:
-        envelope_path=tmp_path/'normal_execution_result.json'
-        envelope=json.loads(envelope_path.read_text());envelope['result_validation']['checks'].pop()
+        envelope_path = tmp_path / "normal_execution_result.json"
+        envelope = json.loads(envelope_path.read_text())
+        envelope["result_validation"]["checks"].pop()
         envelope_path.write_text(json.dumps(envelope))
     locator.write_text(json.dumps(payload))
     with pytest.raises(CandidateDetailLocatorError):
-        load_validated_shared_locator(locator,managed_root=tmp_path,expected_run_id='summary_contract',expected_candidate_count=1)
+        load_validated_shared_locator(
+            locator,
+            managed_root=tmp_path,
+            expected_run_id="summary_contract",
+            expected_candidate_count=1,
+        )
 
 
 def test_full_candidate_cannot_use_summary_empty_table_exception(tmp_path):
     from runtime_contracts.candidate_detail_locator import write_candidate_detail_index
-    locator=tmp_path/'candidate_detail_locator.json';locator.write_text('{}')
-    with pytest.raises(CandidateDetailLocatorError,match='canonical table'):
-        write_candidate_detail_index(dict(locator_path=str(locator),storage_run_id='full_contract',candidate_count=1,
-            candidate_refs={'generic:parameter_matrix:fixed':{'candidate_index':0,'tables':{}}}),managed_root=tmp_path)
+
+    locator = tmp_path / "candidate_detail_locator.json"
+    locator.write_text("{}")
+    with pytest.raises(CandidateDetailLocatorError, match="canonical table"):
+        write_candidate_detail_index(
+            dict(
+                locator_path=str(locator),
+                storage_run_id="full_contract",
+                candidate_count=1,
+                candidate_refs={
+                    "generic:parameter_matrix:fixed": {
+                        "candidate_index": 0,
+                        "tables": {},
+                    }
+                },
+            ),
+            managed_root=tmp_path,
+        )
+
+
 PROFILE_ROOT = REPO_ROOT.parent / ".cache" / "400-matrix-performance"
-PROFILE_CONFIG = REPO_ROOT / "workspace/runs/strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json"
+PROFILE_CONFIG = (
+    REPO_ROOT
+    / "workspace/runs/strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json"
+)
 PROFILE_BUNDLE = REPO_ROOT / (
     "outputs/app/run_snapshots/20260821_90ce0b272ad4/market_data_bundle/"
     "mdbv3-sha256-246621a4ddedf34d7db85df296ea7c99e8aafe6e17d5eb1f91c57b9233832a3e/manifest.json"
 )
 from runtime_transport.rust_core_bridge import _rust_target_root
 
-PROFILE_ENGINE = _rust_target_root() / "release" / (
-    "engine_service_cli.exe" if sys.platform == "win32" else "engine_service_cli"
+PROFILE_ENGINE = (
+    _rust_target_root()
+    / "release"
+    / ("engine_service_cli.exe" if sys.platform == "win32" else "engine_service_cli")
 )
 
 
@@ -403,7 +557,10 @@ def test_shared_locator_reopens_first_and_last_candidate_without_eager_json(
     for candidate_id in (candidate_ids[0], candidate_ids[-1]):
         detail = service.load(run_id, candidate_id, matrix)
         assert detail["source"] == "shared_columnar_result_tables"
-        assert detail["timeline"]["result_tables"]["equity_curve"][0]["Backtest_id"] == candidate_id
+        assert (
+            detail["timeline"]["result_tables"]["equity_curve"][0]["Backtest_id"]
+            == candidate_id
+        )
         assert detail["bar_time_audit"]["mappings"][0]["candidate_id"] == candidate_id
         assert not list((managed / "candidate_artifacts_cache").glob("*.json"))
 
@@ -516,7 +673,9 @@ def test_shared_locator_matches_legacy_full_output_row_by_row(
     _Registry(tmp_path).result_packages.publish(
         run_id=run_id,
         workflow="matrix",
-        candidates=[{"candidate_id": item["candidate_id"]} for item in shared_candidates],
+        candidates=[
+            {"candidate_id": item["candidate_id"]} for item in shared_candidates
+        ],
         artifacts=fixture.artifacts,
     )
     service = CandidateDetailContractService(_Registry(tmp_path))
@@ -555,7 +714,9 @@ def test_shared_locator_matches_legacy_full_output_row_by_row(
             "risk_gate_events",
             "settlements",
         ):
-            assert _canonical_json(shared_tables.get(table_name, [])) == _canonical_json(
+            assert _canonical_json(
+                shared_tables.get(table_name, [])
+            ) == _canonical_json(
                 _persisted_rows(full_tables.get(table_name, []), candidate_id)
             ), f"{candidate_id}: table row mismatch: {table_name}"
 
@@ -565,32 +726,57 @@ def test_shared_locator_matches_legacy_full_output_row_by_row(
                 if item["candidate_id"] == candidate_id
             )
             full_audit = {"candidate_id": candidate_id, **full_audit}
-        assert _canonical_json(detail["bar_time_audit"]) == _canonical_json(full_audit), (
-            f"{candidate_id}: bar-time audit mismatch"
-        )
+        assert _canonical_json(detail["bar_time_audit"]) == _canonical_json(
+            full_audit
+        ), f"{candidate_id}: bar-time audit mismatch"
         assert _benchmark_fields(full_candidate) == _benchmark_fields(detail), (
             f"{candidate_id}: benchmark field mismatch"
         )
 
 
-def test_perpetual_projection_declaration_keeps_old_full_and_rejects_new_missing_roles(tmp_path):
+def test_perpetual_projection_declaration_keeps_old_full_and_rejects_new_missing_roles(
+    tmp_path,
+):
     """Schema boundary only; saved financial Full bytes are verified separately."""
     import copy
     import jsonschema
     from backtester.PerpetualResult_backtester import _validate_native_report
+
     _summary_contract_locator(tmp_path)
-    envelope=json.loads((tmp_path/'normal_execution_result.json').read_text())
-    old=copy.deepcopy(envelope['perpetual_backtest_result'])
-    for field in ('result_materialization','detail_available','table_row_counts'):
-        old.pop(field,None)
-    old['summary'].pop('trade_summary');old['summary']['closed_trade_statistics_available']=False
-    old['journal_path']=str(tmp_path/'period.sqlite');old['journal_sha256']='sha256:'+'a'*64
-    roles=('execution_equity_curve','perpetual_account_history','perpetual_fills','perpetual_valuation_series')
-    old['artifacts']={role:dict(path=str(tmp_path/(role+'.parquet')),row_count=0,sha256='sha256:'+'b'*64) for role in roles}
-    report=copy.deepcopy(envelope['result_validation']);report['table_row_counts']=dict.fromkeys(roles,0)
-    _validate_native_report(old,report)
-    new=copy.deepcopy(old);new['result_materialization']='full';new['detail_available']=True
-    new['summary']['closed_trade_statistics_available']=True
-    new['summary']['trade_summary']=dict(available=True,completed_count=0,open_count=0)
-    with pytest.raises((ValueError,jsonschema.ValidationError),match='perpetual_orders|projection roles'):
-        _validate_native_report(new,report)
+    envelope = json.loads((tmp_path / "normal_execution_result.json").read_text())
+    old = copy.deepcopy(envelope["perpetual_backtest_result"])
+    for field in ("result_materialization", "detail_available", "table_row_counts"):
+        old.pop(field, None)
+    old["summary"].pop("trade_summary")
+    old["summary"]["closed_trade_statistics_available"] = False
+    old["journal_path"] = str(tmp_path / "period.sqlite")
+    old["journal_sha256"] = "sha256:" + "a" * 64
+    roles = (
+        "execution_equity_curve",
+        "perpetual_account_history",
+        "perpetual_fills",
+        "perpetual_valuation_series",
+    )
+    old["artifacts"] = {
+        role: dict(
+            path=str(tmp_path / (role + ".parquet")),
+            row_count=0,
+            sha256="sha256:" + "b" * 64,
+        )
+        for role in roles
+    }
+    report = copy.deepcopy(envelope["result_validation"])
+    report["table_row_counts"] = dict.fromkeys(roles, 0)
+    _validate_native_report(old, report)
+    new = copy.deepcopy(old)
+    new["result_materialization"] = "full"
+    new["detail_available"] = True
+    new["summary"]["closed_trade_statistics_available"] = True
+    new["summary"]["trade_summary"] = dict(
+        available=True, completed_count=0, open_count=0
+    )
+    with pytest.raises(
+        (ValueError, jsonschema.ValidationError),
+        match="perpetual_orders|projection roles",
+    ):
+        _validate_native_report(new, report)

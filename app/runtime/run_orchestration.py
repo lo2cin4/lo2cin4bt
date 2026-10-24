@@ -11,7 +11,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 import pyarrow.parquet as pq
-from backtester.BacktestResult_backtester import CashLedgerOnlyResult, CashValuationResult
+from backtester.BacktestResult_backtester import (
+    CashLedgerOnlyResult,
+    CashValuationResult,
+)
 from dataloader.market_data_bundle import (
     MarketDataBundleV3,
     validate_market_data_bundle_v3_replay,
@@ -77,9 +80,9 @@ def _same_resolved_registry_path(registry_value: Any, expected_path: Path) -> bo
     elif registered_path.startswith("\\\\?\\"):
         registered_path = registered_path[4:]
     try:
-        return Path(io_path(registered_path)).resolve(strict=True) == Path(io_path(expected_path)).resolve(
-            strict=True
-        )
+        return Path(io_path(registered_path)).resolve(strict=True) == Path(
+            io_path(expected_path)
+        ).resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -145,7 +148,9 @@ class _RunOrchestrationMixin:
             or source_entry.get("market_data_bundle_id") != bundle_id
             or source_entry.get("market_data_bundle_hash") != content_hash
         ):
-            raise ValueError("sealed_bundle_reuse source run is not a matching completed run")
+            raise ValueError(
+                "sealed_bundle_reuse source run is not a matching completed run"
+            )
 
         source_snapshot = self.registry.resolve_run_paths(source_run_id)["snapshot_dir"]
         source_bundle_root = source_snapshot / "market_data_bundle" / bundle_id
@@ -155,18 +160,29 @@ class _RunOrchestrationMixin:
         try:
             Path(io_path(source_snapshot)).resolve().relative_to(snapshots_root)
         except (OSError, ValueError) as exc:
-            raise ValueError("sealed_bundle_reuse source is outside app snapshots") from exc
-        for path in (source_snapshot, source_snapshot / "market_data_bundle", source_bundle_root, source_manifest_path):
+            raise ValueError(
+                "sealed_bundle_reuse source is outside app snapshots"
+            ) from exc
+        for path in (
+            source_snapshot,
+            source_snapshot / "market_data_bundle",
+            source_bundle_root,
+            source_manifest_path,
+        ):
             if Path(io_path(path)).is_symlink():
                 raise ValueError("sealed_bundle_reuse source contains a symbolic link")
         if not io_is_file(source_manifest_path):
             raise ValueError("sealed_bundle_reuse manifest is missing")
-        if any(path.is_symlink() for path in Path(io_path(source_bundle_root)).rglob("*")):
+        if any(
+            path.is_symlink() for path in Path(io_path(source_bundle_root)).rglob("*")
+        ):
             raise ValueError("sealed_bundle_reuse bundle contains a symbolic link")
         if not _same_resolved_registry_path(
             source_entry.get("market_data_bundle_manifest"), source_manifest_path
         ):
-            raise ValueError("sealed_bundle_reuse manifest differs from source registry")
+            raise ValueError(
+                "sealed_bundle_reuse manifest differs from source registry"
+            )
 
         source_bundle = MarketDataBundleV3.open(io_path(source_manifest_path))
         source_manifest = source_bundle.read_manifest()
@@ -184,7 +200,9 @@ class _RunOrchestrationMixin:
         start_raw = str(requirements.get("start_date") or "")
         end_raw = str(requirements.get("end_date") or "")
         if not start_raw or not end_raw:
-            raise ValueError("sealed_bundle_reuse requires an explicit evaluation range")
+            raise ValueError(
+                "sealed_bundle_reuse requires an explicit evaluation range"
+            )
         start = pd.Timestamp(start_raw)
         end = pd.Timestamp(end_raw)
         if start.tzinfo is not None:
@@ -201,62 +219,101 @@ class _RunOrchestrationMixin:
         if source_index.tz is not None:
             source_index = source_index.tz_convert("UTC").tz_localize(None)
         scope = self._dict_or_empty(engine_request.get("workflow")).get("run_scope")
-        validation_window = scope in {"validation_train_window", "validation_test_window"}
+        validation_window = scope in {
+            "validation_train_window",
+            "validation_test_window",
+        }
         capability = self._dict_or_empty(
-            self._dict_or_empty(engine_request.get("simulation")).get("cash_quantity_capability")
+            self._dict_or_empty(engine_request.get("simulation")).get(
+                "cash_quantity_capability"
+            )
         )
         timing = self._dict_or_empty(capability.get("execution_timing"))
-        cash_previous_close = (
-            capability.get("schema_version") in {"cash_quantity_execution.v4","cash_quantity_execution.v5"}
-            and timing.get("reference_policy") in {"previous_completed_close", "decision_completed_close"}
-        )
+        cash_previous_close = capability.get("schema_version") in {
+            "cash_quantity_execution.v4",
+            "cash_quantity_execution.v5",
+        } and timing.get("reference_policy") in {
+            "previous_completed_close",
+            "decision_completed_close",
+        }
         if cash_previous_close:
             calendar_id = str(execution.get("calendar_id") or "")
-            calendar = self._dict_or_empty(source_manifest.get("calendars")).get(calendar_id)
+            calendar = self._dict_or_empty(source_manifest.get("calendars")).get(
+                calendar_id
+            )
             if not calendar or calendar.get("calendar_id") != calendar_id:
-                raise ValueError("sealed_bundle_reuse execution calendar identity differs")
+                raise ValueError(
+                    "sealed_bundle_reuse execution calendar identity differs"
+                )
             sessions = source_bundle._table(f"session_windows.{calendar_id}")
-            expected_index = pd.DatetimeIndex(pd.to_datetime(sessions["session_label"], errors="raise"))
-            expected_index = expected_index[(expected_index >= start) & (expected_index < end)]
-            observed_index = source_index[(source_index >= start) & (source_index < end)]
+            expected_index = pd.DatetimeIndex(
+                pd.to_datetime(sessions["session_label"], errors="raise")
+            )
+            expected_index = expected_index[
+                (expected_index >= start) & (expected_index < end)
+            ]
+            observed_index = source_index[
+                (source_index >= start) & (source_index < end)
+            ]
             if (
                 expected_index.empty
                 or not source_index[source_index < start].size
                 or source_index[source_index >= end].size
                 or not observed_index.equals(expected_index)
             ):
-                raise ValueError("sealed_bundle_reuse cash session coverage/reference differs")
+                raise ValueError(
+                    "sealed_bundle_reuse cash session coverage/reference differs"
+                )
         else:
-            observed_index = source_index[source_index.isin(expected_index)] if validation_window else source_index
+            observed_index = (
+                source_index[source_index.isin(expected_index)]
+                if validation_window
+                else source_index
+            )
             if not observed_index.equals(expected_index):
-                raise ValueError("sealed_bundle_reuse rows do not exactly cover the requested daily range")
+                raise ValueError(
+                    "sealed_bundle_reuse rows do not exactly cover the requested daily range"
+                )
 
         destination_root = Path(destination_root)
         if Path(io_path(destination_root)).exists():
-            raise FileExistsError(f"sealed_bundle_reuse destination already exists: {destination_root}")
+            raise FileExistsError(
+                f"sealed_bundle_reuse destination already exists: {destination_root}"
+            )
         shutil.copytree(io_path(source_bundle_root), io_path(destination_root))
         bundle = MarketDataBundleV3.open(io_path(destination_root / "manifest.json"))
         manifest = bundle.read_manifest()
         bundle.validate_against_engine_request(engine_request)
-        replay = validate_market_data_bundle_v3_replay(manifest, Path(io_path(destination_root)))
+        replay = validate_market_data_bundle_v3_replay(
+            manifest, Path(io_path(destination_root))
+        )
         if (
             replay.get("status") != "pass"
             or replay.get("bundle_id") != bundle_id
             or replay.get("content_hash") != content_hash
         ):
-            raise ValueError("sealed_bundle_reuse Rust replay did not confirm the sealed identity")
+            raise ValueError(
+                "sealed_bundle_reuse Rust replay did not confirm the sealed identity"
+            )
         replay_summary = {
             "status": str(replay.get("status")),
             "policy": str(replay.get("policy")),
             "row_count": int(replay.get("row_count") or 0),
             "table_count": int(replay.get("table_count") or 0),
         }
-        if capability.get("stock_price_basis_policy", {}).get("schema_version") == "stock_price_basis_authoring.v1":
+        if (
+            capability.get("stock_price_basis_policy", {}).get("schema_version")
+            == "stock_price_basis_authoring.v1"
+        ):
             from backtester.StockPriceBasisConfig_backtester import bind_request_source
 
-            receipt_path = source_snapshot / "market_data_bundle" / "stock_source_binding.json"
+            receipt_path = (
+                source_snapshot / "market_data_bundle" / "stock_source_binding.json"
+            )
             if Path(io_path(receipt_path)).is_symlink() or not io_is_file(receipt_path):
-                raise ValueError("sealed_bundle_reuse stock producer binding receipt missing")
+                raise ValueError(
+                    "sealed_bundle_reuse stock producer binding receipt missing"
+                )
             with open(io_path(receipt_path), encoding="utf-8") as stream:
                 stock_receipt = json.load(stream)
             bind_request_source(
@@ -264,9 +321,21 @@ class _RunOrchestrationMixin:
                 stock_receipt.get("stock_price_basis_policy"),
                 bundle.manifest_path,
             )
-            with open(io_path(destination_root.parent / "stock_source_binding.json"), "x", encoding="utf-8") as stream:
-                json.dump({"request_hash":engine_request["request_hash"],
-                    "stock_price_basis_policy":engine_request["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"]},stream,indent=2)
+            with open(
+                io_path(destination_root.parent / "stock_source_binding.json"),
+                "x",
+                encoding="utf-8",
+            ) as stream:
+                json.dump(
+                    {
+                        "request_hash": engine_request["request_hash"],
+                        "stock_price_basis_policy": engine_request["simulation"][
+                            "cash_quantity_capability"
+                        ]["stock_price_basis_policy"],
+                    },
+                    stream,
+                    indent=2,
+                )
             bundle.validate_against_engine_request(engine_request)
         source_identity = {
             "source_run_id": source_run_id,
@@ -274,7 +343,11 @@ class _RunOrchestrationMixin:
             "source_content_hash": content_hash,
             "source_manifest_path": str(Path(io_path(source_manifest_path)).resolve()),
         }
-        return bundle, manifest, {**source_identity, "replay_validation": replay_summary}
+        return (
+            bundle,
+            manifest,
+            {**source_identity, "replay_validation": replay_summary},
+        )
 
     @staticmethod
     def _wfa_dependencies():
@@ -294,44 +367,64 @@ class _RunOrchestrationMixin:
         return WFAConfigLoader, WFAConfigValidator, ResultsExporter, WalkForwardEngine
 
     def _preflight_source_continuation(
-        self, config_path: str, reference: Dict[str, Any],
+        self,
+        config_path: str,
+        reference: Dict[str, Any],
     ) -> Dict[str, Any]:
         """Verify a failed run's sealed input before creating a new normal attempt."""
         from backtester.StrategyRunConfig_backtester import (
-            normalize_strategy_run_config, plan_strategy_execution,
+            normalize_strategy_run_config,
+            plan_strategy_execution,
         )
+
         if set(reference) != {"source_run_id", "bundle_id", "content_hash"}:
             raise ValueError("source continuation fields are invalid")
         source_id = str(reference["source_run_id"])
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", source_id):
             raise ValueError("source continuation run identity is invalid")
         entry = self.registry.load_registry_entry(source_id)
-        stages = {s["stage"]: s for s in self.registry.load_stage_status(source_id).get("stages", [])}
-        if (entry.get("run_id") != source_id
-                or entry.get("status") not in {"failed", "interrupted"}
-                or not module_matches(str(entry.get("module") or ""), "autorunner")
-                or stages.get("dataloader", {}).get("status") != "completed"
-                or stages.get("backtester", {}).get("status") == "completed"
-                or stages.get("valid", {}).get("status") == "completed"
-                or stages.get("app_export", {}).get("status") != "pending"
-                or self.registry.result_packages.commit_path(source_id).exists()):
-            raise ValueError("source continuation requires a closed source-only failed run")
+        stages = {
+            s["stage"]: s
+            for s in self.registry.load_stage_status(source_id).get("stages", [])
+        }
+        if (
+            entry.get("run_id") != source_id
+            or entry.get("status") not in {"failed", "interrupted"}
+            or not module_matches(str(entry.get("module") or ""), "autorunner")
+            or stages.get("dataloader", {}).get("status") != "completed"
+            or stages.get("backtester", {}).get("status") == "completed"
+            or stages.get("valid", {}).get("status") == "completed"
+            or stages.get("app_export", {}).get("status") != "pending"
+            or self.registry.result_packages.commit_path(source_id).exists()
+        ):
+            raise ValueError(
+                "source continuation requires a closed source-only failed run"
+            )
         root = self.registry.resolve_run_paths(source_id)["snapshot_dir"]
         snapshots = self.registry.app_paths["root"] / "run_snapshots"
         root.resolve(strict=True).relative_to(snapshots.resolve(strict=True))
         for path in [snapshots, root, *root.rglob("*")]:
             if path.is_symlink():
-                raise ValueError("source continuation snapshot contains a symbolic link")
-        if list(root.rglob("canonical_result_bundle*.json")) or list(root.rglob("result_validation_report*.json")):
-            raise ValueError("source continuation has saved financial completion artifacts")
+                raise ValueError(
+                    "source continuation snapshot contains a symbolic link"
+                )
+        if list(root.rglob("canonical_result_bundle*.json")) or list(
+            root.rglob("result_validation_report*.json")
+        ):
+            raise ValueError(
+                "source continuation has saved financial completion artifacts"
+            )
         config_file = Path(config_path).resolve(strict=True)
         raw = self._load_json_config(config_file)
         if raw != self._read_json_artifact(root / "run_config.json"):
             raise ValueError("source continuation CONFIG identity mismatch")
-        normalized = normalize_strategy_run_config(raw, source_path=config_file, repo_root=self.repo_root)
+        normalized = normalize_strategy_run_config(
+            raw, source_path=config_file, repo_root=self.repo_root
+        )
         saved = self._read_json_artifact(root / "strategy_run.json")
-        if (normalized != saved
-                or plan_strategy_execution(saved) != self._read_json_artifact(root / "execution_plan.json")):
+        if normalized != saved or plan_strategy_execution(
+            saved
+        ) != self._read_json_artifact(root / "execution_plan.json"):
             raise ValueError("source continuation normalized CONFIG/plan mismatch")
         config_data = _autorunner_config_loader_cls()().load_config(str(config_file))
         request = config_data.engine_request if config_data is not None else None
@@ -339,38 +432,60 @@ class _RunOrchestrationMixin:
             raise ValueError("source continuation rebuilt EngineRequest mismatch")
         preflight_execution_capability(request)
         ref = self._read_json_artifact(root / "market_data_bundle_ref.json")
-        bundle_id, content_hash = str(reference["bundle_id"]), str(reference["content_hash"])
-        if (not re.fullmatch(r"mdbv3-sha256-[0-9a-f]{64}", bundle_id)
-                or not re.fullmatch(r"[0-9a-f]{64}", content_hash)
-                or ref.get("bundle_id") != bundle_id or ref.get("content_hash") != content_hash
-                or entry.get("market_data_bundle_id") != bundle_id
-                or entry.get("market_data_bundle_hash") != content_hash):
+        bundle_id, content_hash = (
+            str(reference["bundle_id"]),
+            str(reference["content_hash"]),
+        )
+        if (
+            not re.fullmatch(r"mdbv3-sha256-[0-9a-f]{64}", bundle_id)
+            or not re.fullmatch(r"[0-9a-f]{64}", content_hash)
+            or ref.get("bundle_id") != bundle_id
+            or ref.get("content_hash") != content_hash
+            or entry.get("market_data_bundle_id") != bundle_id
+            or entry.get("market_data_bundle_hash") != content_hash
+        ):
             raise ValueError("source continuation bundle identity mismatch")
         manifest_path = root / "market_data_bundle" / bundle_id / "manifest.json"
-        if (not _same_resolved_registry_path(ref.get("manifest_path"), manifest_path)
-                or not _same_resolved_registry_path(entry.get("market_data_bundle_manifest"), manifest_path)):
+        if not _same_resolved_registry_path(
+            ref.get("manifest_path"), manifest_path
+        ) or not _same_resolved_registry_path(
+            entry.get("market_data_bundle_manifest"), manifest_path
+        ):
             raise ValueError("source continuation manifest ownership mismatch")
-        Path(io_path(manifest_path)).resolve(strict=True).relative_to(Path(io_path(root)).resolve(strict=True))
+        Path(io_path(manifest_path)).resolve(strict=True).relative_to(
+            Path(io_path(root)).resolve(strict=True)
+        )
         bundle = MarketDataBundleV3.open(io_path(manifest_path))
         if bundle.bundle_id != bundle_id or bundle.content_hash != content_hash:
             raise ValueError("source continuation sealed identity mismatch")
         bundle.validate_against_engine_request(request)
-        manifest = bundle.read_manifest()
-        return {"bundle": bundle, "engine_request": request, "provenance": {
-            "source_run_id": source_id, "source_bundle_id": bundle_id,
-            "source_content_hash": content_hash, "source_manifest_path": str(manifest_path),
-            "prior_source_stage_completed": True, "new_provider_request": False,
-            "native_source_validation_route": "required_by_normal_native_preparation_before_strategy_execution",
-        }}
+        _unused_manifest = bundle.read_manifest()
+        return {
+            "bundle": bundle,
+            "engine_request": request,
+            "provenance": {
+                "source_run_id": source_id,
+                "source_bundle_id": bundle_id,
+                "source_content_hash": content_hash,
+                "source_manifest_path": str(manifest_path),
+                "prior_source_stage_completed": True,
+                "new_provider_request": False,
+                "native_source_validation_route": "required_by_normal_native_preparation_before_strategy_execution",
+            },
+        }
 
     def run_autorunner_config(
         self,
         config_path: str,
         emit: Callable[[str, str], None],
-        *, source_continuation: Optional[Dict[str, Any]] = None,
+        *,
+        source_continuation: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        continued = (self._preflight_source_continuation(config_path, source_continuation)
-                     if source_continuation is not None else None)
+        continued = (
+            self._preflight_source_continuation(config_path, source_continuation)
+            if source_continuation is not None
+            else None
+        )
         run_id = self._new_run_id()
         run_paths = self.registry.build_run_paths(run_id)
         config_file = Path(config_path).resolve()
@@ -901,28 +1016,43 @@ class _RunOrchestrationMixin:
             cash_quantity_capability = request_simulation.get(
                 "cash_quantity_capability"
             )
-            is_cash_v3 = (
-                isinstance(cash_quantity_capability, dict)
-                and cash_quantity_capability.get("schema_version")
-                in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
-            )
+            is_cash_v3 = isinstance(
+                cash_quantity_capability, dict
+            ) and cash_quantity_capability.get("schema_version") in {
+                "cash_quantity_execution.v3",
+                "cash_quantity_execution.v4",
+                "cash_quantity_execution.v5",
+            }
             config_data_block = self._dict_or_empty(raw_config.get("data"))
             bundle_reuse_source: Optional[Dict[str, Any]] = None
             if continued is not None:
                 if engine_request != continued["engine_request"]:
                     raise ValueError("source continuation normal EngineRequest changed")
                 original = continued["bundle"]
-                destination = run_paths["snapshot_dir"] / "market_data_bundle" / original.bundle_id
+                destination = (
+                    run_paths["snapshot_dir"]
+                    / "market_data_bundle"
+                    / original.bundle_id
+                )
                 if destination.exists():
-                    raise FileExistsError(f"source continuation destination exists: {destination}")
+                    raise FileExistsError(
+                        f"source continuation destination exists: {destination}"
+                    )
                 shutil.copytree(original.manifest_path.parent, io_path(destination))
-                market_data_bundle = MarketDataBundleV3.open(io_path(destination / "manifest.json"))
+                market_data_bundle = MarketDataBundleV3.open(
+                    io_path(destination / "manifest.json")
+                )
                 market_data_bundle.validate_against_engine_request(engine_request)
-                if (market_data_bundle.bundle_id != original.bundle_id
-                        or market_data_bundle.content_hash != original.content_hash):
+                if (
+                    market_data_bundle.bundle_id != original.bundle_id
+                    or market_data_bundle.content_hash != original.content_hash
+                ):
                     raise ValueError("source continuation copied identity mismatch")
                 registry_payload["source_continuation"] = continued["provenance"]
-                emit("dataloader", "Continued previously prepared sealed source; full validation required by normal native preparation")
+                emit(
+                    "dataloader",
+                    "Continued previously prepared sealed source; full validation required by normal native preparation",
+                )
             elif "sealed_bundle_reuse" in config_data_block:
                 bundle_reuse_reference = config_data_block.get("sealed_bundle_reuse")
                 if not isinstance(bundle_reuse_reference, dict):
@@ -949,7 +1079,9 @@ class _RunOrchestrationMixin:
                     config_file_path=config_data.file_path,
                     cash_quantity_capability=request_simulation.get(
                         "cash_quantity_capability"
-                    ) if is_cash_v3 else None,
+                    )
+                    if is_cash_v3
+                    else None,
                     instrument_terms=request_simulation.get("instrument_terms")
                     if is_cash_v3
                     else None,
@@ -958,9 +1090,19 @@ class _RunOrchestrationMixin:
                 )
                 market_data_manifest = market_data_bundle.read_manifest()
             market_data_manifest = market_data_bundle.read_manifest()
-            frame_capability = (engine_request.get("simulation") or {}).get("cash_quantity_capability") or {}
+            frame_capability = (engine_request.get("simulation") or {}).get(
+                "cash_quantity_capability"
+            ) or {}
             frame_requirements = engine_request.get("data_requirements") or {}
-            financial_window = (str(frame_requirements["start_date"]), str(frame_requirements["end_date"])) if frame_capability.get("schema_version") == "cash_quantity_execution.v5" else None
+            financial_window = (
+                (
+                    str(frame_requirements["start_date"]),
+                    str(frame_requirements["end_date"]),
+                )
+                if frame_capability.get("schema_version")
+                == "cash_quantity_execution.v5"
+                else None
+            )
             data = market_data_bundle.primary_frame(financial_window=financial_window)
         except Exception as exc:
             self.logger.exception("Autorunner dataloader failed for %s", run_id)
@@ -1009,7 +1151,9 @@ class _RunOrchestrationMixin:
             "market_data_bundle_ref.json",
             bundle_ref_payload,
         )
-        self.registry.write_snapshot_file(run_id, "bound_engine_request.json", engine_request)
+        self.registry.write_snapshot_file(
+            run_id, "bound_engine_request.json", engine_request
+        )
         registry_payload["market_data_bundle_id"] = market_data_manifest["bundle_id"]
         registry_payload["market_data_bundle_hash"] = market_data_bundle.content_hash
         registry_payload["market_data_bundle_manifest"] = str(
@@ -1052,10 +1196,15 @@ class _RunOrchestrationMixin:
             nonlocal last_candidate_progress
             phase = str(event.get("phase") or "")
             from .run_progress import native_backtest_work_progress
+
             work = native_backtest_work_progress(event)
             if work is not None:
-                progress(major_stage="backtester", substep_total=backtest_substep_total,
-                    subject=str(request_strategy.get("strategy_id") or "strategy"), **work)
+                progress(
+                    major_stage="backtester",
+                    substep_total=backtest_substep_total,
+                    subject=str(request_strategy.get("strategy_id") or "strategy"),
+                    **work,
+                )
                 return
             if phase == "workload_estimate":
                 budget = int(event.get("estimated_budget_seconds") or 0)
@@ -1294,6 +1443,7 @@ class _RunOrchestrationMixin:
             return path
 
         expected = {owned(manifest_path)}
+
         def collect(tables):
             if not isinstance(tables, dict):
                 raise ValueError("saved source tables are malformed")
@@ -1305,6 +1455,7 @@ class _RunOrchestrationMixin:
             else:
                 for table in tables.values():
                     collect(table)
+
         collect(bundle.read_manifest()["tables"])
         recorded = {}
         for record in records:
@@ -1316,7 +1467,9 @@ class _RunOrchestrationMixin:
                 raise ValueError("saved source baseline has duplicate paths")
             recorded[path] = record["sha256"]
         if set(recorded) != expected:
-            raise ValueError("saved source baseline must cover manifest and every table")
+            raise ValueError(
+                "saved source baseline must cover manifest and every table"
+            )
         for path, sha in recorded.items():
             digest = hashlib.sha256()
             with path.open("rb") as stream:
@@ -1326,7 +1479,9 @@ class _RunOrchestrationMixin:
                 raise ValueError("saved source baseline byte hash mismatch")
         return True
 
-    def _write_cash_canonical_bundle(self, run_id: str, results: Dict[str, Any]) -> Path:
+    def _write_cash_canonical_bundle(
+        self, run_id: str, results: Dict[str, Any]
+    ) -> Path:
         """Package the validated native account result without recomputing finance."""
         from dataclasses import asdict
 
@@ -1349,7 +1504,9 @@ class _RunOrchestrationMixin:
                 )
             tables = {
                 "equity_curve": performance["equity_curve"]["path"],
-                "cash_valuation_series": valuation.artifacts["valuation_series"]["path"],
+                "cash_valuation_series": valuation.artifacts["valuation_series"][
+                    "path"
+                ],
             }
             candidates.append(
                 {
@@ -1387,7 +1544,9 @@ class _RunOrchestrationMixin:
         )
         if results.get("execution_counts"):
             bundle["execution_counts"] = results["execution_counts"]
-        self.registry.write_snapshot_file(run_id, "canonical_result_bundle.json", bundle)
+        self.registry.write_snapshot_file(
+            run_id, "canonical_result_bundle.json", bundle
+        )
         path = root / "canonical_result_bundle.json"
         results["validated_canonical_bundle_path"] = str(path)
         results["exported_files"] = list(dict.fromkeys([*paths, str(path)]))
@@ -1403,10 +1562,14 @@ class _RunOrchestrationMixin:
                 "portfolio_matrix_summary": results.get("portfolio_matrix_summary"),
                 "replay_inputs": results.get("replay_inputs"),
             }
-        self.registry.write_snapshot_file(run_id, "cash_reporting_context.json", context)
+        self.registry.write_snapshot_file(
+            run_id, "cash_reporting_context.json", context
+        )
         return path
 
-    def _resume_validated_cash_reports(self, run_id, emit, *, financial_integrity_receipt):
+    def _resume_validated_cash_reports(
+        self, run_id, emit, *, financial_integrity_receipt
+    ):
         """Resume only publication of a completed native account and metrics."""
         paths = self.registry.resolve_run_paths(run_id)
         root = paths["snapshot_dir"]
@@ -1460,8 +1623,14 @@ class _RunOrchestrationMixin:
             child["cash_valuation_result"] = CashValuationResult(
                 **context["cash_valuation_result"]
             )
-            ledger, valuation = child["cash_ledger_result"], child["cash_valuation_result"]
-            performance, report = child["cash_performance"], child["cash_native_validation"]
+            ledger, valuation = (
+                child["cash_ledger_result"],
+                child["cash_valuation_result"],
+            )
+            performance, report = (
+                child["cash_performance"],
+                child["cash_native_validation"],
+            )
             if (
                 performance.get("result_hash") != report.get("result_hash")
                 or performance.get("request_hash") != ledger.request_hash
@@ -1486,7 +1655,8 @@ class _RunOrchestrationMixin:
             if not isinstance(refs, dict):
                 raise ValueError("cash resume omits valuation summary locators")
             required.update(
-                str(Path(io_path(refs[key]))) for key in ("summary_path", "manifest_path")
+                str(Path(io_path(refs[key])))
+                for key in ("summary_path", "manifest_path")
             )
             children.append(child)
         batch = self._read_json_artifact(root / "result_validation_report.json")
@@ -1508,7 +1678,9 @@ class _RunOrchestrationMixin:
                 portfolio_matrix_summary=saved["portfolio_matrix_summary"],
                 replay_inputs=saved.get("replay_inputs"),
                 exported_files=[
-                    path for child in children for path in child.get("exported_files", [])
+                    path
+                    for child in children
+                    for path in child.get("exported_files", [])
                 ],
             )
         ledger = children[0]["cash_ledger_result"]
@@ -1570,7 +1742,18 @@ class _RunOrchestrationMixin:
             raw_config=raw,
             config_data=config_data,
             config_meta=self._load_app_config_metadata(config_file),
-            data=bundle.primary_frame(financial_window=(str(request["data_requirements"]["start_date"]), str(request["data_requirements"]["end_date"])) if ((request.get("simulation") or {}).get("cash_quantity_capability") or {}).get("schema_version") == "cash_quantity_execution.v5" else None),
+            data=bundle.primary_frame(
+                financial_window=(
+                    str(request["data_requirements"]["start_date"]),
+                    str(request["data_requirements"]["end_date"]),
+                )
+                if (
+                    (request.get("simulation") or {}).get("cash_quantity_capability")
+                    or {}
+                ).get("schema_version")
+                == "cash_quantity_execution.v5"
+                else None
+            ),
             market_data_bundle=bundle,
             bundle_reuse_source=registry.get("sealed_bundle_reuse"),
             backtest_results=results,
@@ -1595,48 +1778,77 @@ class _RunOrchestrationMixin:
         return outcome
 
     def resume_validated_autorunner_reports(
-        self, run_id: str, emit: Callable[[str, str], None], *,
+        self,
+        run_id: str,
+        emit: Callable[[str, str], None],
+        *,
         financial_integrity_receipt: Dict[str, Any],
     ) -> Dict[str, Any]:
         """Resume reports only; the caller must supply a trusted prior byte receipt."""
         import copy
         import time
         from backtester.StrategyRunConfig_backtester import (
-            normalize_strategy_run_config, plan_strategy_execution,
+            normalize_strategy_run_config,
+            plan_strategy_execution,
         )
-        from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+        from backtester.UnifiedBacktestRunner_backtester import (
+            UnifiedBacktestRunnerBacktester,
+        )
 
         started = time.monotonic()
-        cash_context = self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "cash_reporting_context.json"
+        cash_context = (
+            self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+            / "cash_reporting_context.json"
+        )
         if io_is_file(cash_context):
-            return self._resume_validated_cash_reports(run_id, emit, financial_integrity_receipt=financial_integrity_receipt)
+            return self._resume_validated_cash_reports(
+                run_id, emit, financial_integrity_receipt=financial_integrity_receipt
+            )
         paths = self.registry.resolve_run_paths(run_id)
         registry_payload = self.registry.load_registry_entry(run_id)
         stage_status = self.registry.load_stage_status(run_id)
         stages = {s["stage"]: s for s in stage_status.get("stages", [])}
-        if (registry_payload.get("status") not in {"failed", "interrupted"}
-                or not module_matches(str(registry_payload.get("module") or ""), "autorunner")
-                or any(stages.get(s, {}).get("status") != "completed"
-                       for s in ("config_validation", "dataloader", "backtester"))
-                or stages.get("valid", {}).get("status") not in {"pending", "completed"}
-                or stages.get("metricstracker", {}).get("status") == "completed"
-                or stages.get("app_export", {}).get("status") != "pending"
-                or self.registry.result_packages.commit_path(run_id).exists()):
-            raise ValueError("report resume requires a closed valid run with pending app export")
+        if (
+            registry_payload.get("status") not in {"failed", "interrupted"}
+            or not module_matches(
+                str(registry_payload.get("module") or ""), "autorunner"
+            )
+            or any(
+                stages.get(s, {}).get("status") != "completed"
+                for s in ("config_validation", "dataloader", "backtester")
+            )
+            or stages.get("valid", {}).get("status") not in {"pending", "completed"}
+            or stages.get("metricstracker", {}).get("status") == "completed"
+            or stages.get("app_export", {}).get("status") != "pending"
+            or self.registry.result_packages.commit_path(run_id).exists()
+        ):
+            raise ValueError(
+                "report resume requires a closed valid run with pending app export"
+            )
         root = paths["snapshot_dir"]
         raw = self._read_json_artifact(root / "run_config.json")
         platform = self._dict_or_empty(raw.get("platform"))
-        if (platform.get("workflow_id") != "parameter_matrix"
-                or platform.get("strategy_mode_id") != "multi_asset_portfolio"
-                or "perpetual_execution_config" in self._dict_or_empty(raw.get("simulation"))):
+        if (
+            platform.get("workflow_id") != "parameter_matrix"
+            or platform.get("strategy_mode_id") != "multi_asset_portfolio"
+            or "perpetual_execution_config"
+            in self._dict_or_empty(raw.get("simulation"))
+        ):
             raise ValueError("report resume supports portfolio parameter_matrix only")
         snapshot = self._read_json_artifact(root / "run_snapshot.json")
-        config_file = Path(snapshot["resolved_configs"]["run_config"]["config_path"]).resolve(strict=True)
+        config_file = Path(
+            snapshot["resolved_configs"]["run_config"]["config_path"]
+        ).resolve(strict=True)
         if self._load_json_config(config_file) != raw:
             raise ValueError("saved/current CONFIG identity mismatch")
-        normalized = normalize_strategy_run_config(raw, source_path=config_file, repo_root=self.repo_root)
-        if (normalized != self._read_json_artifact(root / "strategy_run.json")
-                or plan_strategy_execution(normalized) != self._read_json_artifact(root / "execution_plan.json")):
+        normalized = normalize_strategy_run_config(
+            raw, source_path=config_file, repo_root=self.repo_root
+        )
+        if normalized != self._read_json_artifact(
+            root / "strategy_run.json"
+        ) or plan_strategy_execution(normalized) != self._read_json_artifact(
+            root / "execution_plan.json"
+        ):
             raise ValueError("saved normalized CONFIG/execution plan identity mismatch")
         config_data = _autorunner_config_loader_cls()().load_config(str(config_file))
         if config_data is None or not isinstance(config_data.engine_request, dict):
@@ -1644,7 +1856,8 @@ class _RunOrchestrationMixin:
         engine_request = config_data.engine_request
         preflight_execution_capability(engine_request)
         context = self._load_saved_autorunner_reporting_context(
-            run_id, financial_integrity_receipt=financial_integrity_receipt,
+            run_id,
+            financial_integrity_receipt=financial_integrity_receipt,
         )
         ref = self._read_json_artifact(root / "market_data_bundle_ref.json")
         manifest_path = str(ref["manifest_path"])
@@ -1657,28 +1870,46 @@ class _RunOrchestrationMixin:
         bundle_path = Path(manifest_path).resolve()
         bundle_path.relative_to(root.resolve())
         bundle = MarketDataBundleV3.open(io_path(bundle_path))
-        if (bundle.bundle_id != ref.get("bundle_id") or bundle.content_hash != ref.get("content_hash")
-                or bundle.bundle_id != registry_payload.get("market_data_bundle_id")
-                or bundle.content_hash != registry_payload.get("market_data_bundle_hash")):
+        if (
+            bundle.bundle_id != ref.get("bundle_id")
+            or bundle.content_hash != ref.get("content_hash")
+            or bundle.bundle_id != registry_payload.get("market_data_bundle_id")
+            or bundle.content_hash != registry_payload.get("market_data_bundle_hash")
+        ):
             raise ValueError("saved source bundle identity mismatch")
         bundle.validate_against_engine_request(engine_request)
-        source_bytes_reused = self._verify_saved_reporting_source_bytes(bundle, financial_integrity_receipt)
+        source_bytes_reused = self._verify_saved_reporting_source_bytes(
+            bundle, financial_integrity_receipt
+        )
         if not source_bytes_reused:
-            validate_market_data_bundle_v3_replay(bundle.read_manifest(), bundle.manifest_path.parent)
+            validate_market_data_bundle_v3_replay(
+                bundle.read_manifest(), bundle.manifest_path.parent
+            )
         from backtester.EngineRequest_backtester import strategy_run_from_engine_request
         from backtester.EvaluationInterval_backtester import (
-            _required_reference_ids, apply_evaluation_interval, resolve_evaluation_interval,
+            _required_reference_ids,
+            apply_evaluation_interval,
+            resolve_evaluation_interval,
         )
+
         timeline = bundle.load_execution_timeline()
         references = {}
-        for feature_id in _required_reference_ids(engine_request.get("data_requirements") or {}):
+        for feature_id in _required_reference_ids(
+            engine_request.get("data_requirements") or {}
+        ):
             reference_rows = bundle.load_reference_rows(feature_id)
             if "source_session_label" in reference_rows.columns:
-                references[feature_id] = reference_rows["source_session_label"].astype(str).tolist()
+                references[feature_id] = (
+                    reference_rows["source_session_label"].astype(str).tolist()
+                )
             del reference_rows
         interval = resolve_evaluation_interval(
-            engine_request=engine_request, manifest=bundle.read_manifest(),
-            execution_session_labels=timeline["session_label"].astype(str).drop_duplicates().tolist(),
+            engine_request=engine_request,
+            manifest=bundle.read_manifest(),
+            execution_session_labels=timeline["session_label"]
+            .astype(str)
+            .drop_duplicates()
+            .tolist(),
             reference_session_labels=references,
         )
         execution_request = apply_evaluation_interval(engine_request, interval)
@@ -1692,36 +1923,56 @@ class _RunOrchestrationMixin:
             raw_config=execution_config,
         )
         requests = runner._resolved_engine_requests_for_variants(
-            engine_request=execution_request, variants=variants,
+            engine_request=execution_request,
+            variants=variants,
         )
         rows = context["summary"]["rows"]
         if len(requests) != len(rows):
-            raise ValueError("saved Matrix candidate count differs from compiled CONFIG")
+            raise ValueError(
+                "saved Matrix candidate count differs from compiled CONFIG"
+            )
         for index, (request, row) in enumerate(zip(requests, rows)):
-            if variants[index]["config"] != context["canonical"]["candidates"][index].get("config"):
-                raise ValueError("saved candidate full financial CONFIG identity mismatch")
+            if variants[index]["config"] != context["canonical"]["candidates"][
+                index
+            ].get("config"):
+                raise ValueError(
+                    "saved candidate full financial CONFIG identity mismatch"
+                )
             descriptor = row.get("candidate_detail_artifact") or {}
-            if (descriptor.get("run_id") != run_id or descriptor.get("candidate_index") != index
-                    or descriptor.get("candidate_id") != request["strategy"]["strategy_id"]
-                    or descriptor.get("request_id") != request["request_id"]
-                    or descriptor.get("request_hash") != request["request_hash"]):
+            if (
+                descriptor.get("run_id") != run_id
+                or descriptor.get("candidate_index") != index
+                or descriptor.get("candidate_id") != request["strategy"]["strategy_id"]
+                or descriptor.get("request_id") != request["request_id"]
+                or descriptor.get("request_hash") != request["request_hash"]
+            ):
                 raise ValueError("saved candidate EngineRequest identity mismatch")
-        receipt_bytes = json.dumps(financial_integrity_receipt, sort_keys=True, separators=(",", ":")).encode()
+        receipt_bytes = json.dumps(
+            financial_integrity_receipt, sort_keys=True, separators=(",", ":")
+        ).encode()
         attempt = {
-            "mode": "validated_report_only", "original_registry": copy.deepcopy(registry_payload),
+            "mode": "validated_report_only",
+            "original_registry": copy.deepcopy(registry_payload),
             "original_stage_status": copy.deepcopy(stage_status),
             "financial_integrity_receipt": financial_integrity_receipt,
             "receipt_payload_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
             "receipt_trust": "caller-trusted prior content baseline; native validation did not bind table byte hashes",
-            "source_bundle_id": bundle.bundle_id, "source_content_hash": bundle.content_hash,
-            "source_validation": ("prior_native_validation_with_trusted_complete_byte_baseline"
-                                  if source_bytes_reused else "fresh_native_replay"),
+            "source_bundle_id": bundle.bundle_id,
+            "source_content_hash": bundle.content_hash,
+            "source_validation": (
+                "prior_native_validation_with_trusted_complete_byte_baseline"
+                if source_bytes_reused
+                else "fresh_native_replay"
+            ),
             "source_replay_performed": not source_bytes_reused,
-            "candidate_count": len(requests), "status": "running",
+            "candidate_count": len(requests),
+            "status": "running",
         }
         attempt_name = f"report_resume_{self._new_run_id()}.json"
         self.registry.write_snapshot_file(run_id, attempt_name, attempt)
-        self._mark_stage(stage_status, "valid", "completed", "Restored from saved validated report")
+        self._mark_stage(
+            stage_status, "valid", "completed", "Restored from saved validated report"
+        )
         stage_status["status"] = "running"
         registry_payload["status"] = "running"
         tracker = ProgressTracker()
@@ -1738,35 +1989,56 @@ class _RunOrchestrationMixin:
         sync_live_state("Resuming validated reports")
         try:
             metrics = self._run_metrics_stage(
-                stage_status, context["backtest_results"], config_data.metricstracker_config, emit,
+                stage_status,
+                context["backtest_results"],
+                config_data.metricstracker_config,
+                emit,
                 metrics_context={
                     "market_data_bundle_manifest": str(bundle.manifest_path),
-                    "bar_time_contract": self._dict_or_empty(raw.get("data")).get("bar_time"),
+                    "bar_time_contract": self._dict_or_empty(raw.get("data")).get(
+                        "bar_time"
+                    ),
                     "benchmark_symbol": self._benchmark_symbol(raw),
                     "benchmark_provider": self._benchmark_provider(raw),
                 },
             )
             data = bundle.primary_frame()
             result = self._finalize_autorunner_outputs(
-                run_id=run_id, config_file=config_file, raw_config=raw, config_data=config_data,
-                config_meta=self._load_app_config_metadata(config_file), data=data,
-                market_data_bundle=bundle, bundle_reuse_source=registry_payload.get("sealed_bundle_reuse"),
-                backtest_results=context["backtest_results"], portfolio_matrix_summary_path=context["summary_path"],
-                metrics_summary=metrics, stage_status=stage_status, registry_payload=registry_payload,
-                run_paths=paths, emit=emit, progress=progress, sync_live_state=sync_live_state,
+                run_id=run_id,
+                config_file=config_file,
+                raw_config=raw,
+                config_data=config_data,
+                config_meta=self._load_app_config_metadata(config_file),
+                data=data,
+                market_data_bundle=bundle,
+                bundle_reuse_source=registry_payload.get("sealed_bundle_reuse"),
+                backtest_results=context["backtest_results"],
+                portfolio_matrix_summary_path=context["summary_path"],
+                metrics_summary=metrics,
+                stage_status=stage_status,
+                registry_payload=registry_payload,
+                run_paths=paths,
+                emit=emit,
+                progress=progress,
+                sync_live_state=sync_live_state,
             )
             attempt["status"] = result["status"]
             return result
         except Exception as exc:
             attempt["status"] = "failed"
             attempt["error"] = str(exc)
-            return self._fail_run(run_id=run_id, registry_payload=registry_payload,
-                                  stage_status=stage_status, stage_name="metricstracker",
-                                  message=f"report resume failed: {exc}")
+            return self._fail_run(
+                run_id=run_id,
+                registry_payload=registry_payload,
+                stage_status=stage_status,
+                stage_name="metricstracker",
+                message=f"report resume failed: {exc}",
+            )
         finally:
             attempt["elapsed_seconds"] = time.monotonic() - started
             try:
                 from runtime_transport import rust_core_bridge
+
                 process = rust_core_bridge._ENGINE_SERVICE_CLIENT.process
                 if process is not None:
                     binary = Path(process.args[0]).resolve(strict=True)
@@ -1774,14 +2046,18 @@ class _RunOrchestrationMixin:
                     with binary.open("rb") as stream:
                         for block in iter(lambda: stream.read(1024 * 1024), b""):
                             digest.update(block)
-                    attempt["report_binary"] = {"path": str(binary), "sha256": digest.hexdigest()}
+                    attempt["report_binary"] = {
+                        "path": str(binary),
+                        "sha256": digest.hexdigest(),
+                    }
             except Exception as exc:
                 attempt["report_binary_observation_error"] = str(exc)
             self.registry.write_snapshot_file(run_id, attempt_name, attempt)
 
     def _replay_registry_metadata(self, replay):
         """Bind original server-owned input bytes; never accept client filesystem paths."""
-        from runtime_contracts.windows_path_io import is_symlink, read_bytes
+        from runtime_contracts.windows_path_io import is_symlink
+
         app_root = Path(io_path(self.registry.app_paths["root"])).resolve()
         inputs = []
         for record in replay["immutable_inputs"]:
@@ -1794,20 +2070,29 @@ class _RunOrchestrationMixin:
                     break
             digest = hashlib.sha256()
             with open(io_path(path), "rb") as stream:
-                for block in iter(lambda:stream.read(1024 * 1024), b""):
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(block)
             actual = "sha256:" + digest.hexdigest()
             if actual != record["content_hash"]:
                 raise ValueError("replay immutable input changed before publication")
-            inputs.append({"relative_path":relative.as_posix(),"content_hash":actual})
-        collection = Path(io_path(replay["request_collection_path"])).resolve(strict=True)
-        return {"immutable_inputs":inputs,
-            "immutable_provenance":{key:str(replay[key]) for key in
-                ("native_sha256","source_bundle_id","source_content_hash")},
-            "replay_request_collection":collection.relative_to(app_root).as_posix()}
+            inputs.append(
+                {"relative_path": relative.as_posix(), "content_hash": actual}
+            )
+        collection = Path(io_path(replay["request_collection_path"])).resolve(
+            strict=True
+        )
+        return {
+            "immutable_inputs": inputs,
+            "immutable_provenance": {
+                key: str(replay[key])
+                for key in ("native_sha256", "source_bundle_id", "source_content_hash")
+            },
+            "replay_request_collection": collection.relative_to(app_root).as_posix(),
+        }
 
     def _finalize_autorunner_outputs(
-        self, *,
+        self,
+        *,
         run_id,
         config_file,
         raw_config,
@@ -1827,20 +2112,34 @@ class _RunOrchestrationMixin:
         sync_live_state,
     ) -> Dict[str, Any]:
         """Publish the same normal/report-only autorunner output tail."""
-        cash_children=backtest_results.get("cash_matrix_results")
-        if isinstance(cash_children,list):
-            tasks=(metrics_summary or {}).get("tasks",[])
+        cash_children = backtest_results.get("cash_matrix_results")
+        if isinstance(cash_children, list):
+            tasks = (metrics_summary or {}).get("tasks", [])
             for child in cash_children:
-                matching=[task for task in tasks if task.get("source_path")==child["cash_performance"]["equity_curve"]["path"]]
-                if len(matching)!=1:raise ValueError("cash matrix metrics task identity differs")
-                child["metrics_artifacts"]=[matching[0]["output_path"],matching[0]["metadata_path"]]
-            backtest_results["metrics_artifacts"]=[path for child in cash_children for path in child["metrics_artifacts"]]
-            self._write_cash_canonical_bundle(run_id,backtest_results)
+                matching = [
+                    task
+                    for task in tasks
+                    if task.get("source_path")
+                    == child["cash_performance"]["equity_curve"]["path"]
+                ]
+                if len(matching) != 1:
+                    raise ValueError("cash matrix metrics task identity differs")
+                child["metrics_artifacts"] = [
+                    matching[0]["output_path"],
+                    matching[0]["metadata_path"],
+                ]
+            backtest_results["metrics_artifacts"] = [
+                path for child in cash_children for path in child["metrics_artifacts"]
+            ]
+            self._write_cash_canonical_bundle(run_id, backtest_results)
         else:
             if isinstance(backtest_results.get("cash_performance"), dict):
                 tasks = (metrics_summary or {}).get("tasks", [])
                 if len(tasks) == 1:
-                    backtest_results["metrics_artifacts"] = [tasks[0]["output_path"], tasks[0]["metadata_path"]]
+                    backtest_results["metrics_artifacts"] = [
+                        tasks[0]["output_path"],
+                        tasks[0]["metadata_path"],
+                    ]
                 self._write_cash_canonical_bundle(run_id, backtest_results)
         stat_summary = self._run_statanalyser_stage(
             stage_status,
@@ -1875,9 +2174,22 @@ class _RunOrchestrationMixin:
                 config_file=config_file,
                 config_data=config_data,
                 artifacts=artifacts,
-                preserve_paths=tuple(([authoritative] if authoritative is not None else []) +
-                    ([Path(path) for path in backtest_results.get("metrics_artifacts", [])]
-                     if (isinstance(backtest_results.get("cash_performance"), dict) or isinstance(backtest_results.get("cash_matrix_results"),list)) else [])),
+                preserve_paths=tuple(
+                    ([authoritative] if authoritative is not None else [])
+                    + (
+                        [
+                            Path(path)
+                            for path in backtest_results.get("metrics_artifacts", [])
+                        ]
+                        if (
+                            isinstance(backtest_results.get("cash_performance"), dict)
+                            or isinstance(
+                                backtest_results.get("cash_matrix_results"), list
+                            )
+                        )
+                        else []
+                    )
+                ),
             )
             if canonical_path:
                 authoritative = Path(str(canonical_path))
@@ -1915,7 +2227,9 @@ class _RunOrchestrationMixin:
                 self.registry.write_snapshot_file(
                     run_id, "data_lineage_manifest.json", data_lineage_manifest
                 )
-            lineage_path = self.registry.build_run_paths(run_id)["data_lineage_manifest"]
+            lineage_path = self.registry.build_run_paths(run_id)[
+                "data_lineage_manifest"
+            ]
             artifacts.append(lineage_path)
             artifacts.extend(
                 [
@@ -1947,7 +2261,9 @@ class _RunOrchestrationMixin:
                 data_lineage_manifest,
             )
             if isinstance(backtest_results.get("replay_inputs"), dict):
-                registry_payload.update(self._replay_registry_metadata(backtest_results["replay_inputs"]))
+                registry_payload.update(
+                    self._replay_registry_metadata(backtest_results["replay_inputs"])
+                )
             self._publish_result_package(
                 run_id=run_id,
                 workflow=str(
@@ -1960,6 +2276,7 @@ class _RunOrchestrationMixin:
             )
 
             from backtester.SavedBenchmark_backtester import produce_config_benchmarks
+
             produce_config_benchmarks(self.registry, run_id, raw_config)
             emit("app_export", "Finalizing app registry")
             self._mark_stage(
@@ -2078,7 +2395,9 @@ class _RunOrchestrationMixin:
     @classmethod
     def _running_stage_message(cls, base: str, config: Dict[str, Any]) -> str:
         profile = cls._embedded_strategy_run_config(config) or config
-        selected = cls._dict_or_empty(profile.get("combo_limits")).get("execution_selection")
+        selected = cls._dict_or_empty(profile.get("combo_limits")).get(
+            "execution_selection"
+        )
         if isinstance(selected, list) and selected:
             domain = cls._parameter_candidate_count(profile)
             return f"{base}: domain_count={domain}; selected_count={len(selected)}; executed_count=pending"
@@ -2098,7 +2417,9 @@ class _RunOrchestrationMixin:
     def _display_parameter_candidate_count(cls, config: Dict[str, Any]) -> int:
         strategy_run_config = cls._embedded_strategy_run_config(config)
         profile_config = strategy_run_config or config
-        selected = cls._dict_or_empty(profile_config.get("combo_limits")).get("execution_selection")
+        selected = cls._dict_or_empty(profile_config.get("combo_limits")).get(
+            "execution_selection"
+        )
         if isinstance(selected, list) and selected:
             return len(selected)
         raw_count = cls._parameter_candidate_count(profile_config)
@@ -2285,7 +2606,10 @@ class _RunOrchestrationMixin:
     def _backtest_result_message(backtest_results: Dict[str, Any]) -> str:
         counts = backtest_results.get("execution_counts")
         if isinstance(counts, dict):
-            return "Backtest completed: " + "; ".join(f"{key}={counts[key]}" for key in ("domain_count", "selected_count", "executed_count"))
+            return "Backtest completed: " + "; ".join(
+                f"{key}={counts[key]}"
+                for key in ("domain_count", "selected_count", "executed_count")
+            )
         engine = str(backtest_results.get("resolved_engine_mode") or "unknown")
         raw_matrix = backtest_results.get("portfolio_matrix_summary")
         matrix: Dict[str, Any] = (
@@ -2380,7 +2704,6 @@ class _RunOrchestrationMixin:
     @staticmethod
     def _parameter_domain_values(spec: Any) -> List[Any]:
         return parameter_domain_values(spec)
-
 
     def run_statanalyser_config(
         self,
@@ -2644,8 +2967,11 @@ class _RunOrchestrationMixin:
             config_data.backtester_config.get("strategy_run_config") or {}
         )
         try:
-            WalkForwardEngine.admission_request(embedded_strategy_run_config, config_data.wfa_config,
-                request_id=f"{run_id}:execution_capability_preflight")
+            WalkForwardEngine.admission_request(
+                embedded_strategy_run_config,
+                config_data.wfa_config,
+                request_id=f"{run_id}:execution_capability_preflight",
+            )
         except ExecutionCapabilityPreflightError as exc:
             return self._fail_run(
                 run_id=run_id,
@@ -2700,10 +3026,18 @@ class _RunOrchestrationMixin:
             logger=self.logger,
             market_data_bundle_root=run_paths["snapshot_dir"] / "market_data_bundle",
             artifact_output_dir=managed_root / "candidate_details",
-            oos_artifact_owner_resolver=lambda request: self._wfa_oos_artifact_owner(run_id, request),
-            sealed_bundle_loader=lambda request, destination: self._reuse_sealed_market_data_bundle(
+            oos_artifact_owner_resolver=lambda request: self._wfa_oos_artifact_owner(
+                run_id, request
+            ),
+            sealed_bundle_loader=lambda request,
+            destination: self._reuse_sealed_market_data_bundle(
                 reference=embedded_strategy_run_config["data"]["sealed_bundle_reuse"],
-                engine_request=request, destination_root=destination / embedded_strategy_run_config["data"]["sealed_bundle_reuse"]["bundle_id"])[0],
+                engine_request=request,
+                destination_root=destination
+                / embedded_strategy_run_config["data"]["sealed_bundle_reuse"][
+                    "bundle_id"
+                ],
+            )[0],
         )
         results = engine.run()
         if not results:
@@ -2712,7 +3046,8 @@ class _RunOrchestrationMixin:
                 registry_payload=registry_payload,
                 stage_status=stage_status,
                 stage_name=VALIDATION_WORKFLOW_CANONICAL,
-                message=getattr(engine, "failure_message", None) or "validation_workflow failed",
+                message=getattr(engine, "failure_message", None)
+                or "validation_workflow failed",
             )
         if not self._wfa_results_have_successful_windows(results):
             failure_message = self._summarize_wfa_failure(results)
@@ -2808,7 +3143,10 @@ class _RunOrchestrationMixin:
             ]
         )
         artifact_manifest, data_lineage_manifest = self._publish_wfa_projection(
-            run_id, artifacts, results, data_lineage_manifest,
+            run_id,
+            artifacts,
+            results,
+            data_lineage_manifest,
         )
 
         emit("app_export", "Finalizing app registry")
@@ -2863,46 +3201,109 @@ class _RunOrchestrationMixin:
 
     def _wfa_oos_artifact_owner(self, parent_run_id, request):
         from utils.filename_utils import artifact_run_id_from_canonical_id
-        if request["workflow"]["run_scope"] not in {'validation_train_window', 'validation_test_window'}:
-            raise ValueError("WFA child ownership requires an actual train or selected OOS request")
-        child_id = artifact_run_id_from_canonical_id(f"{parent_run_id}:{request['request_hash']}")
-        managed = self.registry.build_run_paths(child_id)["snapshot_dir"] / "managed_artifacts"
-        return {"run_id":child_id, "managed_root":str(managed), "request_hash":request["request_hash"]}
+
+        if request["workflow"]["run_scope"] not in {
+            "validation_train_window",
+            "validation_test_window",
+        }:
+            raise ValueError(
+                "WFA child ownership requires an actual train or selected OOS request"
+            )
+        child_id = artifact_run_id_from_canonical_id(
+            f"{parent_run_id}:{request['request_hash']}"
+        )
+        managed = (
+            self.registry.build_run_paths(child_id)["snapshot_dir"]
+            / "managed_artifacts"
+        )
+        return {
+            "run_id": child_id,
+            "managed_root": str(managed),
+            "request_hash": request["request_hash"],
+        }
 
     def _publish_wfa_native_children(self, parent_run_id, results):
         from runtime_contracts.windows_path_io import read_text as read_native_text
         from backtester.PerpetualResult_backtester import matrix_row
         from runtime_contracts.windows_path_io import read_text
-        for batch in results.get('metadata', {}).get('native_train_batches', []):
-            owner = batch['owner']
-            child_id = owner['run_id']
-            canonical = json.loads(read_text(batch['canonical_path'], encoding='utf-8'))
-            replay = json.loads(read_text(batch['replay_inputs_path'], encoding='utf-8'))
-            requests = json.loads(read_text(replay['request_collection_path'], encoding='utf-8'))
-            native = [json.loads(read_text(path, encoding='utf-8')) for path in canonical['artifact_paths']
-                if Path(path).name == 'perpetual_backtest_result.v1.json']
-            reports = [item['run_validation']['result_validation'] for item in canonical['candidates']]
-            if len(native) != len(requests) or any(request['workflow']['run_scope'] != 'validation_train_window' for request in requests):
-                raise ValueError('WFA native train publication coverage differs')
+
+        for batch in results.get("metadata", {}).get("native_train_batches", []):
+            owner = batch["owner"]
+            child_id = owner["run_id"]
+            canonical = json.loads(read_text(batch["canonical_path"], encoding="utf-8"))
+            replay = json.loads(
+                read_text(batch["replay_inputs_path"], encoding="utf-8")
+            )
+            requests = json.loads(
+                read_text(replay["request_collection_path"], encoding="utf-8")
+            )
+            native = [
+                json.loads(read_text(path, encoding="utf-8"))
+                for path in canonical["artifact_paths"]
+                if Path(path).name == "perpetual_backtest_result.v1.json"
+            ]
+            reports = [
+                item["run_validation"]["result_validation"]
+                for item in canonical["candidates"]
+            ]
+            if len(native) != len(requests) or any(
+                request["workflow"]["run_scope"] != "validation_train_window"
+                for request in requests
+            ):
+                raise ValueError("WFA native train publication coverage differs")
             strategy = strategy_run_from_engine_request(requests[0])
-            strategy['metadata'].update(parent_run_id=parent_run_id, source_workflow='walk_forward_analysis')
-            self.registry.write_snapshot_file(child_id, 'strategy_run.json', strategy)
-            metadata = batch['shared_artifact_metadata']
-            payload = {'result_type':'usdt_perpetual', 'perpetual_backtest_results':native,
-                'perpetual_result_validations':reports, 'perpetual_batch_run_id':canonical['run_id'],
-                'shared_artifact_metadata':metadata, 'replay_inputs':replay,
-                'results':[{'Backtest_id':item['candidate_id'],'strategy_id':item['candidate_id'],'result_type':'usdt_perpetual','params':{}} for item in native],
-                'portfolio_matrix_summary':{'schema_version':'portfolio_matrix_summary.v1', 'shared_artifact_metadata':metadata,
-                    'rows':[matrix_row(item,report,strategy) for item,report in zip(native,reports,strict=True)]}}
+            strategy["metadata"].update(
+                parent_run_id=parent_run_id, source_workflow="walk_forward_analysis"
+            )
+            self.registry.write_snapshot_file(child_id, "strategy_run.json", strategy)
+            metadata = batch["shared_artifact_metadata"]
+            payload = {
+                "result_type": "usdt_perpetual",
+                "perpetual_backtest_results": native,
+                "perpetual_result_validations": reports,
+                "perpetual_batch_run_id": canonical["run_id"],
+                "shared_artifact_metadata": metadata,
+                "replay_inputs": replay,
+                "results": [
+                    {
+                        "Backtest_id": item["candidate_id"],
+                        "strategy_id": item["candidate_id"],
+                        "result_type": "usdt_perpetual",
+                        "params": {},
+                    }
+                    for item in native
+                ],
+                "portfolio_matrix_summary": {
+                    "schema_version": "portfolio_matrix_summary.v1",
+                    "shared_artifact_metadata": metadata,
+                    "rows": [
+                        matrix_row(item, report, strategy)
+                        for item, report in zip(native, reports, strict=True)
+                    ],
+                },
+            }
             self._write_backtest_result_index(child_id, payload)
             self._write_portfolio_matrix_summary(child_id, payload)
-            artifacts = self._collect_directory_artifacts(Path(owner['managed_root']))
+            artifacts = self._collect_directory_artifacts(Path(owner["managed_root"]))
             manifest = self._build_artifact_manifest(child_id, artifacts)
-            self._publish_result_package(run_id=child_id, workflow='walk_forward_analysis', artifacts=artifacts,
-                backtest_results=payload, artifact_manifest=manifest)
-            self.registry.write_registry_entry({'run_id':child_id,'module':'backtester','status':'completed',
-                'parent_run_id':parent_run_id,'completed_at':self._now_iso(),'result_type':'usdt_perpetual',
-                **self._replay_registry_metadata(replay)})
+            self._publish_result_package(
+                run_id=child_id,
+                workflow="walk_forward_analysis",
+                artifacts=artifacts,
+                backtest_results=payload,
+                artifact_manifest=manifest,
+            )
+            self.registry.write_registry_entry(
+                {
+                    "run_id": child_id,
+                    "module": "backtester",
+                    "status": "completed",
+                    "parent_run_id": parent_run_id,
+                    "completed_at": self._now_iso(),
+                    "result_type": "usdt_perpetual",
+                    **self._replay_registry_metadata(replay),
+                }
+            )
         rows = results.get("selected_optimum")
         for item in results.get("window_backtests", []):
             result = item.get("oos_result")
@@ -2911,18 +3312,26 @@ class _RunOrchestrationMixin:
             owner = result.app_artifact_owner
             request = result.native_request
             if owner != self._wfa_oos_artifact_owner(parent_run_id, request):
-                raise ValueError("WFA selected child ownership differs from actual request")
+                raise ValueError(
+                    "WFA selected child ownership differs from actual request"
+                )
             child_id = owner["run_id"]
             child_strategy = strategy_run_from_engine_request(request)
-            child_strategy["metadata"].update({
-                "source_workflow": request["workflow"]["workflow_id"],
-                "parent_run_id": parent_run_id,
-                "wfa_window_id": item["window_id"],
-                "engine_request_hash": request["request_hash"],
-                "resolved_params": dict(request["workflow"].get("resolved_parameters") or {}),
-                "source_window": dict(request["workflow"].get("window") or {}),
-            })
-            self.registry.write_snapshot_file(child_id, "strategy_run.json", child_strategy)
+            child_strategy["metadata"].update(
+                {
+                    "source_workflow": request["workflow"]["workflow_id"],
+                    "parent_run_id": parent_run_id,
+                    "wfa_window_id": item["window_id"],
+                    "engine_request_hash": request["request_hash"],
+                    "resolved_params": dict(
+                        request["workflow"].get("resolved_parameters") or {}
+                    ),
+                    "source_window": dict(request["workflow"].get("window") or {}),
+                }
+            )
+            self.registry.write_snapshot_file(
+                child_id, "strategy_run.json", child_strategy
+            )
             native = result.native_result
             report = result.validation_report["result_validation"]
             metadata = result.shared_artifact_metadata
@@ -2930,36 +3339,80 @@ class _RunOrchestrationMixin:
             canonical_path = index_path.parent / "canonical_result_bundle.json"
             canonical = json.loads(read_native_text(canonical_path, encoding="utf-8"))
             batch_id = canonical["run_id"]
-            payload = {"result_type":"usdt_perpetual", "perpetual_backtest_results":[native],
-                "perpetual_result_validations":[report],
-                "perpetual_batch_run_id":batch_id,
-                "results":[{"Backtest_id":native["candidate_id"],"strategy_id":native["candidate_id"],"result_type":"usdt_perpetual","params":{}}],
-                "shared_artifact_metadata":metadata,
-                "portfolio_matrix_summary":{"schema_version":"portfolio_matrix_summary.v1","shared_artifact_metadata":metadata,"rows":[matrix_row(native,report,result.config)]},
-                "exported_files":[str(index_path),str(canonical_path)]}
-            self.registry.write_snapshot_file(child_id, "wfa_native_execution.json", {
-                "parent_run_id":parent_run_id,"window_id":item["window_id"],"request":request,
-                "native_result":native,"validation_report":report,"shared_artifact_metadata":metadata})
+            payload = {
+                "result_type": "usdt_perpetual",
+                "perpetual_backtest_results": [native],
+                "perpetual_result_validations": [report],
+                "perpetual_batch_run_id": batch_id,
+                "results": [
+                    {
+                        "Backtest_id": native["candidate_id"],
+                        "strategy_id": native["candidate_id"],
+                        "result_type": "usdt_perpetual",
+                        "params": {},
+                    }
+                ],
+                "shared_artifact_metadata": metadata,
+                "portfolio_matrix_summary": {
+                    "schema_version": "portfolio_matrix_summary.v1",
+                    "shared_artifact_metadata": metadata,
+                    "rows": [matrix_row(native, report, result.config)],
+                },
+                "exported_files": [str(index_path), str(canonical_path)],
+            }
+            self.registry.write_snapshot_file(
+                child_id,
+                "wfa_native_execution.json",
+                {
+                    "parent_run_id": parent_run_id,
+                    "window_id": item["window_id"],
+                    "request": request,
+                    "native_result": native,
+                    "validation_report": report,
+                    "shared_artifact_metadata": metadata,
+                },
+            )
             self._write_backtest_result_index(child_id, payload)
             self._write_portfolio_matrix_summary(child_id, payload)
             artifacts = self._collect_directory_artifacts(Path(owner["managed_root"]))
             manifest = self._build_artifact_manifest(child_id, artifacts)
-            self._publish_result_package(run_id=child_id,workflow="backtester",artifacts=artifacts,
-                backtest_results=payload,artifact_manifest=manifest)
-            self.registry.write_registry_entry({"run_id":child_id,"module":"backtester","status":"completed",
-                "parent_run_id":parent_run_id,"completed_at":self._now_iso(),"result_type":"usdt_perpetual"})
-            mask = (rows["window_id"] == item["window_id"]) & (rows["objective"] == item["objective"])
-            rows.loc[mask,"linked_backtest_run_id"] = child_id
-            rows.loc[mask,"linked_backtest_id"] = native["candidate_id"]
+            self._publish_result_package(
+                run_id=child_id,
+                workflow="backtester",
+                artifacts=artifacts,
+                backtest_results=payload,
+                artifact_manifest=manifest,
+            )
+            self.registry.write_registry_entry(
+                {
+                    "run_id": child_id,
+                    "module": "backtester",
+                    "status": "completed",
+                    "parent_run_id": parent_run_id,
+                    "completed_at": self._now_iso(),
+                    "result_type": "usdt_perpetual",
+                }
+            )
+            mask = (rows["window_id"] == item["window_id"]) & (
+                rows["objective"] == item["objective"]
+            )
+            rows.loc[mask, "linked_backtest_run_id"] = child_id
+            rows.loc[mask, "linked_backtest_id"] = native["candidate_id"]
 
     @serialized_projection("metrics")
     @serialized_projection("projection")
     def _publish_wfa_projection(
-        self, run_id, artifacts, results, data_lineage_manifest,
+        self,
+        run_id,
+        artifacts,
+        results,
+        data_lineage_manifest,
     ):
         """Bind WFA projection assembly and publication to one generation."""
         artifact_manifest = self._build_artifact_manifest(run_id, artifacts)
-        chart_artifacts = self._write_wfa_chart_payloads(run_id, [Path(io_path(path)) for path in artifacts])
+        chart_artifacts = self._write_wfa_chart_payloads(
+            run_id, [Path(io_path(path)) for path in artifacts]
+        )
         if chart_artifacts:
             artifact_manifest["artifacts"].extend(chart_artifacts)
         self.registry.write_artifact_manifest(run_id, artifact_manifest)
@@ -3033,8 +3486,12 @@ class _RunOrchestrationMixin:
                 if result is None:
                     continue
                 if getattr(result, "account_model", None) == "usdt_perpetual":
-                    window_backtest_refs[(int(item["window_id"]),str(item["objective"]))] = {
-                        "run_id":result.app_artifact_owner["run_id"],"backtest_id":result.native_result["candidate_id"]}
+                    window_backtest_refs[
+                        (int(item["window_id"]), str(item["objective"]))
+                    ] = {
+                        "run_id": result.app_artifact_owner["run_id"],
+                        "backtest_id": result.native_result["candidate_id"],
+                    }
                     continue
                 window_id = int(item.get("window_id") or 0)
                 objective = str(item.get("objective") or "")
@@ -3170,7 +3627,9 @@ class _RunOrchestrationMixin:
                 )
             processed_count = int(summary.get("success", 0) or 0)
             failed_count = int(summary.get("failed", 0) or 0)
-            expected_count = len(backtest_results.get("cash_matrix_results") or [backtest_results])
+            expected_count = len(
+                backtest_results.get("cash_matrix_results") or [backtest_results]
+            )
             if processed_count != expected_count or failed_count != 0:
                 task_errors = [
                     str(task.get("error") or "").strip()
@@ -3241,7 +3700,9 @@ class _RunOrchestrationMixin:
         ):
             return None
         if isinstance(backtest_results.get("cash_performance"), dict):
-            self._required_result_validation(backtest_results.get("cash_native_validation"))
+            self._required_result_validation(
+                backtest_results.get("cash_native_validation")
+            )
             return None
         summary = {
             "executed": False,
@@ -3317,33 +3778,84 @@ class _RunOrchestrationMixin:
             "Checking every backtest result",
         )
         cash_children = backtest_results.get("cash_matrix_results")
-        if isinstance(cash_children,list):
-            requests=backtest_results.get("cash_engine_requests") or []
-            if len(cash_children)!=len(requests) or not cash_children:
+        if isinstance(cash_children, list):
+            requests = backtest_results.get("cash_engine_requests") or []
+            if len(cash_children) != len(requests) or not cash_children:
                 raise ValueError("cash matrix validation candidate set differs")
-            validations={};reports=[]
-            for child,request in zip(cash_children,requests,strict=True):
-                ledger=child["cash_ledger_result"];valuation=child["cash_valuation_result"]
-                ledger_validation=self._validate_cash_ledger_result(run_id=run_id,result=ledger)
-                valuation_validation=self._validate_cash_valuation_result(run_id=run_id,result=valuation,ledger_result=ledger,
-                    engine_request=request,cash_runtime_reason=child.get("_cash_runtime_reason"),runner_bundle_id=child.get("market_data_bundle_id"),
-                    runner_bundle_hash=child.get("_market_data_bundle_hash"),source_bundle_id=source_bundle_id,source_content_hash=source_content_hash)
-                performance=child["cash_performance"];report=self._required_result_validation(child["cash_native_validation"])
-                if (performance["request_hash"]!=request["request_hash"] or performance["candidate_id"]!=ledger.strategy_id
-                    or performance["source_content_hash"]!=source_content_hash or performance["result_hash"]!=report["result_hash"]
-                    or performance["nav_source_sha256"]!=valuation.artifacts["valuation_series"]["sha256"]):
-                    raise ValueError("cash matrix native/result/source identity differs")
-                if ledger.strategy_id in validations:raise ValueError("cash matrix duplicate candidate")
-                child["cash_valuation_validation"]=valuation_validation
-                validations[ledger.strategy_id]={"ledger":ledger_validation,"valuation":valuation_validation,"native":report}
+            validations = {}
+            reports = []
+            for child, request in zip(cash_children, requests, strict=True):
+                ledger = child["cash_ledger_result"]
+                valuation = child["cash_valuation_result"]
+                ledger_validation = self._validate_cash_ledger_result(
+                    run_id=run_id, result=ledger
+                )
+                valuation_validation = self._validate_cash_valuation_result(
+                    run_id=run_id,
+                    result=valuation,
+                    ledger_result=ledger,
+                    engine_request=request,
+                    cash_runtime_reason=child.get("_cash_runtime_reason"),
+                    runner_bundle_id=child.get("market_data_bundle_id"),
+                    runner_bundle_hash=child.get("_market_data_bundle_hash"),
+                    source_bundle_id=source_bundle_id,
+                    source_content_hash=source_content_hash,
+                )
+                performance = child["cash_performance"]
+                report = self._required_result_validation(
+                    child["cash_native_validation"]
+                )
+                if (
+                    performance["request_hash"] != request["request_hash"]
+                    or performance["candidate_id"] != ledger.strategy_id
+                    or performance["source_content_hash"] != source_content_hash
+                    or performance["result_hash"] != report["result_hash"]
+                    or performance["nav_source_sha256"]
+                    != valuation.artifacts["valuation_series"]["sha256"]
+                ):
+                    raise ValueError(
+                        "cash matrix native/result/source identity differs"
+                    )
+                if ledger.strategy_id in validations:
+                    raise ValueError("cash matrix duplicate candidate")
+                child["cash_valuation_validation"] = valuation_validation
+                validations[ledger.strategy_id] = {
+                    "ledger": ledger_validation,
+                    "valuation": valuation_validation,
+                    "native": report,
+                }
                 reports.append(report)
-            payload={"schema_version":"cash_matrix_validation.v1","status":"valid","run_id":run_id,"candidates":validations,
-                "source_bundle_id":source_bundle_id,"source_content_hash":source_content_hash,"execution_counts":backtest_results["execution_counts"]}
-            self.registry.write_snapshot_file(run_id,"cash_matrix_validation.json",payload)
-            self.registry.write_snapshot_file(run_id,"result_validation_report.json",{"schema_version":"result_validation_batch.v1","status":"valid","validated_results":len(reports),"result_hashes":[report["result_hash"] for report in reports],"reports":reports})
-            self._write_cash_canonical_bundle(run_id,backtest_results)
-            self._mark_stage(stage_status,"valid","completed","Validated every Rust cash matrix candidate")
-            emit("valid",f"Validated {len(reports)} independent Rust cash accounts")
+            payload = {
+                "schema_version": "cash_matrix_validation.v1",
+                "status": "valid",
+                "run_id": run_id,
+                "candidates": validations,
+                "source_bundle_id": source_bundle_id,
+                "source_content_hash": source_content_hash,
+                "execution_counts": backtest_results["execution_counts"],
+            }
+            self.registry.write_snapshot_file(
+                run_id, "cash_matrix_validation.json", payload
+            )
+            self.registry.write_snapshot_file(
+                run_id,
+                "result_validation_report.json",
+                {
+                    "schema_version": "result_validation_batch.v1",
+                    "status": "valid",
+                    "validated_results": len(reports),
+                    "result_hashes": [report["result_hash"] for report in reports],
+                    "reports": reports,
+                },
+            )
+            self._write_cash_canonical_bundle(run_id, backtest_results)
+            self._mark_stage(
+                stage_status,
+                "valid",
+                "completed",
+                "Validated every Rust cash matrix candidate",
+            )
+            emit("valid", f"Validated {len(reports)} independent Rust cash accounts")
             return payload
         cash_ledger_result = backtest_results.get("cash_ledger_result")
         if isinstance(cash_ledger_result, CashLedgerOnlyResult):
@@ -3365,9 +3877,7 @@ class _RunOrchestrationMixin:
                         cash_runtime_reason=backtest_results.get(
                             "_cash_runtime_reason"
                         ),
-                        runner_bundle_id=backtest_results.get(
-                            "market_data_bundle_id"
-                        ),
+                        runner_bundle_id=backtest_results.get("market_data_bundle_id"),
                         runner_bundle_hash=backtest_results.get(
                             "_market_data_bundle_hash"
                         ),
@@ -3382,19 +3892,33 @@ class _RunOrchestrationMixin:
                     backtest_results["cash_valuation_validation"] = valuation_validation
                 performance = backtest_results.get("cash_performance")
                 if isinstance(performance, dict):
-                    report = self._required_result_validation(backtest_results.get("cash_native_validation"))
-                    if (performance.get("request_hash") != cash_ledger_result.request_hash
-                        or performance.get("source_content_hash") != cash_ledger_result.source_content_hash
-                        or performance.get("candidate_id") != cash_ledger_result.strategy_id
+                    report = self._required_result_validation(
+                        backtest_results.get("cash_native_validation")
+                    )
+                    if (
+                        performance.get("request_hash")
+                        != cash_ledger_result.request_hash
+                        or performance.get("source_content_hash")
+                        != cash_ledger_result.source_content_hash
+                        or performance.get("candidate_id")
+                        != cash_ledger_result.strategy_id
                         or performance.get("result_hash") != report["result_hash"]
-                        or performance.get("nav_source_sha256") != valuation_result.artifacts["valuation_series"]["sha256"]):
+                        or performance.get("nav_source_sha256")
+                        != valuation_result.artifacts["valuation_series"]["sha256"]
+                    ):
                         raise ValueError("cash performance/native NAV identity differs")
-                    self.registry.write_snapshot_file(run_id, "result_validation_report.json", {
-                        "schema_version":"result_validation_batch.v1", "status":"valid", "validated_results":1,
-                        "result_hashes":[report["result_hash"]], "reports":[report],
-                    })
+                    self.registry.write_snapshot_file(
+                        run_id,
+                        "result_validation_report.json",
+                        {
+                            "schema_version": "result_validation_batch.v1",
+                            "status": "valid",
+                            "validated_results": 1,
+                            "result_hashes": [report["result_hash"]],
+                            "reports": [report],
+                        },
+                    )
                     self._write_cash_canonical_bundle(run_id, backtest_results)
-
 
             except Exception as exc:
                 self._mark_stage(stage_status, "valid", "failed", str(exc))
@@ -3525,10 +4049,16 @@ class _RunOrchestrationMixin:
     ) -> Dict[str, Any]:
         from utils.filename_utils import artifact_run_id_from_canonical_id
 
-        if result.schema_version not in {"cash_ledger_result.v1", "cash_ledger_result.v2"} or result.result_type != "cash_ledger_only":
+        if (
+            result.schema_version
+            not in {"cash_ledger_result.v1", "cash_ledger_result.v2"}
+            or result.result_type != "cash_ledger_only"
+        ):
             raise ValueError("cash_ledger_artifact_invalid: result schema differs")
         if result.performance_claims is not False:
-            raise ValueError("cash_ledger_artifact_invalid: performance claims must be disabled")
+            raise ValueError(
+                "cash_ledger_artifact_invalid: performance claims must be disabled"
+            )
         artifact_refs: List[Dict[str, Any]] = []
         expected_run_id = artifact_run_id_from_canonical_id(result.strategy_id)
         if result.status == "filled":
@@ -3540,28 +4070,50 @@ class _RunOrchestrationMixin:
                 required["execution_projection"] = "cash_execution_projection.v1"
             for key, schema in required.items():
                 artifact = result.artifacts.get(key)
-                if not isinstance(artifact, dict) or artifact.get("schema_version") != schema:
-                    raise ValueError(f"cash_ledger_artifact_invalid: {key} schema differs")
+                if (
+                    not isinstance(artifact, dict)
+                    or artifact.get("schema_version") != schema
+                ):
+                    raise ValueError(
+                        f"cash_ledger_artifact_invalid: {key} schema differs"
+                    )
                 path = Path(str(artifact.get("path") or "")).resolve()
                 if not io_is_file(path):
-                    raise ValueError(f"cash_ledger_artifact_invalid: {key} path is unavailable")
+                    raise ValueError(
+                        f"cash_ledger_artifact_invalid: {key} path is unavailable"
+                    )
                 digest = hashlib.sha256(io_read_bytes(path)).hexdigest()
                 if digest != str(artifact.get("sha256") or ""):
-                    raise ValueError(f"cash_ledger_artifact_invalid: {key} hash differs")
+                    raise ValueError(
+                        f"cash_ledger_artifact_invalid: {key} hash differs"
+                    )
                 rows = int(pq.ParquetFile(io_path(path)).metadata.num_rows)
                 if rows != int(artifact.get("row_count", -1)):
-                    raise ValueError(f"cash_ledger_artifact_invalid: {key} row count differs")
+                    raise ValueError(
+                        f"cash_ledger_artifact_invalid: {key} row count differs"
+                    )
                 artifact_refs.append(
-                    {"artifact_type": schema, "path": str(path), "sha256": digest, "row_count": rows}
+                    {
+                        "artifact_type": schema,
+                        "path": str(path),
+                        "sha256": digest,
+                        "row_count": rows,
+                    }
                 )
                 if key in {"fill_lineage", "execution_projection"}:
-                    manifest_path = Path(str(artifact.get("manifest_path") or "")).resolve()
+                    manifest_path = Path(
+                        str(artifact.get("manifest_path") or "")
+                    ).resolve()
                     if not io_is_file(manifest_path):
-                        raise ValueError("cash_ledger_artifact_invalid: lineage manifest is unavailable")
+                        raise ValueError(
+                            "cash_ledger_artifact_invalid: lineage manifest is unavailable"
+                        )
                     manifest_bytes = io_read_bytes(manifest_path)
                     manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
                     if manifest_hash != str(artifact.get("manifest_sha256") or ""):
-                        raise ValueError("cash_ledger_artifact_invalid: lineage manifest hash differs")
+                        raise ValueError(
+                            "cash_ledger_artifact_invalid: lineage manifest hash differs"
+                        )
                     manifest = json.loads(manifest_bytes)
                     if (
                         manifest.get("schema_version") != schema
@@ -3573,23 +4125,33 @@ class _RunOrchestrationMixin:
                         or manifest.get("artifact_file_sha256") != digest
                         or int(manifest.get("row_count", -1)) != rows
                     ):
-                        raise ValueError("cash_ledger_artifact_invalid: lineage provenance differs")
+                        raise ValueError(
+                            "cash_ledger_artifact_invalid: lineage provenance differs"
+                        )
                     artifact_refs.append(
                         {
-                            "artifact_type": schema.removesuffix(".v1") + "_manifest.v1",
+                            "artifact_type": schema.removesuffix(".v1")
+                            + "_manifest.v1",
                             "path": str(manifest_path),
                             "sha256": manifest_hash,
                             "row_count": 1,
                         }
                     )
         elif result.status != "no_trade" or result.artifacts:
-            raise ValueError("cash_ledger_artifact_invalid: no-trade result has artifacts or invalid status")
-        if result.realized_pnl_atoms is not None and result.position_quantity_atoms == "0":
+            raise ValueError(
+                "cash_ledger_artifact_invalid: no-trade result has artifacts or invalid status"
+            )
+        if (
+            result.realized_pnl_atoms is not None
+            and result.position_quantity_atoms == "0"
+        ):
             if result.position_basis_atoms != "0" or (
                 int(result.cash_atoms) - int(result.starting_cash_atoms)
                 != int(result.realized_pnl_atoms)
             ):
-                raise ValueError("cash_ledger_artifact_invalid: closed-position realized PnL differs from cash")
+                raise ValueError(
+                    "cash_ledger_artifact_invalid: closed-position realized PnL differs from cash"
+                )
         return {
             "schema_version": "cash_ledger_validation.v1",
             "status": "valid",
@@ -3634,7 +4196,9 @@ class _RunOrchestrationMixin:
             or result.terminal_liquidation is not False
             or result.total_return_status != "unavailable"
         ):
-            raise ValueError("cash_valuation_artifact_invalid: result identity or claim differs")
+            raise ValueError(
+                "cash_valuation_artifact_invalid: result identity or claim differs"
+            )
         no_trade_flat = ledger_result.status == "no_trade"
         if no_trade_flat:
             request = engine_request if isinstance(engine_request, dict) else {}
@@ -3642,16 +4206,16 @@ class _RunOrchestrationMixin:
             decision_plan = self._dict_or_empty(strategy.get("decision_plan"))
             signals = self._dict_or_empty(decision_plan.get("signals"))
             simulation = self._dict_or_empty(request.get("simulation"))
-            capability = self._dict_or_empty(
-                simulation.get("cash_quantity_capability")
-            )
+            capability = self._dict_or_empty(simulation.get("cash_quantity_capability"))
             window = self._dict_or_empty(
                 self._dict_or_empty(request.get("workflow")).get("window")
             )
             target_weight = signals.get("target_weight")
             position = self._dict_or_empty(signals.get("position_decision"))
             if position.get("kind") == "long_flat":
-                target_weight = self._dict_or_empty(decision_plan.get("allocation")).get("long_weight")
+                target_weight = self._dict_or_empty(
+                    decision_plan.get("allocation")
+                ).get("long_weight")
             policy_matches = (
                 request.get("schema_version") == "engine_request.v2"
                 and strategy.get("strategy_id") == ledger_result.strategy_id
@@ -3660,7 +4224,12 @@ class _RunOrchestrationMixin:
                 and isinstance(target_weight, (int, float))
                 and not isinstance(target_weight, bool)
                 and target_weight == 1
-                and capability.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+                and capability.get("schema_version")
+                in {
+                    "cash_quantity_execution.v3",
+                    "cash_quantity_execution.v4",
+                    "cash_quantity_execution.v5",
+                }
                 and cash_runtime_reason == "no_entry_signal"
                 and source_bundle_id == ledger_result.source_bundle_id
                 and source_bundle_id == result.source_bundle_id
@@ -3688,21 +4257,32 @@ class _RunOrchestrationMixin:
             or int(result.observed_mark_count) != int(result.expected_mark_count)
             or result.window_start > result.window_end
         ):
-            raise ValueError("cash_valuation_artifact_invalid: no-trade flat result is unsupported")
+            raise ValueError(
+                "cash_valuation_artifact_invalid: no-trade flat result is unsupported"
+            )
         expected_run_id = artifact_run_id_from_canonical_id(result.strategy_id)
         artifact = result.artifacts.get("valuation_series")
-        if not isinstance(artifact, dict) or artifact.get("schema_version") != "cash_valuation_series.v1":
+        if (
+            not isinstance(artifact, dict)
+            or artifact.get("schema_version") != "cash_valuation_series.v1"
+        ):
             raise ValueError("cash_valuation_artifact_invalid: series schema differs")
         path = Path(str(artifact.get("path") or "")).resolve()
         manifest_path = Path(str(artifact.get("manifest_path") or "")).resolve()
         if not io_is_file(path) or not io_is_file(manifest_path):
-            raise ValueError("cash_valuation_artifact_invalid: series path is unavailable")
+            raise ValueError(
+                "cash_valuation_artifact_invalid: series path is unavailable"
+            )
         digest = hashlib.sha256(io_read_bytes(path)).hexdigest()
         if digest != str(artifact.get("sha256") or ""):
             raise ValueError("cash_valuation_artifact_invalid: series hash differs")
         rows = int(pq.ParquetFile(io_path(path)).metadata.num_rows)
-        if rows != int(result.observed_mark_count) or rows != int(artifact.get("row_count", -1)):
-            raise ValueError("cash_valuation_artifact_invalid: series row count differs")
+        if rows != int(result.observed_mark_count) or rows != int(
+            artifact.get("row_count", -1)
+        ):
+            raise ValueError(
+                "cash_valuation_artifact_invalid: series row count differs"
+            )
         manifest_bytes = io_read_bytes(manifest_path)
         manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
         if manifest_hash != str(artifact.get("manifest_sha256") or ""):
@@ -3724,13 +4304,19 @@ class _RunOrchestrationMixin:
             "artifact_file_sha256": digest,
         }
         if any(manifest.get(key) != value for key, value in expected_manifest.items()):
-            raise ValueError("cash_valuation_artifact_invalid: manifest provenance differs")
+            raise ValueError(
+                "cash_valuation_artifact_invalid: manifest provenance differs"
+            )
         try:
             frame = pd.read_parquet(io_path(path))
         except Exception as exc:
-            raise ValueError("cash_valuation_artifact_invalid: series is unreadable") from exc
+            raise ValueError(
+                "cash_valuation_artifact_invalid: series is unreadable"
+            ) from exc
         if len(frame.index) != rows:
-            raise ValueError("cash_valuation_artifact_invalid: loaded row count differs")
+            raise ValueError(
+                "cash_valuation_artifact_invalid: loaded row count differs"
+            )
         required_columns = {
             "stable_mark_event_id",
             "source_row_id",
@@ -3749,10 +4335,13 @@ class _RunOrchestrationMixin:
             required_columns.add("event_time_ns")
         if not required_columns.issubset(frame.columns):
             raise ValueError("cash_valuation_artifact_invalid: series columns differ")
-        if frame["stable_mark_event_id"].duplicated().any() or frame[
-            ["source_row_id", "source_identity"]
-        ].isna().any().any():
-            raise ValueError("cash_valuation_artifact_invalid: mark source identity differs")
+        if (
+            frame["stable_mark_event_id"].duplicated().any()
+            or frame[["source_row_id", "source_identity"]].isna().any().any()
+        ):
+            raise ValueError(
+                "cash_valuation_artifact_invalid: mark source identity differs"
+            )
         if no_trade_flat:
             try:
                 event_dates = pd.to_datetime(
@@ -3771,8 +4360,16 @@ class _RunOrchestrationMixin:
                 raise ValueError("cash_valuation_artifact_invalid: mark window differs")
         for row in frame.to_dict(orient="records"):
             if row.get("account_scope") == "shared_candidate_wallet":
-                from runtime_contracts.cash_portfolio_projection import validate_portfolio_row
-                validate_portfolio_row(row, result.currency,signed=result.valuation_model_id=="sealed_raw_common_close_shared_stock_margin_r2")
+                from runtime_contracts.cash_portfolio_projection import (
+                    validate_portfolio_row,
+                )
+
+                validate_portfolio_row(
+                    row,
+                    result.currency,
+                    signed=result.valuation_model_id
+                    == "sealed_raw_common_close_shared_stock_margin_r2",
+                )
                 continue
             try:
                 atom_keys = (
@@ -3786,19 +4383,29 @@ class _RunOrchestrationMixin:
                     "nav_atoms",
                 )
                 if any(
-                    not isinstance(row[key], str)
-                    or not row[key].lstrip("-").isdigit()
+                    not isinstance(row[key], str) or not row[key].lstrip("-").isdigit()
                     for key in atom_keys
                 ):
                     raise ValueError("atom columns must be integer strings")
-                mark, cash, quantity, basis, entry_fee_pool, market_value, unrealized, nav = (
-                    int(row[key]) for key in atom_keys
-                )
+                (
+                    mark,
+                    cash,
+                    quantity,
+                    basis,
+                    entry_fee_pool,
+                    market_value,
+                    unrealized,
+                    nav,
+                ) = (int(row[key]) for key in atom_keys)
             except (TypeError, ValueError) as exc:
-                raise ValueError("cash_valuation_artifact_invalid: exact atoms are invalid") from exc
+                raise ValueError(
+                    "cash_valuation_artifact_invalid: exact atoms are invalid"
+                ) from exc
             receivable_text = row.get("receivable_atoms", "0")
             if not isinstance(receivable_text, str) or not receivable_text.isdigit():
-                raise ValueError("cash_valuation_artifact_invalid: receivable atoms invalid")
+                raise ValueError(
+                    "cash_valuation_artifact_invalid: receivable atoms invalid"
+                )
             receivable = int(receivable_text)
             row_identity_invalid = (
                 mark <= 0
@@ -3819,8 +4426,11 @@ class _RunOrchestrationMixin:
                 )
             elif quantity == 0:
                 accounting_invalid = (
-                    basis != 0 or entry_fee_pool != 0 or market_value != 0
-                    or unrealized != 0 or nav != cash + receivable
+                    basis != 0
+                    or entry_fee_pool != 0
+                    or market_value != 0
+                    or unrealized != 0
+                    or nav != cash + receivable
                 )
             else:
                 accounting_invalid = (
@@ -3830,12 +4440,21 @@ class _RunOrchestrationMixin:
                     or cash + market_value + receivable != nav
                 )
             if row_identity_invalid or accounting_invalid:
-                raise ValueError("cash_valuation_artifact_invalid: exact accounting identity differs")
+                raise ValueError(
+                    "cash_valuation_artifact_invalid: exact accounting identity differs"
+                )
         if result.nav_status == "available":
-            if not rows or str(int(frame.iloc[-1]["nav_atoms"])) != result.final_nav_atoms:
-                raise ValueError("cash_valuation_artifact_invalid: final NAV differs from series")
+            if (
+                not rows
+                or str(int(frame.iloc[-1]["nav_atoms"])) != result.final_nav_atoms
+            ):
+                raise ValueError(
+                    "cash_valuation_artifact_invalid: final NAV differs from series"
+                )
         elif result.final_nav_atoms is not None:
-            raise ValueError("cash_valuation_artifact_invalid: unavailable NAV has a final value")
+            raise ValueError(
+                "cash_valuation_artifact_invalid: unavailable NAV has a final value"
+            )
         return {
             "schema_version": "cash_valuation_validation.v1",
             "status": "valid",
@@ -3854,7 +4473,9 @@ class _RunOrchestrationMixin:
                 "reason": "no_entry_signal",
                 "starting_cash_atoms": ledger_result.starting_cash_atoms,
                 "financial_event_count": "0",
-            } if no_trade_flat else None,
+            }
+            if no_trade_flat
+            else None,
             "nav_status": result.nav_status,
             "series_complete": result.series_complete,
             "final_nav_atoms": result.final_nav_atoms,
@@ -3909,32 +4530,58 @@ class _RunOrchestrationMixin:
             ):
                 continue
             bundle_paths = self._dict_or_empty(candidate.get("bundle_paths"))
-            if backtest_results.get('result_type') == 'usdt_perpetual':
-                from backtester.PerpetualResult_backtester import publication_contexts, publication_artifacts
-                managed_root = snapshot_dir / 'managed_artifacts'
+            if backtest_results.get("result_type") == "usdt_perpetual":
+                from backtester.PerpetualResult_backtester import (
+                    publication_contexts,
+                    publication_artifacts,
+                )
+
+                managed_root = snapshot_dir / "managed_artifacts"
                 contexts = publication_contexts(backtest_results, managed_root)
-                if all(result.get('result_materialization') == 'summary_only' for result, _, _ in contexts):
-                    metadata = self._dict_or_empty(backtest_results.get('shared_artifact_metadata'))
-                    from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
+                if all(
+                    result.get("result_materialization") == "summary_only"
+                    for result, _, _ in contexts
+                ):
+                    metadata = self._dict_or_empty(
+                        backtest_results.get("shared_artifact_metadata")
+                    )
+                    from runtime_contracts.candidate_detail_locator import (
+                        load_candidate_detail_index,
+                    )
+
                     for result, report, owner_root in contexts:
                         publication_artifacts(result, report, owner_root)
-                        indexed = load_candidate_detail_index(metadata, managed_root=managed_root,
-                            candidate_id=result['candidate_id'])
-                        ref = indexed.get('summary_refs', {}).get(result['candidate_id'])
-                        if not ref or ref.get('request_hash') != result['request_hash']:
-                            raise ValueError('Summary canonical index identity differs')
+                        indexed = load_candidate_detail_index(
+                            metadata,
+                            managed_root=managed_root,
+                            candidate_id=result["candidate_id"],
+                        )
+                        ref = indexed.get("summary_refs", {}).get(
+                            result["candidate_id"]
+                        )
+                        if not ref or ref.get("request_hash") != result["request_hash"]:
+                            raise ValueError("Summary canonical index identity differs")
                     eligible.append(resolved)
                     continue
             equity_raw = bundle_paths.get("execution_equity_curve") or bundle_paths.get(
                 "equity_curve"
             )
-            equity_paths = [equity_raw] if isinstance(equity_raw, str) and equity_raw.strip() else []
+            equity_paths = (
+                [equity_raw]
+                if isinstance(equity_raw, str) and equity_raw.strip()
+                else []
+            )
             if not equity_paths:
-                candidates = candidate.get('candidates')
+                candidates = candidate.get("candidates")
                 if not isinstance(candidates, list) or len(candidates) != len(reports):
                     continue
-                equity_paths = [self._dict_or_empty(row.get('table_paths')).get('execution_equity_curve')
-                    or self._dict_or_empty(row.get('table_paths')).get('equity_curve') for row in candidates]
+                equity_paths = [
+                    self._dict_or_empty(row.get("table_paths")).get(
+                        "execution_equity_curve"
+                    )
+                    or self._dict_or_empty(row.get("table_paths")).get("equity_curve")
+                    for row in candidates
+                ]
             owned = True
             for raw in equity_paths:
                 if not isinstance(raw, str) or not raw.strip():
@@ -3973,13 +4620,22 @@ class _RunOrchestrationMixin:
         plus the one shared artifact manifest, and materializes only the one
         metrics input stream required by the downstream contract.
         """
-        if backtest_results.get('result_type') == 'usdt_perpetual':
-            from backtester.PerpetualResult_backtester import publication_artifacts, publication_contexts
-            managed_root = self.registry.resolve_run_paths(run_id)['snapshot_dir'] / 'managed_artifacts'
+        if backtest_results.get("result_type") == "usdt_perpetual":
+            from backtester.PerpetualResult_backtester import (
+                publication_artifacts,
+                publication_contexts,
+            )
+
+            managed_root = (
+                self.registry.resolve_run_paths(run_id)["snapshot_dir"]
+                / "managed_artifacts"
+            )
             contexts = publication_contexts(backtest_results, managed_root)
-            if reports != [report for _,report,_ in contexts]:
-                raise ValueError('perpetual_result: native report stage coverage differs')
-            for result,report,owner_root in contexts:
+            if reports != [report for _, report, _ in contexts]:
+                raise ValueError(
+                    "perpetual_result: native report stage coverage differs"
+                )
+            for result, report, owner_root in contexts:
                 publication_artifacts(result, report, owner_root)
             # Full native output already owns its canonical bundle and sole index.
             # Continue through the existing authoritative resolver; never rebuild
@@ -4167,7 +4823,9 @@ class _RunOrchestrationMixin:
                 if str(role_path) not in artifact_paths:
                     artifact_paths.append(str(role_path))
 
-        configs = self._dict_or_empty(backtest_results.get("resolved_candidate_configs"))
+        configs = self._dict_or_empty(
+            backtest_results.get("resolved_candidate_configs")
+        )
         if len(rows) != len(reports):
             raise ValueError("matrix candidate and validation counts disagree")
         candidate_ids = {
@@ -4200,10 +4858,13 @@ class _RunOrchestrationMixin:
                                     "candidate_count": metadata["candidate_count"],
                                     "candidate_index_schema": metadata["index_schema"],
                                     "candidate_index_path": metadata["index_path"],
-                                    "candidate_index_content_hash": metadata["index_content_hash"],
+                                    "candidate_index_content_hash": metadata[
+                                        "index_content_hash"
+                                    ],
                                 }
                             }
-                            if metadata.get("schema_version") == "shared_matrix_artifact_metadata.v2"
+                            if metadata.get("schema_version")
+                            == "shared_matrix_artifact_metadata.v2"
                             else {}
                         ),
                     },
@@ -4224,7 +4885,10 @@ class _RunOrchestrationMixin:
             except ValueError:
                 continue
             body = json.loads(io_read_text(path, encoding="utf-8"))
-            if isinstance(body, dict) and body.get("schema_version") == "canonical_result_bundle.v1":
+            if (
+                isinstance(body, dict)
+                and body.get("schema_version") == "canonical_result_bundle.v1"
+            ):
                 existing_bundles[path] = body
         if len(existing_bundles) > 1:
             raise ValueError("matrix publication has ambiguous canonical metadata")
@@ -4239,19 +4903,26 @@ class _RunOrchestrationMixin:
             if (
                 len(by_id) != len(existing_rows)
                 or set(by_id) != candidate_ids
-                or self._dict_or_empty(existing.get("validation")).get("status") != "valid"
+                or self._dict_or_empty(existing.get("validation")).get("status")
+                != "valid"
             ):
-                raise ValueError("existing canonical candidate identities disagree with results")
+                raise ValueError(
+                    "existing canonical candidate identities disagree with results"
+                )
             for candidate in candidates:
                 previous = by_id[candidate["strategy_id"]]
-                previous_validation = self._dict_or_empty(previous.get("run_validation"))
+                previous_validation = self._dict_or_empty(
+                    previous.get("run_validation")
+                )
                 if (
                     previous_validation.get("status") != "valid"
                     or previous_validation.get("result_validation")
                     != candidate["run_validation"]["result_validation"]
                     or (configs and previous.get("config") != candidate["config"])
                 ):
-                    raise ValueError("existing canonical candidate evidence disagrees with results")
+                    raise ValueError(
+                        "existing canonical candidate evidence disagrees with results"
+                    )
             # Preserve the full candidate's accounting, feature and config evidence.
             candidates = [by_id[candidate["strategy_id"]] for candidate in candidates]
 

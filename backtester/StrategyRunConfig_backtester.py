@@ -206,8 +206,12 @@ def normalize_strategy_run_config(
     """
 
     from backtester.PerpetualConfig_backtester import validate_authoring
+
     validate_authoring(raw_config)
-    from backtester.StockPriceBasisConfig_backtester import validate_authoring as validate_stock_authoring
+    from backtester.StockPriceBasisConfig_backtester import (
+        validate_authoring as validate_stock_authoring,
+    )
+
     validate_stock_authoring(raw_config)
     raw = deepcopy(dict(raw_config or {}))
     if is_strategy_run_schema_version(
@@ -465,8 +469,7 @@ def validate_evaluation_policy_contract(payload: Any) -> None:
         or payload["start_mode"] not in EVALUATION_START_MODES
     ):
         raise StrategyRunConfigError(
-            "data.evaluation_policy.start_mode must be one of: "
-            "cold_start, prehistory"
+            "data.evaluation_policy.start_mode must be one of: cold_start, prehistory"
         )
 
 
@@ -589,6 +592,7 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     out["data"] = _dict(out.get("data"))
     if "tradable_benchmark" in out["data"]:
         from backtester.PerpetualBenchmark_backtester import validate_declaration
+
         validate_declaration(out)
     if "evaluation_policy" in out["data"]:
         validate_evaluation_policy_contract(out["data"]["evaluation_policy"])
@@ -781,9 +785,7 @@ def _validate_sealed_bundle_reuse_contract(payload: Any) -> None:
     if not isinstance(content_hash, str) or not re.fullmatch(
         r"[0-9a-f]{64}", content_hash
     ):
-        raise StrategyRunConfigError(
-            "data.sealed_bundle_reuse.content_hash is invalid"
-        )
+        raise StrategyRunConfigError("data.sealed_bundle_reuse.content_hash is invalid")
 
 
 def _validate_timeline_target_action_contract(config: Mapping[str, Any]) -> None:
@@ -922,7 +924,9 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
     }
     if long_flat:
         if "short_weight" in allocation:
-            raise StrategyRunConfigError("long_flat must not declare allocation.short_weight")
+            raise StrategyRunConfigError(
+                "long_flat must not declare allocation.short_weight"
+            )
     else:
         required_weights["short_weight"] = lambda value: value < 0.0
     for name, predicate in required_weights.items():
@@ -981,12 +985,16 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
             "signals.position_decision.same_target_policy=hold_until_change requires next-open actions"
         )
     capability = _dict(_dict(config.get("simulation")).get("cash_quantity_capability"))
-    if capability and capability.get("schema_version") != "cash_quantity_execution.v5" and (
-        capability.get("schema_version") != "cash_quantity_execution.v3"
-        or not long_flat
-        or same_target_policy != "hold_until_change"
-        or actions != next_open_actions
-        or allocation.get("long_weight") != 1
+    if (
+        capability
+        and capability.get("schema_version") != "cash_quantity_execution.v5"
+        and (
+            capability.get("schema_version") != "cash_quantity_execution.v3"
+            or not long_flat
+            or same_target_policy != "hold_until_change"
+            or actions != next_open_actions
+            or allocation.get("long_weight") != 1
+        )
     ):
         raise StrategyRunConfigError(
             "cash position_decision requires v3 long_flat, hold_until_change, next-open and long_weight=1"
@@ -1237,31 +1245,77 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
     if isinstance(capability, dict):
         legacy = capability.pop("stock_basis_action_policy", None)
         if legacy is not None:
-            if "stock_price_basis_policy" in capability or "corporate_actions" in capability or legacy.get("dividend_policy") != "ex_date_receivable_not_spendable":
+            if (
+                "stock_price_basis_policy" in capability
+                or "corporate_actions" in capability
+                or legacy.get("dividend_policy") != "ex_date_receivable_not_spendable"
+            ):
                 raise StrategyRunConfigError("conflicting legacy stock policy")
-            price = dict(legacy); price.pop("dividend_policy")
+            price = dict(legacy)
+            price.pop("dividend_policy")
             capability["stock_price_basis_policy"] = price
-            capability["corporate_actions"] = {"mode":"source_required", "source":"same_provider"}
+            capability["corporate_actions"] = {
+                "mode": "source_required",
+                "source": "same_provider",
+            }
         actions = capability.get("corporate_actions")
-        if actions is not None and actions.get("schema_version") not in {"corporate_action_policy.v2", "corporate_action_policy.v3"}:
-            if actions not in ({"mode":"disabled"}, {"mode":"source_required","source":"same_provider"}):
+        if actions is not None and actions.get("schema_version") not in {
+            "corporate_action_policy.v2",
+            "corporate_action_policy.v3",
+        }:
+            if actions not in (
+                {"mode": "disabled"},
+                {"mode": "source_required", "source": "same_provider"},
+            ):
                 raise StrategyRunConfigError("invalid legacy corporate_actions")
             legacy_actions = actions["mode"] == "source_required"
             if "stock_price_basis_policy" in capability:
-                capability["corporate_actions"] = {"schema_version":"corporate_action_policy.v2", "event_clock_policy":"ex_date_open_assumed",
-                    "dividends": {"mode":"source_required","source":"same_provider"} if legacy_actions else {"mode":"not_modeled"},
-                    "splits":{"mode":"verified_none","source":"same_provider"}}
+                capability["corporate_actions"] = {
+                    "schema_version": "corporate_action_policy.v2",
+                    "event_clock_policy": "ex_date_open_assumed",
+                    "dividends": {"mode": "source_required", "source": "same_provider"}
+                    if legacy_actions
+                    else {"mode": "not_modeled"},
+                    "splits": {"mode": "verified_none", "source": "same_provider"},
+                }
         elif actions is not None:
-            if set(actions) != {"schema_version","event_clock_policy","dividends","splits"} or actions["event_clock_policy"] != "ex_date_open_assumed":
+            if (
+                set(actions)
+                != {"schema_version", "event_clock_policy", "dividends", "splits"}
+                or actions["event_clock_policy"] != "ex_date_open_assumed"
+            ):
                 raise StrategyRunConfigError("invalid corporate_action_policy.v2")
-            if actions["dividends"] not in ({"mode":"not_modeled"}, {"mode":"source_required","source":"same_provider"}):
+            if actions["dividends"] not in (
+                {"mode": "not_modeled"},
+                {"mode": "source_required", "source": "same_provider"},
+            ):
                 raise StrategyRunConfigError("invalid dividends policy")
-            allowed_splits = ({"mode":"source_required","source":"same_provider","fractional_share_policy":"simulated_cash_in_lieu_at_effective_open"},) if actions["schema_version"] == "corporate_action_policy.v3" else ({"mode":"verified_none","source":"same_provider"}, {"mode":"source_required","source":"same_provider"})
+            allowed_splits = (
+                (
+                    {
+                        "mode": "source_required",
+                        "source": "same_provider",
+                        "fractional_share_policy": "simulated_cash_in_lieu_at_effective_open",
+                    },
+                )
+                if actions["schema_version"] == "corporate_action_policy.v3"
+                else (
+                    {"mode": "verified_none", "source": "same_provider"},
+                    {"mode": "source_required", "source": "same_provider"},
+                )
+            )
             if actions["splits"] not in allowed_splits:
                 raise StrategyRunConfigError("invalid splits policy")
     unknown_sections = sorted(
         set(simulation)
-        - {"account", "venue", "clock", "cash_quantity_capability", "instrument_terms", "perpetual_execution_config"}
+        - {
+            "account",
+            "venue",
+            "clock",
+            "cash_quantity_capability",
+            "instrument_terms",
+            "perpetual_execution_config",
+        }
     )
     if unknown_sections:
         raise StrategyRunConfigError(
@@ -1291,38 +1345,101 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
         "tie_breaker": "source_then_sequence",
         **_dict(simulation.get("clock")),
     }
-    actions = _dict(_dict(simulation.get("cash_quantity_capability")).get("corporate_actions"))
-    from backtester.StockPriceBasisConfig_backtester import dividends_required as any_required_dividends
-    required_dividends = any_required_dividends(_dict(simulation.get("cash_quantity_capability")))
+    actions = _dict(
+        _dict(simulation.get("cash_quantity_capability")).get("corporate_actions")
+    )
+    from backtester.StockPriceBasisConfig_backtester import (
+        dividends_required as any_required_dividends,
+    )
+
+    required_dividends = any_required_dividends(
+        _dict(simulation.get("cash_quantity_capability"))
+    )
     if legacy_actions and "dividend_settlement_policy" not in account:
-        account["dividend_settlement_policy"] = {"schema_version":"dividend_settlement_policy.v2", "kind":"simulated_after_ex_date", "delay_calendar_days":30}
+        account["dividend_settlement_policy"] = {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": 30,
+        }
         account["dividend_settlement_provenance"] = "legacy_default_materialized"
     policy = account.get("dividend_settlement_policy")
-    if policy is not None and policy.get("schema_version") == "simulated_dividend_settlement.v1":
-        legacy_constants = {"schema_version":"simulated_dividend_settlement.v1", "kind":"ex_date_calendar_delay",
-            "session_rule":"first_available_session_open_on_or_after_due", "settlement_source":"simulation_policy_not_provider_payment"}
-        if set(policy) != {*legacy_constants,"delay_calendar_days"} or any(policy.get(key) != value for key,value in legacy_constants.items()):
-            raise StrategyRunConfigError("invalid explicit legacy dividend settlement policy")
+    if (
+        policy is not None
+        and policy.get("schema_version") == "simulated_dividend_settlement.v1"
+    ):
+        legacy_constants = {
+            "schema_version": "simulated_dividend_settlement.v1",
+            "kind": "ex_date_calendar_delay",
+            "session_rule": "first_available_session_open_on_or_after_due",
+            "settlement_source": "simulation_policy_not_provider_payment",
+        }
+        if set(policy) != {*legacy_constants, "delay_calendar_days"} or any(
+            policy.get(key) != value for key, value in legacy_constants.items()
+        ):
+            raise StrategyRunConfigError(
+                "invalid explicit legacy dividend settlement policy"
+            )
         if not legacy_actions:
-            raise StrategyRunConfigError("legacy settlement conflicts with new corporate policy")
-        account["dividend_settlement_policy"] = policy = {"schema_version":"dividend_settlement_policy.v2", "kind":"simulated_after_ex_date", "delay_calendar_days":policy["delay_calendar_days"]}
+            raise StrategyRunConfigError(
+                "legacy settlement conflicts with new corporate policy"
+            )
+        account["dividend_settlement_policy"] = policy = {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": policy["delay_calendar_days"],
+        }
         account["dividend_settlement_provenance"] = "legacy_explicit_converted"
     if required_dividends and policy is None:
-        raise StrategyRunConfigError("source_required dividends require explicit settlement policy")
+        raise StrategyRunConfigError(
+            "source_required dividends require explicit settlement policy"
+        )
     if not required_dividends and policy is not None:
         raise StrategyRunConfigError("not_modeled dividends cannot settle")
     if policy is not None:
-        only = policy == {"schema_version":"dividend_settlement_policy.v2", "kind":"receivable_only"}
-        delayed = (set(policy) == {"schema_version","kind","delay_calendar_days"} and policy.get("schema_version") == "dividend_settlement_policy.v2" and policy.get("kind") == "simulated_after_ex_date" and type(policy.get("delay_calendar_days")) is int and 1 <= policy["delay_calendar_days"] <= 3660)
-        if (account.get("account_type") != "cash" and not (account.get("account_type")=="margin" and _dict(simulation.get("cash_quantity_capability")).get("schema_version")=="cash_quantity_execution.v5")) or not (only or delayed):
+        only = policy == {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "receivable_only",
+        }
+        delayed = (
+            set(policy) == {"schema_version", "kind", "delay_calendar_days"}
+            and policy.get("schema_version") == "dividend_settlement_policy.v2"
+            and policy.get("kind") == "simulated_after_ex_date"
+            and type(policy.get("delay_calendar_days")) is int
+            and 1 <= policy["delay_calendar_days"] <= 3660
+        )
+        if (
+            account.get("account_type") != "cash"
+            and not (
+                account.get("account_type") == "margin"
+                and _dict(simulation.get("cash_quantity_capability")).get(
+                    "schema_version"
+                )
+                == "cash_quantity_execution.v5"
+            )
+        ) or not (only or delayed):
             raise StrategyRunConfigError("invalid dividend_settlement_policy.v2")
     if policy is not None:
-        account.setdefault("dividend_settlement_provenance","explicit")
-    reinvestment = account.setdefault("dividend_reinvestment_policy", {"schema_version":"dividend_reinvestment_policy.v1", "mode":"none"})
-    if not isinstance(reinvestment, dict) or set(reinvestment) != {"schema_version","mode"} or reinvestment.get("schema_version") != "dividend_reinvestment_policy.v1" or reinvestment.get("mode") not in {"none","simulated_same_asset"}:
+        account.setdefault("dividend_settlement_provenance", "explicit")
+    reinvestment = account.setdefault(
+        "dividend_reinvestment_policy",
+        {"schema_version": "dividend_reinvestment_policy.v1", "mode": "none"},
+    )
+    if (
+        not isinstance(reinvestment, dict)
+        or set(reinvestment) != {"schema_version", "mode"}
+        or reinvestment.get("schema_version") != "dividend_reinvestment_policy.v1"
+        or reinvestment.get("mode") not in {"none", "simulated_same_asset"}
+    ):
         raise StrategyRunConfigError("invalid dividend_reinvestment_policy.v1")
-    if reinvestment["mode"] == "simulated_same_asset" and (not required_dividends or account.get("account_type") != "cash" or not policy or policy.get("kind") != "simulated_after_ex_date"):
-        raise StrategyRunConfigError("simulated_same_asset requires cash source_required dividends and simulated_after_ex_date settlement")
+    if reinvestment["mode"] == "simulated_same_asset" and (
+        not required_dividends
+        or account.get("account_type") != "cash"
+        or not policy
+        or policy.get("kind") != "simulated_after_ex_date"
+    ):
+        raise StrategyRunConfigError(
+            "simulated_same_asset requires cash source_required dividends and simulated_after_ex_date settlement"
+        )
     _reject_unknown_fields(
         account,
         {
@@ -1410,7 +1527,9 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
         raise StrategyRunConfigError("Unknown simulation.clock semantics")
     materialized = {"account": account, "venue": venue, "clock": clock}
     if "perpetual_execution_config" in simulation:
-        materialized["perpetual_execution_config"] = deepcopy(simulation["perpetual_execution_config"])
+        materialized["perpetual_execution_config"] = deepcopy(
+            simulation["perpetual_execution_config"]
+        )
     if "cash_quantity_capability" in simulation:
         capability = simulation["cash_quantity_capability"]
         if not isinstance(capability, Mapping):
@@ -1420,8 +1539,12 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
         materialized["cash_quantity_capability"] = deepcopy(dict(capability))
     if "instrument_terms" in simulation:
         terms = simulation["instrument_terms"]
-        if not isinstance(terms, list) or any(not isinstance(item, Mapping) for item in terms):
-            raise StrategyRunConfigError("simulation.instrument_terms must be an array of objects")
+        if not isinstance(terms, list) or any(
+            not isinstance(item, Mapping) for item in terms
+        ):
+            raise StrategyRunConfigError(
+                "simulation.instrument_terms must be an array of objects"
+            )
         materialized["instrument_terms"] = deepcopy(terms)
     return materialized
 
@@ -1442,7 +1565,10 @@ def _align_simulated_account_with_risk(
         account["account_type"] = "margin"
     if requires_margin and not leverage_limit_explicit:
         account["leverage_limit"] = required_leverage
-    if requires_margin and account.get("account_type") not in {"margin", "usdt_perpetual"}:
+    if requires_margin and account.get("account_type") not in {
+        "margin",
+        "usdt_perpetual",
+    }:
         raise StrategyRunConfigError(
             "Short or leveraged strategies require simulation.account.account_type=margin"
         )
@@ -1697,6 +1823,7 @@ def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
 
     if "perpetual_execution_config" in _dict(config.get("simulation")):
         from backtester.PerpetualConfig_backtester import validate_fill
+
         validate_fill(_dict(config.get("fill_model")))
         return
     fill_model = _dict(config.get("fill_model"))
@@ -1782,10 +1909,7 @@ def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
             signal.setdefault("months", list(range(1, 13)))
         if signal:
             signals[signal_name] = signal
-    if (
-        allocation_method == "position_state"
-        and not signals.get("position_decision")
-    ):
+    if allocation_method == "position_state" and not signals.get("position_decision"):
         signals.setdefault("target_weight", float(allocation["target_weight"]))
 
     config["fill_model"] = fill_model
@@ -2293,8 +2417,14 @@ def _combo_guard(config: Mapping[str, Any]) -> Dict[str, Any]:
         "hard_cap_combos": combo_limits.get("hard_cap_combos"),
         "estimated_total_combos": total_combos,
         "domain_count": total_combos,
-        "selected_count": len(combo_limits["execution_selection"]) if "execution_selection" in combo_limits else total_combos,
-        **({"execution_selection":deepcopy(combo_limits["execution_selection"])} if "execution_selection" in combo_limits else {}),
+        "selected_count": len(combo_limits["execution_selection"])
+        if "execution_selection" in combo_limits
+        else total_combos,
+        **(
+            {"execution_selection": deepcopy(combo_limits["execution_selection"])}
+            if "execution_selection" in combo_limits
+            else {}
+        ),
         "window_cap_combos": combo_limits.get("window_cap_combos"),
     }
 

@@ -75,11 +75,24 @@ class DataLoaderAutorunner:
                 instrument_terms=instrument_terms,
             )
         )
-        calendar_fields=(strategy.get("decision_plan") or {}).get("computed_fields") or []
-        months=[field.get("start_lag") for field in calendar_fields if field.get("op")=="indicator.calendar_return" and field.get("sampling")=="month_end"]
+        calendar_fields = (strategy.get("decision_plan") or {}).get(
+            "computed_fields"
+        ) or []
+        months = [
+            field.get("start_lag")
+            for field in calendar_fields
+            if field.get("op") == "indicator.calendar_return"
+            and field.get("sampling") == "month_end"
+        ]
         if months:
-            if any(isinstance(value,bool) or not isinstance(value,int) or value<=0 for value in months):raise ValueError("calendar-return source history requires resolved positive month lags")
-            spec["completed_month_history"]=max(months)
+            if any(
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                for value in months
+            ):
+                raise ValueError(
+                    "calendar-return source history requires resolved positive month lags"
+                )
+            spec["completed_month_history"] = max(months)
         provider = str(spec.get("provider") or spec.get("source") or "").strip().lower()
         try:
             external_provider = canonical_provider_id(provider) if provider else None
@@ -102,11 +115,26 @@ class DataLoaderAutorunner:
             progress_callback=progress_callback,
         )
         from backtester.StockPriceBasisConfig_backtester import bind_request_source
-        if bind_request_source(engine_request,getattr(loader,"stock_price_basis_policy_binding",None),bundle.manifest_path):
+
+        if bind_request_source(
+            engine_request,
+            getattr(loader, "stock_price_basis_policy_binding", None),
+            bundle.manifest_path,
+        ):
             import json
-            receipt_path=Path(output_root)/"stock_source_binding.json"
-            with receipt_path.open("x",encoding="utf-8") as stream:
-                json.dump({"request_hash":engine_request["request_hash"],"stock_price_basis_policy":engine_request["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"]},stream,indent=2)
+
+            receipt_path = Path(output_root) / "stock_source_binding.json"
+            with receipt_path.open("x", encoding="utf-8") as stream:
+                json.dump(
+                    {
+                        "request_hash": engine_request["request_hash"],
+                        "stock_price_basis_policy": engine_request["simulation"][
+                            "cash_quantity_capability"
+                        ]["stock_price_basis_policy"],
+                    },
+                    stream,
+                    indent=2,
+                )
         bundle.validate_against_engine_request(engine_request)
         manifest = bundle.read_manifest()
         execution_stream = manifest["execution_stream"]
@@ -149,11 +177,13 @@ class DataLoaderAutorunner:
             raise ValueError("EngineRequest simulation must be an object")
         requested_cash_capability = request_simulation.get("cash_quantity_capability")
         requested_instrument_terms = request_simulation.get("instrument_terms")
-        is_cash_v3 = (
-            isinstance(requested_cash_capability, dict)
-            and requested_cash_capability.get("schema_version")
-            in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
-        )
+        is_cash_v3 = isinstance(
+            requested_cash_capability, dict
+        ) and requested_cash_capability.get("schema_version") in {
+            "cash_quantity_execution.v3",
+            "cash_quantity_execution.v4",
+            "cash_quantity_execution.v5",
+        }
         if not is_cash_v3:
             if cash_quantity_capability is not None or instrument_terms is not None:
                 raise ValueError(

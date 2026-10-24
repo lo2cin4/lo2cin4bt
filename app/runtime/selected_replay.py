@@ -156,7 +156,7 @@ class SelectedReplayService:
         from runtime_transport import rust_core_bridge as bridge
         from runtime_contracts.windows_path_io import read_bytes, read_text, io_path
         from backtester.EngineRequest_backtester import validate_engine_request
-        from backtester.PerpetualResult_backtester import validated_response, publication_artifacts
+        from backtester.PerpetualResult_backtester import validated_response
         emit = emit or (lambda stage, message: None)
         record = _read_json(plan.stage_dir / 'request.json')
         entry = self.registry.load_registry_entry(plan.source_run_id)

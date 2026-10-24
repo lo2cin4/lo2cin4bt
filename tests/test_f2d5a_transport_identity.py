@@ -62,10 +62,7 @@ def _supported_request() -> dict:
 
 def _delay_reference_availability(table: pa.Table) -> pa.Table:
     index = table.schema.get_field_index("available_timestamp")
-    values = [
-        value + dt.timedelta(days=2)
-        for value in table.column(index).to_pylist()
-    ]
+    values = [value + dt.timedelta(days=2) for value in table.column(index).to_pylist()]
     return table.set_column(
         index,
         "available_timestamp",
@@ -131,9 +128,7 @@ def test_f2d5a_direct_bridge_records_loaded_binary_and_sealed_response(
     assert runner_mod._supports_rust_effective_context_route(request, manifest)
 
     legacy_request = copy.deepcopy(request)
-    legacy_request["data_requirements"]["evaluation_policy"]["start_mode"] = (
-        "legacy"
-    )
+    legacy_request["data_requirements"]["evaluation_policy"]["start_mode"] = "legacy"
     assert not runner_mod._supports_rust_effective_context_route(
         legacy_request, manifest
     )
@@ -233,13 +228,15 @@ def test_f2d5a_direct_bridge_accepts_asof_offset_zero_with_sealed_mapping(
         owned_client.close(graceful=True)
 
     candidate = result["results"][0]
-    assert candidate["execution_identity"]["engine_request_hash"] == request["request_hash"]
+    assert (
+        candidate["execution_identity"]["engine_request_hash"]
+        == request["request_hash"]
+    )
     assert candidate["days"] == 4
 
 
 @pytest.mark.golden
-def test_f2d5a_v2_validator_rejects_asof_offset_zero_before_sealed_runtime(
-) -> None:
+def test_f2d5a_v2_validator_rejects_asof_offset_zero_before_sealed_runtime() -> None:
     bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
@@ -267,7 +264,9 @@ def test_f2d5a_batch_accepts_two_asof_candidates_with_bound_identity(
     )
     second = copy.deepcopy(request)
     second["strategy"]["base_strategy_id"] = "f2d5a_transport_identity_second"
-    second["strategy"]["strategy_id"] = "f2d5a_transport_identity_second:single_backtest:fixed"
+    second["strategy"]["strategy_id"] = (
+        "f2d5a_transport_identity_second:single_backtest:fixed"
+    )
     second["request_id"] = "f2d5a_transport_identity_second"
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     second["request_hash"] = request_mod.engine_request_hash(second)
@@ -280,8 +279,14 @@ def test_f2d5a_batch_accepts_two_asof_candidates_with_bound_identity(
     assert batch["execution_mode"] == "grouped"
     assert batch["request_count"] == 2
     assert [candidate["days"] for candidate in batch["result"]["results"]] == [4, 4]
-    assert batch["result"]["results"][0]["execution_identity"]["engine_request_hash"] == request["request_hash"]
-    assert batch["result"]["results"][1]["execution_identity"]["engine_request_hash"] == second["request_hash"]
+    assert (
+        batch["result"]["results"][0]["execution_identity"]["engine_request_hash"]
+        == request["request_hash"]
+    )
+    assert (
+        batch["result"]["results"][1]["execution_identity"]["engine_request_hash"]
+        == second["request_hash"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -297,7 +302,7 @@ def test_f2d5a_formal_producer_rejects_late_or_missing_raw_reference(
     bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
-    request = _supported_request()
+    _unused_request = _supported_request()
     from runtime_transport.engine_service_client import EngineServiceError
 
     with pytest.raises(EngineServiceError) as caught:
@@ -315,9 +320,9 @@ def test_f2d5a_deferred_proof_rejects_stale_max_age(tmp_path: Path) -> None:
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
     request = _supported_request()
-    request["data_requirements"]["external_features"][0]["availability"][
-        "max_age"
-    ] = "P0D"
+    request["data_requirements"]["external_features"][0]["availability"]["max_age"] = (
+        "P0D"
+    )
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     request["request_hash"] = request_mod.engine_request_hash(request)
     manifest, bundle_root = _seal_kospi_sndk_reference_bundle(
@@ -336,9 +341,7 @@ def test_f2d5a_deferred_proof_rejects_wrong_feature_identity(tmp_path: Path) -> 
     if not bridge.rust_core_available():
         pytest.skip("Rust core is unavailable")
     request = _supported_request()
-    request["data_requirements"]["external_features"][0]["feature_id"] = (
-        "wrong_feature"
-    )
+    request["data_requirements"]["external_features"][0]["feature_id"] = "wrong_feature"
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     request["request_hash"] = request_mod.engine_request_hash(request)
     manifest, bundle_root = _seal_kospi_sndk_reference_bundle(
@@ -412,7 +415,9 @@ def test_f2d5a_batch_rejects_later_invalid_candidate_before_artifact_materializa
     )
     second = copy.deepcopy(request)
     second["strategy"]["base_strategy_id"] = "f2d5a_transport_identity_invalid"
-    second["strategy"]["strategy_id"] = "f2d5a_transport_identity_invalid:single_backtest:fixed"
+    second["strategy"]["strategy_id"] = (
+        "f2d5a_transport_identity_invalid:single_backtest:fixed"
+    )
     second["request_id"] = "f2d5a_transport_identity_invalid"
     second["simulation"]["fill_model"]["actions"][0]["action"] = "unknown_action"
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
