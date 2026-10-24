@@ -229,14 +229,39 @@ class CashPriceChartContract:
             raise ValueError('candidate instrument differs from sealed source')
         restored_source = None
         if not coinbase_raw:
-            bound_path = snapshot / 'bound_engine_request.json'
-            bound = json.loads(read_text(bound_path, encoding='utf-8'))
+            collection_name = entry.get('replay_request_collection')
+            if collection_name:
+                relative = Path(collection_name)
+                if relative.is_absolute() or '..' in relative.parts:
+                    raise ValueError('request collection escapes state root')
+                collection = (service.registry.app_paths['root'] / relative).resolve()
+                collection.relative_to(snapshot)
+                if collection.is_symlink() or Path(io_path(collection)).stat().st_size > 32 * 1024 * 1024:
+                    raise ValueError('request collection path or size invalid')
+                artifact(collection)
+                requests = json.loads(read_text(collection, encoding='utf-8'))
+                selected = [request for request in requests
+                            if request.get('strategy', {}).get('strategy_id') == candidate_id]
+                if len(selected) != 1:
+                    raise ValueError('candidate request identity differs')
+                bound = selected[0]
+            else:
+                # Existing single runs bind their saved request to the authenticated
+                # native request hash below; a Matrix run-level ID cannot match.
+                bound_path = snapshot / 'bound_engine_request.json'
+                bound_path.resolve().relative_to(snapshot)
+                if bound_path.is_symlink() or Path(io_path(bound_path)).stat().st_size > 32 * 1024 * 1024:
+                    raise ValueError('bound request path or size invalid')
+                bound = json.loads(read_text(bound_path, encoding='utf-8'))
+            if bound.get('strategy', {}).get('strategy_id') != candidate_id:
+                raise ValueError('candidate request identity differs')
             if bound.get('request_hash') != identity['request_hash']:
                 from backtester.EvaluationInterval_backtester import resolve_evaluation_interval, apply_evaluation_interval
                 interval = resolve_evaluation_interval(engine_request=bound, manifest=manifest,
                     execution_session_labels=source_session_labels)
                 bound = apply_evaluation_interval(bound, interval)
-            if bound.get('request_hash') != identity['request_hash']:
+            if (bound.get('request_hash') != identity['request_hash']
+                or bound.get('strategy', {}).get('strategy_id') != candidate_id):
                 raise ValueError('price source bound request differs')
             capability = bound['simulation']['cash_quantity_capability']
             effective = dict(capability, **capability.get('instrument_policies', {}).get(instrument, {}))

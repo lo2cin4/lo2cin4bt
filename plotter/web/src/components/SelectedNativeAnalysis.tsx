@@ -22,7 +22,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
   const reasonText=(reason?:string|null)=>({
     no_positive_running_peak:text('沒有正數歷史高點。','No positive running peak.'),
     non_positive_opening_equity:text('期初淨值不是正數。','Opening equity is not positive.'),
-    no_negative_drawdown:text('沒有負回撤可作分母。','No negative drawdown supplies a denominator.'),
+    no_negative_drawdown:text('期間內沒有回撤，因此不計算恢復因子。','There was no drawdown during this period, so the recovery factor is not calculated.'),
     no_positive_pnl:text('沒有已平倉盈利交易。','No completed winning trades.'),
     no_completed_cycles:text('沒有已平倉交易。','No completed trades.'),
     no_losing_pnl:text('沒有虧損金額可作分母。','No losing amount supplies a denominator.'),
@@ -80,7 +80,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     <div className="kpi-compact-list">{visibleFields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
       <span className="kpi-compact-label">{label} <InfoHint label={label} body={help[key]} /></span><span className="kpi-compact-value" title={String(key==='positive_gini'?trade.data?.positive_gini:((key==='average_drawdown'||key==='recovery_factor'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key])} data-testid={'selected-native-'+key}>{display}</span>
     </div>)}</div>
-    {noCompletedCycles && <p>{text('尚無已平倉樣本，勝率及交易報酬圖表暫無資料。','No completed-cycle samples yet; win rate and trade-return charts have no data.')}</p>}
+    {noCompletedCycles && <p>{text('未有已平倉交易，勝率及交易報酬暫不適用。','There are no completed trades; win rate and trade returns do not apply yet.')}</p>}
     {noCompletedCycles && reportIssue('equity') && <p role="status">{reportIssue('equity')}</p>}
     <details data-testid="selected-native-method"><summary>{text('計算方式與交易報酬關聯','Calculation method and trade-return association')} <InfoHint label={text('相鄰交易報酬關聯','Adjacent trade-return association')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text("分析來自完整估值與交易；主績效維持交易日結計算方式，已平倉交易不等同舊版交易次數。",'Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>
     <p className="muted" data-testid="native-acf-summary">{text('相鄰交易報酬關聯','Adjacent trade-return association')}: {acfText}</p></details>
