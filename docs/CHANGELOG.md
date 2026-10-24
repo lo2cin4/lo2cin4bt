@@ -30,6 +30,8 @@ Release date: TBD.
 
 #### 結果與圖表
 
+- 可在 CONFIG 啟用獨立的買入持有基準帳戶，比較策略與基準的資金曲線及績效。支援的現金、永續合約及多資產策略須有完整對應商品、期間及公司事件資料；已有結果可沿用已保存資料補建基準，無須重跑主策略，不會自動下載缺少資料。基準保留交易成本與帳戶條款，等待合法的已完成參考資料後才執行；資料不足時會明示或停止。市場價格參考線與基準帳戶分開顯示。
+
 - 回測頁可查看訂單、實際模擬成交、完整交易週期、現金、持倉及成本，並檢視資金曲線、回撤、月度圖和逐筆紀錄。
 - 可從總覽、參數矩陣開啟所選候選的回測結果；已平倉週期勝率可用於篩選候選，零值與缺值分開顯示。沒有符合計算條件的數據時，相關指標標示未提供。
 - 參數矩陣及 WFA 訓練結果可先保存摘要（Summary），需要詳細紀錄時再使用同一來源補看所選候選；普通回測及選定的樣本外測試可查看完整結果。
@@ -53,6 +55,8 @@ The 2.3.0 draft adds simulated-account backtests and optional dividend reinvestm
 - Ordinary backtests, Parameter Matrix and walk-forward analysis (WFA) remain available. Cross-market strategies use source dates, availability times and age limits to decide whether a signal can be used, avoiding data that was not yet available. Availability assumptions in examples do not establish historical point-in-time correctness.
 
 #### Results and charts
+
+- Opt in through CONFIG to an independent buy-and-hold benchmark account and compare account equity and performance. Supported cash, perpetual-contract and multi-asset strategies require complete instrument, period and corporate-action data. Existing results can add a benchmark using saved data without rerunning the primary strategy or downloading missing data. The benchmark retains trading costs and account terms and waits for legally available completed reference data before execution. Insufficient data is reported or stops execution. Market-price references remain separate from account benchmarks.
 
 - View orders, actual simulated fills, complete trade cycles, cash, positions and costs on the backtest page, alongside equity, drawdown, monthly charts and individual records.
 - Open the selected candidate's backtest from Overview or Parameter Matrix. Filter candidates by closed-cycle win rate, with zero values distinguished from missing values. Metrics are marked unavailable when their calculation requirements are not met.
