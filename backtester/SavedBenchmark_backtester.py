@@ -102,6 +102,9 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
     config = copy.deepcopy(config)
     config['data'].pop('tradable_benchmark', None)
     config['platform']['workflow_id'] = 'single_backtest'
+    config.get('combo_limits', {}).pop('execution_selection', None)
+    config['data'].setdefault('evaluation_policy', dict(contract_version='evaluation-policy.v1',
+        start_mode='prehistory' if window['history_start'] < window['start'] else 'cold_start'))
     config['data']['evaluation_window'] = dict(history_start=window['history_start'], score_start=window['start'], score_end=window['end'])
     # Canonical acquisition dates retain the saved exclusive source end;
     # score_end is inclusive and must not replace that acquisition boundary.
@@ -415,6 +418,21 @@ def _verify_saved_cash(registry, run_id, native_path, request, validation, plan)
         expected_source_bundle_id=plan['source_bundle_id'], expected_source_content_hash=plan['source_content_hash'])
     UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=ledger, output_root=root, expected_run_id=run)
     UnifiedBacktestRunnerBacktester._verify_cash_valuation_artifacts(result=valuation, output_root=root, expected_run_id=run)
+
+
+def produce_config_benchmarks(registry, run_id, config):
+    """Post-publish CONFIG entry uses the identical saved producer and cache."""
+    declaration = (config.get('data') or {}).get('tradable_benchmark')
+    if declaration is None:
+        return []
+    from backtester.PerpetualBenchmark_backtester import validate_declaration
+    validate_declaration(config)
+    package = registry.result_packages.load_committed(run_id)
+    candidates = sorted({a['candidate_id'] for a in package['artifacts']
+        if a['artifact_type'] in ('perpetual_backtest_result.v1', 'cash_valuation_result.v1') and a.get('candidate_id')})
+    if not candidates:
+        raise ValueError('tradable_benchmark: no committed native primary candidate')
+    return [produce_prepared(registry, prepare_saved_benchmark(registry, run_id, cid, declaration)) for cid in candidates]
 
 
 def main():

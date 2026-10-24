@@ -7,20 +7,31 @@ from runtime_contracts.windows_path_io import io_path
 
 def validate_declaration(config):
     data=config.get('data') or {};declaration=data.get('tradable_benchmark')
-    if declaration!={'kind':'buy_and_hold'}:
+    if (not isinstance(declaration,dict) or declaration.get('kind')!='buy_and_hold'
+        or set(declaration)-{'kind','weights'}):
         raise ValueError('tradable_benchmark: unsupported declaration')
     platform=config.get('platform') or {};simulation=config.get('simulation') or {}
-    if (platform.get('workflow_id')!='single_backtest' or platform.get('strategy_profile_id')!='selection_timing_portfolio'
-        or len((config.get('universe') or {}).get('symbols') or [])!=1
-        or 'perpetual_execution_config' not in simulation or not data.get('evaluation_window')
-        or not data.get('evaluation_policy')):
-        raise ValueError('tradable_benchmark: ordinary single-symbol perpetual single_backtest with explicit evaluation window/policy required')
+    symbols=(config.get('universe') or {}).get('symbols') or []
+    cash='cash_quantity_capability' in simulation
+    if (platform.get('workflow_id') not in ('single_backtest','parameter_matrix')
+        or platform.get('strategy_profile_id') not in ('selection_timing_portfolio','allocation_portfolio')
+        or not symbols or not (cash or 'perpetual_execution_config' in simulation)):
+        raise ValueError('tradable_benchmark: native cash/perpetual saved candidate required')
+    if len(symbols)>1:
+        weights=declaration.get('weights')
+        if (not cash or (config.get('allocation') or {}).get('method')!='fixed_weights'
+            or not isinstance(weights,dict) or set(weights)!=set(symbols)
+            or any(isinstance(v,bool) or not isinstance(v,(int,float)) or v<=0 for v in weights.values())
+            or abs(sum(weights.values())-1)>1e-12):
+            raise ValueError('tradable_benchmark: explicit fully invested initial weights required')
+    elif 'weights' in declaration:
+        raise ValueError('tradable_benchmark: single instrument does not accept weights')
     if any((f.get('alignment') or {}).get('policy_version') in ('asof_available.v1','asof_available_v1') for f in data.get('external_features') or []):
         raise ValueError('tradable_benchmark: external as-of is unsupported')
     model=(config.get('fill_model') or {}).get('execution_model')
-    if model not in ('perpetual_ioc_bar_open.v1','perpetual_ioc_bar_timeline.v2'):
+    if not cash and model not in ('perpetual_ioc_bar_open.v1','perpetual_ioc_bar_timeline.v2'):
         raise ValueError('tradable_benchmark: unsupported fill model')
-    if model.endswith('timeline.v2') and (config['fill_model'].get('position_policy') or {}).get('on_entry_signal_while_holding')!='ignore_new_signal':
+    if not cash and model.endswith('timeline.v2') and (config['fill_model'].get('position_policy') or {}).get('on_entry_signal_while_holding')!='ignore_new_signal':
         raise ValueError('tradable_benchmark: timer route is unsupported')
 
 def primary_config(config):

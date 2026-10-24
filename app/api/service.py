@@ -1913,8 +1913,11 @@ class AppAPIService:
         index = AppPayloadService._load_json(snapshot / 'backtest_result_index.json', {})
         rows = index.get('backtests', []) if isinstance(index, dict) else []
         matches = [row for row in rows if isinstance(row, dict) and row.get('backtest_id') == candidate_id]
-        if len(matches) != 1 or matches[0].get('result_type') != 'usdt_perpetual':
-            raise CashFinancialDetailError('perpetual_benchmark_report_type', 'benchmark report requires one formal perpetual candidate')
+        if len(matches) != 1 or matches[0].get('result_type') not in ('usdt_perpetual', 'cash_ledger_only'):
+            raise CashFinancialDetailError('account_benchmark_report_type', 'benchmark report requires one formal native account candidate')
+        if matches[0]['result_type'] == 'cash_ledger_only':
+            from metricstracker.PerpetualBenchmarkReport_metricstracker import load_report
+            return load_report(self.registry, run_id, candidate_id)
         metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
         return self.perpetual_detail_contract.load_benchmark_report(run_id, candidate_id, metadata=metadata)
 

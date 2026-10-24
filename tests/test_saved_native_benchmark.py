@@ -100,3 +100,33 @@ def test_cash_benchmark_supplies_native_summary_without_second_execution(tmp_pat
     request = {'strategy':{'strategy_id':'baseline'},'simulation':{'cash_quantity_capability':{}}}
     execute_benchmark_account(request, {}, tmp_path, tmp_path/'account', Client(), idle_allowance=10)
     assert calls == ['baseline']
+
+
+def test_fresh_config_post_publish_uses_saved_producer_and_admits_explicit_cash_weights(monkeypatch):
+    from backtester import SavedBenchmark_backtester as mod
+    from backtester.PerpetualBenchmark_backtester import validate_declaration
+    config={'platform':{'workflow_id':'single_backtest','strategy_profile_id':'allocation_portfolio'},
+        'simulation':{'cash_quantity_capability':{}},'universe':{'symbols':['A','B']},
+        'data':{'tradable_benchmark':{'kind':'buy_and_hold','weights':{'A':.3,'B':.7}}},
+        'allocation':{'method':'fixed_weights'}}
+    validate_declaration(config)
+    calls=[]
+    class Store:
+        def load_committed(self,run):
+            calls.append(('committed',run))
+            return {'artifacts':[{'artifact_type':'cash_valuation_result.v1','candidate_id':'primary'}]}
+    registry=SimpleNamespace(result_packages=Store())
+    plan={'only':'benchmark'}
+    def prepare(r,run,cid,declaration):
+        assert calls==[('committed','run')]
+        assert declaration==config['data']['tradable_benchmark'] and cid=='primary'
+        return plan
+    def produce(r,p):
+        assert p is plan
+        calls.append(('saved-producer',p));return {'reused':True}
+    monkeypatch.setattr(mod,'prepare_saved_benchmark',prepare)
+    monkeypatch.setattr(mod,'produce_prepared',produce)
+    assert mod.produce_config_benchmarks(registry,'run',config)==[{'reused':True}]
+    config['data']['tradable_benchmark']={'kind':'buy_and_hold'}
+    with pytest.raises(ValueError,match='weights'):
+        validate_declaration(config)

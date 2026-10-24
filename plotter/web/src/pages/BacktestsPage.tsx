@@ -1,3 +1,4 @@
+import {AccountBenchmarkSummary,useNativeBenchmark,pairedAccountTraces} from '../components/AccountBenchmark'
 import {CASH_NATIVE_KEYS,validCashPerformanceContext,validCashLedgerAnalysisContext,validCashAnalysisReports} from '../components/cashAnalysisContext'
 import { displayDecimal, ledgerValueLabel } from '../components/resultPresentation'
 import { useEffect, useMemo, useState } from 'react'
@@ -9,7 +10,7 @@ import { api, AppApiError, type CashPerformanceLink, type CashDetailFamily, type
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { eventTimeLabel, formatRatePercent } from '../strategyPresentation'
-import { exactPerpetualAmount, NativeEquityReportCard, NativeTradeReportCard, NativePricePanel, PerpetualBacktestSections, PerpetualBenchmarkSummary } from '../components/PerpetualBacktestDetail'
+import { exactPerpetualAmount, NativeEquityReportCard, NativeTradeReportCard, NativePricePanel, PerpetualBacktestSections } from '../components/PerpetualBacktestDetail'
 import { CashTargetPlans } from '../components/CashTargetPlans'
 import { SelectedNativeAnalysis } from '../components/SelectedNativeAnalysis'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
@@ -2170,6 +2171,9 @@ export function validCashPerformanceSeries(link:CashPerformanceLink|undefined,pa
 function CashNativePerformance({detail,overview,runId,candidateId,language}:{detail:any;overview:any;runId:string;candidateId:string;language:'en'|'zh-Hant'}) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en,link=detail.cash_performance_link as CashPerformanceLink|undefined
   const valid=validCashPerformanceContext(detail,overview,runId,candidateId)
+  const benchmark=useNativeBenchmark(detail,runId,candidateId)
+  const pair=benchmark.valid && benchmark.report?.available ? benchmark.report : null
+  const visible=useAppStore(state=>state.benchmarkVisible),setVisible=useAppStore(state=>state.setBenchmarkVisible)
   const query=useQuery({queryKey:['cash-native-performance-series',runId,candidateId,link?.available?link.native_result_hash:'missing'],
     queryFn:({signal})=>api.metricsSeries(runId,[candidateId],signal),enabled:valid,retry:false,staleTime:60000})
   const seriesValid=validCashPerformanceSeries(link,query.data),series=seriesValid?query.data?.series?.[0]:null
@@ -2180,8 +2184,10 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
       <div className="metric-grid metric-grid-tight" data-testid="cash-native-metrics">{CASH_NATIVE_KEYS.map(key=><div className="metric-card compact" key={key}>
         <div className="metric-label">{metricLabelWithHint(key,language,undefined,text('指標取自獨立驗證的現金帳戶績效報告，不從帳本估值表推算。','Metrics use the separately validated cash account performance report, not calculations over the ledger valuation table.'))}</div><strong className="metric-value" data-testid={'cash-native-'+key} title={String(row[key])}>{row[key]===null?text('未提供','Unavailable'):formatMetric(key,row[key])}</strong></div>)}</div>
       <p>{text('帳戶幣別','Account currency')}: {link.currency}</p>
+      {pair && <BenchmarkToggleButton visible={visible} onChange={setVisible} language={language} />}
+      <AccountBenchmarkSummary detail={detail} runId={runId} candidateId={candidateId} language={language} />
       {query.isFetching?<p>{text('載入淨值曲線…',"Loading account value…")}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text("帳戶淨值資料未通過核對，暫不繪製曲線。","Account value data failed verification; the curve is not shown.")}</p>:null}
-      {series ? <div data-testid="cash-native-nav"><Plot data={[{type:'scatter',mode:'lines',name:text("帳戶淨值","Account value"),x:series.x,y:series.y}]}
+      {series ? <div data-testid="cash-native-nav"><Plot data={pair ? pairedAccountTraces(pair,link.money_scale,language,visible) : [{type:'scatter',mode:'lines',name:text("帳戶淨值","Account value"),x:series.x,y:series.y}]}
         layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:text('帳戶淨值（','Account value (')+link.currency+text('）',')')})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
         <p data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></p></div>:null}
       <ResultSource label={text('帳戶績效與曲線來源','Account performance and curve sources')} data={{...link,metrics:row,annualization:overview?.annualization??overview?.strategy_summary?.annualization,time_context:overview?.strategy_summary?.time_context,series_sampling:series?.sampling??null}} />
@@ -2791,7 +2797,7 @@ export function BacktestsPage() {
 
           <div className="kpi-panel" data-private-strategy>
             <div className="kpi-panel-title">{language === 'zh-Hant' ? '基準比較' : 'Benchmark Context'}</div>
-            {native ? <PerpetualBenchmarkSummary detail={detail} runId={runId} candidateId={backtestId} language={language} /> :
+            {native ? <AccountBenchmarkSummary detail={detail} runId={runId} candidateId={backtestId} language={language} /> :
             <div className="kpi-compact-list">
               {benchmarkKeys.map((key) => (
                 <div key={key} className="kpi-compact-row">

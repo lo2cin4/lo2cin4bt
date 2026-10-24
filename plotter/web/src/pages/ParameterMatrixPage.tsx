@@ -1,3 +1,4 @@
+import {SelectedAccountBenchmark} from '../components/AccountBenchmark'
 import type { ChangeEvent } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -1016,6 +1017,7 @@ export function ParameterMatrixPage() {
       </SectionCard>
       )}
 
+      <SelectedAccountBenchmark runId={runId} candidateId={detailCandidateId || highlightedBacktestId || payload.rows?.[0]?.backtest_id || ''} language={language} />
       {isTableOnlyParameterReview && detailCandidateId ? <SectionCard title={pm('參數詳情','Selected parameter details')}><div data-testid="single-axis-detail">{candidateDetailPanel}</div></SectionCard> : null}
 
       {shortlistRows.length > 0 && <SectionCard title={singleSavedCandidateReview ? pm('參數詳情','Parameter details') : pm('檢視卡片／短名單','Review cards / shortlist')} subtitle={singleExecutedResult ? undefined : derivedFromExistingResults ? pm('按保存排名比較參數組合；可開啟詳情或前往同一參數組合的回測頁。','Compare candidates in saved rank order; inspect details or open the same backtest.') : t('parameterMatrix.candidateReviewSubtitle')} actions={shortlistViewRows.length > 0 ?

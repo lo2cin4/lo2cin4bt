@@ -566,6 +566,7 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
         except ValueError as exc:
             return JSONResponse(status_code=409, content={'error': {'code': getattr(exc, 'code', 'perpetual_equity_report_invalid'), 'message': str(exc)}})
 
+    @app.get('/api/app/backtests/{run_id}/{backtest_id}/account-benchmark-report')
     @app.get('/api/app/backtests/{run_id}/{backtest_id}/perpetual-benchmark-report')
     def perpetual_benchmark_report(run_id: str, backtest_id: str):
         try:

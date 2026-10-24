@@ -368,8 +368,8 @@ export const api = {
     getJson<CashAnalysis>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-analysis`,signal),
   perpetualTradeReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<PerpetualTradeReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-trade-report`, signal),
-  perpetualBenchmarkReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<PerpetualBenchmarkReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-benchmark-report`, signal),
+  accountBenchmarkReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
+    getJson<PerpetualBenchmarkReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/account-benchmark-report`, signal),
   perpetualEquityReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<PerpetualEquityReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-equity-report`, signal),
   marketPriceReference: (runId: string, candidateId: string, signal?: AbortSignal) =>

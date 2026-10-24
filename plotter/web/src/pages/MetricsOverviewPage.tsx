@@ -1,3 +1,4 @@
+import {AccountBenchmarkSummary,useNativeBenchmark,pairedAccountTraces} from '../components/AccountBenchmark'
 import {SelectedCashCycles} from '../components/SelectedCashCycles'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouterState } from '../routing'
@@ -718,6 +719,8 @@ export function MetricsOverviewPage() {
   const selectedRow = filteredRows.find((row: any) => row.backtest_id === selectedBacktestId) || filteredRows[0]
   const selectedDetail=useSelectedCandidateDetail(runId,selectedRow?.backtest_id||'',Boolean(hasResolvedRun && selectedRow && overviewQuery.data?.result_type!=='portfolio'))
   const nativeSelected=selectedDetail.data?.result_type==='usdt_perpetual'
+  const accountBenchmark=useNativeBenchmark(selectedDetail.data,runId,selectedRow?.backtest_id||'')
+  const accountPair=accountBenchmark.valid && accountBenchmark.report?.available ? accountBenchmark.report : null
   const objective = CATEGORY_OBJECTIVES[effectiveCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
   const objectiveDisplay = cashPriceReference && objective.key === 'excess_return' ? <>{referenceMetricLabel(objective.label)} <InfoHint label={referenceMetricLabel(objective.label)} body={priceReferenceHelp} /></> : metricLabel(language, objective.label)
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
@@ -747,7 +750,8 @@ export function MetricsOverviewPage() {
         customdata: item.backtest_id,
         line: { color: seriesLineColor(index) },
       }))
-    if (referenceAvailable && benchmarkVisible && seriesQuery.data?.benchmark_series) {
+    if(accountPair && benchmarkVisible) series.push(...pairedAccountTraces(accountPair,accountPair.pair_contract.money_scale,language,true).slice(1))
+    if (!accountPair && referenceAvailable && benchmarkVisible && seriesQuery.data?.benchmark_series) {
       series.push({
         x: seriesQuery.data.benchmark_series.x,
         y: seriesQuery.data.benchmark_series.y,
@@ -758,7 +762,7 @@ export function MetricsOverviewPage() {
       })
     }
     return series
-  }, [benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary, referenceAvailable, cashPriceReference, language])
+  }, [accountPair, benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary, referenceAvailable, cashPriceReference, language])
 
   const plottedSeries = seriesQuery.data?.series || []
   const curveCurrencies = plottedSeries.map((item: any) => {
@@ -768,7 +772,7 @@ export function MetricsOverviewPage() {
   })
   const curveCurrency = curveCurrencies.length && curveCurrencies.every((value: unknown) => typeof value === 'string' && value && value === curveCurrencies[0])
     ? curveCurrencies[0] : undefined
-  const showingPriceReference = referenceAvailable && cashPriceReference && benchmarkVisible && Boolean(seriesQuery.data?.benchmark_series)
+  const showingPriceReference = !accountPair && referenceAvailable && cashPriceReference && benchmarkVisible && Boolean(seriesQuery.data?.benchmark_series)
   const equityAxisLabel = showingPriceReference
     ? language === 'zh-Hant' ? '策略淨值／市場價格比較' : 'Strategy equity / Market price comparison'
     : (language === 'zh-Hant' ? '帳戶淨值' : 'Account equity') + (curveCurrency ? ` (${curveCurrency})` : '')
@@ -801,11 +805,11 @@ export function MetricsOverviewPage() {
             ))}
             {!publishedCategories.length ? <option value="">{language === 'zh-Hant' ? '未提供排名分組' : 'Ranking unavailable'}</option> : null}
           </select>
-          {hasUnavailableNativeBenchmark(overviewQuery.data) || cashOverview && referenceStatus !== 'available' ? <span className="muted" data-testid="native-benchmark-unavailable">
+          {accountPair ? <BenchmarkToggleButton visible={benchmarkVisible} language={language} onChange={setBenchmarkVisible} /> : hasUnavailableNativeBenchmark(overviewQuery.data) || cashOverview && referenceStatus !== 'available' ? <span className="muted" data-testid="native-benchmark-unavailable">
             {referenceStatus === 'not_configured' ? (language === 'zh-Hant' ? '未設定比較標的' : 'Comparison instrument not configured') : (language === 'zh-Hant' ? '未保存基準曲線' : 'Benchmark curve not saved')}{' '}
             <InfoHint label={language === 'zh-Hant' ? '基準比較' : 'Benchmark comparison'} body={language === 'zh-Hant'
-              ? '這份結果沒有獨立模擬的可交易基準。市場價格比較線只能比較價格走勢，不能用來比較交易報酬。'
-              : 'This result has no independently simulated tradable benchmark. A market-price reference shows price movements and is not a trading-return comparison.'} />
+              ? '未保存獨立基準帳戶；市場價格線不能視為帳戶報酬。'
+              : 'No saved benchmark account; market prices are not account returns.'} />
           </span> : cashPriceReference ? <><button type="button" className={`text-input text-input-compact benchmark-toggle-button${benchmarkVisible ? ' active' : ''}`} aria-pressed={benchmarkVisible} onClick={() => setBenchmarkVisible(!benchmarkVisible)}>{language === 'zh-Hant' ? (benchmarkVisible ? '隱藏市場價格比較' : '顯示市場價格比較') : (benchmarkVisible ? 'Hide market price comparison' : 'Show market price comparison')}</button><InfoHint label={language === 'zh-Hant' ? '市場價格比較' : 'Market price comparison'} body={priceReferenceHelp} /></> : <BenchmarkToggleButton
             visible={benchmarkVisible}
             language={language}
@@ -961,14 +965,11 @@ export function MetricsOverviewPage() {
         const availableBenchmark = benchmarkContext.filter(([,key]) => hasValue(selectedRow[key]))
         const benchmarkStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {reason_code?: string;label?:string;symbol?:string}})?.benchmark_status
         const benchmarkDifference = {...benchmarkDifferencePresentation(selectedRow.excess_return,language), ...(cashPriceReference ? {label: language === 'zh-Hant' ? '與市場價格的報酬差（百分點）' : 'Return difference vs market price (percentage points)'} : {})}
-        const benchmarkDifferenceHelp = cashPriceReference ? priceReferenceHelp + (language === 'zh-Hant' ? ' 策略報酬減去市場價格報酬，以百分點表示。' : ' Strategy return minus market-price return, in percentage points.') : language==='zh-Hant'
-          ? `策略總報酬 ${formatMetricValue('total_return',selectedRow.total_return)} 減去基準 ${benchmarkStatus?.symbol || benchmarkStatus?.label || '（保存來源未標示）'} 的總報酬 ${formatMetricValue('bah_total_return',selectedRow.bah_total_return)}，以百分點表示；不是相對變動百分比。`
-          : `Strategy total return ${formatMetricValue('total_return',selectedRow.total_return)} minus total return ${formatMetricValue('bah_total_return',selectedRow.bah_total_return)} for benchmark ${benchmarkStatus?.symbol || benchmarkStatus?.label || '(not identified in saved source)'}, in percentage points, not relative percentage change.`
-        const benchmarkMessage = benchmarkStatus?.reason_code === 'benchmark_series_not_materialized'
-          ? language === 'zh-Hant' ? '已設定基準，但本結果未保存可交易買入持有績效' : 'A benchmark is configured, but this result has no saved tradable buy-and-hold performance.'
-          : benchmarkStatus?.reason_code === 'benchmark_not_configured' || benchmarkStatus?.reason_code === 'tradable_benchmark_not_requested'
-            ? language === 'zh-Hant' ? '本次未設定或未請求基準比較' : 'Benchmark comparison was not configured or requested for this run.'
-            : language === 'zh-Hant' ? '本結果未提供可核驗的基準績效資料' : 'This result has no verified benchmark performance data.'
+        const benchmarkDifferenceHelp = (cashPriceReference ? priceReferenceHelp+' ' : '') + (language==='zh-Hant'
+          ? '策略總報酬減比較來源報酬，以百分點表示。'
+          : 'Strategy minus reference return, in percentage points.')
+        const benchmarkMessage = language==='zh-Hant' ? '未保存此比較來源的指標。' : 'No saved metrics for this reference.'
+
 
         return (
           <SectionCard
@@ -1033,6 +1034,7 @@ export function MetricsOverviewPage() {
 
             <div className="snapshot-context-grid">
               {cashOverview && <SelectedCashCycles key={`${runId}:${selectedRow.backtest_id}`} detailQuery={selectedDetail} overview={overviewQuery.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
+              {selectedDetail.data && <AccountBenchmarkSummary detail={selectedDetail.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
               {nativeSelected ? <SelectedNativeAnalysis key={`${runId}:${selectedRow.backtest_id}`} detail={selectedDetail.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} /> : null}
               {!cashOverview && <div className="kpi-panel strategy-rules-panel">
                 <div className="kpi-panel-title">{labelText(language, 'Strategy Rules')}</div>
@@ -1090,7 +1092,7 @@ export function MetricsOverviewPage() {
                 </div>
                 {availableBenchmark.length < benchmarkContext.length && <p className="muted" data-testid="overview-benchmark-status">{availableBenchmark.length
                   ? cashPriceReference ? (language === 'zh-Hant' ? '部分市場價格指標未提供；已顯示保存的可用值。' : 'Some market-price metrics are unavailable; saved values are shown.') : language === 'zh-Hant' ? '部分基準指標未提供；已顯示保存的可用值。' : 'Some benchmark metrics are unavailable; saved values are shown.'
-                  : benchmarkMessage}{!availableBenchmark.length && benchmarkStatus?.reason_code === 'benchmark_series_not_materialized' && <> <InfoHint label={language === 'zh-Hant' ? '基準績效' : 'Benchmark performance'} body={language === 'zh-Hant' ? '價格參考不等於投入現金、費用和持倉後的帳戶績效；未保存正式基準績效，不代表原始價格資料不存在。' : 'A price reference is not account performance after invested cash, costs and holdings. Missing formal benchmark performance does not establish that raw price data is absent.'} /></>}</p>}
+                  : benchmarkMessage}{!availableBenchmark.length && benchmarkStatus?.reason_code === 'benchmark_series_not_materialized' && <> <InfoHint label={language === 'zh-Hant' ? '基準績效' : 'Benchmark performance'} body={language === 'zh-Hant' ? '價格參考不是可交易帳戶報酬。' : 'Market prices are not account returns.'} /></>}</p>}
               </div>
               )}
             </div>

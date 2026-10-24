@@ -225,14 +225,9 @@ class UnifiedBacktestRunnerBacktester:
         del timeline
         preflight_execution_capability(engine_request)
         if "perpetual_execution_spec" in engine_request.get("simulation", {}):
-            benchmark_config = None
-            if config_file_path:
-                authored = json.loads(Path(io_path(config_file_path)).read_text(encoding="utf-8-sig"))
-                if "tradable_benchmark" in _dict_or_empty(authored.get("data")):
-                    benchmark_config = authored
             return self._run_perpetual_v3(market_data_bundle=market_data_bundle,
                 engine_request=engine_request, strategy_config=strategy_run_from_engine_request(engine_request),
-                export_config=export_config or {}, progress_callback=progress_callback, benchmark_config=benchmark_config)
+                export_config=export_config or {}, progress_callback=progress_callback)
         frame_capability = (engine_request.get("simulation") or {}).get("cash_quantity_capability") or {}
         frame_requirements = engine_request.get("data_requirements") or {}
         financial_window = (str(frame_requirements["start_date"]), str(frame_requirements["end_date"])) if frame_capability.get("schema_version") == "cash_quantity_execution.v5" else None
@@ -345,7 +340,6 @@ class UnifiedBacktestRunnerBacktester:
         self, *, market_data_bundle: MarketDataBundleV3, engine_request: Dict[str, Any],
         strategy_config: Dict[str, Any], export_config: Dict[str, Any],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
-        benchmark_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         from backtester.PerpetualResult_backtester import validated_response, validated_batch_response, preserve_locator, matrix_row
         from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
@@ -357,10 +351,6 @@ class UnifiedBacktestRunnerBacktester:
         output_root = Path(str(output)).resolve()
         output_root.mkdir(parents=True, exist_ok=True)
         manifest = market_data_bundle.read_manifest()
-        benchmark_request = None
-        if benchmark_config is not None:
-            from backtester.PerpetualBenchmark_backtester import derive_request
-            benchmark_request = derive_request(benchmark_config, engine_request)
         # Bounded silence allowance for source-derived preparation/account checks.
         # Source replay still reports real progress; cancellation and hard limits remain.
         rows = int(manifest["tables"]["execution_rows"]["row_count"])
@@ -432,13 +422,6 @@ class UnifiedBacktestRunnerBacktester:
             payload.update(perpetual_backtest_results=native_results, perpetual_result_validations=reports, perpetual_batch_run_id=storage_run_id)
         else:
             payload.update(perpetual_backtest_result=native_results[0], perpetual_result_validation=reports[0])
-        if benchmark_request is not None:
-            from backtester.PerpetualBenchmark_backtester import execute_and_save_relation
-            relation, files = execute_and_save_relation(benchmark_request, engine_request, native_results[0], reports[0],
-                manifest, market_data_bundle.manifest_path.parent, output_root, _ENGINE_SERVICE_CLIENT,
-                idle_allowance=idle_allowance, progress_callback=progress_callback)
-            payload['tradable_benchmark_relation'] = relation
-            payload['exported_files'].extend(files)
         return payload
 
     def _run_cash_matrix_v3(

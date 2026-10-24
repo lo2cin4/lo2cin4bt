@@ -13,70 +13,13 @@ import { PerpetualPercentageAnalysis } from './PerpetualPercentageAnalysis'
 import { percentageAnalysis, percentageReason } from './perpetualPercentage'
 import { displayDecimal, shortTrackingId, ledgerValueLabel } from './resultPresentation'
 import { TrackingId } from './TrackingId'
-import { validBenchmark } from './perpetualBenchmark'
+import { SummaryCards, nativeNumber, useNativeBenchmark, pairedAccountTraces, exactPerpetualAmount } from './AccountBenchmark'
+export { exactPerpetualAmount } from './AccountBenchmark'
 import { useAppStore } from '../store'
 import { BenchmarkToggleButton } from './BenchmarkToggleButton'
 
 function labelHelp(label: string, body: string) {
   return <>{label} <InfoHint label={label} body={body} /></>
-}
-
-function SummaryCards({items,wide=false}: {items:Array<[ReactNode,string,string?]>;wide?:boolean}) {
-  return <div className="metric-grid metric-grid-tight result-summary-grid" style={wide?{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,320px),1fr))'}:undefined}>{items.map(([label,value,original],index)=>
-    <div className="metric-card compact" key={index}><div className="metric-label">{label}</div>
-      <strong className="metric-value metric-value-small" title={original ?? value}>{value}</strong></div>)}</div>
-}
-
-const nativeNumber = (value: unknown, language: string, kind: 'ratio' | 'percent' | 'pp' = 'ratio') =>
-  typeof value !== 'number' || !Number.isFinite(value) ? '—' : new Intl.NumberFormat(language,{
-    minimumFractionDigits:2,maximumFractionDigits:2,...(kind==='percent'?{style:'percent' as const}:{})
-  }).format(kind==='pp'?value*100:value)+(kind==='pp'?(language==='zh-Hant'?' 個百分點':' pp'):'')
-
-function useNativeBenchmark(detail:PerpetualDetail,runId:string,candidateId:string) {
-  const query=useQuery({queryKey:['perpetual-benchmark-report',runId,candidateId],
-    queryFn:({signal})=>api.perpetualBenchmarkReport(runId,candidateId,signal),
-    enabled:detail.result_materialization!=='summary_only',retry:false,staleTime:60000})
-  const valid=validBenchmark(query.data,detail,runId,candidateId)
-  return {report:query.data,valid,loading:query.isFetching,error:Boolean(query.error || query.data && !valid)}
-}
-
-export function PerpetualBenchmarkSummary({detail,runId,candidateId,language}:{detail:PerpetualDetail;runId:string;candidateId:string;language:'en'|'zh-Hant'}) {
-  const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
-  const query=useNativeBenchmark(detail,runId,candidateId),report=query.report
-  if(query.loading)return <p>{text('載入可交易帳戶比較…','Loading tradable account comparison…')}</p>
-  if(query.error)return <p data-testid="native-benchmark-error" role="alert" className="page-error">{text("帳戶比較資料未通過核對，暫不顯示。","Account comparison data failed verification; values are not shown.")}</p>
-  const missingReason=report && !report.available ? report.reason : 'not_generated'
-  if(!query.valid || !report?.available)return <div data-testid="native-benchmark-status" title={missingReason}>
-    <p>{missingReason==='tradable_benchmark_not_requested'
-      ? text('本次回測未啟用可交易買入持有比較。','This backtest did not request a tradable buy-and-hold comparison.')
-      : text('尚無通過配對核驗的可交易買入持有帳戶。','No verified comparable tradable buy-and-hold account is available.')}
-      </p>
-    <ResultSource label={text('基準缺值來源','Benchmark unavailable source')} data={{reason:missingReason}} />
-  </div>
-  const metric=(value:number|null,reason:string|null,kind:'ratio'|'percent'|'pp')=>value===null ? text('未提供：保存的配對資料不足以計算此項','Unavailable: saved paired data is insufficient') : nativeNumber(value,language,kind)
-  return <div data-testid="native-benchmark-summary">
-    <p>{text('同源、同成本的可交易買入持有帳戶','Tradable buy-and-hold account with identical source and costs')}</p>
-    <SummaryCards items={([
-      ['total_return',text('基準總報酬','Benchmark total return'),'percent'],['cagr',text('基準 CAGR','Benchmark CAGR'),'percent'],
-      ['sharpe',text('基準 Sharpe','Benchmark Sharpe'),'ratio'],['calmar',text('基準 Calmar','Benchmark Calmar'),'ratio'],
-    ] as const).map(([key,label,kind])=>[label,metric(report.benchmark_metrics[key].value,report.benchmark_metrics[key].reason,kind),String(report.benchmark_metrics[key].value)])}/>
-    <SummaryCards items={[
-      [text('總報酬超額（百分點）','Total-return excess (percentage points)'),metric(report.excess.total_return,report.excess.reason,'pp'),String(report.excess.total_return)],
-      [text('CAGR 超額（百分點）','CAGR excess (percentage points)'),metric(report.excess.cagr,report.excess.reason,'pp'),String(report.excess.cagr)],
-      [text('每觀測資訊比率（不年化）','Information ratio per observation (not annualized)'),metric(report.information_ratio.value,report.information_ratio.reason,'ratio'),String(report.information_ratio.value)],
-    ]}/>
-    <p data-testid="benchmark-pair-count">{report.valuation_count} {text('筆完整配對估值','fully paired valuations')} · {report.information_ratio.return_count} {text('筆報酬觀測；IR 不年化','return observations; IR is not annualized')}</p>
-    <ResultSource label={text('帳戶配對來源','Account pairing source')} data={report} />
-  </div>
-}
-
-function pairedAccountTraces(report:Extract<PerpetualBenchmarkReport,{available:true}>,scale:number,language:string,visible:boolean) {
-  return (visible?['primary','benchmark']:['primary']).map(side=>({type:'scatter',mode:'lines',
-    name:side==='primary'?(language==='zh-Hant'?'策略帳戶淨值':'Strategy account equity'):(language==='zh-Hant'?'可交易持有帳戶淨值':'Tradable hold-account equity'),
-    x:report.display_points.map(p=>new Date(Number(BigInt(p.observation_time_ns)/1000000n)).toISOString()),
-    y:report.display_points.map(p=>Number(exactPerpetualAmount(side==='primary'?p.primary_equity_atoms:p.benchmark_equity_atoms,scale))),
-    text:report.display_points.map(p=>`${p.observation_time_ns}<br>${exactPerpetualAmount(side==='primary'?p.primary_equity_atoms:p.benchmark_equity_atoms,scale)}`),
-    hovertemplate:'%{text}<extra>%{fullData.name}</extra>'}))
 }
 
 function NativeCycleMetrics({report,language,cash=false}:{report:AccountTradeReport;language:'en'|'zh-Hant';cash?:boolean}) {
@@ -131,13 +74,6 @@ function TimingSummary({timing,language}: {timing:PerpetualDetail['summary']['di
     {items.length?<SummaryCards wide items={items.map(([label,value])=>[label,value.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:00)$/,'$1 $2 UTC'),value])}/>:null}
     <ResultSource label={text('正式時間證明','Formal timing evidence')} data={timing} />
   </div>
-}
-
-export function exactPerpetualAmount(value: unknown, scale: number): string {
-  if (typeof value !== 'string' || !/^-?\d+$/.test(value) || !Number.isInteger(scale) || scale < 0 || scale > 18) return '—'
-  const negative = value.startsWith('-')
-  const digits = value.replace(/^-/, '').padStart(scale + 1, '0')
-  return (negative ? '-' : '') + (scale ? digits.slice(0, -scale) + '.' + digits.slice(-scale) : digits)
 }
 
 export function meanPerpetualAmount(atoms: unknown, denominator: unknown, scale: number): string {

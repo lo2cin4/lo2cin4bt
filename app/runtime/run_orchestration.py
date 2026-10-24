@@ -1959,6 +1959,8 @@ class _RunOrchestrationMixin:
                 artifact_manifest=artifact_manifest,
             )
 
+            from backtester.SavedBenchmark_backtester import produce_config_benchmarks
+            produce_config_benchmarks(self.registry, run_id, raw_config)
             emit("app_export", "Finalizing app registry")
             self._mark_stage(
                 stage_status,

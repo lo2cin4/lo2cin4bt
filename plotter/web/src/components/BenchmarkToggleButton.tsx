@@ -9,11 +9,11 @@ type BenchmarkToggleButtonProps = {
 export function BenchmarkToggleButton({ visible, language, onChange }: BenchmarkToggleButtonProps) {
   const label = visible
     ? language === 'zh-Hant'
-      ? '顯示基準'
-      : 'Show Benchmark'
+      ? '隱藏基準'
+      : 'Hide benchmark'
     : language === 'zh-Hant'
-      ? '不顯示基準'
-      : 'Hide Benchmark'
+      ? '顯示基準'
+      : 'Show benchmark'
 
   return (
     <button
