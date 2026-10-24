@@ -80,9 +80,9 @@ const displayLabel = (value: string | undefined | null, language: string = 'zh-H
   return labels[normalized] || parameterLabel(raw, language as any)
 }
 const asNumber = (value: unknown): number | null => { if (typeof value === 'number' && Number.isFinite(value)) return value; if (typeof value === 'string' && value.trim()) { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : null } return null }
-const formatMetric = (value: unknown, digits = 2) => { const numeric = asNumber(value); if (numeric === null) return '-'; if (!Number.isFinite(numeric)) return 'inf'; return numeric.toFixed(digits) }
-const formatInteger = (value: unknown) => { const numeric = asNumber(value); if (numeric === null) return '-'; return String(Math.round(numeric)) }
-const formatPercentMetric = (value: unknown, digits = 2) => { const numeric = asNumber(value); if (numeric === null) return '-'; return `${(numeric * 100).toFixed(digits)}%` }
+const formatMetric = (value: unknown, digits = 2) => { const numeric = asNumber(value); if (numeric === null) return '—'; if (!Number.isFinite(numeric)) return 'inf'; return numeric.toFixed(digits) }
+const formatInteger = (value: unknown) => { const numeric = asNumber(value); if (numeric === null) return '—'; return String(Math.round(numeric)) }
+const formatPercentMetric = (value: unknown, digits = 2) => { const numeric = asNumber(value); if (numeric === null) return '—'; return `${(numeric * 100).toFixed(digits)}%` }
 const PERCENT_OBJECTIVES = new Set(['total_return', 'cagr', 'max_drawdown', 'excess_return', 'win_rate', 'exposure_time'])
 const asNullableNumber = (value: string) => {
   const trimmed = value.trim()
@@ -282,8 +282,8 @@ function parameterExecutionSummary(payload: HeatmapPayload, language: string): s
   const domain = payload.execution_counts?.domain_count
   const choices = typeof domain === 'number' && Number.isSafeInteger(domain) && domain >= executed ? domain : null
   return language === 'zh-Hant'
-    ? `已執行 ${executed.toLocaleString(language)} 組${choices === null ? '' : `／可選 ${choices.toLocaleString(language)} 組`}`
-    : `${executed.toLocaleString(language)} executed${choices === null ? '' : ` / ${choices.toLocaleString(language)} available combinations`}`
+    ? `已完成 ${executed.toLocaleString(language)} 組${choices === null ? '' : `／設定範圍 ${choices.toLocaleString(language)} 組`}`
+    : `${executed.toLocaleString(language)} completed${choices === null ? '' : ` / ${choices.toLocaleString(language)} configured combinations`}`
 }
 
 function clusterMetricHelp(row: ShortlistRow, language = 'zh-Hant') {
@@ -306,11 +306,12 @@ function ExecutedMatrixTradeSummary({runId,row,zh,resultType}:{runId:string;row:
   const verified=cash && validCashPerformanceContext(detail,overview.data,runId,row.backtest_id)
   const analysis=useQuery({queryKey:['cash-analysis',runId,row.backtest_id,detail?.native_result_hash,detail?.request_hash,detail?.source_content_hash],
     queryFn:({signal})=>api.cashAnalysis(runId,row.backtest_id,signal),enabled:verified,retry:false,staleTime:60000})
+  const noCompletedTrades = <>— <InfoHint label={zh?'勝率與獲利因子':'Win rate and profit factor'} body={zh?'沒有已平倉交易，勝率及獲利因子暫不適用。':'There are no completed trades; win rate and profit factor do not apply yet.'} /></>
   if(cash){
     if(query.isFetching || overview.isFetching || analysis.isFetching)return <>{zh?'載入交易統計…':'Loading trade statistics…'}</>
     const values=cashCycleValues(detail,overview.data,analysis.data,runId,row.backtest_id)
     if(query.error || overview.error || analysis.error || !values)return <>{zh?'交易統計暫不可用':'Trade statistics are unavailable'}</>
-    if(values.count===0)return <>{zh?'沒有已平倉交易，暫無勝率與獲利因子':'No completed trades; win rate and profit factor are unavailable'}</>
+    if(values.count===0)return noCompletedTrades
     return <>{formatPercentMetric(values.win)} / {formatMetric(values.pf)}</>
   }
   if(!perpetual)return row.win_rate==null && row.profit_factor==null
@@ -320,7 +321,7 @@ function ExecutedMatrixTradeSummary({runId,row,zh,resultType}:{runId:string;row:
   const summary=detail?.run_id===runId && detail?.backtest_id===row.backtest_id && detail?.result_type==='usdt_perpetual'
     ? detail.summary?.trade_summary : null
   if(query.error || !summary?.available)return <>{zh?'交易統計暫不可用':'Trade statistics are unavailable'}</>
-  if(summary.completed_count===0)return <>{zh?'沒有已平倉交易，暫無勝率與獲利因子':'No completed trades; win rate and profit factor are unavailable'}</>
+  if(summary.completed_count===0)return noCompletedTrades
   return <>{formatPercentMetric(summary.completed_cycle_win_rate)} / {formatMetric(summary.profit_factor)}</>
 }
 
@@ -876,10 +877,10 @@ export function ParameterMatrixPage() {
       <SectionCard title={pm('已執行結果','Executed results')} subtitle={singleExecutedResult ? parameterExecutionSummary(payload,language) : collapseSingleRoles || singleSavedCandidateReview
         ? pm('只執行 1 組參數；下方集中顯示這組結果。','Only one parameter set was executed; its results are shown together below.')
         : isTableOnlyParameterReview && payload.rows.length > 1 && executedVaryingAxisCount(payload) === 1
-        ? pm('只有一個參數有不同設定，以表格比較結果。','Only one parameter has different settings; compare the results in the table.')
+        ? pm('只有一個參數有變動，請在表格比較結果。','Only one parameter varies; compare the results in the table.')
         : !shortlistRows.length ? pm(`共 ${payload.rows.length} 個已完成結果。`, `There are ${payload.rows.length} completed results.`)
         : pm(`共 ${payload.rows.length} 個已完成結果；另有 ${shortlistRows.length} 個檢視卡片／短名單項目，不代表額外回測。`,`There are ${payload.rows.length} completed results and ${shortlistRows.length} review cards / shortlist entries; review entries are not extra backtests.`)}>
-        <div style={{overflowX:'auto'}}><table className="data-table" data-testid="executed-matrix-results"><thead><tr><th>{pm('參數','Parameters')}</th><th>{dl('sharpe')}</th><th>{dl('total_return')}</th><th>{pm('勝率 / 獲利因子','Win rate / Profit factor')}</th><th>{pm('詳情','Details')}</th></tr></thead><tbody>
+        <div style={{overflowX:'auto'}}><table className="data-table" data-testid="executed-matrix-results"><thead><tr><th>{pm('參數','Parameters')}</th><th>{dl('sharpe')} <InfoHint label={dl('sharpe')} body={pm('衡量報酬相對於波動的表現。沒有淨值波動時無法計算，以 — 表示。','Measures return relative to volatility. When equity has no variation, Sharpe cannot be calculated and is shown as —.')} /></th><th>{dl('total_return')}</th><th>{pm('勝率 / 獲利因子','Win rate / Profit factor')}</th><th>{pm('詳情','Details')}</th></tr></thead><tbody>
           {payload.rows.slice((executedPage-1)*20,executedPage*20).map(row=><tr key={row.backtest_id}>
             <td>{formatParams(row.params ?? (row as HeatmapRow & {semantic_combo?:Record<string,unknown>}).semantic_combo)}</td><td>{formatMetric(row.sharpe)}</td><td>{formatPercentMetric(row.total_return)}</td>
             <td><ExecutedMatrixTradeSummary runId={runId} row={row} resultType={(payload as HeatmapPayload & {result_type?:string}).result_type ?? (row as HeatmapRow & {result_type?:string}).result_type} zh={language==='zh-Hant'} /></td>
@@ -1271,7 +1272,7 @@ export function ParameterMatrixPage() {
         </div> : null}
       </SectionCard>}
 
-      {singleExecutedResult ? <p className="helper-text">{pm('只有一個結果，無法比較參數影響／鄰近穩定度。','Only one result; parameter impact and neighborhood stability cannot be compared.')}</p> : hasCandidateEvidence ? <SectionCard title={t('parameterMatrix.candidateEvidence')} subtitle={pm('保存排名、參數重要度與參數組合分組。', 'Explains why these parameter combinations were kept for review before Walk-Forward Analysis (WFA).')}>
+      {singleExecutedResult ? <p className="helper-text">{pm('只有一組結果，無法比較不同參數的表現。','Only one result; performance across different parameter settings cannot be compared.')}</p> : hasCandidateEvidence ? <SectionCard title={t('parameterMatrix.candidateEvidence')} subtitle={pm('保存排名、參數重要度與參數組合分組。', 'Explains why these parameter combinations were kept for review before Walk-Forward Analysis (WFA).')}>
         <div className="research-diagnostics-grid">
           {topTrial ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('最高排名摘要', 'Top-Ranked Summary')}</div><div className="research-diagnostics-hero" data-private-strategy title={topTrial?.backtest_id}>{topTrial && formatParams(topTrial.params ?? topTrial.semantic_combo) !== '-' ? formatParams(topTrial.params ?? topTrial.semantic_combo) : payload.strategy_summary?.display_label || topTrial?.label || '-'}</div><div className="research-diagnostics-copy" data-private-strategy>{topTrial ? payload.strategy_summary?.display_label || topTrial.label : pm('沒有可用參數組合。', 'No candidate is available.')}</div><div className="research-diagnostics-meta">{derivedFromExistingResults ? dl('sharpe') : pm('OOS 夏普比率','OOS Sharpe')} {formatMetric(derivedFromExistingResults ? topTrial?.sharpe ?? topTrial?.mean_oos_sharpe : topTrial?.mean_oos_sharpe)}</div></div> : null}
           {evidenceImportanceRows.length > 0 ? <div className="research-diagnostics-card"><div className="research-diagnostics-title">{pm('參數重要度', 'Parameter Importance')} <InfoHint label={pm('參數重要度', 'Parameter Importance')} body={pm('用來粗略顯示哪些參數較能解釋目前參數組合結果的差異。數值越高代表該參數在這批回測結果中的影響較明顯；它不是單獨的買賣理由，也不是 WFA 通過證據。', 'A rough read of which parameters explain more of the variation in the current candidate results. Higher values mean the parameter mattered more inside this batch; it is not a standalone trading reason or WFA pass evidence.')} /></div>{evidenceImportanceRows.slice(0, 5).map((item) => <div key={item.parameter} className="research-diagnostics-row" data-private-strategy><span>{axisLabel(item.parameter)}</span><strong>{formatMetric(item.importance, 3)}</strong></div>)}</div> : null}

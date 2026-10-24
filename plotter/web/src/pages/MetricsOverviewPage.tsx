@@ -635,6 +635,15 @@ export function MetricsOverviewPage() {
 
   const nativeOverview = overviewQuery.data?.result_type as string | undefined === 'usdt_perpetual'
   const cashOverview = (overviewQuery.data?.result_type as string | undefined) === 'cash_spot'
+  const referenceStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {status?: string}})?.benchmark_status?.status
+  const referenceAvailable = referenceStatus === 'available'
+  const cashPriceReference = cashOverview && referenceAvailable
+  const priceReferenceHelp = language === 'zh-Hant'
+    ? '市場價格按期初資金縮放；未計費用、滑價或股息再投入，並非可交易買入持有帳戶績效。'
+    : 'Market prices scaled to opening capital; excludes fees, slippage and dividend reinvestment. Not tradable buy-and-hold account performance.'
+  const referenceMetricLabel = (label: string) => cashPriceReference
+    ? language === 'zh-Hant' ? labelText(language,label).replace(/基準/g,'市場價格') : labelText(language,label).replace(/Benchmark/g,'Market price')
+    : labelText(language,label)
   const publishedCategories = useMemo(() => publishedOverviewCategories(overviewQuery.data), [overviewQuery.data])
   const effectiveCategory = publishedCategories.some(category => category.id === selectedCategory)
     ? selectedCategory : publishedCategories[0]?.id || ''
@@ -710,6 +719,7 @@ export function MetricsOverviewPage() {
   const selectedDetail=useSelectedCandidateDetail(runId,selectedRow?.backtest_id||'',Boolean(hasResolvedRun && selectedRow && overviewQuery.data?.result_type!=='portfolio'))
   const nativeSelected=selectedDetail.data?.result_type==='usdt_perpetual'
   const objective = CATEGORY_OBJECTIVES[effectiveCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
+  const objectiveDisplay = cashPriceReference && objective.key === 'excess_return' ? <>{referenceMetricLabel(objective.label)} <InfoHint label={referenceMetricLabel(objective.label)} body={priceReferenceHelp} /></> : metricLabel(language, objective.label)
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
   const pageRows = filteredRows.slice((page - 1) * pageSize, page * pageSize)
 
@@ -737,18 +747,31 @@ export function MetricsOverviewPage() {
         customdata: item.backtest_id,
         line: { color: seriesLineColor(index) },
       }))
-    if (benchmarkVisible && seriesQuery.data?.benchmark_series) {
+    if (referenceAvailable && benchmarkVisible && seriesQuery.data?.benchmark_series) {
       series.push({
         x: seriesQuery.data.benchmark_series.x,
         y: seriesQuery.data.benchmark_series.y,
         type: 'scatter',
         mode: 'lines',
-        name: seriesQuery.data.benchmark_series.label,
+        name: cashPriceReference ? (language === 'zh-Hant' ? '市場價格比較' : 'Market price comparison') : seriesQuery.data.benchmark_series.label,
         line: { dash: 'dash', color: '#7e9bcc' },
       })
     }
     return series
-  }, [benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary])
+  }, [benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary, referenceAvailable, cashPriceReference, language])
+
+  const plottedSeries = seriesQuery.data?.series || []
+  const curveCurrencies = plottedSeries.map((item: any) => {
+    if (cashOverview) return (overviewQuery.data as any)?.candidate_metadata?.[item.backtest_id]?.currency
+    return selectedDetail.data?.run_id === runId && selectedDetail.data?.backtest_id === item.backtest_id
+      ? selectedDetail.data?.execution_spec?.account?.identity?.base_currency : undefined
+  })
+  const curveCurrency = curveCurrencies.length && curveCurrencies.every((value: unknown) => typeof value === 'string' && value && value === curveCurrencies[0])
+    ? curveCurrencies[0] : undefined
+  const showingPriceReference = referenceAvailable && cashPriceReference && benchmarkVisible && Boolean(seriesQuery.data?.benchmark_series)
+  const equityAxisLabel = showingPriceReference
+    ? language === 'zh-Hant' ? '策略淨值／市場價格比較' : 'Strategy equity / Market price comparison'
+    : (language === 'zh-Hant' ? '帳戶淨值' : 'Account equity') + (curveCurrency ? ` (${curveCurrency})` : '')
 
   const formatCell = formatFixedCell
 
@@ -773,17 +796,17 @@ export function MetricsOverviewPage() {
           <select className="text-input" aria-label={language==='zh-Hant'?'策略分組':'Strategy category'} value={effectiveCategory} onChange={(event) => setSelectedCategory(event.target.value)}>
             {publishedCategories.map((category: any) => (
               <option key={category.id} value={category.id}>{language === 'zh-Hant' && CATEGORY_OBJECTIVES[category.id]
-                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 3 名' : `${labelText(language, CATEGORY_OBJECTIVES[category.id].label)}前 3 名`
-                : category.label || category.id}</option>
+                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 3 名' : `${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}前 3 名`
+                : cashPriceReference && CATEGORY_OBJECTIVES[category.id] ? `Top 3 ${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}` : category.label || category.id}</option>
             ))}
             {!publishedCategories.length ? <option value="">{language === 'zh-Hant' ? '未提供排名分組' : 'Ranking unavailable'}</option> : null}
           </select>
-          {hasUnavailableNativeBenchmark(overviewQuery.data) ? <span className="muted" data-testid="native-benchmark-unavailable">
-            {language === 'zh-Hant' ? '基準未提供' : 'Benchmark unavailable'}{' '}
+          {hasUnavailableNativeBenchmark(overviewQuery.data) || cashOverview && referenceStatus !== 'available' ? <span className="muted" data-testid="native-benchmark-unavailable">
+            {referenceStatus === 'not_configured' ? (language === 'zh-Hant' ? '未設定比較標的' : 'Comparison instrument not configured') : (language === 'zh-Hant' ? '未保存基準曲線' : 'Benchmark curve not saved')}{' '}
             <InfoHint label={language === 'zh-Hant' ? '基準比較' : 'Benchmark comparison'} body={language === 'zh-Hant'
               ? '這份結果沒有獨立模擬的可交易基準。市場價格比較線只能比較價格走勢，不能用來比較交易報酬。'
               : 'This result has no independently simulated tradable benchmark. A market-price reference shows price movements and is not a trading-return comparison.'} />
-          </span> : <BenchmarkToggleButton
+          </span> : cashPriceReference ? <><button type="button" className={`text-input text-input-compact benchmark-toggle-button${benchmarkVisible ? ' active' : ''}`} aria-pressed={benchmarkVisible} onClick={() => setBenchmarkVisible(!benchmarkVisible)}>{language === 'zh-Hant' ? (benchmarkVisible ? '隱藏市場價格比較' : '顯示市場價格比較') : (benchmarkVisible ? 'Hide market price comparison' : 'Show market price comparison')}</button><InfoHint label={language === 'zh-Hant' ? '市場價格比較' : 'Market price comparison'} body={priceReferenceHelp} /></> : <BenchmarkToggleButton
             visible={benchmarkVisible}
             language={language}
             onChange={setBenchmarkVisible}
@@ -793,7 +816,7 @@ export function MetricsOverviewPage() {
           data={plotData}
           layout={makeChartLayout({
             xTitle: language==='zh-Hant' ? '時間' : 'Time',
-            yTitle: language==='zh-Hant' ? '曲線數值' : 'Curve value',
+            yTitle: cashOverview || nativeOverview ? equityAxisLabel : language==='zh-Hant' ? '曲線數值' : 'Curve value',
             legend: { orientation: 'h' },
           })}
           config={plotConfig}
@@ -844,7 +867,7 @@ export function MetricsOverviewPage() {
                 <th>{t('common.select')}</th>
                 <th>{t('common.number')}</th>
                 <th>{t('common.label')}</th>
-                <th>{metricLabel(language, objective.label)}</th>
+                <th>{objectiveDisplay}</th>
                 <th>{metricLabel(language, cashOverview ? 'Max Drawdown' : nativeOverview ? 'Actual Fills' : 'Trades')}</th>
                 <th>{metricLabel(language, cashOverview ? 'Sortino' : nativeOverview ? 'Max Drawdown' : 'Exposure')}</th>
                 {!cashOverview && <th>{metricLabel(language, nativeOverview ? 'Sortino' : 'Profit Factor')}</th>}
@@ -937,8 +960,8 @@ export function MetricsOverviewPage() {
         const hasValue = (value: unknown) => value !== null && value !== undefined && value !== ''
         const availableBenchmark = benchmarkContext.filter(([,key]) => hasValue(selectedRow[key]))
         const benchmarkStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {reason_code?: string;label?:string;symbol?:string}})?.benchmark_status
-        const benchmarkDifference = benchmarkDifferencePresentation(selectedRow.excess_return,language)
-        const benchmarkDifferenceHelp = language==='zh-Hant'
+        const benchmarkDifference = {...benchmarkDifferencePresentation(selectedRow.excess_return,language), ...(cashPriceReference ? {label: language === 'zh-Hant' ? '與市場價格的報酬差（百分點）' : 'Return difference vs market price (percentage points)'} : {})}
+        const benchmarkDifferenceHelp = cashPriceReference ? priceReferenceHelp + (language === 'zh-Hant' ? ' 策略報酬減去市場價格報酬，以百分點表示。' : ' Strategy return minus market-price return, in percentage points.') : language==='zh-Hant'
           ? `策略總報酬 ${formatMetricValue('total_return',selectedRow.total_return)} 減去基準 ${benchmarkStatus?.symbol || benchmarkStatus?.label || '（保存來源未標示）'} 的總報酬 ${formatMetricValue('bah_total_return',selectedRow.bah_total_return)}，以百分點表示；不是相對變動百分比。`
           : `Strategy total return ${formatMetricValue('total_return',selectedRow.total_return)} minus total return ${formatMetricValue('bah_total_return',selectedRow.bah_total_return)} for benchmark ${benchmarkStatus?.symbol || benchmarkStatus?.label || '(not identified in saved source)'}, in percentage points, not relative percentage change.`
         const benchmarkMessage = benchmarkStatus?.reason_code === 'benchmark_series_not_materialized'
@@ -969,7 +992,7 @@ export function MetricsOverviewPage() {
                   </div>
                   <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{labelText(language, 'Ranking Basis')}</span>
-                    <span className="snapshot-meta-value">{metricLabel(language, objective.label)}</span>
+                    <span className="snapshot-meta-value">{objectiveDisplay}</span>
                   </div>
                   {!cashOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Actual Fills') : labelText(language, 'Trades / Win Rate')}</span>
@@ -1056,17 +1079,17 @@ export function MetricsOverviewPage() {
 
               {!nativeOverview && (
               <div className="kpi-panel">
-                <div className="kpi-panel-title">{labelText(language, 'Benchmark Context')}</div>
+                <div className="kpi-panel-title">{cashPriceReference ? (language === 'zh-Hant' ? '市場價格比較' : 'Market price comparison') : labelText(language, 'Benchmark Context')}</div>
                 <div className="kpi-compact-list">
                   {availableBenchmark.map(([label, key]) => (
                     <div key={label} className="kpi-compact-row" style={key==='excess_return'?{flexDirection:'column',alignItems:'flex-start',gap:8}:undefined}>
-                      <span className="kpi-compact-label">{key==='excess_return'?<>{benchmarkDifference.label} <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} /></>:<>{labelText(language,label)} <InfoHint label={labelText(language,label)} body={`${language==='zh-Hant'?'保存基準':'Saved benchmark'}: ${benchmarkStatus?.symbol || benchmarkStatus?.label || (language==='zh-Hant'?'來源未標示':'not identified in source')}。 ${metricHelp[label]?.[language] || ''}`} /></>}</span>
+                      <span className="kpi-compact-label">{key==='excess_return'?<>{benchmarkDifference.label} <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} /></>:<>{referenceMetricLabel(label)} <InfoHint label={referenceMetricLabel(label)} body={cashPriceReference ? priceReferenceHelp : `${language==='zh-Hant'?'保存基準':'Saved benchmark'}: ${benchmarkStatus?.symbol || benchmarkStatus?.label || (language==='zh-Hant'?'來源未標示':'not identified in source')}。 ${metricHelp[label]?.[language] || ''}`} /></>}</span>
                       <span className="kpi-compact-value" style={key==='excess_return'?{textAlign:'left',lineHeight:1.35,wordBreak:'keep-all',overflowWrap:'normal'}:undefined}>{key==='excess_return'?benchmarkDifference.value:formatMetricValue(key, selectedRow[key])}</span>
                     </div>
                   ))}
                 </div>
                 {availableBenchmark.length < benchmarkContext.length && <p className="muted" data-testid="overview-benchmark-status">{availableBenchmark.length
-                  ? language === 'zh-Hant' ? '部分基準指標未提供；已顯示保存的可用值。' : 'Some benchmark metrics are unavailable; saved values are shown.'
+                  ? cashPriceReference ? (language === 'zh-Hant' ? '部分市場價格指標未提供；已顯示保存的可用值。' : 'Some market-price metrics are unavailable; saved values are shown.') : language === 'zh-Hant' ? '部分基準指標未提供；已顯示保存的可用值。' : 'Some benchmark metrics are unavailable; saved values are shown.'
                   : benchmarkMessage}{!availableBenchmark.length && benchmarkStatus?.reason_code === 'benchmark_series_not_materialized' && <> <InfoHint label={language === 'zh-Hant' ? '基準績效' : 'Benchmark performance'} body={language === 'zh-Hant' ? '價格參考不等於投入現金、費用和持倉後的帳戶績效；未保存正式基準績效，不代表原始價格資料不存在。' : 'A price reference is not account performance after invested cash, costs and holdings. Missing formal benchmark performance does not establish that raw price data is absent.'} /></>}</p>}
               </div>
               )}
@@ -1080,7 +1103,7 @@ export function MetricsOverviewPage() {
               <div className="metric-grid">
                 {ADVANCED_KPIS.filter(([,key])=>(!cashOverview && !nativeOverview || hasValue(selectedRow[key])) && (!nativeOverview || !['average_drawdown','recovery_factor'].includes(key))).map(([label, key]) => (
                   <div key={label} className="metric-card compact">
-                    <div className="metric-label">{metricLabel(language, label)}</div>
+                    <div className="metric-label">{cashPriceReference && key.startsWith('bah_') ? referenceMetricLabel(label) : metricLabel(language, label)}</div>
                     <div className="metric-value">{formatMetricValue(key, selectedRow[key])}</div>
                   </div>
                 ))}

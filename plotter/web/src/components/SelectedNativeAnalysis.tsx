@@ -52,7 +52,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     return new Intl.NumberFormat(language,{minimumFractionDigits:field==='completed_count'?0:2,maximumFractionDigits:field==='completed_count'?0:2,...(percent?{style:'percent' as const}:{})}).format(n)
   }
   const fields=[
-    ['average_drawdown',text('全程平均回撤','Full-period average drawdown'),value('equity','average_drawdown',equity.data?.statistics?.average_drawdown_reason,true)],
+    ['average_drawdown',text('平均回撤','Average drawdown'),value('equity','average_drawdown',equity.data?.statistics?.average_drawdown_reason,true)],
     ['recovery_factor',text('恢復因子','Recovery factor'),value('equity','recovery_factor',equity.data?.statistics?.recovery_factor_reason)],
     ['completed_count',text('已平倉交易','Completed trades'),value('trade','completed_count')],
     ['profit_factor',text('獲利因子','Profit factor'),value('trade','profit_factor',trade.data?.statistics?.profit_factor_reason)],
@@ -64,7 +64,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
       && typeof (equity.data?.statistics as Record<string,unknown>|null)?.[key] === 'number'
       && Number.isFinite((equity.data?.statistics as Record<string,unknown>)[key])) : fields
   const help:Record<string,string>={
-    average_drawdown:text('按回測期間每次保存的帳戶淨值計算，會包括日內波動；主摘要的最大回撤按每個交易日收盤計算。','Calculated from every saved account valuation, including intraday movements; the headline maximum drawdown uses the closing equity of each trading session.'),
+    average_drawdown:text('每個回撤區間最深跌幅的平均，含未恢復區間，使用全部保存淨值；主摘要最大回撤按交易日收盤計算。','Mean deepest drawdown per episode, including unrecovered episodes, using all saved valuations. Headline maximum drawdown uses session closes.'),
     recovery_factor:text('保存區間報酬與最大回撤的比值；缺少有效分母時不提供。','Saved-period return relative to maximum drawdown; unavailable without a valid denominator.'),
     completed_count:text("已完成開倉至平倉的交易數，不含未平倉部位。",'Count of completed entry-to-exit cycles, excluding open positions.'),
     profit_factor:text('盈利合計除以虧損合計的絕對值，以倍數表示。','Total profits divided by absolute total losses, shown as a multiple.'),
