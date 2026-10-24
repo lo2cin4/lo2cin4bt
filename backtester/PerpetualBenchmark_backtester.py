@@ -57,10 +57,11 @@ def _digest(path):return 'sha256:'+hashlib.sha256(Path(io_path(path)).read_bytes
 
 def _plain(path):return Path(str(path).removeprefix('\\\\?\\')).resolve()
 
-def execute_and_save_relation(request,primary,parent,parent_report,manifest,bundle_root,managed_root,client,*,idle_allowance,progress_callback):
+def execute_benchmark_account(request,manifest,bundle_root,output_root,client,*,idle_allowance,progress_callback=None):
+    """Shared native execution/validation; caller supplies a new account output root."""
     from backtester.PerpetualResult_backtester import validated_response
     from utils.filename_utils import artifact_run_id_from_canonical_id
-    root=Path(managed_root)/'benchmark_accounts';root.mkdir(exist_ok=False)
+    root=Path(output_root);root.mkdir(parents=True,exist_ok=False)
     run=artifact_run_id_from_canonical_id(request['strategy']['strategy_id'])
     envelope=client.execute_engine_request(request,manifest,market_data_bundle_root=str(bundle_root),timeout=None,
         idle_heartbeat_timeout=idle_allowance,progress_callback=progress_callback,artifact_output_dir=str(root),artifact_run_id=run)
@@ -68,6 +69,13 @@ def execute_and_save_relation(request,primary,parent,parent_report,manifest,bund
     for name,value in [('bound_benchmark_request.json',request),('mandatory_validation.json',report)]:
         with Path(io_path(owner/name)).open('x',encoding='utf-8') as f:json.dump(value,f,indent=2)
     files=[str(_plain(p)) for p in Path(io_path(owner)).iterdir() if p.is_file() and not p.name.endswith(('-wal','-shm'))]
+    return result,report,owner,files
+
+
+def execute_and_save_relation(request,primary,parent,parent_report,manifest,bundle_root,managed_root,client,*,idle_allowance,progress_callback):
+    root=Path(managed_root)/'benchmark_accounts'
+    result,report,owner,files=execute_benchmark_account(request,manifest,bundle_root,root,client,
+        idle_allowance=idle_allowance,progress_callback=progress_callback)
     relation=dict(schema_version='tradable_benchmark_relation.v1',kind='buy_and_hold',
         primary=dict(candidate_id=parent['candidate_id'],request_hash=primary['request_hash'],result_hash=parent_report['result_hash'],native_result_path=str(Path(parent['locator_path']).parent/'perpetual_backtest_result.v1.json')),
         benchmark=dict(candidate_id=result['candidate_id'],request_hash=request['request_hash'],result_hash=report['result_hash'],native_result_path=str(owner/'perpetual_backtest_result.v1.json')),
