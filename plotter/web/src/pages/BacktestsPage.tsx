@@ -1957,7 +1957,7 @@ function CashFinancialDetailSection({
   const payload = query.data
   const detailAvailability = payload?.detail_availability
   const nextCursor = payload?.pagination.next_cursor
-  const title = language === 'zh-Hant' ? '委託、成交與估值紀錄' : 'Orders, fills and valuations'
+  const title = language === 'zh-Hant' ? '委託、成交與資產快照' : 'Orders, fills and asset snapshots'
 
   return (
     <SectionCard
@@ -1982,7 +1982,7 @@ function CashFinancialDetailSection({
     >
       {query.isLoading ? <div className="muted" data-testid="cash-detail-loading">{language === 'zh-Hant' ? '正在載入逐筆明細…' : 'Loading cash detail…'}</div> : null}
       {detailAvailability === 'full' ? <CashNativeProjection runId={runId} backtestId={backtestId} language={language} /> : null}
-      {query.error ? <div className="page-error" data-testid="cash-detail-error">{language === 'zh-Hant' ? '無法載入委託、成交與估值紀錄。' : 'Unable to load cash financial detail.'}</div> : null}
+      {query.error ? <div className="page-error" data-testid="cash-detail-error">{language === 'zh-Hant' ? '無法載入委託、成交與資產快照。' : 'Unable to load cash financial detail.'}</div> : null}
       {payload && detailAvailability === 'summary' ? (
         <div className="page-warning" data-testid="cash-detail-summary">
           {language === 'zh-Hant'
@@ -2001,7 +2001,7 @@ function CashFinancialDetailSection({
       ) : null}
       {payload && detailAvailability === 'full' ? (
         <>
-          <details><summary>{language === 'zh-Hant' ? '原始紀錄（核對用）' : 'Original records (for verification)'}</summary>
+          <details><summary>{language === 'zh-Hant' ? '原始快照（核對用）' : 'Original snapshots (for verification)'}</summary>
           <p>{language==='zh-Hant'?'以下為未換算的來源數值。':'The following source values have not been converted.'}</p>
           <div className="portfolio-context-rail" data-testid="cash-detail-retention">
             <div className="portfolio-context-item">
@@ -2107,7 +2107,7 @@ function CashFinancialDetailSection({
 function cashValuationRowFields(row: CashValuationRow, language: 'en' | 'zh-Hant'): Array<[string, string]> {
   const labels: Record<keyof CashValuationRow, string> = language === 'zh-Hant'
     ? {
-      stable_mark_event_id: "估值紀錄編號",
+      stable_mark_event_id: "資產快照編號",
       source_row_id: '來源資料列 ID',
       source_identity: "資料來源識別",
       event_time_ns: "發生時間（原值）",
@@ -2128,7 +2128,7 @@ function cashValuationRowFields(row: CashValuationRow, language: 'en' | 'zh-Hant
       corporate_action_status: '公司行動狀態',
     }
     : {
-      stable_mark_event_id: 'Valuation event ID',
+      stable_mark_event_id: 'Asset snapshot ID',
       source_row_id: 'Source row ID',
       source_identity: "Source reference",
       event_time_ns: "Occurrence time (original)",
@@ -2249,7 +2249,7 @@ function CashValuationDetailSection({
   const finalNavAvailable = payload?.nav_status === 'available'
     && payload.series_complete
     && typeof payload.final_nav_atoms === 'string'
-  const title = language === 'zh-Hant' ? '帳戶淨值紀錄' : 'Account NAV records'
+  const title = language === 'zh-Hant' ? '資產快照' : 'Asset snapshots'
 
   return (
     <SectionCard
@@ -2258,23 +2258,23 @@ function CashValuationDetailSection({
     >
       {query.isLoading ? (
         <div className="muted" data-testid="cash-valuation-loading" role="status">
-          {language === 'zh-Hant' ? '正在載入帳戶淨值…' : 'Loading NAV valuation…'}
+          {language === 'zh-Hant' ? '正在載入資產快照…' : 'Loading asset snapshots…'}
         </div>
       ) : null}
       {query.error ? (
         <div className="page-error" data-testid="cash-valuation-error" role="alert">
-          {language === 'zh-Hant' ? '無法載入此結果的帳戶淨值。' : 'Unable to load this candidate’s NAV valuation.'}
+          {language === 'zh-Hant' ? '無法載入此結果的資產快照。' : 'Unable to load this candidate’s asset snapshots.'}
         </div>
       ) : null}
       {payload ? (
         <>
           <div className="portfolio-context-rail" data-testid="cash-valuation-metadata">
             <div className="portfolio-context-item">
-              <span className="portfolio-context-label">{language === 'zh-Hant' ? '估值區間' : 'Valuation window'}</span>
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? '快照期間' : 'Snapshot period'}</span>
               <span className="portfolio-context-value" data-testid="cash-valuation-window-description" style={{fontSize:'1rem',fontWeight:500,lineHeight:1.5,display:'flex',flexDirection:'column'}}><span style={{whiteSpace:'nowrap'}}>{payload.window_start}</span><span style={{whiteSpace:'nowrap'}}>– {payload.window_end}</span></span>
             </div>
             <div className="portfolio-context-item">
-              <span className="portfolio-context-label">{language === 'zh-Hant' ? "淨值紀錄" : 'Observed marks'}</span>
+              <span className="portfolio-context-label">{language === 'zh-Hant' ? "快照筆數" : 'Snapshot count'}</span>
               <span className="portfolio-context-value">{payload.observed_mark_count} / {payload.expected_mark_count}</span>
             </div>
             <div className="portfolio-context-item">
@@ -2288,8 +2288,8 @@ function CashValuationDetailSection({
                 : (language === 'zh-Hant' ? '無持倉' : 'Flat')}</span>
             </div>
           </div>
-      {!formalPerformanceAvailable ? <p className="muted" data-testid="cash-valuation-no-performance">{language==='zh-Hant'?'尚無已核驗績效；此處保留帳戶淨值紀錄。':'Verified performance is unavailable; account NAV records remain here.'}</p> : null}
-          <ResultSource label={language==='zh-Hant'?'原始帳本與估值來源':'Original ledger and valuation source'} data={{valuation:payload,contract_note:formalPerformanceAvailable?"本表保留帳本紀錄；績效取自上方另經核對的現金帳戶報告，兩份資料分開呈現。":'這份資料只記錄帳戶淨值；此結果沒有已核對的總報酬或投資績效報告。',scale_note:'這份帳本缺少金額換算資料，保留來源整數，沒有套用其他報告的換算設定。'}} />
+      {!formalPerformanceAvailable ? <p className="muted" data-testid="cash-valuation-no-performance">{language==='zh-Hant'?'尚無已核驗績效；此處保留資產快照。':'Verified performance is unavailable; asset snapshots remain here.'}</p> : null}
+          <ResultSource label={language==='zh-Hant'?'原始帳本與快照來源':'Original ledger and snapshot source'} data={{valuation:payload,contract_note:formalPerformanceAvailable?"本表保留帳本紀錄；績效取自上方另經核對的現金帳戶報告，兩份資料分開呈現。":'這份資料只記錄帳戶淨值；此結果沒有已核對的總報酬或投資績效報告。',scale_note:'這份帳本缺少金額換算資料，保留來源整數，沒有套用其他報告的換算設定。'}} />
           {payload.nav_status === 'unavailable' || !payload.series_complete ? (
             <div className="page-warning" data-testid="cash-valuation-unavailable" role="status">
               {language === 'zh-Hant' ? '缺少符合規則的估值資料。' : 'Required valuation data is unavailable.'}
@@ -2297,7 +2297,7 @@ function CashValuationDetailSection({
             </div>
           ) : null}
 
-          <details className="result-audit-details" data-testid="cash-valuation-original"><summary>{language==='zh-Hant' ? '原始紀錄（核對用）' : 'Original records (for verification)'}</summary>
+          <details className="result-audit-details" data-testid="cash-valuation-original"><summary>{language==='zh-Hant' ? '原始快照（核對用）' : 'Original snapshots (for verification)'}</summary>
           <p>{language==='zh-Hant'?'以下數字均為來源整數，未換算成幣額或股數。':'All numbers below are source integers, not converted to currency amounts or shares.'}</p>
           {finalNavAvailable ? (
             <div className="portfolio-context-item" data-testid="cash-valuation-final-nav">
@@ -2342,7 +2342,7 @@ function CashValuationDetailSection({
             </div>
           ) : (
             <div className="muted" data-testid="cash-valuation-empty">
-              {language === 'zh-Hant' ? '目前沒有可顯示的估值列。' : 'No equity records are available on this page.'}
+              {language === 'zh-Hant' ? '目前沒有可顯示的資產快照。' : 'No asset snapshots are available on this page.'}
             </div>
           )}
           </details>
@@ -2352,7 +2352,7 @@ function CashValuationDetailSection({
               <select
                 className="text-input text-input-compact"
                 value={String(pageSize)}
-                aria-label={language === 'zh-Hant' ? '估值每頁筆數' : 'Valuation page size'}
+                aria-label={language === 'zh-Hant' ? '快照每頁筆數' : 'Snapshot page size'}
                 onChange={(event) => {
                   setPageSize(Number(event.target.value) as 50 | 100 | 200)
                   setCursorTrail([null])
@@ -2362,7 +2362,7 @@ function CashValuationDetailSection({
               </select>
             </label>
             <span className="muted" data-testid="cash-valuation-pagination-count">
-              {language === 'zh-Hant' ? '共 ' + payload.pagination.total_count + ' 筆淨值紀錄' : payload.pagination.total_count + ' equity records'}
+              {language === 'zh-Hant' ? '共 ' + payload.pagination.total_count + ' 筆資產快照' : payload.pagination.total_count + ' asset snapshots'}
             </span>
             <button
               className="ghost-button"
