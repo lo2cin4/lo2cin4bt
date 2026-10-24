@@ -69,6 +69,15 @@
       "provider": "yfinance",
       "symbol": "QQQ",
       "label": "QQQ benchmark"
+    },
+    "tradable_benchmark": {
+      "kind": "buy_and_hold",
+      "weights": {
+        "QQQ": 1,
+        "TLT": 0,
+        "GLD": 0
+      },
+      "execution_policy": "first_session_close.v1"
     }
   },
   "universe": {

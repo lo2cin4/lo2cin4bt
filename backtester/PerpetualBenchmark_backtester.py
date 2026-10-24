@@ -8,8 +8,12 @@ from runtime_contracts.windows_path_io import io_path
 def validate_declaration(config):
     data=config.get('data') or {};declaration=data.get('tradable_benchmark')
     if (not isinstance(declaration,dict) or declaration.get('kind')!='buy_and_hold'
-        or set(declaration)-{'kind','weights'}):
+        or set(declaration)-{'kind','weights','execution_policy'}):
         raise ValueError('tradable_benchmark: unsupported declaration')
+    if 'execution_policy' in declaration:
+        from backtester.InitialHoldBenchmark_backtester import validate_policy
+        validate_policy(declaration,cash='cash_quantity_capability' in config.get('simulation',{}))
+        return
     platform=config.get('platform') or {};simulation=config.get('simulation') or {}
     symbols=(config.get('universe') or {}).get('symbols') or []
     cash='cash_quantity_capability' in simulation
@@ -76,12 +80,13 @@ def execute_benchmark_account(request,manifest,bundle_root,output_root,client,*,
     run=artifact_run_id_from_canonical_id(request['strategy']['strategy_id'])
     saved_envelope=Path(io_path(root/'benchmark_execution_envelope.json'))
     cash='cash_quantity_capability' in request['simulation']
-    if cash and saved_envelope.is_file():
+    if saved_envelope.is_file():
         envelope=json.loads(saved_envelope.read_text(encoding='utf-8'))
     else:
         root.mkdir(parents=True,exist_ok=False)
         envelope=client.execute_engine_request(request,manifest,market_data_bundle_root=str(bundle_root),timeout=None,
             idle_heartbeat_timeout=idle_allowance,progress_callback=progress_callback,artifact_output_dir=str(root),artifact_run_id=run)
+        with saved_envelope.open('x',encoding='utf-8') as f:json.dump(envelope,f,indent=2)
     if 'cash_quantity_capability' in request['simulation']:
         from dataloader.market_data_bundle import MarketDataBundleV3
         from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
@@ -112,8 +117,12 @@ def execute_benchmark_account(request,manifest,bundle_root,output_root,client,*,
         return result,report,owner,files
     result,report,owner=validated_response(envelope,request,manifest,root,run)
     for name,value in [('bound_benchmark_request.json',request),('mandatory_validation.json',report)]:
-        with Path(io_path(owner/name)).open('x',encoding='utf-8') as f:json.dump(value,f,indent=2)
-    files=[str(_plain(p)) for p in Path(io_path(owner)).iterdir() if p.is_file() and not p.name.endswith(('-wal','-shm'))]
+        path=Path(io_path(owner/name))
+        if path.is_file():
+            if json.loads(path.read_text(encoding='utf-8'))!=value:raise ValueError('benchmark saved validation differs')
+        else:
+            with path.open('x',encoding='utf-8') as f:json.dump(value,f,indent=2)
+    files=[str(_plain(p)) for p in Path(io_path(owner)).iterdir() if p.is_file() and not p.name.endswith(('-wal','-shm'))]+[str(_plain(saved_envelope))]
     return result,report,owner,files
 
 

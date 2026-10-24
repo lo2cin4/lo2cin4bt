@@ -69,6 +69,14 @@
       "provider": "yfinance",
       "symbol": "SPY",
       "label": "SPY benchmark"
+    },
+    "tradable_benchmark": {
+      "kind": "buy_and_hold",
+      "weights": {
+        "SPY": 1,
+        "QQQ": 0
+      },
+      "execution_policy": "first_eligible_close.v1"
     }
   },
   "universe": {

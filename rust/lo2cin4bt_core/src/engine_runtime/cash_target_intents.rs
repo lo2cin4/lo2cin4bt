@@ -46,7 +46,6 @@ pub(super) fn prepare(
             if actions.len() != 1
                 || actions[0]["action"] != "set_target_weights"
                 || actions[0]["price"] != "close"
-                || actions[0]["offset_bars"] != 0
             {
                 return unsupported(
                     "fixed cash schedule requires original same-close target action",
@@ -62,10 +61,15 @@ pub(super) fn prepare(
                 .ok_or_else(|| {
                     EngineRuntimeError::InvalidAllocation("target trigger missing".into())
                 })?;
+            let offset=actions[0]["offset_bars"].as_u64().ok_or_else(||error("fixed cash target offset missing"))? as usize;
+            if offset>1 || (offset==1 && !super::workflow_window::delayed_static_cash_hold(request)) {
+                return unsupported("delayed cash target requires a unique static first-session holding");
+            }
             let flags = rebalance_flags(labels, trigger)?;
             for (index, flag) in flags.into_iter().enumerate() {
                 if flag {
-                    result[index].push(TargetIntent {
+                    let Some(destination)=result.get_mut(index+offset) else {return unsupported("initial holding has no eligible close with completed reference");};
+                    destination.push(TargetIntent {
                         phase: Phase::Close,
                         previous_reference: true,
                         weights: target.clone(),

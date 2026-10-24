@@ -1,5 +1,6 @@
 //! Strategy-only sparse targets. No account or financial result computation.
 use super::*;
+use serde_json::json;
 use crate::cash_execution_matcher::ExactWeight;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -37,6 +38,10 @@ pub(crate) fn sparse_targets(entry: &[bool], exit: Option<&[bool]>, hold: Option
 
 pub(crate) fn prepare_sparse_targets(request:&EngineRequestV2,close:&[f64],market:&BTreeMap<String,Vec<f64>>,first:usize)->Result<Vec<SparseTarget>,EngineRuntimeError> {
     validate_timeline_actions(request)?;
+    if classify_route(request).map_err(|e|invalid(&format!("{e:?}")))?==RuntimeRoute::FixedAllocation {
+        let target=initial_hold_target(&request.strategy.decision_plan.allocation,&request.strategy.decision_plan.rebalance,&request.simulation.fill_model["actions"],&request.data_requirements.symbols,first,close.len())?;
+        return Ok(vec![target]);
+    }
     let prepared=prepare_computed_fields(close,market,&[],close.len(),1,&feature_specs(request)?).map_err(|e|invalid(&e.to_string()))?;
     let signals=&request.strategy.decision_plan.signals;
     let mut entry_rule=condition_from_value(&signals["entry"]);
@@ -55,6 +60,12 @@ pub(crate) fn validate_timeline_actions(request:&EngineRequestV2)->Result<(),Eng
     if fill.get("position_policy").and_then(Value::as_object).is_none_or(|m|m.len()!=1 || !m.contains_key("on_entry_signal_while_holding")) {return Err(invalid("unknown holding policy field"));}
     let policy=fill.pointer("/position_policy/on_entry_signal_while_holding").and_then(Value::as_str);
     match classify_route(request).map_err(|e|invalid(&format!("{e:?}")))? {
+        RuntimeRoute::FixedAllocation if policy==Some("ignore_new_signal") => {
+            if !request.strategy.decision_plan.computed_fields.is_empty() || request.strategy.decision_plan.signals!=json!({}) || request.strategy.decision_plan.selection!=json!({}) {
+                return Err(invalid("initial holding cannot depend on strategy signals"));
+            }
+            initial_hold_target(&request.strategy.decision_plan.allocation,&request.strategy.decision_plan.rebalance,&fill["actions"],&request.data_requirements.symbols,0,2)?;
+        },
         RuntimeRoute::SingleAssetSignal if policy==Some("ignore_new_signal") => {
             validate_next_open_signal_actions(request)?;
             let actions=fill["actions"].as_array().unwrap();
@@ -69,11 +80,44 @@ pub(crate) fn validate_timeline_actions(request:&EngineRequestV2)->Result<(),Eng
     if request.data_requirements.symbols.len()!=1 || request.simulation.risk["allow_short"]!=false || request.simulation.risk["long_short"]!="long_only" {return Err(invalid("v2 requires single long-only target"));}
     Ok(())
 }
+
+fn initial_hold_target(allocation:&Value,rebalance:&Value,actions:&Value,symbols:&[String],first:usize,len:usize)->Result<SparseTarget,EngineRuntimeError> {
+    if first>=len || symbols.len()!=1 || rebalance!=&json!({"trigger":{"op":"calendar.first_session"}}) {
+        return Err(invalid("initial holding requires first scored session and one instrument"));
+    }
+    let weights=&allocation["weights"];
+    if allocation["method"]!="fixed_weights" || weights.as_object().is_none_or(|m|m.len()!=1 || m.get(&symbols[0]).and_then(Value::as_f64)!=Some(1.0))
+        || actions!=&json!([{"signal":"rebalance","action":"set_target_weights","offset_bars":0,"price":"open","weights":weights}]) {
+        return Err(invalid("initial holding requires a unique static +1 open target"));
+    }
+    // The static calendar decision is known at first, but sizing/capacity must
+    // use an actually completed adjacent bar. Never read the first bar's future close.
+    let eligible=first.max(1);
+    if eligible>=len {return Err(invalid("initial holding has no eligible open with completed reference"));}
+    Ok(SparseTarget{source_row:first,execution_row:eligible,phase:ExecutionPhase::Open,target:ExactWeight{numerator:1,denominator:1},expiry_parent:None,schedule_expiry:None})
+}
+
 fn invalid(s:&str)->EngineRuntimeError {EngineRuntimeError::InvalidRequest(format!("perpetual sparse timeline: {s}"))}
 
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn initial_hold_only_first_score_open_no_expiry() {
+  let allocation=json!({"method":"fixed_weights","weights":{"BTCUSDT":1}});
+  let trigger=json!({"trigger":{"op":"calendar.first_session"}});
+  let actions=json!([{"signal":"rebalance","action":"set_target_weights","offset_bars":0,"price":"open","weights":{"BTCUSDT":1}}]);
+  let symbols=vec!["BTCUSDT".into()];
+  let target=initial_hold_target(&allocation,&trigger,&actions,&symbols,7,20).unwrap();
+  assert_eq!((target.source_row,target.execution_row,target.phase),(7,7,ExecutionPhase::Open));
+  assert_eq!(target.target,ExactWeight{numerator:1,denominator:1});
+  assert!(target.expiry_parent.is_none() && target.schedule_expiry.is_none());
+  assert!(initial_hold_target(&allocation,&json!({"trigger":{"op":"calendar.every_session"}}),&actions,&symbols,7,20).is_err());
+  let cold=initial_hold_target(&allocation,&trigger,&actions,&symbols,0,20).unwrap();
+  assert_eq!((cold.source_row,cold.execution_row),(0,1));
+  assert!(initial_hold_target(&allocation,&trigger,&actions,&symbols,0,1).is_err());
+  let mut wrong=actions;wrong[0]["price"]=json!("close");
+  assert!(initial_hold_target(&allocation,&trigger,&wrong,&symbols,7,20).is_err());
+ }
  #[test] fn r3_sparse_timer_original_expiry_order_composite() {
   let mut e=vec![false;24];e[0]=true;e[1]=true;e[21]=true;
   let h20=sparse_targets(&e,None,Some(20),0).unwrap();

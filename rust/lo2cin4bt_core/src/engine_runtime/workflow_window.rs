@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 pub(super) fn canonical_workflow_window(
     request: &EngineRequestV2,
@@ -199,6 +200,14 @@ pub(super) fn slice_runtime_bundle_to_session_range(
     Ok(())
 }
 
+pub(super) fn delayed_static_cash_hold(request:&EngineRequestV2)->bool {
+    let plan=&request.strategy.decision_plan;
+    classify_runtime_route(request).ok()==Some(RuntimeRoute::FixedAllocation)
+        && plan.rebalance==json!({"trigger":{"op":"calendar.first_session"}})
+        && plan.computed_fields.is_empty() && plan.signals==json!({}) && plan.selection==json!({})
+        && request.simulation.fill_model["actions"]==json!([{"signal":"rebalance","action":"set_target_weights","offset_bars":1,"price":"close"}])
+}
+
 pub(super) fn apply_workflow_history_window(
     request: &EngineRequestV2,
     bundle: &mut RuntimeMarketDataBundle,
@@ -224,8 +233,9 @@ pub(super) fn apply_workflow_history_window(
         .unwrap_or(window.end);
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| matches!(cap["execution_timing"]["reference_policy"].as_str(), Some("previous_completed_close" | "decision_completed_close"))) {
         let prior = bundle.session_windows.iter().filter(|session| session.session_label < window.start)
-            .map(|session| session.session_label.clone()).max().ok_or_else(|| EngineRuntimeError::InvalidBundle("previous completed source session missing".into()))?;
-        computation_start = computation_start.min(prior);
+            .map(|session| session.session_label.clone()).max();
+        if let Some(prior)=prior {computation_start=computation_start.min(prior);}
+        else if !delayed_static_cash_hold(request) {return Err(EngineRuntimeError::InvalidBundle("previous completed source session missing".into()));}
     }
     slice_runtime_bundle_to_session_range(bundle, &computation_start, &end)
 }
@@ -524,7 +534,7 @@ pub(super) fn remap_signal_candidate_to_execution(
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_workflow_window, evaluation_seed_context, perpetual_display_timing};
+    use super::{canonical_workflow_window, evaluation_seed_context, perpetual_display_timing, delayed_static_cash_hold};
     use crate::engine_request::{EngineRequestV2, EvaluationStartModeV1};
     use serde_json::{json, Value};
 
@@ -609,6 +619,20 @@ mod tests {
         assert_eq!(timing["timing_source"], "external_asof_admission");
     }
 
+    #[test]
+    fn cold_static_delayed_close_only_admits_the_exact_bootstrap_shape() {
+        let value:Value=serde_json::from_str(REQUEST_FIXTURE).unwrap();
+        let mut request:EngineRequestV2=serde_json::from_value(value["requests"][0].clone()).unwrap();
+        request.strategy.strategy_profile_id=serde_json::from_value(json!("allocation_portfolio")).unwrap();
+        request.strategy.decision_plan.computed_fields=vec![];
+        request.strategy.decision_plan.signals=json!({});request.strategy.decision_plan.selection=json!({});
+        request.strategy.decision_plan.allocation=json!({"method":"fixed_weights","weights":{"SPY":1}});
+        request.strategy.decision_plan.rebalance=json!({"trigger":{"op":"calendar.first_session"}});
+        request.simulation.fill_model=json!({"actions":[{"signal":"rebalance","action":"set_target_weights","offset_bars":1,"price":"close"}]});
+        assert!(delayed_static_cash_hold(&request));
+        request.simulation.fill_model["actions"][0]["offset_bars"]=json!(0);assert!(!delayed_static_cash_hold(&request));
+        request.simulation.fill_model["actions"][0]["offset_bars"]=json!(1);request.strategy.decision_plan.signals=json!({"entry":{}});assert!(!delayed_static_cash_hold(&request));
+    }
     #[test]
     fn explicit_policy_without_window_fails_closed_at_context_admission() {
         let mut value: Value = serde_json::from_str(REQUEST_FIXTURE).expect("request fixture");

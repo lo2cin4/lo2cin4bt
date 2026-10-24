@@ -82,7 +82,14 @@
       "contract_version": "evaluation-policy.v1",
       "start_mode": "cold_start"
     },
-    "market_type": "usdt_perpetual"
+    "market_type": "usdt_perpetual",
+    "tradable_benchmark": {
+      "kind": "buy_and_hold",
+      "weights": {
+        "BTCUSDT": 1
+      },
+      "execution_policy": "first_eligible_open.v1"
+    }
   },
   "universe": {
     "symbols": [

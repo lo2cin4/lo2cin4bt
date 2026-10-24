@@ -69,6 +69,13 @@
       "provider": "coinbase",
       "symbol": "BTC-USD",
       "label": "BTC-USD buy and hold"
+    },
+    "tradable_benchmark": {
+      "kind": "buy_and_hold",
+      "weights": {
+        "BTC-USD": 1
+      },
+      "execution_policy": "first_eligible_close.v1"
     }
   },
   "universe": {

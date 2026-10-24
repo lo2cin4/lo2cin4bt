@@ -349,7 +349,8 @@
         "usdt_perpetual"
       ],
       "profile_ids": [
-        "selection_timing_portfolio"
+        "selection_timing_portfolio",
+        "calendar_event_portfolio"
       ],
       "workflow_ids": [
         "single_backtest"
@@ -364,6 +365,10 @@
         {
           "path": "backtester/UnifiedBacktestRunner_backtester.py",
           "symbol": "_run_perpetual_v3"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/engine_runtime/perpetual_timeline.rs",
+          "symbol": "pub(crate) fn prepare_sparse_targets("
         }
       ],
       "validator_evidence": [
@@ -412,6 +417,10 @@
         {
           "path": "tests/test_perpetual_artifact_publication.py",
           "test": "test_publication_rejects_unvalidated_perpetual_result"
+        },
+        {
+          "path": "tests/test_initial_hold_benchmark.py",
+          "test": "test_perpetual_initial_target_is_not_timer"
         }
       ]
     },
@@ -855,7 +864,8 @@
       "profile_ids": [
         "selection_timing_portfolio",
         "pair_spread_portfolio",
-        "rotation_portfolio"
+        "rotation_portfolio",
+        "allocation_portfolio"
       ],
       "workflow_ids": [
         "single_backtest"
@@ -892,6 +902,10 @@
         {
           "path": "rust/lo2cin4bt_core/src/stock_margin.rs",
           "test": "r2_shared_stock_margin_signed_cycles_and_risk_composite"
+        },
+        {
+          "path": "tests/test_initial_hold_benchmark.py",
+          "test": "test_initial_hold_strips_strategy_and_allows_zero_weights"
         }
       ]
     }

@@ -99,6 +99,29 @@ pub(crate) fn validate_cash_account_projection(
     let mut order_metadata:BTreeMap<String,crate::cash_quantity::cash_event_sink::CashOrderMetadata>=BTreeMap::new();
     let mut pending_sells:BTreeMap<String,(String,i64)>=BTreeMap::new();
     let mut desired_active:BTreeMap<String,bool>=BTreeMap::new();
+    // Native fill lineage binds a target order's completed sizing reference.
+    // Reading lineage for validation does not make its future execution quote available.
+    let mut target_order_references:BTreeMap<String,(String,Value)>=BTreeMap::new();
+    if margin.is_some() {
+        let mut reference_cursor=0;
+        loop {
+            let page=sink.stream_full(reference_cursor,1024).map_err(cash_validation_error)?;
+            if page.is_empty() {break;}
+            for stored in &page {
+                let event=verify_canonical_event_payload(&stored.canonical_payload,context).map_err(cash_validation_error)?.event;
+                if event.event_kind=="fill" {
+                    if let Some(target)=event.fill_id.as_ref().and_then(|id|fills.get(id.as_str())).and_then(|link|link.target_timing.as_ref()) {
+                        let order=event.order_id.ok_or_else(||ResultValidationError("stock target order identity missing".into()))?;
+                        let symbol=event.instrument.ok_or_else(||ResultValidationError("stock target instrument missing".into()))?;
+                        let reference=(symbol,target.clone());
+                        if target_order_references.get(&order).is_some_and(|old|old!=&reference) {return Err(ResultValidationError("stock order target reference changed".into()));}
+                        target_order_references.insert(order,reference);
+                    }
+                }
+            }
+            reference_cursor=page.last().unwrap().cursor;
+        }
+    }
     let mut cursor = 0;
     let mut mark_count = 0;
     let mut fill_count = 0;
@@ -148,7 +171,14 @@ pub(crate) fn validate_cash_account_projection(
                         desired_active.insert(config.identity.instrument.clone(),side==Side::Buy);
                     }
                     if margin.is_some() {
-                        new_stock_reserve=Some(stock_replay_reservation(replay,&cost,side,number(&event.quantity_decimal)?)?);
+                        let reference_price=if let Some((symbol,target))=target_order_references.get(&id) {
+                            if symbol!=&config.identity.instrument {return Err(ResultValidationError("stock reservation reference symbol differs".into()));}
+                            let reference_id=target["reference_source_row_id"].as_str().ok_or_else(||ResultValidationError("stock reservation reference missing".into()))?;
+                            let reference=sources.get(reference_id).ok_or_else(||ResultValidationError("stock reservation raw reference missing".into()))?;
+                            validate_stock_reference_clock(target,parse_utc_nanos(&reference.available_timestamp).map_err(cash_validation_error)?,envelope.effective_time)?;
+                            Some(stock_frozen_reference_price(reference_id,reference,symbol,&stock,&stock_policies[symbol],&stock_factors,&config.scales)?)
+                        } else {None};
+                        new_stock_reserve=Some(stock_replay_reservation(replay,&cost,side,number(&event.quantity_decimal)?,reference_price)?);
                     }
                     if side==Side::Sell {pending_sells.insert(id.clone(),(config.identity.instrument.clone(),number(&event.quantity_decimal)?));}
                     if portfolio.is_some() {accepted_target_clock.insert(id.clone(),(config.identity.instrument.clone(),envelope.effective_time));}
@@ -197,7 +227,9 @@ pub(crate) fn validate_cash_account_projection(
                             let expected_nav=*stock_frozen_nav.entry(prepared).or_insert(observed_nav);
                             if claimed_nav!=expected_nav {return Err(ResultValidationError("stock frozen reference NAV differs".into()));}
                             let ratio=crate::engine_runtime::position_decision::exact_allocation_weight(&target["target_weights"][&config.identity.instrument]).map_err(cash_validation_error)?;
-                            let ref_price=replay.position_mark().ok_or_else(||ResultValidationError("stock reference mark missing".into()))?;
+                            let reference_id=target["reference_source_row_id"].as_str().ok_or_else(||ResultValidationError("stock frozen reference missing".into()))?;
+                            let ref_price=stock_frozen_reference_price(reference_id,reference,&config.identity.instrument,&stock,
+                                &stock_policies[&config.identity.instrument],&stock_factors,&config.scales)?;
                             let target_q=crate::cash_execution_matcher::derive_quantity((claimed_nav as i128)*(ratio.numerator as i128).abs(),ratio.denominator as i128,ref_price,&config.scales).map_err(cash_validation_error)?.checked_mul(ratio.numerator.signum()).ok_or_else(||ResultValidationError("stock target quantity overflow".into()))?;
                             let held=replay.position().quantity;
                             let category=target["stock_segment"].as_u64().ok_or_else(||ResultValidationError("stock order segment missing".into()))?;
@@ -467,12 +499,21 @@ pub(crate) fn validate_cash_account_projection(
 }
 
 
+fn validate_stock_reference_clock(target:&Value,available:i64,native_admitted:i64)->Result<(),ResultValidationError> {
+    let clock=|key:&str|target[key].as_str().ok_or_else(||ResultValidationError("stock reservation clock missing".into()))?.parse::<i64>().map_err(cash_validation_error);
+    let prepared=clock("prepared_at")?;let admitted=clock("admitted_at")?;let activation=clock("activation_at")?;
+    if clock("reference_available_at")?!=available || available>prepared || prepared>admitted || admitted>activation || admitted!=native_admitted {
+        return Err(ResultValidationError("stock reservation reference/admission clocks differ".into()));
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct StockReplayReservation {symbol:String,cash:i64,margin:i64}
-fn stock_replay_reservation(replay:&crate::cash_quantity::CashQuantityReducer,cost:&crate::cash_execution_matcher::DeterministicExecutionCost,side:crate::cash_quantity::Side,q:i64)->Result<StockReplayReservation,ResultValidationError> {
+fn stock_replay_reservation(replay:&crate::cash_quantity::CashQuantityReducer,cost:&crate::cash_execution_matcher::DeterministicExecutionCost,side:crate::cash_quantity::Side,q:i64,reference_price:Option<i64>)->Result<StockReplayReservation,ResultValidationError> {
  use crate::cash_quantity::{price_quantity_to_money,Side};
  let w=replay.wallet();let p=w.stock_policy().map_err(cash_validation_error)?.ok_or_else(||ResultValidationError("stock policy missing".into()))?;let scales=replay.config_scales();let pos=replay.position();
- let price=crate::cash_execution_matcher::effective_price(replay.position_mark().ok_or_else(||ResultValidationError("stock order reference missing".into()))?,side,cost.slippage.bps,scales.price_increment).map_err(cash_validation_error)?;
+ let price=crate::cash_execution_matcher::effective_price(reference_price.or_else(||replay.position_mark()).ok_or_else(||ResultValidationError("stock order reference missing".into()))?,side,cost.slippage.bps,scales.price_increment).map_err(cash_validation_error)?;
  let gross=price_quantity_to_money(price,q,&scales).map_err(cash_validation_error)?;let fee=crate::cash_execution_matcher::fill_fee(price,q,&scales,&cost.fee).map_err(cash_validation_error)?;
  let reducing=pos.quantity!=0 && pos.quantity.signum()!=if side==Side::Buy {1}else{-1};
  if reducing && q>pos.quantity.checked_abs().ok_or_else(||ResultValidationError("stock order sign overflow".into()))? {return Err(ResultValidationError("stock order crosses cycle zero".into()));}
@@ -507,6 +548,36 @@ fn cash_validation_error(error: impl std::fmt::Debug) -> ResultValidationError {
 #[cfg(test)]
 mod cash_projection_tests {
     use super::*;
+    #[test]
+    fn stock_frozen_reference_close_is_independent_of_destination_mark() {
+        let scales=crate::cash_quantity::ScaleSpec{money_scale:2,price_scale:2,quantity_scale:0,money_increment:1,price_increment:1,quantity_increment:1};
+        let reference=SourceBar{stream_id:"daily".into(),external_execution_sequence:0,
+            bar_open_timestamp:"2024-01-02T13:30:00Z".into(),event_timestamp:"2024-01-02T20:00:00Z".into(),available_timestamp:"2024-01-02T20:00:00Z".into(),
+            session_label:"2024-01-02".into(),open:100.0,high:100.0,low:100.0,close:100.0,volume:100.0};
+        let stock=BTreeMap::new();
+        let factors=crate::market_data_kernel::stock_share_units::FactorIndex::new_for_symbols(&stock,&BTreeSet::new()).unwrap();
+        let price=stock_frozen_reference_price("reference",&reference,"TEST",&stock,&serde_json::Value::Null,&factors,&scales).unwrap();
+        let quantity=crate::cash_execution_matcher::derive_quantity(100_000,1,price,&scales).unwrap();
+        assert_eq!(quantity,10);
+        assert_ne!(quantity,crate::cash_execution_matcher::derive_quantity(100_000,1,20_000,&scales).unwrap());
+    }
+    #[test]
+    fn stock_reservation_reference_uses_completed_price_and_rejects_future_clock() {
+        use crate::cash_quantity::*;
+        let config=ReducerConfig{initial_cash:1_000_000,scales:ScaleSpec{money_scale:2,price_scale:2,quantity_scale:0,money_increment:1,price_increment:1,quantity_increment:1},
+            identity:ReducerIdentity{execution_id:"t".into(),candidate_id:"t".into(),account_id:"t".into(),strategy_id:"t".into(),base_currency:"USD".into(),instrument:"TEST".into()}};
+        let mut replay=CashQuantityReducer::new(config.clone()).unwrap();
+        replay.wallet().enable_stock_margin(crate::stock_margin::StockMarginPolicy::parse(&serde_json::json!({"schema_version":"stock_margin_policy.v1","initial_margin_ratio":1.0,"maintenance_margin_ratio":0.25,"short_sale_proceeds":"restricted","short_borrow_rate_annual":0.0,"borrow_day_count":252,"borrow_clock":"held_short_each_financial_session_close","borrow_availability":"assumed_available","borrow_cost_status":"not_modeled_zero_input"})).unwrap()).unwrap();
+        replay.apply(ReducerEvent::Mark{envelope:EventEnvelope{event_id:"destination".into(),effective_time:20,sequence:0,identity:config.identity},price:Some(20_000)}).unwrap();
+        let cost=crate::cash_execution_matcher::DeterministicExecutionCost::zero();
+        let actual=stock_replay_reservation(&replay,&cost,Side::Buy,10,Some(10_000)).unwrap();
+        assert_eq!((actual.cash,actual.margin),(100_000,100_000));
+        assert_eq!(stock_replay_reservation(&replay,&cost,Side::Buy,10,None).unwrap().cash,200_000);
+        let target=serde_json::json!({"reference_available_at":"10","prepared_at":"11","admitted_at":"20","activation_at":"20"});
+        assert!(validate_stock_reference_clock(&target,10,20).is_ok());
+        assert!(validate_stock_reference_clock(&target,21,20).is_err());
+        assert!(validate_stock_reference_clock(&target,10,19).is_err());
+    }
     #[test]
     fn cash_projection_rejects_wrong_nav() {
         use crate::cash_quantity::*;
@@ -2235,6 +2306,20 @@ fn hash_tables_with_progress(schema: &str, tables: &BTreeMap<&str, &[BTreeMap<St
     let slices = tables.iter().map(|(name, rows)| (*name, SliceResultRows(rows))).collect::<BTreeMap<_,_>>();
     let sources = slices.iter().map(|(name, rows)| (*name, rows as &dyn ResultRowSource)).collect::<BTreeMap<_,_>>();
     hash_row_sources_with_progress(schema, &sources, progress)
+}
+
+fn stock_frozen_reference_price(id:&str,reference:&SourceBar,symbol:&str,
+    stock:&BTreeMap<String,crate::market_data_kernel::StockBasisRow>,policy:&Value,
+    factors:&crate::market_data_kernel::stock_share_units::FactorIndex,scales:&crate::cash_quantity::ScaleSpec,
+)->Result<i64,ResultValidationError> {
+    if !stock.is_empty() && stock.get(id).is_none_or(|row|row.symbol!=symbol || row.session_label!=reference.session_label) {
+        return Err(ResultValidationError("stock frozen reference instrument/source differs".into()));
+    }
+    if crate::market_data_kernel::stock_share_units::restores(policy) {
+        let original=stock.get(id).ok_or_else(||ResultValidationError("stock frozen restored reference missing".into()))?;
+        let factor=factors.factor(symbol,&original.session_label,&original.basis_asof).map_err(cash_validation_error)?;
+        crate::market_data_kernel::stock_share_units::price_atoms(original.quote_close,factor,i64::from(scales.price_scale),scales.price_increment).map_err(cash_validation_error)
+    } else {validated_cash_source_atoms(reference.close,scales,!stock.is_empty())}
 }
 
 fn validated_cash_source_atoms(raw:f64, scales:&crate::cash_quantity::ScaleSpec, stock:bool)->Result<i64,ResultValidationError> {

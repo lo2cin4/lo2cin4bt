@@ -131,7 +131,14 @@
           ]
         }
       }
-    ]
+    ],
+    "tradable_benchmark": {
+      "kind": "buy_and_hold",
+      "weights": {
+        "SNDK": 1
+      },
+      "execution_policy": "first_eligible_close.v1"
+    }
   },
   "universe": {
     "symbols": [

@@ -43,6 +43,13 @@ def validate_fill(fill):
         if set(policy)!={'on_entry_signal_while_holding'} or policy['on_entry_signal_while_holding'] not in ('ignore_new_signal','reset_timer'):
             raise ValueError('perpetual_config: unsupported v2 holding policy')
         actions=fill.get('actions') or []
+        if (policy['on_entry_signal_while_holding']=='ignore_new_signal' and len(actions)==1
+            and set(actions[0])=={'signal','offset_bars','price','action','weights'}
+            and actions[0]['signal']=='rebalance' and actions[0]['offset_bars']==0
+            and actions[0]['price']=='open' and actions[0]['action']=='set_target_weights'
+            and isinstance(actions[0]['weights'],dict) and len(actions[0]['weights'])==1
+            and all(not isinstance(v,bool) and isinstance(v,(int,float)) and v==1 for v in actions[0]['weights'].values())):
+            return
         if policy['on_entry_signal_while_holding']=='ignore_new_signal':
             expected=[dict(signal='entry',action='enter',offset_bars=1,price='open'),dict(signal='exit',action='exit',offset_bars=1,price='open')]
             if actions!=expected: raise ValueError('perpetual_config: unsupported v2 entry/exit actions')

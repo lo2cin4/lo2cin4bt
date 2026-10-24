@@ -49,7 +49,7 @@ def financial_terms(request):
     return result
 
 
-def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
+def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, source_run_id=None):
     from backtester.EngineRequest_backtester import build_engine_request, validate_engine_request
     from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
     from backtester.PerpetualResult_backtester import publication_artifacts
@@ -64,8 +64,8 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
     validate_declaration(admission_config)
     if any(a['artifact_type'] == 'cash_valuation_result.v1' and a.get('candidate_id') == candidate_id
            for a in registry.result_packages.load_committed(run_id)['artifacts']):
-        return _prepare_saved_cash(registry, run_id, candidate_id, declaration)
-    if declaration != {'kind': 'buy_and_hold'}:
+        return _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id)
+    if 'execution_policy' not in declaration and declaration != {'kind': 'buy_and_hold'}:
         raise ValueError('saved benchmark: unsupported declaration')
     store = registry.result_packages
     store.require_candidate(run_id, candidate_id)
@@ -111,6 +111,10 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
     manifest = bundle.read_manifest()
     if manifest['bundle_id'] != native['source_bundle_id'] or manifest['seal']['content_hash'] != source_hash:
         raise ValueError('saved benchmark: sealed source differs')
+    if 'execution_policy' in declaration:
+        from backtester.InitialHoldBenchmark_backtester import prepare_initial
+        immutable = {str(p): digest(p) for p in (store.commit_path(run_id), native_path, collection, canonical_path, snapshot/'run_config.json')}
+        return prepare_initial(registry,run_id,candidate_id,declaration,primary,native,native_path,report,manifest_path,immutable,source_run_id=source_run_id)
     config_path = snapshot / 'run_config.json'
     config = json.loads(read_text(config_path, encoding='utf-8-sig'))
     if ('perpetual_execution_config' not in config['simulation'] or len(config['universe']['symbols']) != 1):
@@ -159,13 +163,13 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None):
                 expected_execute_candidate_ids=[request['strategy']['strategy_id']], primary_execute=False)
 
 
-def _prepare_saved_cash(registry, run_id, candidate_id, declaration):
+def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id, *, derive=True):
     """Bind the saved native cash account before deriving a single hold request."""
     from backtester.EngineRequest_backtester import build_engine_request, validate_engine_request
     from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
     from dataloader.market_data_bundle import MarketDataBundleV3
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_BIN
-    if declaration.get('kind') != 'buy_and_hold' or set(declaration) - {'kind', 'weights'}:
+    if declaration.get('kind') != 'buy_and_hold' or set(declaration) - {'kind', 'weights', 'execution_policy'}:
         raise ValueError('saved cash benchmark: unsupported declaration')
     store = registry.result_packages
     store.require_candidate(run_id, candidate_id)
@@ -221,6 +225,16 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration):
     window = primary['workflow']['window']
     if window['start'] != native['window_start'] or window['end'] != native['window_end']:
         raise ValueError('saved cash benchmark: formal native period differs')
+    if not derive:
+        return dict(account_kind='cash', primary_request=primary, window=window,
+            primary_performance_path=str(performance_path),
+            primary=dict(run_id=run_id,candidate_id=candidate_id,request_hash=primary['request_hash'],
+                result_hash=report['result_hash'],native_result_path=str(native_path),native_file_sha256=native_record['content_hash']),
+            terms=financial_terms(primary))
+    if 'execution_policy' in declaration:
+        from backtester.InitialHoldBenchmark_backtester import prepare_initial
+        immutable = {str(p): digest(p) for p in (store.commit_path(run_id), native_path, bound_path, canonical_path, config_path, performance_path)}
+        return prepare_initial(registry,run_id,candidate_id,declaration,primary,native,native_path,report,manifest_path,immutable,performance_path,source_run_id)
     config = copy.deepcopy(json.loads(read_text(config_path, encoding='utf-8-sig')))
     config['data'].pop('tradable_benchmark', None)
     config['data']['evaluation_policy'] = dict(contract_version='evaluation-policy.v1',
@@ -368,6 +382,10 @@ def produce_prepared(registry, plan):
         relation = dict(schema_version='tradable_benchmark_relation.v1', kind='buy_and_hold', signature=plan['signature'],
                         primary=plan['primary'], benchmark=benchmark, source_bundle_id=plan['source_bundle_id'],
                         source_content_hash=plan['source_content_hash'], window=plan['window'], status='validated_account_saved')
+        if plan.get('source_contract'):
+            relation.update(source_contract=plan['source_contract'],source_run_id=plan['source_run_id'],declaration=plan['declaration'],comparison_terms=plan['comparison_terms'])
+            relation['source_bundle_id']=plan['source_contract']['primary']['source_bundle_id']
+            relation['source_content_hash']=plan['source_contract']['primary']['source_content_hash']
         if plan.get('account_kind') == 'cash':
             relation.update(account_kind='cash', declaration=plan['declaration'])
         root = app_root / 'run_snapshots' / link / 'managed_artifacts' / 'benchmark_accounts'
@@ -455,12 +473,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--candidate-id', required=True)
+    parser.add_argument('--source-run-id')
     parser.add_argument('--execute', action='store_true', help='Run only the benchmark; default is dry-run.')
     parser.add_argument('--declaration', default='{"kind":"buy_and_hold"}')
     args = parser.parse_args()
     from app.runtime.registry import AppRegistry
     registry = AppRegistry(Path(__file__).resolve().parents[1])
-    plan = prepare_saved_benchmark(registry, args.run_id, args.candidate_id, json.loads(args.declaration))
+    plan = prepare_saved_benchmark(registry, args.run_id, args.candidate_id, json.loads(args.declaration), args.source_run_id)
     output = produce_prepared(registry, plan) if args.execute else plan
     print(json.dumps(output, ensure_ascii=False, indent=2))
 

@@ -183,3 +183,52 @@ than silently replacing that relation. Account comparisons are read through
 `/api/app/backtests/{run_id}/{candidate_id}/account-benchmark-report`; the old
 `perpetual-benchmark-report` route remains an alias. All benchmark account metrics
 come from the verified native report, not the market-price BAH fields.
+
+
+### Explicit initial holding account benchmarks
+
+For a new cash benchmark, declare e.g.
+`{"kind":"buy_and_hold","weights":{"SPY":1},"execution_policy":"first_eligible_close.v1"}`
+in `data.tradable_benchmark`. Perpetual accounts use
+`first_eligible_open.v1`. Each creates one preknown static initial target and
+then holds; the primary strategy's timer, exits, selection and ranking are not
+copied. Cash uses the first formal close with a completed prior session, or
+an existing `offset_bars=1` delay when sealed prehistory is absent. Perpetual
+uses the first scored open with an adjacent completed reference/capacity bar,
+or the next open after the first bar completes. The formal score window stays
+unchanged. Zero source-universe weights are allowed. Costs, account leverage,
+margin, financing, precision and corporate-action economics remain those of
+the primary account. A 24x7 prior daily bar published exactly at the next open
+can size a preknown static target executed strictly later at that day's close;
+this does not authorize same-open execution or a same-session reference.
+
+Existing saved `first_session_close.v1` accounts, including the QQQ holding
+account, retain their strict original execution request, result and relation.
+They are read without recompiling the current producer or requiring a new
+engine signature. The removed, unsuccessful `first_session_open.v1` policy is
+not an authoring alias.
+
+The producer first uses the primary's sealed execution source. If the held
+instrument is absent, it searches at most 100 existing committed same-provider
+runs for complete execution and action evidence covering the formal period.
+It never downloads benchmark data. Saved CLI users can explicitly select an
+existing source with `--source-run-id RUN`; normal CONFIG uses the same resolver
+without machine-local run IDs in its declaration. `--declaration JSON` accepts
+the same explicit policy. Dry-run is the CLI default.
+
+Each native account retains its own source ID/hash and execution request.
+Cross-source statistics require the exact optional
+`independently_sealed_accounts.v1` contract and one-for-one timestamp/session
+alignment; no interpolation occurs. Comparable economics exclude strategy
+actions, timer/exit scheduling, symbol identities and source evidence hashes,
+while retaining fees, slippage, borrow/funding, settlement, margin, scales and
+dividend/tax/reinvestment policy. Native source/action policy evidence is
+validated independently per account. Existing declarations without an explicit
+execution policy retain their original signatures and readers. Reports expose
+actual benchmark holdings, execution policy and both source identities.
+
+`first_eligible_open.v1` keeps the formal score window: a static target fills at the first scored open with an adjacent completed reference/capacity bar, or the next open after the first bar completes when no prehistory exists. It never uses the destination close or volume before publication.
+
+`first_eligible_close.v1` uses the first scored close when sealed prior reference history exists; otherwise its static calendar target is delayed one session with `offset_bars=1`. The score window stays unchanged. Existing saved `first_session_close.v1` accounts retain their original request and relation.
+
+For independently sealed cash accounts, the pair reader may normalize only nonfinancial initial-cash anchor labels to the verified first formal session after proving equal anchor time/cash/currency/scales and exact alignment of every financial NAV timestamp/session. The pair contract retains both original opening references and the normalization policy. Saved curves, native accounts, time and money atoms are unchanged; real NAV gaps still fail.

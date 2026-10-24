@@ -222,7 +222,16 @@ fn freeze_plan(intent: &target_intents::TargetIntent, label: &str, reference_ses
                 let bar = &sources[&destination.source_row_id];
                 let quote_open = if intent.previous_reference { parse_utc_nanos(&bar.bar_open_timestamp) } else { parse_utc_nanos(&bar.event_timestamp) }.map_err(error)?;
                 let open=if intent.reason=="reference_same_session_direction" {parse_utc_nanos(intent.selection["source_clock"]["decision_cutoff_timestamp"].as_str().ok_or_else(||error("same-session cutoff missing"))?).map_err(error)?}else{quote_open};
-                if reference.available_ns > open || (intent.previous_reference && reference.event_ns >= open) {
+                // A preknown static close target may use a prior session published
+                // exactly at today's open: activation is strictly later at close.
+                let completed_boundary_close=intent.previous_reference
+                    && intent.phase==target_intents::Phase::Close
+                    && intent.reason=="calendar.first_session" && intent.selection==json!({})
+                    && reference.session_label<destination.session_label
+                    && parse_utc_nanos(&bar.event_timestamp).map_err(error)?>open;
+                if reference.available_ns > open || (intent.previous_reference
+                    && (reference.session_label>=destination.session_label || reference.event_ns>open
+                        || (reference.event_ns==open && !completed_boundary_close))) {
                     return Err(error(
                         "portfolio previous reference unavailable before session",
                     ));
@@ -1285,6 +1294,24 @@ mod target_phase_tests {
         target_intents::TargetIntent {phase,previous_reference:previous,weights:BTreeMap::from([(symbol.into(),json!(1))]),reason:"numeric-target".into(),selection:json!({})}
     }
 
+    #[test]
+    fn static_close_accepts_completed_prior_at_open_boundary_only() {
+        let (scales,_,configs,matchers,mut rows,mut sources)=fixtures(1200,1500,2000,1800);
+        let prepared=parse_utc_nanos("2024-07-03T13:30:00Z").unwrap();
+        for symbol in ["A","B"] {
+            let reference=&mut rows.get_mut(symbol).unwrap()[0];reference.event_ns=prepared;reference.available_ns=prepared;
+            let raw=sources.get_mut(&reference.source_row_id).unwrap();raw.event_timestamp="2024-07-03T13:30:00Z".into();raw.available_timestamp=raw.event_timestamp.clone();
+        }
+        let symbols=configs.keys().cloned().collect();
+        let mut intent=target(target_intents::Phase::Close,true,"B");intent.reason="calendar.first_session".into();
+        assert!(freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut Vec::new()).is_ok());
+        let mut late=rows.clone();late.get_mut("B").unwrap()[0].available_ns=prepared+1;
+        assert!(freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&late,&sources,&matchers,&mut Vec::new()).is_err());
+        let mut same=rows.clone();for history in same.values_mut(){history[0].session_label="2024-07-03".into();}
+        assert!(freeze_plan(&intent,"2024-07-03","2024-07-03",10_000,&symbols,&scales,&same,&sources,&matchers,&mut Vec::new()).is_err());
+        intent.phase=target_intents::Phase::Open;
+        assert!(freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut Vec::new()).is_err());
+    }
     #[test]
     fn r1_initial_open_requires_causal_completed_reference_marks() {
         let (scales,_,configs,_,rows,sources)=fixtures(1200,9000,2000,1800);
