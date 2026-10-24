@@ -276,9 +276,13 @@ Metrics page is empty:
 
 Benchmark looks different from another page:
 
-- distinguish the market-price reference from the independent benchmark account.
-
-Opt in through CONFIG to an independent buy-and-hold benchmark account and compare account equity and performance. Supported cash, perpetual-contract and multi-asset strategies require complete instrument, period and corporate-action data. Existing results can add a benchmark using saved data without rerunning the primary strategy or downloading missing data. The benchmark retains trading costs and account terms and waits for legally available completed reference data before execution. Insufficient data is reported or stops execution. Market-price references remain separate from account benchmarks. Dividend treatment depends on source evidence and the configured reinvestment policy; dividend tax is not modeled. In the VOO/GLD example, VOO is the account benchmark and SPY is the market-price reference. See [benchmark settings](backtest-config-and-contracts.md#native-benchmark-account-opt-in).
+- Distinguish the market-price reference from the benchmark account. Enable the
+  account through CONFIG; it uses the existing simulation engine and configured costs.
+- Add a benchmark to existing results using saved data without rerunning the
+  strategy. Missing data is neither invented nor downloaded automatically.
+- Dividends follow source records and reinvestment settings; dividend tax is not
+  modeled. In VOO/GLD, VOO is the account benchmark and SPY is the price reference.
+  See [benchmark settings](backtest-config-and-contracts.md#native-benchmark-account-opt-in).
 
 Broker provider fails:
 

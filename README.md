@@ -27,7 +27,7 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 - **績效假設可設定**：策略設定可以指定年化日數（annualization days）與無風險利率（risk-free rate），夏普比率（Sharpe ratio）、複合年增長率（Compound Annual Growth Rate，CAGR）等指標不必只靠固定預設。
 - **實用安全檢查**：工作區檢查、設定驗證、固定示範回歸測試（regression test）、前後端顯示檢查與量化審查（quant review）會一起攔截常見錯誤。
 
-可在 CONFIG 啟用獨立的買入持有基準帳戶，比較策略與基準的資金曲線及績效。支援的現金、永續合約及多資產策略須有完整對應商品、期間及公司事件資料；已有結果可沿用已保存資料補建基準，無須重跑主策略，不會自動下載缺少資料。基準保留交易成本與帳戶條款，等待合法的已完成參考資料後才執行；資料不足時會明示或停止。市場價格參考線與基準帳戶分開顯示。詳見[基準設定](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in)。
+可在 CONFIG 啟用買入持有基準帳戶，比較策略與基準的資金曲線及績效。已有結果可重用保存資料補建基準，無須重跑主策略；資料不足會明示。市場價格參考線與模擬帳戶績效分開顯示。詳見[基準設定](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in)。
 
 ## ⚡ 三步快速開始
 
