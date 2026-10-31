@@ -200,6 +200,11 @@ def publish_progress(
 
 def native_backtest_work_progress(event):
     """Present completed native work prefixes without inventing finished candidates."""
+    if event.get('phase') in {'source_replay', 'source_preparation_work'}:
+        parts = [str(event[key]) for key in ('phase', 'operation_phase', 'operation', 'state', 'table_id') if event.get(key) is not None]
+        rows = event.get('rows_processed')
+        return dict(substep='engine_prepare', substep_current=1, status='running',
+            message=' | '.join(parts), rows_current=max(0, int(rows)) if rows is not None else None)
     if event.get('phase') != 'grouped_timeline_work':
         return None
     operation = event.get('operation')

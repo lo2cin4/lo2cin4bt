@@ -7,8 +7,26 @@ from app.runtime.run_progress import (
     build_progress_event,
     publish_progress,
     validate_progress_event,
+    native_backtest_work_progress,
 )
 from app.api.scheduler import AppBatchScheduler
+
+
+def test_native_source_progress_preserves_zero_candidate_work():
+    event = {"phase": "source_replay", "operation_phase": "single_source_prepare",
+             "table_id": "execution_rows", "rows_processed": 8192,
+             "candidate_completed": 0, "candidate_total": 1}
+    mapped = native_backtest_work_progress(event)
+    assert mapped is not None
+    assert mapped["rows_current"] == 8192
+    assert "source_replay" in mapped["message"]
+    assert "single_source_prepare" in mapped["message"]
+    assert "execution_rows" in mapped["message"]
+    phase = native_backtest_work_progress({"phase": "source_preparation_work",
+        "operation_phase": "single_source_prepare", "operation": "session_windows",
+        "state": "started", "candidate_completed": 0})
+    assert phase is not None
+    assert all(value in phase["message"] for value in ("source_preparation_work", "session_windows", "started"))
 
 
 def test_progress_event_is_versioned_and_bounded() -> None:
