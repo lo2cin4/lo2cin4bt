@@ -248,6 +248,7 @@ class UnifiedBacktestRunnerBacktester:
                 engine_request=engine_request,
                 strategy_config=strategy_config,
                 export_config=export_config or {},
+                progress_callback=progress_callback,
             )
         if cash_capability.get("schema_version") in {"cash_quantity_execution.v3","cash_quantity_execution.v4","cash_quantity_execution.v5"}:
             return self._run_cash_matrix_v3(market_data_bundle=market_data_bundle,engine_request=engine_request,
@@ -579,6 +580,7 @@ class UnifiedBacktestRunnerBacktester:
         strategy_config: Dict[str, Any],
         export_config: Dict[str, Any],
         native_summary: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         strategy = _dict_or_empty(engine_request.get("strategy"))
         data_requirements = _dict_or_empty(engine_request.get("data_requirements"))
@@ -610,6 +612,7 @@ class UnifiedBacktestRunnerBacktester:
                 ),
                 artifact_output_dir=str(output_root),
                 artifact_run_id=storage_run_id,
+                progress_callback=progress_callback,
             )
             raw_result = _dict_or_empty(summary.get("cash_ledger_result"))
             if not raw_result:
