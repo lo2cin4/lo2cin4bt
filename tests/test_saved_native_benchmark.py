@@ -5,6 +5,23 @@ from types import SimpleNamespace
 import pytest
 
 
+def test_initial_benchmark_identity_binds_source_config_lineage():
+    from backtester.InitialHoldBenchmark_backtester import _initial_execution_identity
+    from backtester.SavedBenchmark_backtester import identity_hash
+
+    request = {"simulation": {"account": {"starting_balance": 1_000_000}},
+               "data_requirements": {"symbols": ["SPY"]},
+               "lineage": {"source_config_hash": "first"}}
+    kwargs = dict(declaration={"kind": "buy_and_hold"},
+                  manifest={"bundle_id": "bundle", "seal": {"content_hash": "seal"}},
+                  window={"start": "2020-01-01", "end": "2021-01-01"},
+                  engine_hash="engine")
+    first = identity_hash(_initial_execution_identity(request=request, **kwargs))
+    assert first == identity_hash(_initial_execution_identity(request=request, **kwargs))
+    other = dict(request, lineage={"source_config_hash": "second"})
+    assert first != identity_hash(_initial_execution_identity(request=other, **kwargs))
+
+
 def test_saved_benchmark_only_dispatches_once_and_rejects_wrong_binding(
     tmp_path, monkeypatch
 ):

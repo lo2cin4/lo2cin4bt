@@ -195,6 +195,22 @@ def resolve_source(registry, run_id, primary, declaration, manifest_path, source
     raise ValueError('initial benchmark: no committed same-provider source for '+','.join(sorted(targets))+'; '+ '; '.join(failures[-3:]))
 
 
+def _initial_execution_identity(*, request, declaration, manifest, window, engine_hash):
+    execution_identity = dict(
+        declaration=declaration, source_bundle_id=manifest['bundle_id'],
+        source_content_hash=manifest['seal']['content_hash'], window=window,
+        simulation=request['simulation'], data_requirements=request['data_requirements'],
+        source_config_hash=request['lineage']['source_config_hash'], engine_sha256=engine_hash,
+    )
+    spec = execution_identity['simulation'].get('perpetual_execution_spec')
+    if spec:
+        spec = copy.deepcopy(spec)
+        for key in ('candidate_id', 'execution_id', 'strategy_id'):
+            spec['account']['identity'].pop(key, None)
+        execution_identity['simulation'] = dict(request['simulation'], perpetual_execution_spec=spec)
+    return execution_identity
+
+
 def prepare_initial(registry, run_id, candidate_id, declaration, primary, native, native_path,
                     report, manifest_path, immutable, performance_path=None, source_run_id=None):
     from backtester.SavedBenchmark_backtester import digest, identity_hash, relation_run_id, financial_terms
@@ -242,15 +258,11 @@ def prepare_initial(registry, run_id, candidate_id, declaration, primary, native
         raise ValueError('initial benchmark: comparison economics differ: '+','.join(k for k in terms if terms[k] != actual_terms.get(k)))
     manifest = source['manifest']
     engine_hash = digest(_ENGINE_SERVICE_BIN)
-    execution_identity = dict(declaration=declaration, source_bundle_id=manifest['bundle_id'], source_content_hash=manifest['seal']['content_hash'], window=window,
-                              simulation=request['simulation'], data_requirements=request['data_requirements'], engine_sha256=engine_hash)
-    # Candidate identities are not part of reusable account economics.
-    spec = execution_identity['simulation'].get('perpetual_execution_spec')
-    if spec:
-        spec = copy.deepcopy(spec)
-        for key in ('candidate_id','execution_id','strategy_id'):
-            spec['account']['identity'].pop(key, None)
-        execution_identity['simulation'] = dict(request['simulation'], perpetual_execution_spec=spec)
+    # This request uses the fixed provisional ID, avoiding a signature cycle.
+    execution_identity = _initial_execution_identity(
+        request=request, declaration=declaration, manifest=manifest,
+        window=window, engine_hash=engine_hash,
+    )
     signature = identity_hash(execution_identity)
     config['metadata']['strategy_id'] = 'benchmark_hold_'+signature[:24]
     request = build_engine_request(config, request_id='benchmark_hold_'+signature[:24], run_scope='single', window=window)
