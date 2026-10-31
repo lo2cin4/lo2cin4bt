@@ -135,8 +135,7 @@ pub struct SizingAudit {
     pub desired_delta_numerator: i128,
     pub desired_delta_denominator: i128,
     pub rounded_target_market_value: Atom,
-    /// Perpetual final position at the reference price, rounded toward zero.
-    /// Cash retains its existing incremental-notional sizing policy.
+    /// Final position at the reference price, rounded toward zero.
     pub rounded_target_quantity: Option<Atom>,
     pub derived_quantity: Atom,
     pub reduction_reason: Option<String>,
@@ -611,9 +610,6 @@ impl ExecutionMatcher {
             .and_then(|v| v.checked_sub((current_market_value as i128).checked_mul(denominator)?))
             .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
         let desired_delta_denominator = denominator;
-        let absolute_delta = desired_delta_numerator
-            .checked_abs()
-            .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
         let exact_flatten =
             matches!(&self.account, AccountPolicy::Perpetual(_)) && intent.target.numerator == 0;
         let (quantity, side, rounded_target_quantity) =
@@ -647,19 +643,27 @@ impl ExecutionMatcher {
                     Some(target_quantity),
                 )
             } else {
+                // Round the final cash target on the reference-price grid first.
+                let target_notional = (intent.target.numerator as i128)
+                    .checked_mul(equity as i128)
+                    .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
+                let target_quantity = derive_quantity(
+                    target_notional,
+                    denominator,
+                    intent.reference.price,
+                    &self.config.scales,
+                )?;
+                let signed_delta = (target_quantity as i128) - (held_quantity as i128);
+                let quantity = Atom::try_from(signed_delta.abs())
+                    .map_err(|_| MatcherError::Reducer(ReducerError::Overflow))?;
                 (
-                    derive_quantity(
-                        absolute_delta,
-                        desired_delta_denominator,
-                        intent.reference.price,
-                        &self.config.scales,
-                    )?,
-                    if desired_delta_numerator > 0 {
+                    quantity,
+                    if signed_delta > 0 {
                         Side::Buy
                     } else {
                         Side::Sell
                     },
-                    None,
+                    Some(target_quantity),
                 )
             };
         let original_quantity = quantity;
