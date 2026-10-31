@@ -1,3 +1,4 @@
+import {TimeContextPanel} from './TimeContextPanel'
 import {ResultSource} from './ResultSources'
 import type { Language } from '../i18n'
 import { useAppStore } from '../store'
@@ -7,6 +8,8 @@ type StrategyRulesPanelProps = {
   summary?: Record<string, any>
   loading?: boolean
   className?: string
+  includeTime?:boolean
+  timeSummary?:Record<string,any>
   collapsible?: boolean
 }
 
@@ -204,7 +207,7 @@ export function hasOpenEndedSourcePeriod(value: unknown) {
   return typeof value === 'string' && /(?:\blatest available\b|最新可用)/i.test(value)
 }
 
-export function StrategyRulesPanel({ summary = {}, loading = false, className = '', collapsible = false }: StrategyRulesPanelProps) {
+export function StrategyRulesPanel({ summary = {}, loading = false, className = '', collapsible = false, includeTime=false, timeSummary=summary }: StrategyRulesPanelProps) {
   const language = useAppStore((state) => state.language)
   const copy = strategyRulesCopy[language]
   if(loading)return <div className={`metrics-strategy-summary ${className}`} role="status">{copy.loading}</div>
@@ -253,18 +256,20 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
         <span>{copy.execution}</span>
         <strong title={String(summary.execution_label||'')}>{valueFor('execution_label')}</strong>
       </div>
-      <div className="metrics-strategy-line">
+      {!includeTime && <div className="metrics-strategy-line">
         <span>{copy.costs}</span>
         <strong title={String(summary.cost_label||'')}>{valueFor('cost_label')}</strong>
-      </div>
-      {selection ? <div className="metrics-strategy-line"><span>{language==='zh-Hant'?'選擇條件':'Selection criteria'}</span><strong title={String((summary.logic_steps||[]).find((item:any)=>item.kind==='Selection')?.detail||'')}>{stepValue('Selection')}</strong></div> : null}
-      <div className="metrics-strategy-line">
+      </div>}
+      <div className={includeTime?"settings-rule-flow":"rules-body"}>
+      {selection ? <div className="metrics-strategy-line settings-rule-node"><span>{language==='zh-Hant'?'選擇條件':'Selection criteria'}</span><strong title={String((summary.logic_steps||[]).find((item:any)=>item.kind==='Selection')?.detail||'')}>{stepValue('Selection')}</strong></div> : null}
+      <div className="metrics-strategy-line settings-rule-node">
         <span>{portfolioRules?(language==='zh-Hant'?'目標配置':'Target allocation'):copy.entry}</span>
         <strong title={String(summary.entry_rule||'')}>{portfolioRules?allocationRuleValue(summary,'Allocation',language)||copy.unavailable:valueFor('entry_rule')}</strong>
       </div>
-      <div className="metrics-strategy-line">
+      <div className="metrics-strategy-line settings-rule-node">
         <span>{portfolioRules?(language==='zh-Hant'?'再平衡時機':'Rebalance timing'):copy.exit}</span>
         <strong title={String(summary.exit_rule||'')}>{portfolioRules?allocationRuleValue(summary,'Rebalance',language)||copy.unavailable:valueFor('exit_rule')}</strong>
+      </div>
       </div>
       <div className="metrics-strategy-line">
         <span>{copy.domain}</span>
@@ -283,19 +288,21 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
     </>
   )
 
+  const title=includeTime?(language==='zh-Hant'?'策略與回測設定':'Strategy and backtest settings'):copy.title
+  const content=includeTime?<div className="settings-layout"><section><h4>{language==='zh-Hant'?'交易規則':'Trading rules'}</h4>{rules}</section><section><h4>{language==='zh-Hant'?'時間與成本':'Time and costs'}</h4><div className="metrics-strategy-line"><span>{copy.costs}</span><strong title={String(summary.cost_label||'')}>{valueFor('cost_label')}</strong></div><TimeContextPanel summary={timeSummary} embedded /></section></div>:rules
   if (collapsible) {
     const preview = visibleValues([valueFor('asset_label'), valueFor('frequency_label'), valueFor('mode_label')], copy.unavailable, copy.loading).join(' | ')
     return (
       <details className={`metrics-strategy-summary metrics-strategy-disclosure ${className}`} data-private-strategy>
         <summary className="rules-toggle" title={preview}>
-          <span>{copy.title}</span>
+          <span>{title}</span>
         </summary>
-        <div className="rules-body">{rules}</div>
+        <div className="rules-body">{content}</div>
       </details>
     )
   }
   return <div className={`metrics-strategy-summary ${className}`} data-private-strategy>
-    <div className="metrics-header-label">{copy.title}</div>
-    {rules}
+    <div className="metrics-header-label">{title}</div>
+    {content}
   </div>
 }

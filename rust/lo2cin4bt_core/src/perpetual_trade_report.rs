@@ -97,6 +97,7 @@ pub struct PositiveLorenz {
 
 #[derive(Debug, Serialize)]
 pub struct TradeReport {
+    pub streaks: serde_json::Value,
     pub cycle_metrics: serde_json::Value,
     pub percentage_analysis: serde_json::Value,
     pub schema_version: &'static str,
@@ -187,6 +188,7 @@ fn exact_integer(value: &str) -> Result<i128, String> {
 }
 
 pub fn project_perpetual_trade_report(input: TradeReportInput) -> Result<TradeReport, String> {
+    let streaks = project_streaks(&input, input.percentage_evidence.as_ref(), false);
     let percentage_analysis = percentage::project(&input);
     let hash = input
         .source_hash
@@ -209,6 +211,7 @@ pub fn project_perpetual_trade_report(input: TradeReportInput) -> Result<TradeRe
         return Err("invalid report identity, source hash, currency or money scale".into());
     }
     let mut report = TradeReport {
+        streaks,
         cycle_metrics: cycle_metrics(None, None, &percentage_analysis),
         percentage_analysis,
         schema_version: "perpetual_trade_report.v1",
@@ -586,5 +589,102 @@ mod tests {
             project_perpetual_trade_report(large).unwrap().reason,
             Some("cycle_budget_exceeded")
         );
+    }
+}
+
+/// Exact native net outcomes in attested account close order, never file/ID order.
+pub(crate) fn project_streaks(input: &TradeReportInput, evidence: Option<&serde_json::Value>, cash: bool) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let count=input.expected_summary.completed_count;
+    let calculate=|| -> Result<(u64,u64,&'static str), &'static str> {
+        let saved=input.cycles.as_ref().ok_or("cycles_not_generated")?;
+        if saved.len()>MAX_REPORT_CYCLES {return Err("cycle_budget_exceeded");}
+        if count==0 {return Ok((0,0,"no_completed_cycles"));}
+        let e=evidence.ok_or("chronology_evidence_not_generated")?;
+        let hash=e["source_hashes"]["cycles"].as_str().ok_or("chronology_source_hash_missing")?;
+        if hash.trim_start_matches("sha256:")!=input.source_hash.trim_start_matches("sha256:") {return Err("chronology_source_hash_mismatch");}
+        let cycles=e["cycles"].as_array().ok_or("chronology_cycles_not_generated")?;
+        if cycles.len()!=saved.len() {return Err("chronology_population_mismatch");}
+        let mut closing_fills=std::collections::HashMap::new();
+        if cash {
+            let fills=e["fills"].as_array().ok_or("chronology_closing_fills_missing")?;
+            if fills.len()>80_000 {return Err("chronology_fill_budget_exceeded");}
+            for f in fills {
+                let id=f["fill_id"].as_str().ok_or("chronology_closing_fill_identity_mismatch")?;
+                if closing_fills.insert(id,f).is_some() {return Err("chronology_duplicate_fill_id");}
+            }
+        }
+        let mut sequence=Vec::new();
+        let mut identities=std::collections::HashSet::new();
+        for (cycle,s) in cycles.iter().zip(saved) {
+            if cycle["completed"].as_bool()!=Some(s.completed) || cycle["net_realized_atoms"].as_str()!=Some(s.net_realized_atoms.as_str()) {return Err("chronology_cycle_net_mismatch");}
+            if !s.completed {continue;}
+            let id=cycle["cycle_id"].as_str().ok_or("chronology_cycle_id_missing")?;
+            let instrument=cycle["instrument"].as_str().unwrap_or("");
+            if !identities.insert((instrument,id)) {return Err("chronology_duplicate_cycle");}
+            let time=cycle["exit_time_ns"].as_str().and_then(|v|v.parse::<i64>().ok()).ok_or("chronology_exit_time_missing")?;
+            let net=i64::try_from(exact_integer(&s.net_realized_atoms).map_err(|_|"chronology_invalid_net_atoms")?).map_err(|_|"chronology_invalid_net_atoms")? as i128;
+            let order=if cash {
+                let fill_id=cycle["fill_id"].as_str().ok_or("chronology_closing_fill_missing")?;
+                let f=*closing_fills.get(fill_id).ok_or("chronology_closing_fill_identity_mismatch")?;
+                if f["instrument"]!=cycle["instrument"] || f["cycle_id"]!=cycle["cycle_id"]
+                    || f["event_time_ns"]!=cycle["exit_time_ns"] || f["position_quantity_atoms"]!="0" {return Err("chronology_closing_fill_mismatch");}
+                Some(f["financial_order"].as_u64().ok_or("chronology_closing_order_unattested")?)
+            } else { None }; // Current perpetual evidence does not attest a tie sequence.
+            sequence.push((time,order,net));
+        }
+        if sequence.len() as u64!=count {return Err("chronology_completed_population_mismatch");}
+        if sequence.iter().map(|r|r.2).sum::<i128>()!=exact_integer(&input.expected_summary.completed_net_realized_atoms).map_err(|_|"chronology_invalid_net_atoms")? {return Err("chronology_net_summary_mismatch");}
+        sequence.sort_by_key(|r|(r.0,r.1));
+        for pair in sequence.windows(2) {
+            if pair[0].0==pair[1].0 && (pair[0].1.is_none() || pair[1].1.is_none() || pair[0].1==pair[1].1) {return Err("chronology_tie_order_unavailable");}
+        }
+        let (mut wins,mut losses,mut max_wins,mut max_losses)=(0u64,0u64,0u64,0u64);
+        for (_,_,net) in sequence {
+            if net>0 {wins+=1;losses=0;} else if net<0 {losses+=1;wins=0;} else {wins=0;losses=0;}
+            max_wins=max_wins.max(wins);max_losses=max_losses.max(losses);
+        }
+        Ok((max_wins,max_losses,if cash {"native_exit_time_then_attested_closing_fill_financial_order"} else {"distinct_native_exit_times"}))
+    };
+    let mut result=json!({"method":"closed_cycle_net_realized_streaks.v1","sample_count":count,
+        "population":"all_completed_native_cycles_excluding_open_cycles","unit":"completed_cycles",
+        "definition":"sign_of_exact_net_realized_including_fees_funding_zero_breaks_both_streaks",
+        "source_hash":input.source_hash,"source_hashes":evidence.map(|e|e["source_hashes"].clone()),
+        "max_consecutive_wins":null,"max_consecutive_losses":null});
+    match calculate() {
+        Ok((wins,losses,chronology))=>{result["available"]=json!(true);result["reason"]=Value::Null;result["max_consecutive_wins"]=json!(wins);result["max_consecutive_losses"]=json!(losses);result["chronology"]=json!(chronology);}
+        Err(reason)=>{result["available"]=json!(false);result["reason"]=json!(reason);}
+    }
+    result
+}
+
+#[cfg(test)]
+mod restored_statistics_streak_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn restored_statistics_net_streaks_time_zero_open_and_tie() {
+        let hash="a".repeat(64);
+        let mut raw=vec![];let mut saved=vec![];
+        // File order is deliberately unrelated to close order: win,win,zero,loss,loss.
+        for (i,(time,net,completed)) in [(5,-2,true),(2,3,true),(3,0,true),(1,4,true),(4,-1,true),(9,99,false)].iter().enumerate() {
+            raw.push(json!({"cycle_id":i.to_string(),"completed":completed,"net_realized_atoms":net.to_string(),"exit_time_ns":time.to_string()}));
+            saved.push(SavedCycle{completed:*completed,net_realized_atoms:net.to_string()});
+        }
+        let input=TradeReportInput{percentage_evidence:None,run_id:"r".into(),candidate_id:"c".into(),source_hash:hash.clone(),currency:"USD".into(),money_scale:0,
+            expected_summary:ExpectedTradeSummary{completed_count:5,winning_count:2,completed_net_realized_atoms:"4".into()},cycles:Some(saved)};
+        let mut evidence=json!({"source_hashes":{"cycles":hash},"cycles":raw});
+        let r=project_streaks(&input,Some(&evidence),false);
+        assert_eq!(r["max_consecutive_wins"],2);assert_eq!(r["max_consecutive_losses"],2);
+        evidence["cycles"][0]["exit_time_ns"]=json!("4");
+        assert_eq!(project_streaks(&input,Some(&evidence),false)["reason"],"chronology_tie_order_unavailable");
+        let mut fills=vec![];
+        for (i,c) in evidence["cycles"].as_array_mut().unwrap().iter_mut().enumerate() {
+            c["instrument"]=json!("X");c["fill_id"]=json!(format!("f{i}"));
+            fills.push(json!({"fill_id":format!("f{i}"),"instrument":"X","cycle_id":i.to_string(),"event_time_ns":c["exit_time_ns"],"position_quantity_atoms":"0","financial_order":i+1}));
+        }
+        evidence["fills"]=json!(fills);
+        let cash=project_streaks(&input,Some(&evidence),true);
+        assert_eq!(cash["available"],true);assert_eq!(cash["max_consecutive_losses"],2);
     }
 }

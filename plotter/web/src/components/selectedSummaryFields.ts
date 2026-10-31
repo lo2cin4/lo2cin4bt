@@ -27,11 +27,17 @@ export function publishedRanking(payload:any,category:string):string[] {
   const ids=new Set((payload?.rows||[]).map((row:any)=>row.backtest_id))
   return (payload?.categories?.[category]||[]).filter((id:string)=>ids.has(id))
 }
-// The existing table objective comparator; categories still come from the complete backend population.
-export function compareOverviewObjective(left:any,right:any,key:string):number {
-  const value=(row:any)=>typeof row[key]==='number' && Number.isFinite(row[key])?row[key]:Number.NEGATIVE_INFINITY
+// Apply the display limit only after sorting the complete filtered population.
+export function compareOverviewObjective(left:any,right:any,key:string,direction:'asc'|'desc'='desc'):number {
+  const value=(row:any)=>typeof row[key]==='number' && Number.isFinite(row[key])?row[key]:null
   const lv=value(left),rv=value(right)
-  return rv!==lv?rv-lv:String(left.label).localeCompare(String(right.label))
+  if((lv===null)!==(rv===null))return lv===null?1:-1
+  if(lv!==null && rv!==null && lv!==rv)return direction==='asc'?lv-rv:rv-lv
+  return String(left.label).localeCompare(String(right.label)) || String(left.backtest_id).localeCompare(String(right.backtest_id))
+}
+export function overviewRankedRows(rows:any[],key:string,direction:'asc'|'desc',loadAll:boolean):any[] {
+  const sorted=[...rows].sort((left,right)=>compareOverviewObjective(left,right,key,direction))
+  return loadAll?sorted:sorted.slice(0,3)
 }
 export function summaryDisplay(metric:SummaryValue,percent:boolean,language:'en'|'zh-Hant',reasonText:(reason:string,language:'en'|'zh-Hant')=>string):string {
   if(metric.value!==null)return (metric.value*(percent?100:1)).toFixed(2)+(percent?'%':'')

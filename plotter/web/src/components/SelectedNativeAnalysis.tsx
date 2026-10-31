@@ -1,3 +1,4 @@
+import {metricTone} from './metricPresentation'
 import { InfoHint } from './InfoHint'
 import { useQuery } from '@tanstack/react-query'
 import { api,type PerpetualDetail } from '../api'
@@ -10,14 +11,14 @@ export function useSelectedCandidateDetail(runId:string,candidateId:string,enabl
 }
 
 /** Five display values from the same formal report queries used by the detail cards. */
-export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
-  detail:PerpetualDetail & {run_id?:string;backtest_id?:string};runId:string;candidateId:string;language:'en'|'zh-Hant'
+export function SelectedNativeAnalysis({detail,runId,candidateId,language,valueOnly=false}: {
+  detail:PerpetualDetail & {run_id?:string;backtest_id?:string};runId:string;candidateId:string;language:'en'|'zh-Hant';valueOnly?:boolean
 }) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const account=detail.execution_spec?.account
   const identity=detail.run_id===runId && detail.backtest_id===candidateId && Boolean(account?.identity?.base_currency && account?.scales)
   const summaryOnly=detail.result_materialization==='summary_only'
-  const enabled=identity && !summaryOnly
+  const enabled=identity && !summaryOnly && !valueOnly
   const equity=useQuery({queryKey:['perpetual-equity-report',runId,candidateId],queryFn:({signal})=>api.perpetualEquityReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
   const trade=useQuery({queryKey:['perpetual-trade-report',runId,candidateId],queryFn:({signal})=>api.perpetualTradeReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
   const reasonText=(reason?:string|null)=>({
@@ -41,16 +42,24 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     if(!report.available)return text('未提供：','Not provided: ')+reasonText(report.reason)
     return undefined
   }
+  const validNumber=(field:string,n:unknown):n is number=>typeof n==='number' && Number.isFinite(n)
+    && (field!=='completed_count'||Number.isSafeInteger(n)&&n>=0) && (field!=='average_drawdown'||n<=0)
+    && (field!=='profit_factor'||n>=0) && (field!=='positive_gini'||n>=0&&n<=1)
   const value=(kind:'equity'|'trade',field:string,reason?:string|null,percent=false)=>{
     const issue=reportIssue(kind)
     if(issue)return issue
     const report=(kind==='equity'?equity:trade).data!
     const statistics=report.statistics as Record<string,unknown>|null
     const n=field==='positive_gini'?trade.data?.positive_gini:statistics?.[field]
-    if(typeof n!=='number' || !Number.isFinite(n) || field==='completed_count' && (!Number.isSafeInteger(n)||n<0)
-      || field==='average_drawdown' && n>0 || field==='profit_factor' && n<0 || field==='positive_gini' && (n<0||n>1))
+    if(!validNumber(field,n))
       return text('未提供：','Not provided: ')+reasonText(reason)
     return new Intl.NumberFormat(language,{minimumFractionDigits:field==='completed_count'?0:2,maximumFractionDigits:field==='completed_count'?0:2,...(percent?{style:'percent' as const}:{})}).format(n)
+  }
+  if(valueOnly){
+    const raw=equity.data?.statistics?.average_drawdown
+    const issue=reportIssue('equity')
+    const available=!issue && validNumber('average_drawdown',raw)
+    return <span className={metricTone('average_drawdown',available?raw:null)} title={available?String(raw):issue || equity.data?.statistics?.average_drawdown_reason || reasonText()}>{available?value('equity','average_drawdown',undefined,true):'—'}</span>
   }
   const percentage=percentageAnalysis(trade.data)
   const mean=summaryMeanReturn(trade.data,percentage.available),exposure=summaryExposure(equity.data)
@@ -84,9 +93,12 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language}: {
     : `${new Intl.NumberFormat(language,{minimumFractionDigits:2,maximumFractionDigits:2}).format(percentage.acf.points[0].correlation)} · ${text('全部已平倉交易','All completed trades')}: ${percentage.completed_count}`)
   return <div className="kpi-panel" data-testid="selected-native-analysis" data-run-id={runId} data-candidate-id={candidateId}>
     <div className="kpi-panel-title">{text('交易分析','Trade analysis')}</div>
-    <div className="kpi-compact-list">{visibleFields.map(([key,label,display])=><div className="kpi-compact-row" key={key}>
-      <span className="kpi-compact-label">{label} {help[key] && <InfoHint label={label} body={help[key]} />}</span><span className="kpi-compact-value" title={String(key==='positive_gini'?trade.data?.positive_gini:((key==='average_drawdown'||key==='recovery_factor'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key])} data-testid={'selected-native-'+key}>{display}</span>
-    </div>)}</div>
+    <div className="kpi-compact-list">{visibleFields.filter(([key])=>key!=='average_drawdown').map(([key,label,display])=>{
+      const kind=key==='average_drawdown'||key==='recovery_factor'||key==='exposure'?'equity':'trade'
+      const raw=key==='mean_return'?mean.value:key==='exposure'?exposure.value:key==='positive_gini'?trade.data?.positive_gini:((kind==='equity'?equity:trade).data?.statistics as Record<string,unknown>|undefined)?.[key]
+      const available=!reportIssue(kind)&&validNumber(key,raw)
+      return <div className="kpi-compact-row" key={key}><span className="kpi-compact-label">{label} {help[key] && <InfoHint label={label} body={help[key]} />}</span><span className={`kpi-compact-value ${metricTone(key==='mean_return'?'avg_trade_return':key,available?raw:null)}`} title={available?String(raw):display} data-testid={'selected-native-'+key}>{available?display:'—'}</span></div>
+    })}</div>
     {noCompletedCycles && <p>{text('未有已平倉交易，勝率及交易報酬暫不適用。','There are no completed trades; win rate and trade returns do not apply yet.')}</p>}
     {noCompletedCycles && reportIssue('equity') && <p role="status">{reportIssue('equity')}</p>}
     <details data-testid="selected-native-method"><summary>{text('計算方式與交易報酬關聯','Calculation method and trade-return association')} <InfoHint label={text('相鄰交易報酬關聯','Adjacent trade-return association')} body={text('比較相隔一筆交易的淨報酬關聯；不代表策略有效或統計顯著。','Association between adjacent trade net returns; it does not establish strategy validity or statistical significance.')} /></summary><p className="muted">{text("分析來自完整估值與交易；主績效維持交易日結計算方式，已平倉交易不等同舊版交易次數。",'Analysis uses full valuations and trade cycles; headline performance retains the session-close basis, and completed cycles differ from legacy trade counts.')}</p>

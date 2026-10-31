@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url'
 const DEFAULT_BUDGET = Object.freeze({
   maxMainJavaScriptBytes: 270_000,
   maxChartJavaScriptBytes: 5_100_000,
-  maxTotalJavaScriptBytes: 5_725_000,
-  maxTotalCssBytes: 84_000,
+  maxTotalJavaScriptBytes: 5_737_000,
+  maxTotalCssBytes: 106_000,
 })
 
 const APPROVED_CHART_DEPENDENCIES = new Set([

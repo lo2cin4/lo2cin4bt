@@ -11,6 +11,7 @@
     "display_label": "QQQ | Daily SMA Cross | yfinance"
   },
   "data": {
+    "tradable_benchmark": {"kind": "buy_and_hold"},
     "provider": "yfinance",
     "bar_time": {
       "schema_version": "bar_time_contract.v1",
@@ -169,6 +170,38 @@
       {
         "short_ma": 20,
         "long_ma": 120
+      },
+      {
+        "short_ma": 20,
+        "long_ma": 150
+      },
+      {
+        "short_ma": 20,
+        "long_ma": 180
+      },
+      {
+        "short_ma": 30,
+        "long_ma": 120
+      },
+      {
+        "short_ma": 30,
+        "long_ma": 150
+      },
+      {
+        "short_ma": 30,
+        "long_ma": 180
+      },
+      {
+        "short_ma": 40,
+        "long_ma": 120
+      },
+      {
+        "short_ma": 40,
+        "long_ma": 150
+      },
+      {
+        "short_ma": 40,
+        "long_ma": 180
       }
     ]
   },

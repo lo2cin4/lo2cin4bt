@@ -118,3 +118,24 @@ pub fn rolling_correlation(left: &[f64], right: &[f64], window: usize) -> Vec<Op
     }
     result
 }
+
+/// Saved-account tail convention: sorted nearest rank ceil(p*N), no interpolation.
+pub fn nearest_rank(values: &[f64], probability: f64) -> f64 {
+    if values.is_empty() { return f64::NAN; }
+    let rank = ((values.len() as f64 * probability.clamp(0.0, 1.0)).ceil() as usize).max(1);
+    values[rank - 1]
+}
+
+#[cfg(test)]
+mod restored_statistics_tests {
+    use super::*;
+    #[test]
+    fn restored_statistics_nearest_rank_and_tail() {
+        let values: Vec<f64> = (1..=200).map(|n| n as f64).collect();
+        assert_eq!(nearest_rank(&values, 0.01), 2.0);
+        assert_eq!(lower_tail_mean(&values, 0.01), 1.5);
+        assert_eq!(nearest_rank(&values, 0.05), 10.0);
+        assert_eq!(lower_tail_mean(&values, 0.05), 5.5);
+        assert!(nearest_rank(&[], 0.01).is_nan());
+    }
+}

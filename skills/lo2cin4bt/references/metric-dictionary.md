@@ -421,3 +421,18 @@ they are valuation-grid estimates, not intraperiod execution reconstructions.
 
 Older saved manifests do not receive invented v2 metadata or recalculated
 values. Create a new composition from verified saved sources for this contract.
+
+
+## Native saved-account restored statistics (2026-10-27)
+
+These additive report fields are derived by Rust from saved verified populations; they never overwrite sealed summary metrics or imply a new backtest.
+
+| Field | Unit / population | Definition and unavailable reason |
+|---|---|---|
+| observation_risk.signed_return_p01 | fraction per adjacent saved account valuation change | Sorted nearest rank ceil(0.01*N), including opening-anchor denominator; not daily VaR. Fewer than two valuations / non-positive denominator => unavailable. |
+| observation_risk.worst_01_mean_return | same | Mean of lowest ceil(0.01*N) observations, shared lower_tail_mean. Existing p05/5pct fields remain unchanged. |
+| observation_risk.skewness | dimensionless, same N adjacent saved returns | Population third standardized central moment; fewer than2 returns / constant returns => null with moments_reason. |
+| observation_risk.excess_kurtosis | dimensionless, same N | Population fourth standardized central moment minus3, same guards; no bias-corrected sample or annualized claim. |
+| streaks.max_consecutive_wins / losses | completed native cycles | Consecutive sign of exact net_realized_atoms including native fees/funding; open excluded, zero breaks both. Sort native exit_time_ns and only attested closing-fill order for equal times; unavailable if tie order missing, never identity/file order. |
+
+Distribution method: saved_account_return_population_moments_and_nearest_rank_p01.v1. Streak method: closed_cycle_net_realized_streaks.v1. Reports carry source identity/hash, sample_count, frequency/unit, definition and reason. Same-time perpetual closes lack attested sequence in current evidence and truthfully return chronology_tie_order_unavailable; no reader expansion or fabricated order.

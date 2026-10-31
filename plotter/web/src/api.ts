@@ -46,7 +46,7 @@ export type PerpetualBenchmarkReport = {
 export type PerpetualEquityPeriod = {period: string; coverage: 'observed'; partial: true; first_session_label: string; last_session_label: string; observation_count: number; baseline_equity_atoms: string; ending_equity_atoms: string; simple_return: number | null; reason: string | null}
 export type NativeMetric = { value: number | null; reason: string | null }
 export type PerpetualEquityReport = {
-  observation_risk?: { available:boolean; reason:string|null; sample_count:number; signed_return_p05:number|null; worst_05_mean_return:number|null; frequency:string; method:string; interval_ns?:string; tail_sample_count?:number; annualized?:false }
+  observation_risk?: { signed_return_p01?:number|null; worst_01_mean_return?:number|null; tail_01_sample_count?:number; skewness?:number|null; excess_kurtosis?:number|null; moments_reason?:string|null; distribution_method?:string; moment_definition?:string; available:boolean; reason:string|null; sample_count:number; signed_return_p05:number|null; worst_05_mean_return:number|null; frequency:string; method:string; interval_ns?:string; tail_sample_count?:number; annualized?:false }
   exposure?: { available:boolean; value:number|null; reason:string|null; missing_sources?:string[]; definition?:string; unit?:string; held_duration_ns?:string; scored_duration_ns?:string; start_time_ns?:string; end_time_ns?:string; cycle_count?:number; source_hashes?:string[] }
 
   schema_version: 'perpetual_equity_report.v1'; run_id: string; candidate_id: string; source_hash: string | null
@@ -73,6 +73,7 @@ export type PerpetualPercentageAnalysis = {available:false;reason:string} | {
   audit_samples:Array<{cycle_id:string;exit_time_ns:string;opening_notional_atoms:string;net_realized_atoms:string;net_return_fraction:number}>
 }
 export type PerpetualTradeReport = {
+  streaks?: {available:boolean;reason:string|null;method:string;sample_count:number;population:string;unit:string;definition:string;chronology?:string;source_hash:string;source_hashes?:Record<string,string>|null;max_consecutive_wins:number|null;max_consecutive_losses:number|null}
   cycle_metrics?: { population:string; sample_count:number|null; completed_cycle_win_fraction:NativeMetric & {winning_count:number|null;denominator:number|null}; mean_net_cycle_return_fraction:NativeMetric & {denominator:number|null} }
   percentage_analysis?:PerpetualPercentageAnalysis
   schema_version: 'perpetual_trade_report.v1'; run_id: string; candidate_id: string

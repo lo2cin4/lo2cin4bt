@@ -228,6 +228,10 @@ function MetricsLayout({ children }: PropsWithChildren) {
     : overviewMatches && hasRenderableStrategySummary(overviewStrategySummary)
     ? overviewStrategySummary
     : runStrategySummary
+  const timeSummary = isBacktestsPage && detailMatches
+    ? {...detailStrategySummary,annualization:(detailSummaryQuery.data as any)?.annualization??detailStrategySummary.annualization}
+    : overviewMatches ? {...overviewStrategySummary,annualization:(overviewQuery.data as any)?.annualization??overviewStrategySummary.annualization}
+    : runStrategySummary
   const strategyLoading = runsQuery.isLoading || Boolean(needsOverviewForLayout && resolvedRunId && !overviewQuery.data && !overviewQuery.error)
 
   useEffect(() => {
@@ -244,7 +248,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
 
   return (
     <ResultSources key={`${resolvedRunId}:${isBacktestsPage?resolvedBacktestId:pathname}`}><div
-      className={`page-stack ${shareMosaicMode || captureMosaicMode ? 'share-mosaic-mode' : ''} ${screenshotCaptureMode ? 'screenshot-capture-mode' : ''}`}
+      className={`page-stack metrics-cosmos ${shareMosaicMode || captureMosaicMode ? 'share-mosaic-mode' : ''} ${screenshotCaptureMode ? 'screenshot-capture-mode' : ''}`}
       data-share-capture-root
     >
       <div className="metrics-header-shell">
@@ -301,7 +305,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
                     search: { runId: nextRunId },
                   })
                 }}
-              /></div><div style={{flex:'0 1 auto',minWidth:0}}><StrategyRulesPanel summary={strategySummary} loading={strategyLoading} collapsible /></div></div>
+              /></div><div style={{flex:'1 1 100%',minWidth:0}}><StrategyRulesPanel summary={strategySummary} timeSummary={timeSummary} loading={strategyLoading} collapsible includeTime /></div></div>
             </div>
             {isBacktestsPage ? (
               <div className="metrics-header-field">

@@ -1,3 +1,5 @@
+import {metricTone,signedDifference} from '../components/metricPresentation'
+import {StrategyPerformanceMetrics,STRATEGY_PERFORMANCE_METRICS} from '../components/StrategyPerformanceMetrics'
 import {AccountBenchmarkSummary,useNativeBenchmark,pairedAccountTraces} from '../components/AccountBenchmark'
 import {CASH_NATIVE_KEYS,validCashPerformanceContext,validCashLedgerAnalysisContext,validCashAnalysisReports} from '../components/cashAnalysisContext'
 import { displayDecimal, ledgerValueLabel } from '../components/resultPresentation'
@@ -23,7 +25,6 @@ import { localizeStrategyRuleValue } from '../components/StrategyRulesPanel'
 import { TrackingId } from '../components/TrackingId'
 import { TradeMarkerInfoPanel } from '../components/TradeMarkerInfoPanel'
 import { TradeMarkersToggleButton } from '../components/TradeMarkersToggleButton'
-import { TimeContextPanel } from '../components/TimeContextPanel'
 import { useAppStore } from '../store'
 import {
   PinnedTradeMarker,
@@ -177,9 +178,10 @@ function chartValue(value: unknown, scale: EquityScale): number | null {
 }
 
 function formatMetric(key: string, value: unknown): string {
+  if (key==='excess_return') return signedDifference(value,'en')
   if (typeof value === 'number' && Number.isNaN(value) && key === 'profit_factor') return 'inf'
   const numeric = asNumber(value)
-  if (numeric === null) return 'n/a'
+  if (numeric === null) return '—'
   const meta = KPI_META[key]
   if (!meta) return numeric.toFixed(2)
   if (meta.format === 'count') return numeric.toFixed(0)
@@ -189,7 +191,7 @@ function formatMetric(key: string, value: unknown): string {
 
 function formatNumber(value: unknown, decimals = 2): string {
   const numeric = asNumber(value)
-  return numeric === null ? 'n/a' : numeric.toFixed(decimals)
+  return numeric === null ? '—' : numeric.toFixed(decimals)
 }
 
 function formatOptionalPercent(value: unknown): string {
@@ -200,65 +202,13 @@ function formatOptionalPercent(value: unknown): string {
 
 function formatWholeOrDecimal(value: unknown, decimals = 2): string {
   const numeric = asNumber(value)
-  if (numeric === null) return 'n/a'
+  if (numeric === null) return '—'
   const rounded = Math.round(numeric)
   if (Math.abs(numeric - rounded) < 1e-9) return String(rounded)
   return numeric.toFixed(decimals)
 }
 
-function toneClass(key: string, value: unknown): string {
-  const numeric = asNumber(value)
-  if (numeric === null) return 'tone-neutral'
-  const tone = KPI_META[key]?.tone || 'neutral'
-  const negativeIsLoss = new Set([
-    'average_loss',
-    'gross_loss',
-    'worst_month',
-    'var_95',
-    'cvar_95',
-    'var_99',
-    'cvar_99',
-  ])
-  if (negativeIsLoss.has(key)) {
-    if (numeric < 0) return 'tone-negative'
-    if (numeric > 0) return 'tone-positive'
-    return 'tone-neutral'
-  }
-  if (key === 'positive_month_ratio') {
-    if (numeric < 0.45) return 'tone-negative'
-    if (numeric < 0.5) return 'tone-warning'
-    return 'tone-positive'
-  }
-  if (key === 'max_drawdown_duration_days' || key === 'max_drawdown_duration_periods') {
-    if (numeric >= 504) return 'tone-negative'
-    if (numeric >= 252) return 'tone-warning'
-    return 'tone-neutral'
-  }
-  if (key === 'max_consecutive_losses') {
-    if (numeric >= 10) return 'tone-negative'
-    if (numeric >= 5) return 'tone-warning'
-    return 'tone-neutral'
-  }
-  if (key === 'kurtosis') {
-    if (numeric >= 10) return 'tone-negative'
-    if (numeric >= 6) return 'tone-warning'
-    return 'tone-neutral'
-  }
-  if (key === 'annualized_std' || key === 'annualized_downside_risk') {
-    if (numeric >= 0.8) return 'tone-negative'
-    if (numeric >= 0.4) return 'tone-warning'
-    return 'tone-neutral'
-  }
-  if (tone === 'performance') {
-    if (numeric > 0) return 'tone-positive'
-    if (numeric < 0) return 'tone-negative'
-  }
-  if (tone === 'risk') {
-    if (numeric < 0) return 'tone-negative'
-    if (numeric > 0) return 'tone-warning'
-  }
-  return 'tone-neutral'
-}
+const toneClass = metricTone
 
 function metricLabel(key: string, language: Language = 'zh-Hant'): string {
   return language === 'zh-Hant'
@@ -529,8 +479,8 @@ function TradeOutcomeStats({ outcome, language }: { outcome: TradeOutcomeSummary
   const bt = (zh: string, en: string) => (language === 'zh-Hant' ? zh : en)
   const total = outcome.outcomeTotal > 0 ? outcome.outcomeTotal : outcome.winCount + outcome.lossCount + outcome.breakevenCount
   const rows = [
-    { key: 'wins', label: bt('勝場', 'Wins'), count: outcome.winCount, tone: 'tone-positive' },
-    { key: 'losses', label: bt('虧損', 'Losses'), count: outcome.lossCount, tone: 'tone-negative' },
+    { key: 'wins', label: bt('勝場', 'Wins'), count: outcome.winCount, tone: 'tone-neutral' },
+    { key: 'losses', label: bt('虧損', 'Losses'), count: outcome.lossCount, tone: 'tone-neutral' },
     { key: 'breakeven', label: bt('損益平衡', 'Breakeven'), count: outcome.breakevenCount, tone: 'tone-neutral' },
   ]
   return (
@@ -1254,9 +1204,6 @@ function PortfolioBacktestDetail({
 
   return (
     <div className="page-stack backtest-analysis-page">
-      <TimeContextPanel
-        summary={{ ...strategySummary, annualization: detail.annualization }}
-      />
       <SectionCard captureId="best_summary" title={t('backtests.portfolioSummary')} subtitle={t('backtests.portfolioSummarySubtitle')}>
         {hasLegacyValidationWarning ? (
           <div className="page-warning portfolio-warning">
@@ -1400,7 +1347,7 @@ function PortfolioBacktestDetail({
               </div>
               <div className="portfolio-context-item">
                 <span className="portfolio-context-label">{bt("觸發次數", "Interventions")}</span>
-                <span className={`portfolio-context-value ${riskGateEventCount > 0 ? 'tone-negative' : 'tone-neutral'}`}>
+                <span className="portfolio-context-value tone-neutral">
                   {formatWhole(riskGateEventCount)}
                 </span>
               </div>
@@ -2178,18 +2125,20 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
     queryFn:({signal})=>api.metricsSeries(runId,[candidateId],signal),enabled:valid,retry:false,staleTime:60000})
   const seriesValid=validCashPerformanceSeries(link,query.data),series=seriesValid?query.data?.series?.[0]:null
   const row=valid?overview.rows.find((r:any)=>r.backtest_id===candidateId):null
-  return <SectionCard title={text('現金帳戶績效與淨值','Cash account performance and equity')} actions={<InfoHint label={text('帳戶淨值','Account value')} body={text('帳戶淨值是現金加持倉的總值。此曲線使用已核對的績效資料，與下方未換算的原始帳本數值分開。','Account value is cash plus the value of positions. This curve uses verified performance data, separately from the unconverted ledger values below.')} />}>
+  return <SectionCard title={text('策略績效','Strategy performance')} actions={<InfoHint label={text('帳戶淨值','Account value')} body={text('帳戶淨值是現金加持倉的總值。此曲線使用已核對的績效資料，與下方未換算的原始帳本數值分開。','Account value is cash plus the value of positions. This curve uses verified performance data, separately from the unconverted ledger values below.')} />}>
     {!link?.available ? <p data-testid="cash-performance-unavailable" role={link && link.status==='error'?'alert':'status'} title={link?.reason}>{text('未提供通過核驗的正式績效報告；帳本與估值表仍保留。','No verified formal performance report; ledger and valuation tables remain available.')}</p>
       : !valid ? <p role="alert" className="page-error" data-testid="cash-performance-error">{text('績效報告與所選結果不符，暫不顯示指標或曲線。','The performance report does not match the selected result; metrics and curve are not shown.')}</p> : <>
-      <div className="metric-grid metric-grid-tight" data-testid="cash-native-metrics">{CASH_NATIVE_KEYS.map(key=><div className="metric-card compact" key={key}>
-        <div className="metric-label">{metricLabelWithHint(key,language,undefined,text('指標取自獨立驗證的現金帳戶績效報告，不從帳本估值表推算。','Metrics use the separately validated cash account performance report, not calculations over the ledger valuation table.'))}</div><strong className="metric-value" data-testid={'cash-native-'+key} title={String(row[key])}>{row[key]===null?text('未提供','Unavailable'):formatMetric(key,row[key])}</strong></div>)}</div>
-      <p>{text('帳戶幣別','Account currency')}: {link.currency}</p>
-      {pair && <BenchmarkToggleButton visible={visible} onChange={setVisible} language={language} />}
-      <AccountBenchmarkSummary detail={detail} runId={runId} candidateId={candidateId} language={language} />
+      <StrategyPerformanceMetrics testId="cash-native-metrics" metrics={STRATEGY_PERFORMANCE_METRICS.map(({key,zh,en})=>({
+        key,label:labelWithHint(language==='zh-Hant'?zh:en,METRIC_HELP_KEY_BY_METRIC_KEY[key]||key,language),
+        value:row[key]===null?'—':formatMetric(key,row[key]),
+        title:String(row[key]),testId:'cash-native-'+key,tone:toneClass(key,row[key]),
+      }))} />
+      <AccountBenchmarkSummary detail={detail} strategy={row} runId={runId} candidateId={candidateId} language={language} />
+      <div className="chart-toolbar"><span className="muted">{text('帳戶幣別','Account currency')}: {link.currency}</span>{pair && <BenchmarkToggleButton visible={visible} onChange={setVisible} language={language} />}{series && <span className="chart-metadata" data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></span>}</div>
       {query.isFetching?<p>{text('載入淨值曲線…',"Loading account value…")}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text("帳戶淨值資料未通過核對，暫不繪製曲線。","Account value data failed verification; the curve is not shown.")}</p>:null}
       {series ? <div data-testid="cash-native-nav"><Plot data={pair ? pairedAccountTraces(pair,link.money_scale,language,visible) : [{type:'scatter',mode:'lines',name:text("帳戶淨值","Account value"),x:series.x,y:series.y}]}
         layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:text('帳戶淨值（','Account value (')+link.currency+text('）',')')})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
-        <p data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></p></div>:null}
+</div>:null}
       <ResultSource label={text('帳戶績效與曲線來源','Account performance and curve sources')} data={{...link,metrics:row,annualization:overview?.annualization??overview?.strategy_summary?.annualization,time_context:overview?.strategy_summary?.time_context,series_sampling:series?.sampling??null}} />
     </>}
   </SectionCard>
@@ -2623,8 +2572,10 @@ export function BacktestsPage() {
         <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
         {validCashAttribution(detail,formalAvailable) ? <AssetContributionCard detail={detail} language={language} cash /> : null}
         <CashTargetPlans key={`${runId}:${backtestId}`} audit={detail.rebalance_audit} verified={formalAvailable} language={language} />
-        <CashValuationDetailSection runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />
-        <CashFinancialDetailSection runId={runId} backtestId={backtestId} language={language} />
+        <details className="account-records" data-testid="cash-account-records"><summary>{bt('帳戶記錄','Account records')}</summary>
+          <CashValuationDetailSection runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />
+          <CashFinancialDetailSection runId={runId} backtestId={backtestId} language={language} />
+        </details>
       </div>
     )
   }
@@ -2706,20 +2657,14 @@ export function BacktestsPage() {
   ]
 
   const tradeQualityKeys = ['win_rate', 'profit_factor', 'avg_trade_return', 'trade_count', 'exposure_time']
-  const riskKeys = native ? ['sortino', 'calmar', 'annualized_std'] : ['sortino', 'calmar', 'recovery_factor', 'annualized_std', 'information_ratio']
+  const riskKeys = native ? [] : ['sortino', 'calmar', 'recovery_factor', 'annualized_std', 'information_ratio']
   const benchmarkKeys = ['bah_total_return', 'bah_cagr', 'bah_sharpe', 'bah_calmar', 'excess_return']
-  const advancedKeys = ['std', 'average_drawdown'].filter(key=>!native || key!=='average_drawdown')
+  const advancedKeys = native ? [] : ['std', 'average_drawdown']
 
   return (
     <div className={native ? "page-stack perpetual-native-capture backtest-analysis-page" : 'page-stack backtest-analysis-page'} data-testid={native ? 'perpetual-result' : undefined}
       data-capture-run-id={native ? runId : undefined} data-capture-candidate-id={native ? backtestId : undefined}>
-      <TimeContextPanel
-        summary={{
-          ...(detail.strategy_summary || {}),
-          annualization: detail.annualization,
-        }}
-      />
-      <SectionCard captureId={native ? 'perpetual_summary' : undefined} captureState={native ? 'ready' : undefined} title={t('backtests.summary')}>
+      <SectionCard captureId={native ? 'perpetual_summary' : undefined} captureState={native ? 'ready' : undefined} title={bt('策略績效','Strategy performance')}>
         <div className="snapshot-hero-shell">
           <div className="snapshot-identity-card">
             <div className="snapshot-eyebrow">{bt('目前選取', 'Current Selection')}</div>
@@ -2751,17 +2696,22 @@ export function BacktestsPage() {
             </div>
           </div>
 
+          {native ? <StrategyPerformanceMetrics privateStrategy metrics={STRATEGY_PERFORMANCE_METRICS.map(({key,zh,en})=>({
+            key,label:labelWithHint(language==='zh-Hant'?zh:en,METRIC_HELP_KEY_BY_METRIC_KEY[key]||key,language),
+            value:key==='average_drawdown'?<SelectedNativeAnalysis valueOnly detail={detail} runId={runId} candidateId={backtestId} language={language} />:formatMetric(key,metrics[key]),title:String(metrics[key]),tone:toneClass(key,metrics[key]),
+          }))} /> : <>
           <div className="snapshot-primary-grid">
-            {heroMetrics.map((item) => (
+            {[heroMetrics[0],heroMetrics[1],heroMetrics[3],heroMetrics[2]].map((item) => (
               <div key={item.key} className="snapshot-primary-card">
-                <div className="snapshot-primary-accent">{item.accent}</div>
+                {!native && <div className="snapshot-primary-accent">{item.accent}</div>}
                 <div className="snapshot-primary-label">{metricLabelWithHint(item.key, language)}</div>
                 <div className={`snapshot-primary-value ${toneClass(item.key, metrics[item.key])}`}>{formatMetric(item.key, metrics[item.key])}</div>
                 <div className="snapshot-primary-meta">{item.meta}</div>
                 {item.delta ? <div className="snapshot-primary-delta">{item.delta}</div> : null}
               </div>
             ))}
-          </div>
+          </div></>}
+
         </div>
       </SectionCard>
 
@@ -2770,6 +2720,7 @@ export function BacktestsPage() {
         actions={native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格比較不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : undefined}
       >
         {native ? <SelectedNativeAnalysis key={`${runId}:${backtestId}`} detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null}
+        {native ? <AccountBenchmarkSummary detail={detail} strategy={{backtest_id:backtestId,...metrics}} runId={runId} candidateId={backtestId} language={language} /> : null}
         <div className="snapshot-context-grid">
           {!native ? <div className="kpi-panel" data-private-strategy>
             <div className="kpi-panel-title">{language === 'zh-Hant' ? '交易品質' : 'Trade Quality'}</div>
@@ -2783,7 +2734,7 @@ export function BacktestsPage() {
             </div>
           </div> : null}
 
-          <div className="kpi-panel" data-private-strategy>
+          {riskKeys.length>0 && <div className="kpi-panel" data-private-strategy>
             <div className="kpi-panel-title">{language === 'zh-Hant' ? '風險與穩定度' : 'Risk & Stability'}</div>
             <div className="kpi-compact-list">
               {riskKeys.map((key) => (
@@ -2793,11 +2744,10 @@ export function BacktestsPage() {
                 </div>
               ))}
             </div>
-          </div>
+          </div>}
 
-          <div className="kpi-panel" data-private-strategy>
+          {!native && <div className="kpi-panel" data-private-strategy>
             <div className="kpi-panel-title">{language === 'zh-Hant' ? '基準比較' : 'Benchmark Context'}</div>
-            {native ? <AccountBenchmarkSummary detail={detail} runId={runId} candidateId={backtestId} language={language} /> :
             <div className="kpi-compact-list">
               {benchmarkKeys.map((key) => (
                 <div key={key} className="kpi-compact-row">
@@ -2805,14 +2755,14 @@ export function BacktestsPage() {
                   <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key])}</span>
                 </div>
               ))}
-            </div>}
-          </div>
+            </div>
+          </div>}
         </div>
 
-        <details className="advanced-metrics">
+        {advancedKeys.length>0 && <details className="advanced-metrics">
           <summary>
             <span className="advanced-metrics-chevron" aria-hidden="true">▾</span>
-            <span>{language === 'zh-Hant' ? '顯示進階原始指標' : 'Show Advanced Raw Metrics'}</span>
+            <span>{language === 'zh-Hant' ? '進階績效指標' : 'Advanced performance metrics'}</span>
           </summary>
           <div className="kpi-compact-list kpi-compact-list-full">
             {advancedKeys.map((key) => (
@@ -2822,7 +2772,7 @@ export function BacktestsPage() {
               </div>
             ))}
           </div>
-        </details>
+        </details>}
       </SectionCard>
 
       {native ? <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language}>
@@ -3006,11 +2956,11 @@ export function BacktestsPage() {
               </div>
               <div className="portfolio-context-item">
                 <span className="portfolio-context-label">{bt('平均獲利', 'Average Win')}</span>
-                <span className="portfolio-context-value tone-positive">{formatMetric('average_win', tradeOutcome.avgWin)}</span>
+                <span className={`portfolio-context-value ${metricTone('average_win',tradeOutcome.avgWin)}`}>{formatMetric('average_win', tradeOutcome.avgWin)}</span>
               </div>
               <div className="portfolio-context-item">
                 <span className="portfolio-context-label">{bt('平均虧損', 'Average Loss')}</span>
-                <span className="portfolio-context-value tone-negative">{formatMetric('average_loss', tradeOutcome.avgLoss)}</span>
+                <span className={`portfolio-context-value ${metricTone('average_loss',tradeOutcome.avgLoss)}`}>{formatMetric('average_loss', tradeOutcome.avgLoss)}</span>
               </div>
               <div className="portfolio-context-item">
                 <span className="portfolio-context-label">{bt('獲利因子', 'Profit Factor')}</span>

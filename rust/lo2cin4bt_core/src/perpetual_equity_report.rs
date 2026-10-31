@@ -1,5 +1,6 @@
 //! Pure projection of complete, caller-verified native valuation rows. No IO.
 use chrono::NaiveDate;
+use crate::statistics::{nearest_rank, lower_tail_mean, standardized_moment};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -216,7 +217,7 @@ fn simple_return(end: i64, baseline: i64) -> Option<f64> {
 fn observation_risk(_times: &[i64], values: &[i64]) -> serde_json::Value {
     use serde_json::json;
     let n=values.len().saturating_sub(1);
-    let unavailable=|reason|json!({"available":false,"reason":reason,"sample_count":n,"signed_return_p05":null,"worst_05_mean_return":null,"frequency":"unverified","unit":"fraction_per_observation","method":"adjacent_saved_valuations_nearest_rank_p05_and_mean_lowest_ceil_0.05N.v2"});
+    let unavailable=|reason|json!({"available":false,"reason":reason,"sample_count":n,"signed_return_p05":null,"worst_05_mean_return":null,"signed_return_p01":null,"worst_01_mean_return":null,"skewness":null,"excess_kurtosis":null,"moments_reason":reason,"distribution_method":"saved_account_return_population_moments_and_nearest_rank_p01.v1","frequency":"unverified","unit":"fraction_per_observation","method":"adjacent_saved_valuations_nearest_rank_p05_and_mean_lowest_ceil_0.05N.v2"});
     if n==0 {return unavailable("fewer_than_two_valuations");}
     // The caller verifies nondecreasing timestamps. Adjacent saved records may
     // share a timestamp; their native order, not elapsed time, defines a change.
@@ -227,8 +228,21 @@ fn observation_risk(_times: &[i64], values: &[i64]) -> serde_json::Value {
     }
     returns.sort_by(f64::total_cmp);
     let tail_count=n.div_ceil(20);
+    let mean = returns.iter().sum::<f64>() / n as f64;
+    let std = (returns.iter().map(|v| (v-mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+    let constant = returns.iter().all(|v| *v == returns[0]);
+    let moments_reason = if n < 2 { Some("insufficient_return_observations") }
+        else if constant || std == 0.0 { Some("zero_return_volatility") }
+        else if !std.is_finite() { Some("non_finite_return_moments") } else { None };
+    let skew = moments_reason.is_none().then(|| standardized_moment(&returns, mean, std, 3));
+    let kurtosis = moments_reason.is_none().then(|| standardized_moment(&returns, mean, std, 4) - 3.0);
+
     json!({"available":true,"reason":null,"sample_count":n,"tail_sample_count":tail_count,
         "signed_return_p05":returns[tail_count-1],"worst_05_mean_return":returns[..tail_count].iter().sum::<f64>()/tail_count as f64,
+        "signed_return_p01":nearest_rank(&returns,0.01),"worst_01_mean_return":lower_tail_mean(&returns,0.01),
+        "tail_01_sample_count":n.div_ceil(100),"skewness":skew,"excess_kurtosis":kurtosis,"moments_reason":moments_reason,
+        "distribution_method":"saved_account_return_population_moments_and_nearest_rank_p01.v1",
+        "moment_definition":"population_mean_standardized_third_and_fourth_central_moment_minus_three",
         "frequency":"adjacent_saved_account_valuations","unit":"fraction_per_observation",
         "population":"all_adjacent_native_account_equity_returns_including_opening_anchor_denominator",
         "method":"adjacent_saved_valuations_nearest_rank_p05_and_mean_lowest_ceil_0.05N.v2","annualized":false})
@@ -817,5 +831,25 @@ mod exposure_interval_tests {
         evidence.intervals=Some(vec![interval("A","1","bad",None)]);
         assert!(position_exposure(Some(&window),Some(&evidence),&[10,110],"source").is_err());
         assert!(position_exposure(Some(&window),None,&[11,110],"source").is_err());
+    }
+}
+
+#[cfg(test)]
+mod restored_statistics_distribution_tests {
+    use super::*;
+    #[test]
+    fn restored_statistics_account_distribution_preserves_p05() {
+        let r=observation_risk(&[0,1,2,3,4], &[100,90,90,99,99]);
+        assert_eq!(r["sample_count"],4);
+        assert!((r["signed_return_p05"].as_f64().unwrap()+0.1).abs()<1e-12);
+        assert_eq!(r["signed_return_p01"],r["signed_return_p05"]);
+        assert_eq!(r["worst_01_mean_return"],r["worst_05_mean_return"]);
+        assert!(r["skewness"].as_f64().unwrap().abs()<1e-12);
+        assert!((r["excess_kurtosis"].as_f64().unwrap()+1.0).abs()<1e-12);
+        let zero=observation_risk(&[0,1,2], &[100,100,100]);
+        assert_eq!(zero["signed_return_p01"],0.0);
+        assert!(zero["skewness"].is_null());
+        assert_eq!(zero["moments_reason"],"zero_return_volatility");
+        assert_eq!(observation_risk(&[0,1], &[100,90])["moments_reason"],"insufficient_return_observations");
     }
 }

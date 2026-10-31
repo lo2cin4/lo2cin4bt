@@ -13,7 +13,7 @@ def test_fixed_single_axis_results_are_declared_as_post_run_review(result_type):
 
     rows = [{'backtest_id': 'strategy:parameter_matrix:n_20',
              'semantic_combo': {'n': 20}, 'sharpe': 0.5}]
-    payload = Service()._build_table_only_parameter_matrix_payload(
+    payload = Service()._build_native_parameter_matrix_payload(
         run_id='saved-run', rows=rows, param_axes=['n'],
         overview_path=Path('metrics.json'), result_type=result_type,
         artifact_type='metrics')

@@ -39,7 +39,9 @@ pub fn project(input: CashAnalysisInput) -> Result<CashAnalysisReports, String> 
         // A cash fill is never a synthetic perpetual receipt.
         debug_assert!(percentage.is_none());
         let cash_percentage = input_evidence.as_ref().map(|e|percentage::project(&input,e)).transpose()?;
+        let streaks = trade::project_streaks(&input, input_evidence.as_ref(), true);
         let mut report = trade::project_perpetual_trade_report(input)?;
+        report.streaks = streaks;
         if let Some(p) = cash_percentage {
             let m=&mut report.cycle_metrics["mean_net_cycle_return_fraction"];
             m["definition"]=serde_json::json!("arithmetic_mean_of_cash_cycle_native_net_over_opening_gross_consideration.v1");

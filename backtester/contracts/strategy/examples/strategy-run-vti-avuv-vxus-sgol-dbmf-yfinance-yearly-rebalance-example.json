@@ -10,6 +10,7 @@
     "display_label": "VTI AVUV VXUS SGOL DBMF | Fixed Weights Annual Rebalance | yfinance"
   },
   "data": {
+    "tradable_benchmark": {"kind": "buy_and_hold", "weights": {"VTI": 0.3, "AVUV": 0.1, "VXUS": 0.2, "SGOL": 0.2, "DBMF": 0.2}},
     "provider": "yfinance",
     "bar_time": {
       "schema_version": "bar_time_contract.v1",

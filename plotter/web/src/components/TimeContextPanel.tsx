@@ -3,7 +3,7 @@ import { SectionCard } from './SectionCard'
 import { InfoHint } from './InfoHint'
 import { useAppStore } from '../store'
 
-type TimeContextPanelProps = { summary?: Record<string, any>; compact?: boolean }
+type TimeContextPanelProps = { summary?: Record<string, any>; compact?: boolean; embedded?:boolean }
 
 /** Presentation of saved facts only; unknown enums stay explicitly uninterpreted. */
 export function timeContextRows(summary: Record<string, any>, language: 'en' | 'zh-Hant') {
@@ -53,7 +53,7 @@ export function timeContextRows(summary: Record<string, any>, language: 'en' | '
   ]
 }
 
-export function TimeContextPanel({ summary = {}, compact = true }: TimeContextPanelProps) {
+export function TimeContextPanel({ summary = {}, compact = true, embedded=false }: TimeContextPanelProps) {
   const language = useAppStore((state) => state.language)
   const context = summary.time_context || {}
   if (!context.execution?.stream_id || !context.decision?.stream_id) return null
@@ -65,15 +65,14 @@ export function TimeContextPanel({ summary = {}, compact = true }: TimeContextPa
         </div>)}
         <ResultSource label={language==='zh-Hant'?'時間與年化來源':'Time and annualization source'} data={{time_context:context,annualization:summary.annualization}} />
   </>
+  if (embedded) return <div className="time-context-facts" data-testid="time-context-panel">{contents}</div>
   if (compact) {
     const time = rows[2].value.startsWith('UTC · ') ? 'UTC' : rows[2].value
     const preview = [rows[0].value.split(' · ')[0], time, rows[4].value.split(' · ')[0]].join(' | ')
-    return <SectionCard>
-      <details className="metrics-strategy-summary time-context-panel" data-testid="time-context-panel">
-        <summary className="rules-toggle"><span>{language==='zh-Hant'?'時間設定':'Time basis'}</span>{' '}<strong title={preview}>{preview}</strong></summary>
+    return <details className="metrics-strategy-summary time-context-panel time-context-compact" data-testid="time-context-panel">
+        <summary className="time-context-toggle"><span className="time-context-chevron" aria-hidden="true">▸</span><span>{language==='zh-Hant'?'時間設定':'Time basis'}</span><strong title={preview}>{preview}</strong></summary>
         <div className="rules-body">{contents}</div>
       </details>
-    </SectionCard>
   }
   return (
     <SectionCard title={language === 'zh-Hant' ? '回測時間與績效計算' : 'Backtest timing and performance calculations'}>

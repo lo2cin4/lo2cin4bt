@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -13,6 +14,7 @@ from app.runtime.result_package import ResultPackageError
 from runtime_contracts.windows_path_io import read_bytes as io_read_bytes
 from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
 from backtester.EngineRequest_backtester import validate_canonical_candidate_id
+from app.api.matrix_presentation import normalize_matrix_metrics
 from .payload_support import (
     PARAMETER_HEATMAP_SCHEMA_VERSION,
 )
@@ -394,6 +396,8 @@ class _ParameterMatrixMixin:
                 isinstance(cached_payload, dict)
                 and cached_payload.get("schema_version")
                 == PARAMETER_HEATMAP_SCHEMA_VERSION
+                and (cached_payload.get("result_type") not in {"cash_spot", "usdt_perpetual"}
+                     or cached_payload.get("research_projection_version") == "saved_candidate_research.v1")
             ):
                 return cached_payload
         matrix_summary_path, matrix_summary = self._load_portfolio_matrix_summary(
@@ -486,7 +490,7 @@ class _ParameterMatrixMixin:
                     "Parameter Matrix result index strategy_id does not match backtest_id"
                 )
             payload_row: Dict[str, Any] = dict(row)
-            payload_row["rank"] = rank
+            payload_row.setdefault("rank", rank)
             payload_row["semantic_combo"] = combo.get("semantic_combo", {})
             payload_row["strategy_id"] = strategy_id
             payload_row["strategy_display_label"] = combo.get(
@@ -619,15 +623,16 @@ class _ParameterMatrixMixin:
         )
         source_path = matrix_summary_path or overview_path
         matrix_rows: List[Dict[str, Any]] = []
-        sorted_rows = sorted(
-            rows,
-            key=lambda item: item.get("sharpe") or float("-inf"),
-            reverse=True,
-        )
+        rows = normalize_matrix_metrics({"rows": rows})["rows"]
+        def saved_sharpe_order(item):
+            value = item.get("sharpe")
+            valid = type(value) in (int, float) and math.isfinite(value)
+            return (not valid, -value if valid else 0, str(item.get("backtest_id") or ""))
+        sorted_rows = sorted(rows, key=saved_sharpe_order)
         for rank, row in enumerate(sorted_rows, start=1):
             combo = row.get("semantic_combo", {}) if isinstance(row, dict) else {}
             payload_row = dict(row)
-            payload_row["rank"] = rank
+            payload_row.setdefault("rank", rank)
             payload_row["semantic_combo"] = combo if isinstance(combo, dict) else {}
             payload_row["strategy_display_label"] = row.get("label")
             matrix_rows.append(payload_row)
@@ -641,20 +646,18 @@ class _ParameterMatrixMixin:
             return payload
 
         param_axes = self._infer_param_axes(matrix_rows)
-        if overview.get("result_type") == "cash_spot":
-            payload = self._build_table_only_parameter_matrix_payload(
+        if overview.get("result_type") in {"cash_spot", "usdt_perpetual"}:
+            payload = self._build_native_parameter_matrix_payload(
                 run_id=run_id, rows=matrix_rows, param_axes=param_axes,
-                overview_path=source_path, result_type="cash_spot", artifact_type="cash_spot_bundle")
-            payload["availability"] = "selected_candidates_table"
-            payload["reason"] = "Retained selected cash candidates; summary reads native metrics."
+                overview_path=source_path, result_type=str(overview["result_type"]),
+                artifact_type=str(overview.get("artifact_type") or "native_account_bundle"),
+                ranking_config=ranking_config_override, acceptance_config=acceptance_config_override)
             payload["study_summary"]["mode"] = "selected_native_summary"
-            payload["study_summary"]["best_robust_score"] = None
-            payload["study_summary"]["warnings"] = []
             return with_shared_metadata(payload)
 
         if len(param_axes) < 2:
             if len(param_axes) == 1 and len(matrix_rows) > 1:
-                return with_shared_metadata(self._build_table_only_parameter_matrix_payload(
+                return with_shared_metadata(self._build_native_parameter_matrix_payload(
                     run_id=run_id,
                     rows=matrix_rows,
                     param_axes=param_axes,
@@ -811,7 +814,7 @@ class _ParameterMatrixMixin:
                 return path, payload
         return None, {}
 
-    def _build_table_only_parameter_matrix_payload(
+    def _build_native_parameter_matrix_payload(
         self,
         *,
         run_id: str,
@@ -820,21 +823,28 @@ class _ParameterMatrixMixin:
         overview_path: Path,
         result_type: str,
         artifact_type: str,
+        ranking_config: Optional[Dict[str, Any]] = None,
+        acceptance_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        values = sorted(
-            {
-                str((row.get("semantic_combo") or {}).get(param_axes[0]))
-                for row in rows
-                if isinstance(row.get("semantic_combo"), dict)
-                and (row.get("semantic_combo") or {}).get(param_axes[0]) is not None
-            }
-        )
-        return {
+        axis_values = {}
+        for axis in param_axes:
+            observed = {}
+            for row in rows:
+                params = row.get("params") or row.get("semantic_combo") or {}
+                value = params.get(axis)
+                if isinstance(value, (str, bool, int, float)) and (not isinstance(value, float) or math.isfinite(value)):
+                    observed[json.dumps(value, sort_keys=True)] = value
+            axis_values[axis] = sorted(observed.values(), key=lambda value: (0, value) if type(value) in (int, float) else (1, str(value)))
+        varied_axes = [axis for axis in param_axes if len(axis_values[axis]) > 1]
+        heatmap = len(varied_axes) >= 2
+        objectives = [key for key in ("sharpe", "sortino", "calmar", "total_return", "cagr", "max_drawdown")
+            if any(type(row.get(key)) in (int, float) and math.isfinite(row[key]) for row in rows)]
+        payload = {
             "schema_version": PARAMETER_HEATMAP_SCHEMA_VERSION,
             "contract_id": "lo2cin4bt-app-parameter-heatmap-payload-v2",
             "run_id": run_id,
-            "availability": "table_only_single_axis",
-            "reason": "This run varies one parameter axis, so it is shown as ranked candidates rather than a two-axis heatmap.",
+            "availability": "available" if heatmap else "table_only_single_axis",
+            "reason": "Saved candidate metrics projected over observed parameter values." if heatmap else "Fewer than two observed parameter axes vary; retained candidates are shown as a table.",
             "result_type": result_type,
             "artifact_type": artifact_type,
             "rows": rows,
@@ -844,37 +854,70 @@ class _ParameterMatrixMixin:
             "parameter_importance": [],
             "study_summary": {
                 "sampler": "post_run_review",
-                "mode": "single_axis_parameter_review",
+                "mode": "selected_native_summary" if heatmap else "single_axis_parameter_review",
                 "objective": "sharpe",
                 "n_trials": len(rows),
                 "n_startup_trials": 0,
                 "completed_trials": len(rows),
                 "pruned_trials": 0,
-                "best_robust_score": rows[0].get("sharpe") if rows else None,
+                "best_robust_score": None,
                 "accepted_candidate_count": len(rows),
                 "cluster_count": 0,
-                "warnings": ["single_axis_table_only", "study_summary_derived_from_existing_results"],
+                "warnings": (["single_axis_table_only"] if not heatmap else []) + ["study_summary_derived_from_existing_results"],
             },
-            "objectives": ["sharpe", "total_return", "cagr", "max_drawdown"],
+            "objectives": objectives,
             "param_axes": param_axes,
-            "default_x_axis": param_axes[0] if param_axes else "",
-            "default_y_axis": "",
-            "aggregation_modes": ["ranked_table"],
-            "reduction_modes": [],
-            "axis_values": {param_axes[0]: values} if param_axes else {},
-            "search_source_options": [],
+            "default_x_axis": (varied_axes or param_axes or [""])[0],
+            "default_y_axis": varied_axes[1] if heatmap else "",
+            "aggregation_modes": ["mean", "median", "best", "worst"] if heatmap else ["ranked_table"],
+            "reduction_modes": ["fixed"] if heatmap else [],
+            "axis_values": axis_values,
+            "search_source_options": [{"id": "all_existing_results", "label": "All completed results"}] if heatmap else [],
             "default_search_source": "all_existing_results",
             "ml_search_status": "not_applicable",
-            "selected_representative_mode": "ranked_table",
+            "selected_representative_mode": "fixed" if heatmap else "ranked_table",
             "future_live_search_config": {
-                "label": "Single-axis parameter review",
+                "label": "Saved parameter review",
                 "source_filename": "portfolio metrics artifacts",
                 "mode": "post_run_review",
-                "note": "Derived from variants that differ by one categorical parameter.",
+                "note": "Observed saved candidates only; no new robustness or plateau calculation.",
             },
             "artifact_source_refs": [str(overview_path)],
             "generated_at": self._now_iso(),
         }
+
+        payload["research_projection_version"] = "saved_candidate_research.v1"
+        if len(rows) > 1 and param_axes:
+            builder = getattr(self, "heatmap_builder", None)
+            if builder is None:
+                from validation_workflow.HeatmapMatrixBuilder_validation_workflow import HeatmapMatrixBuilder
+                builder = HeatmapMatrixBuilder()
+            research = builder.build_payload(run_id=run_id, rows=rows, param_axes=param_axes,
+                                             ranking_config=ranking_config, acceptance_config=acceptance_config)
+            derived_by_id = {str(row["backtest_id"]): row for row in research["rows"]}
+            payload["rows"] = []
+            for original in rows:
+                merged = copy.deepcopy(original)
+                derived = derived_by_id[str(original["backtest_id"])]
+                merged["research_rank"] = derived.get("rank")
+                for key in ("local_plateau_score", "robust_score", "stability_score", "scoring_status",
+                            "acceptance", "acceptance_reason", "metric_basis", "pre_review_status", "acceptance_basis"):
+                    if key in derived:
+                        merged[key] = derived[key]
+                payload["rows"].append(merged)
+            for key in ("parameter_importance", "cluster_summary", "plateau_summary", "shortlist_rows",
+                        "research_basis", "ranking_config", "pre_review_acceptance_config",
+                        "wfa_pack_previews", "wfa_pack_strategies", "default_wfa_pack_strategy"):
+                payload[key] = research[key]
+            payload["search_source_options"].append({"id": "accepted_candidates", "label": "符合回測內條件"})
+            payload["study_summary"].update(
+                best_robust_score=research["study_summary"]["best_robust_score"],
+                accepted_candidate_count=0, cluster_count=len(payload["cluster_summary"]))
+            for key in ("robust_score", "local_plateau_score"):
+                if any(type(row.get(key)) in (int, float) and math.isfinite(row[key]) for row in payload["rows"]):
+                    payload["objectives"].append(key)
+            payload["future_live_search_config"]["note"] = "Descriptive in-sample research over saved candidates only; no optimizer or independent validation executed."
+        return payload
 
 
     def _annotate_allocation_change_trade_side(

@@ -4,7 +4,7 @@ import copy
 
 def normalize_matrix_metrics(payload):
     result = copy.deepcopy(payload)
-    aliases = {"sharpe": "Sharpe", "total_return": "Total_return", "cagr": "Annualized_return (CAGR)",
+    aliases = {"sharpe": "Sharpe", "sortino": "Sortino", "total_return": "Total_return", "cagr": "Annualized_return (CAGR)",
         "calmar": "Calmar", "max_drawdown": "Max_drawdown", "profit_factor": "Profit_factor",
         "win_rate": "Win_rate", "trade_count": "Trade_count", "exposure_time": "Exposure_time"}
     for group in ("rows", "shortlist_rows"):

@@ -1,0 +1,33 @@
+import type {ReactNode} from 'react'
+
+/** Display order and copy only; callers own verified values, formatting and help. */
+export const STRATEGY_PERFORMANCE_METRICS = [
+  {key:'total_return',zh:'總報酬',en:'Total return',overviewLabel:'Total Return'},
+  {key:'cagr',zh:'年化報酬',en:'Annualized return',overviewLabel:'CAGR'},
+  {key:'max_drawdown',zh:'最大回撤',en:'Maximum drawdown',overviewLabel:'Max Drawdown'},
+  {key:'sharpe',zh:'夏普比率',en:'Sharpe',overviewLabel:'Sharpe'},
+  {key:'sortino',zh:'Sortino 比率',en:'Sortino',overviewLabel:'Sortino'},
+  {key:'calmar',zh:'卡瑪比率',en:'Calmar',overviewLabel:'Calmar'},
+  {key:'annualized_std',zh:'年化波動率',en:'Annualized volatility',overviewLabel:'Annualized Std'},
+  {key:'std',zh:'波動率',en:'Volatility',overviewLabel:'Std'},
+  {key:'average_drawdown',zh:'平均回撤',en:'Average drawdown',overviewLabel:'Average Drawdown'},
+] as const
+
+export type StrategyPerformanceMetric = {
+  key:string; label:ReactNode; value:ReactNode; title?:string; testId?:string; tone?:string
+}
+
+/** No numeric coercion or finance calculation: render exactly what the caller supplies. */
+export function StrategyPerformanceMetrics({metrics,testId,privateStrategy=false}:{
+  metrics:StrategyPerformanceMetric[]; testId?:string; privateStrategy?:boolean
+}) {
+  const primary=['total_return','cagr','max_drawdown','sharpe']
+  const render=(item:StrategyPerformanceMetric)=><div className={`strategy-performance-metric${item.key==='total_return'?' strategy-performance-lead':''}`} key={item.key} data-metric-key={item.key}>
+    <div className="strategy-performance-label">{item.label}</div>
+    <strong className={`strategy-performance-value ${item.tone||''}`} title={item.title} data-testid={item.testId}>{item.value}</strong>
+  </div>
+  return <div className="strategy-performance" data-testid={testId} data-private-strategy={privateStrategy||undefined}>
+    <div className="strategy-performance-primary">{metrics.filter(item=>primary.includes(item.key)).map(render)}</div>
+    <div className="strategy-performance-secondary">{metrics.filter(item=>!primary.includes(item.key)).map(render)}</div>
+  </div>
+}

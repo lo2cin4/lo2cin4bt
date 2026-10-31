@@ -11,6 +11,7 @@
     "display_label": "BTCUSDT | 1m SMA 10/20 Cross | Binance"
   },
   "data": {
+    "tradable_benchmark": {"kind": "buy_and_hold"},
     "provider": "binance",
     "bar_time": {
       "schema_version": "bar_time_contract.v1",

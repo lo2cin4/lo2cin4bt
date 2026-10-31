@@ -4,13 +4,16 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional
 
+import math
+
 import numpy as np
 from sklearn.cluster import KMeans
 
 
 def _float_or_none(value: Any) -> Optional[float]:
     try:
-        return float(value)
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
     except (TypeError, ValueError):
         return None
 
@@ -35,6 +38,8 @@ class RobustSelector:
         *,
         representative_mode: str = "cluster_median",
         n_clusters: Optional[int] = None,
+        score_key: str = "robust_score",
+        metric_basis: str = "out_of_sample",
     ) -> Dict[str, Any]:
         rows = [
             dict(candidate) for candidate in candidates if isinstance(candidate, dict)
@@ -72,17 +77,17 @@ class RobustSelector:
         representatives: List[Dict[str, Any]] = []
         for cluster_id, cluster_rows in sorted(grouped.items()):
             representative = self._select_representative(
-                cluster_rows, representative_mode
+                cluster_rows, representative_mode, score_key
             )
             cluster_summary = self._build_cluster_summary(
-                cluster_id, cluster_rows, representative
+                cluster_id, cluster_rows, representative, metric_basis
             )
             cluster_summaries.append(cluster_summary)
             representatives.append(
                 {
                     "cluster_id": cluster_id,
                     "params": representative.get("params", {}),
-                    "score": _float_or_none(representative.get("robust_score")),
+                    "score": _float_or_none(representative.get(score_key)),
                     "size": len(cluster_rows),
                 }
             )
@@ -98,6 +103,7 @@ class RobustSelector:
         cluster_id: int,
         rows: List[Dict[str, Any]],
         representative: Dict[str, Any],
+        metric_basis: str = "out_of_sample",
     ) -> Dict[str, Any]:
         def mean_for(key: str) -> Optional[float]:
             values = [_float_or_none(row.get(key)) for row in rows]
@@ -123,7 +129,7 @@ class RobustSelector:
         if stability_std is None:
             stability_std = std_for("oos_sharpe")
 
-        return {
+        summary = {
             "cluster_id": cluster_id,
             "size": len(rows),
             "representative_params": representative.get("params", {}),
@@ -135,18 +141,24 @@ class RobustSelector:
             "mean_oos_is_ratio": mean_for("oos_is_ratio"),
             "stability_std": stability_std,
             "rows": rows,
+            "metric_basis": metric_basis,
         }
+        if metric_basis == "in_sample":
+            summary.update(mean_sharpe=mean_for("sharpe"), mean_calmar=mean_for("calmar"),
+                           stability_std=std_for("sharpe"), mean_oos_sharpe=None,
+                           mean_oos_calmar=None, mean_oos_is_ratio=None)
+        return summary
 
     def _select_representative(
         self,
         rows: List[Dict[str, Any]],
         representative_mode: str,
+        score_key: str = "robust_score",
     ) -> Dict[str, Any]:
         if representative_mode == "cluster_center":
             ranked = sorted(
                 rows,
-                key=lambda row: _float_or_none(row.get("robust_score"))
-                or float("-inf"),
+                key=lambda row: (_float_or_none(row.get(score_key)) if _float_or_none(row.get(score_key)) is not None else float("-inf")),
                 reverse=True,
             )
             return ranked[0]
@@ -183,7 +195,7 @@ class RobustSelector:
             rows,
             key=lambda row: (
                 distance(row),
-                -(_float_or_none(row.get("robust_score")) or float("-inf")),
+                -(_float_or_none(row.get(score_key)) if _float_or_none(row.get(score_key)) is not None else float("-inf")),
             ),
         )
         return ranked[0]

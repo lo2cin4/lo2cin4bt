@@ -13,6 +13,7 @@ from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import (
 
 OBJECTIVE_FIELDS = [
     "sharpe",
+    "sortino",
     "total_return",
     "cagr",
     "calmar",
@@ -184,13 +185,14 @@ class HeatmapMatrixBuilder:
             row["local_plateau_score"] = plateau_scores[backtest_id]
 
         for row in scorable_rows:
-            row["mean_oos_sharpe"] = row.get("sharpe")
-            row["oos_is_ratio"] = row.get("oos_is_ratio")
+            row["metric_basis"] = "in_sample"
             row["stability_score"] = self._build_stability_score(row)
             row["robust_score"] = self._build_robust_score(row, resolved_ranking)
             acceptance = self._classify_acceptance(row, resolved_acceptance)
             row["acceptance"] = acceptance["state"]
             row["acceptance_reason"] = acceptance["reason"]
+            row["pre_review_status"] = acceptance["pre_review_status"]
+            row["acceptance_basis"] = "in_sample_pre_review_not_independent_validation"
 
         ranked_rows = sorted(
             scorable_rows,
@@ -205,7 +207,7 @@ class HeatmapMatrixBuilder:
         )
         study_summary.update(n_trials=len(materialized_rows),
                              completed_trials=len(materialized_rows),
-                             n_startup_trials=min(12, len(materialized_rows)))
+                             n_startup_trials=0)
         parameter_importance = self._build_parameter_importance(ranked_rows, param_axes)
         clustering_input = [
             self._to_cluster_candidate(row)
@@ -214,6 +216,8 @@ class HeatmapMatrixBuilder:
         cluster_payload = self.robust_selector.cluster_candidates(
             clustering_input,
             representative_mode="cluster_median",
+            score_key="robust_score",
+            metric_basis="in_sample",
         )
         cluster_summary = cluster_payload.get("clusters", [])
         shortlist_rows = self._build_shortlist_rows(
@@ -260,8 +264,14 @@ class HeatmapMatrixBuilder:
             "search_source_options": SEARCH_SOURCE_OPTIONS,
             "default_search_source": "all_existing_results",
             "search_source": "all_existing_results",
-            "ml_search_status": "completed",
+            "ml_search_status": "not_run",
             "study_summary": study_summary,
+            "research_basis": {"method": "saved_candidate_research.v1", "based_on_saved_candidates": True,
+                               "metric_basis": "in_sample", "sample_count": len(materialized_rows),
+                               "scorable_count": len(scorable_rows), "validation_status": "not_performed",
+                               "scope": "observed_candidates_only",
+                               "plateau_neighborhood": "existing_numeric_axis_distance_at_most_20",
+                               "importance": "dispersion_of_saved_composite_score_group_means"},
             "parameter_importance": parameter_importance,
             "shortlist_rows": shortlist_rows,
             "cluster_summary": cluster_summary,
@@ -339,9 +349,10 @@ class HeatmapMatrixBuilder:
     def _normalize_row(
         self, row: Dict[str, Any], param_axes: List[str]
     ) -> Dict[str, Any]:
-        semantic_combo = row.get("semantic_combo", {}) or {}
+        semantic_combo = row.get("semantic_combo") or row.get("params") or {}
         params = {axis: semantic_combo.get(axis) for axis in param_axes}
         normalized = {
+            **copy.deepcopy(row),
             "backtest_id": row.get("backtest_id"),
             "label": row.get("label"),
             "params": params,
@@ -531,31 +542,29 @@ class HeatmapMatrixBuilder:
     def _classify_acceptance(
         self, row: Dict[str, Any], acceptance_config: Dict[str, Any]
     ) -> Dict[str, str]:
-        result = WFAAcceptanceEvaluator(acceptance_config).evaluate(
-            {
-                "mean_oos_sharpe": row.get("mean_oos_sharpe"),
-                "profit_factor": row.get("profit_factor"),
-                "win_rate": row.get("win_rate"),
-                "trade_count": row.get("trade_count"),
-                "max_drawdown": row.get("max_drawdown"),
-                "oos_std": max(
-                    0.0,
-                    1.0 - _required_float(row, "local_plateau_score"),
-                ),
-            }
-        )
-        if result.accepted:
-            return {"state": "Pass", "reason": "meets_acceptance_gates"}
-        plateau = _required_float(row, "local_plateau_score")
-        if plateau >= 0.45 or _required_float(row, "sharpe") >= 0.75:
-            return {
-                "state": "Review",
-                "reason": ",".join(result.reasons) or "needs_wfa_validation",
-            }
-        return {
-            "state": "Fail",
-            "reason": ",".join(result.reasons) or "below_threshold",
-        }
+        # Existing non-OOS gates remain useful pre-review filters, never validation.
+        gates = {key: acceptance_config.get(key) for key in (
+            "min_profit_factor", "min_win_rate", "min_trade_count", "max_drawdown_floor")}
+        result = WFAAcceptanceEvaluator({**gates, "min_oos_sharpe": None,
+            "min_oos_calmar": None, "min_oos_is_ratio": None}).evaluate(row)
+        required = {"min_profit_factor": "profit_factor", "min_win_rate": "win_rate",
+                    "min_trade_count": "trade_count", "max_drawdown_floor": "max_drawdown"}
+        missing = [metric for gate, metric in required.items()
+                   if gates[gate] is not None and _float_or_none(row.get(metric)) is None]
+        missing_reasons = {"profit_factor": "profit_factor_below_threshold",
+                           "win_rate": "win_rate_below_threshold",
+                           "trade_count": "trade_count_below_threshold",
+                           "max_drawdown": "max_drawdown_floor_breached"}
+        failed = [reason for reason in result.reasons
+                  if reason not in {missing_reasons[metric] for metric in missing}]
+        if failed:
+            return {"state": "Fail", "reason": ",".join(failed), "pre_review_status": "pre_review_fail"}
+        if missing:
+            return {"state": "Review", "reason": ",".join(metric + "_unavailable" for metric in missing),
+                    "pre_review_status": "pre_review_unavailable"}
+        configured = any(value is not None for value in gates.values())
+        return {"state": "Review", "reason": "in_sample_only_needs_independent_validation",
+                "pre_review_status": "pre_review_pass" if configured else "not_configured"}
 
     def _build_study_summary(
         self,
@@ -569,11 +578,11 @@ class HeatmapMatrixBuilder:
             warnings.append("overfitting_risk_more_than_4_free_params")
         warnings.append("study_summary_derived_from_existing_results")
         return {
-            "sampler": "tpe",
+            "sampler": "post_run_review",
             "mode": "single_objective",
             "objective": "robust_score",
             "n_trials": len(rows),
-            "n_startup_trials": min(12, len(rows)),
+            "n_startup_trials": 0,
             "completed_trials": len(rows),
             "pruned_trials": 0,
             "best_robust_score": _float_or_none(best.get("robust_score")),
@@ -630,9 +639,9 @@ class HeatmapMatrixBuilder:
             "backtest_id": row.get("backtest_id"),
             "label": row.get("label"),
             "params": row.get("params", {}),
-            "mean_oos_sharpe": row.get("sharpe"),
-            "oos_sharpe": row.get("sharpe"),
-            "oos_calmar": row.get("calmar"),
+            "sharpe": row.get("sharpe"),
+            "calmar": row.get("calmar"),
+            "metric_basis": "in_sample",
             "profit_factor": row.get("profit_factor"),
             "win_rate": row.get("win_rate"),
             "trade_count": row.get("trade_count"),
@@ -675,6 +684,9 @@ class HeatmapMatrixBuilder:
                     "params": base_row.get("params", {}),
                     "source": source,
                     "robust_score": _float_or_none(base_row.get("robust_score")),
+                    "sharpe": _float_or_none(base_row.get("sharpe")),
+                    "sortino": _float_or_none(base_row.get("sortino")),
+                    "metric_basis": "in_sample",
                     "mean_oos_sharpe": _float_or_none(base_row.get("mean_oos_sharpe")),
                     "oos_is_ratio": _float_or_none(base_row.get("oos_is_ratio")),
                     "stability_score": _float_or_none(base_row.get("stability_score")),
@@ -695,6 +707,8 @@ class HeatmapMatrixBuilder:
                     "profit_factor": _float_or_none(base_row.get("profit_factor")),
                     "win_rate": _float_or_none(base_row.get("win_rate")),
                     "acceptance": base_row.get("acceptance", "Review"),
+                    "pre_review_status": base_row.get("pre_review_status"),
+                    "acceptance_basis": base_row.get("acceptance_basis"),
                     "reason": base_row.get("acceptance_reason", "needs_wfa_validation"),
                     "backtest_id": backtest_id,
                     "candidate_key": unique_key,
@@ -702,7 +716,7 @@ class HeatmapMatrixBuilder:
             )
 
         if rows:
-            add_row(rows[0], "Top Trial", "Optuna", select_default=True)
+            add_row(rows[0], "Top Trial", "Saved Candidates", select_default=True)
 
         plateau_ranked = sorted(
             rows,
@@ -752,7 +766,7 @@ class HeatmapMatrixBuilder:
                 _required_float(row, "stability_score"),
                 _required_float(row, "local_plateau_score"),
                 _required_float(row, "robust_score"),
-                _required_float(row, "mean_oos_sharpe"),
+                _required_float(row, "sharpe"),
             ),
             reverse=True,
         )
