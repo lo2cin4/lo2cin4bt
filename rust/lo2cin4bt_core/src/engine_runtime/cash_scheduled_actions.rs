@@ -128,6 +128,9 @@ pub(super) fn execute(
     let series = write_cash_valuation_series(&run_root, run_id, &identity.candidate_id, &request.request_id, &request.request_hash,
         &manifest.bundle_id, &manifest.seal.content_hash, "sealed_raw_bar_close_r1", true, valuation_rows.len() as u64, &valuation_rows)
         .map_err(|e| fail(format!("{e:?}")))?;
+    // This v1 route still requires a fill; only the shared-portfolio v2 path
+    // currently publishes the complete no-trade account contract.
+    if lineage.is_empty() { return Err(fail("scheduled cash zero-fill result is unsupported".into())); }
     let fill_lineage = write_cash_fill_lineage(&artifact.published_root, run_id, &identity.candidate_id, &manifest.seal.content_hash,
         &artifact.artifact_file_sha256, &lineage).map_err(|e| fail(format!("{e:?}")))?;
     let sources = bars.iter().map(|bar| {

@@ -657,8 +657,7 @@ pub fn write_cash_fill_lineage(
     financial_artifact_sha256: &str,
     rows: &[CashFillLineageRow],
 ) -> Result<CashFillLineageArtifact, WriterError> {
-    if rows.is_empty()
-        || rows.iter().any(|row| {
+    if rows.iter().any(|row| {
             row.fill_id.is_empty()
                 || row.execution_source_row_id.is_empty()
                 || row.destination_row_id.is_empty()

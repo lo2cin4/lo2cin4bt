@@ -4061,7 +4061,7 @@ class _RunOrchestrationMixin:
             )
         artifact_refs: List[Dict[str, Any]] = []
         expected_run_id = artifact_run_id_from_canonical_id(result.strategy_id)
-        if result.status == "filled":
+        if result.status == "filled" or (result.status == "no_trade" and result.schema_version == "cash_ledger_result.v2"):
             required = {
                 "financial_events": "cash_financial_events.v1",
                 "fill_lineage": "cash_fill_lineage.v1",
@@ -4199,7 +4199,7 @@ class _RunOrchestrationMixin:
             raise ValueError(
                 "cash_valuation_artifact_invalid: result identity or claim differs"
             )
-        no_trade_flat = ledger_result.status == "no_trade"
+        no_trade_flat = ledger_result.status == "no_trade" and ledger_result.schema_version != "cash_ledger_result.v2"
         if no_trade_flat:
             request = engine_request if isinstance(engine_request, dict) else {}
             strategy = self._dict_or_empty(request.get("strategy"))

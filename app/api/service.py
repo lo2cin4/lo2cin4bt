@@ -1000,7 +1000,10 @@ class AppAPIService:
                 CashValuationDetailContractService.SERIES_SCHEMA,
             ),
         )
-        if cash["validation"].get("cash_ledger_status") == "no_trade":
+        if cash["validation"].get("cash_ledger_status") == "no_trade" and not any(
+            item.get("artifact_type") == CashFinancialDetailContractService.SCHEMA_VERSION
+            for item in cash["validation"].get("artifacts", [])
+        ):
             try:
                 detail = self.cash_financial_detail_contract.load_page(run_id, candidate_id)
                 if detail.get("status") != "no_trade":

@@ -86,6 +86,13 @@ class CashLedgerOnlyResult:
             if payload.get("account_model") not in {None,"stock_margin_quantity"} or (signed and (not isinstance(payload.get("stock_margin_policy"),dict) or payload["stock_margin_policy"].get("schema_version")!="stock_margin_policy.v1" or not isinstance(payload.get("stock_margin"),dict) or payload["stock_margin"].get("schema_version")!="stock_margin_snapshot.v1")):
                 raise ValueError("stock margin result requires explicit native policy/snapshot")
             validate_positions(positions,signed=signed)
+            if status == "no_trade":
+                if not {"financial_events", "fill_lineage", "execution_projection"}.issubset(artifacts):
+                    raise ValueError("no-trade portfolio requires native artifacts")
+                if any(int(position["quantity_atoms"]) != 0 for position in positions.values()):
+                    raise ValueError("no-trade portfolio has an open position")
+                if payload.get("cash_atoms") != payload.get("starting_cash_atoms") or payload.get("nav_atoms") != payload.get("starting_cash_atoms") or payload.get("receivable_atoms") != "0":
+                    raise ValueError("no-trade portfolio is not flat")
             if payload.get("account_scope") != "shared_candidate_wallet" or any(key in payload for key in ("position_quantity_atoms", "position_basis_atoms", "realized_pnl_atoms")):
                 raise ValueError("cash portfolio terminal cannot contain single-instrument scalars")
             atom_fields = ("starting_cash_atoms", "cash_atoms", "nav_atoms", "receivable_atoms")

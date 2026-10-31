@@ -996,7 +996,7 @@ class _ArtifactStoreMixin:
     def _cash_no_trade_attestation(run_id: str, results: Dict[str, Any]) -> Dict[str, Any] | None:
         """Carry only the runtime-validated, result-bound no-entry proof into the package."""
         ledger = results.get("cash_ledger_result")
-        if not isinstance(ledger, CashLedgerOnlyResult) or ledger.status != "no_trade":
+        if not isinstance(ledger, CashLedgerOnlyResult) or ledger.status != "no_trade" or ledger.schema_version == "cash_ledger_result.v2":
             return None
         result = results["cash_valuation_result"]
         validation = results.get("cash_valuation_validation") or {}

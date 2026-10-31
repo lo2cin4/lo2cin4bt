@@ -1331,7 +1331,7 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
     account = {
         "base_currency": "USD",
         "balance_mode": "normalized_equity",
-        "starting_balance": 100.0,
+        "starting_balance": 1000000.0,
         "position_mode": "netting",
         "account_type": "cash",
         "leverage_limit": 1.0,

@@ -113,7 +113,10 @@ class CashPriceChartContract:
         cash = service._cash_ledger_projection(run_id, candidate_id)
         if cash is None:
             raise ValueError("one validated cash candidate is required")
-        if cash["validation"].get("cash_ledger_status") == "no_trade":
+        if cash["validation"].get("cash_ledger_status") == "no_trade" and not any(
+            item.get("artifact_type") == "cash_financial_events.v1"
+            for item in cash["validation"].get("artifacts", [])
+        ):
             return dict(available=False, reason="no_trade_price_route_not_verified")
         # Price availability is independent of a performance report. Bind the
         # committed native validation and ledger/valuation identities directly.

@@ -103,6 +103,20 @@ def comparison_terms(request):
     return sim
 
 
+def cash_source_grid_matches(rows, symbols, capability):
+    """Require the source's sealed cash grid to match the new account terms."""
+    fields = ("price_scale", "price_increment", "quantity_scale", "quantity_increment",
+              "money_scale", "money_increment")
+    seen = set()
+    for row in rows:
+        if row["symbol"] not in symbols:
+            continue
+        seen.add(row["symbol"])
+        if any(row[field] != capability.get(field) for field in fields):
+            return False
+    return seen == symbols
+
+
 def resolve_source(registry, run_id, primary, declaration, manifest_path, source_run_id=None):
     """Bounded committed-source lookup, shared by normal and saved CONFIG entry."""
     import json
@@ -158,7 +172,13 @@ def resolve_source(registry, run_id, primary, declaration, manifest_path, source
                 continue
             if 'cash_quantity_capability' in primary['simulation']:
                 evidence = manifest['tables']['cash_execution_evidence']
-                table = pq.read_table(io_path(path.parent/evidence['path']), columns=['symbol','session_label']).to_pandas()
+                columns = ['symbol', 'session_label', 'price_scale', 'price_increment',
+                           'quantity_scale', 'quantity_increment', 'money_scale', 'money_increment']
+                evidence_rows = pq.read_table(io_path(path.parent/evidence['path']), columns=columns)
+                if not cash_source_grid_matches(evidence_rows.to_pylist(), set(manifest['execution_stream']['symbols']),
+                                                primary['simulation']['cash_quantity_capability']):
+                    raise ValueError('execution source cash precision or quantity grid differs from primary account')
+                table = evidence_rows.select(['symbol', 'session_label']).to_pandas()
                 window = primary['workflow']['window']
                 for symbol in targets:
                     labels = table.loc[table.symbol == symbol, 'session_label']

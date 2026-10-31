@@ -633,7 +633,7 @@ class UnifiedBacktestRunnerBacktester:
             valuation_result: Optional[CashValuationResult] = None
             if (
                 capability.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
-                and result.status == "filled"
+                and (result.status == "filled" or (result.status == "no_trade" and result.schema_version == "cash_ledger_result.v2"))
             ):
                 if not raw_valuation:
                     raise RuntimeError(
@@ -804,7 +804,7 @@ class UnifiedBacktestRunnerBacktester:
         output_root: Path,
         expected_run_id: str,
     ) -> None:
-        if result.status == "no_trade":
+        if result.status == "no_trade" and result.schema_version != "cash_ledger_result.v2":
             if result.artifacts:
                 raise RuntimeError("cash_ledger_artifact_invalid: no-trade result has artifacts")
             return
@@ -844,6 +844,14 @@ class UnifiedBacktestRunnerBacktester:
                     != result.artifacts["financial_events"].get("sha256")
                 ):
                     raise RuntimeError("cash_ledger_artifact_invalid: lineage provenance differs")
+        if result.status == "no_trade":
+            lineage = result.artifacts["fill_lineage"]
+            projection = result.artifacts["execution_projection"]
+            if int(lineage.get("row_count", -1)) != 0 or len(pd.read_parquet(io_path(lineage["path"]))) != 0:
+                raise RuntimeError("cash_ledger_artifact_invalid: no-trade lineage is not empty")
+            frame = pd.read_parquet(io_path(projection["path"]), columns=["record_kind"])
+            if (frame["record_kind"] == "fill").any():
+                raise RuntimeError("cash_ledger_artifact_invalid: no-trade projection contains fills")
 
     @staticmethod
     def _verify_cash_valuation_artifacts(

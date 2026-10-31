@@ -227,7 +227,7 @@
     "account": {
       "base_currency": "USDT",
       "balance_mode": "cash",
-      "starting_balance": 1000.0,
+      "starting_balance": 1000000.0,
       "position_mode": "netting",
       "account_type": "usdt_perpetual",
       "leverage_limit": 1.0

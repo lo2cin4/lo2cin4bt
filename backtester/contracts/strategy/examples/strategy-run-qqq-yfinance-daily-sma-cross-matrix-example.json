@@ -232,7 +232,7 @@
   },
   "simulation": {
     "account": {
-      "starting_balance": 1000.0,
+      "starting_balance": 1000000.0,
       "account_type": "cash",
       "leverage_limit": 1.0,
       "dividend_settlement_policy": {
