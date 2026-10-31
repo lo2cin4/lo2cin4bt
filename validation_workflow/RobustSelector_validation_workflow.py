@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, cast
 
 import math
 
@@ -158,7 +158,7 @@ class RobustSelector:
         if representative_mode == "cluster_center":
             ranked = sorted(
                 rows,
-                key=lambda row: (_float_or_none(row.get(score_key)) if _float_or_none(row.get(score_key)) is not None else float("-inf")),
+                key=lambda row: cast(float, (_float_or_none(row.get(score_key)) if _float_or_none(row.get(score_key)) is not None else float("-inf"))),
                 reverse=True,
             )
             return ranked[0]
@@ -195,7 +195,7 @@ class RobustSelector:
             rows,
             key=lambda row: (
                 distance(row),
-                -(_float_or_none(row.get(score_key)) if _float_or_none(row.get(score_key)) is not None else float("-inf")),
+                -cast(float, (_float_or_none(row.get(score_key)) if _float_or_none(row.get(score_key)) is not None else float("-inf"))),
             ),
         )
         return ranked[0]
