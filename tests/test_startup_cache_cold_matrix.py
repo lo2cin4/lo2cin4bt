@@ -1,9 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-
 def test_app_cargo_target_default_and_explicit_override(monkeypatch, tmp_path):
     from app.runtime_environment import configure_app_cargo_target
 
