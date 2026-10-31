@@ -29,6 +29,62 @@ fn scheduled_calendar_enters_and_closes_original_session_on_real_matcher() {
     assert_eq!(result["cash_ledger_result"]["artifacts"]["fill_lineage"]["row_count"], 2);
 }
 
+#[test]
+fn scheduled_bootstrap_has_no_fill_but_later_session_trades() {
+    let output = TempDir::new().unwrap();
+    let mut raw = serde_json::to_value(scheduled_request()).unwrap();
+    raw["strategy"]["decision_plan"]["signals"]["entry"]["ordinal"] = json!(1);
+    raw["strategy"]["decision_plan"]["signals"]["entry"]["weekday"] = json!("friday");
+    raw["strategy"]["decision_plan"]["signals"]["entry"]["months"] = json!([3, 7]);
+    raw["data_requirements"]["start_date"] = json!("2024-03-01");
+    raw["workflow"]["window"]["history_start"] = json!("2024-03-01");
+    raw["workflow"]["window"]["start"] = json!("2024-03-01");
+    let mut request: EngineRequestV2 = serde_json::from_value(raw).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    let fixture = seal_scheduled_bootstrap_fixture();
+    let events = std::cell::RefCell::new(Vec::new());
+    let result = lo2cin4bt_core::engine_runtime::execute_engine_request_v3_with_callbacks(
+        EngineRequestExecutionV3Input {
+            engine_request: request, market_data_bundle: fixture.bundle,
+            market_data_bundle_root: fixture.root,
+            artifact_output_dir: Some(output.path().to_string_lossy().into_owned()),
+            artifact_run_id: Some("bootstrap".into()),
+        }, &|| false, &|event| events.borrow_mut().push(event),
+    ).unwrap();
+    assert_eq!(result["cash_ledger_result"]["status"], "filled");
+    assert_eq!(result["cash_ledger_result"]["artifacts"]["fill_lineage"]["row_count"], 2);
+    assert_eq!(result["cash_valuation_result"]["observed_mark_count"], "4");
+    let series_path = result["cash_valuation_result"]["artifacts"]["valuation_series"]["path"].as_str().unwrap();
+    let series = ParquetRecordBatchReaderBuilder::try_new(File::open(series_path).unwrap()).unwrap().build().unwrap();
+    let mut mark_index = 0;
+    for batch in series {
+        let batch = batch.unwrap();
+        let nav = batch.column_by_name("nav_atoms").unwrap().as_any().downcast_ref::<StringArray>().unwrap();
+        for row in 0..batch.num_rows() {
+            if mark_index == 0 {
+                assert_eq!(nav.value(row), result["cash_ledger_result"]["starting_cash_atoms"].as_str().unwrap());
+            }
+            mark_index += 1;
+        }
+    }
+    assert_eq!(mark_index, 4);
+    let events = events.borrow();
+    for operation in ["request_validation", "sealed_source_replay", "source_field_materialization", "pre_session_proof"] {
+        for state in ["started", "completed"] {
+            assert!(events.iter().any(|event| event["operation"] == operation && event["state"] == state), "missing {operation}/{state}");
+        }
+    }
+}
+
+#[test]
+fn scheduled_rejects_positive_self_capacity_even_at_first_bar() {
+    let error = match seal_scheduled_fixture_inner(BASE_DESTINATION, false, true, None, None, true, true) {
+        Ok(_) => panic!("positive self-capacity must not seal"),
+        Err(error) => error,
+    };
+    assert!(error.contains("self-capacity row is invalid"), "{error}");
+}
+
 fn seal_scheduled_fixture_with_role(
     destination: DestinationBar,
     equal_cutoff: bool,
@@ -36,6 +92,17 @@ fn seal_scheduled_fixture_with_role(
     final_close_override: Option<f64>,
     prior_capacity_override: Option<f64>,
 ) -> SealedV3Fixture {
+    seal_scheduled_fixture_inner(destination, equal_cutoff, dual_price, final_close_override, prior_capacity_override, false, false).expect("valid scheduled fixture")
+}
+
+fn seal_scheduled_bootstrap_fixture() -> SealedV3Fixture {
+    seal_scheduled_fixture_inner(BASE_DESTINATION, false, true, None, None, true, false).expect("valid bootstrap fixture")
+}
+
+fn seal_scheduled_fixture_inner(
+    destination: DestinationBar, equal_cutoff: bool, dual_price: bool,
+    final_close_override: Option<f64>, prior_capacity_override: Option<f64>, bootstrap: bool, corrupt_bootstrap: bool,
+) -> Result<SealedV3Fixture, String> {
     let mut case = seal_case(&[]);
     mutate_v3_bar_tables(
         &mut case,
@@ -51,10 +118,28 @@ fn seal_scheduled_fixture_with_role(
         let available = batch.schema().index_of("available_timestamp").unwrap();
         let event = batch.schema().index_of("event_timestamp").unwrap();
         columns[available] = Arc::clone(&columns[event]);
+        if bootstrap {
+            for name in ["event_timestamp", "available_timestamp"] {
+                let i = batch.schema().index_of(name).unwrap();
+                let values = columns[i].as_any().downcast_ref::<TimestampNanosecondArray>().unwrap();
+                let mut shifted = values.values().to_vec();
+                shifted[0] -= 7 * 24 * 60 * 60 * 1_000_000_000_i64;
+                columns[i] = Arc::new(TimestampNanosecondArray::from(shifted).with_timezone("UTC")) as ArrayRef;
+            }
+            let i = batch.schema().index_of("session_label").unwrap();
+            let labels = columns[i].as_any().downcast_ref::<StringArray>().unwrap();
+            let mut values = labels.iter().map(|x| x.unwrap().to_owned()).collect::<Vec<_>>();
+            values[0] = "2024-03-01".into();
+            columns[i] = Arc::new(StringArray::from(values)) as ArrayRef;
+        }
         columns
     });
     let mut descriptor = serde_json::to_value(&case.input.request.execution_artifact).unwrap();
     update_artifact_hash(&mut descriptor, &execution_path);
+    if bootstrap {
+        descriptor["session_windows"][0] = json!({"session_label":"2024-03-01",
+            "open_timestamp":"2024-03-01T14:30:00Z", "close_timestamp":"2024-03-01T21:00:00Z"});
+    }
     case.input.request.execution_artifact = serde_json::from_value(descriptor).unwrap();
     let execution_descriptor = &case.input.request.execution_artifact;
     let execution_path = PathBuf::from(&execution_descriptor.artifact_root)
@@ -74,13 +159,64 @@ fn seal_scheduled_fixture_with_role(
             let available = batch.schema().index_of("available_timestamp").unwrap();
             let event = batch.schema().index_of("event_timestamp").unwrap();
             columns[available] = Arc::clone(&columns[event]);
+            if bootstrap {
+                for name in ["event_timestamp", "available_timestamp", "capacity_completed_at"] {
+                    let i = batch.schema().index_of(name).unwrap();
+                    let values = columns[i].as_any().downcast_ref::<TimestampNanosecondArray>().unwrap();
+                    let mut shifted = values.values().to_vec();
+                    for value in &mut shifted {
+                        if *value == ns("2024-03-08T21:00:00Z") {
+                            *value = ns("2024-03-01T21:00:00Z");
+                        }
+                    }
+                    columns[i] = Arc::new(TimestampNanosecondArray::from(shifted).with_timezone("UTC")) as ArrayRef;
+                }
+                let i = batch.schema().index_of("session_label").unwrap();
+                let labels = columns[i].as_any().downcast_ref::<StringArray>().unwrap();
+                let mut values = labels.iter().map(|x| x.unwrap().to_owned()).collect::<Vec<_>>();
+                values[0] = "2024-03-01".into();
+                columns[i] = Arc::new(StringArray::from(values)) as ArrayRef;
+                if corrupt_bootstrap {
+                    let i = batch.schema().index_of("capacity_atoms").unwrap();
+                    let amounts = columns[i].as_any().downcast_ref::<StringArray>().unwrap();
+                    let mut values = amounts.iter().map(|x| x.unwrap().to_owned()).collect::<Vec<_>>();
+                    values[0] = "1".into();
+                    columns[i] = Arc::new(StringArray::from(values)) as ArrayRef;
+                }
+            }
             columns
         });
         let mut descriptor =
             serde_json::to_value(&*cash_descriptor).expect("cash evidence descriptor JSON");
         update_artifact_hash(&mut descriptor, &cash_path);
         descriptor["evidence_schema_version"] = json!("cash_execution_evidence.v2");
+        if bootstrap { descriptor["session_windows"][0]["session_label"] = json!("2024-03-01"); }
         *cash_descriptor = serde_json::from_value(descriptor).expect("v2 cash evidence descriptor");
+    }
+    if bootstrap {
+        let reference = &case.input.request.reference_artifacts[0];
+        let reference_path = PathBuf::from(&reference.artifact_root).join(&reference.artifact_relative_path);
+        rewrite_parquet(&reference_path, |batch| {
+            let mut columns = batch.columns().to_vec();
+            for name in ["event_timestamp", "available_timestamp"] {
+                let i = batch.schema().index_of(name).unwrap();
+                let timestamps = columns[i].as_any().downcast_ref::<TimestampNanosecondArray>().unwrap();
+                let mut values = timestamps.values().to_vec();
+                values[0] -= 7 * 24 * 60 * 60 * 1_000_000_000_i64;
+                columns[i] = Arc::new(TimestampNanosecondArray::from(values).with_timezone("UTC")) as ArrayRef;
+            }
+            let i = batch.schema().index_of("source_session_label").unwrap();
+            let labels = columns[i].as_any().downcast_ref::<StringArray>().unwrap();
+            let mut values = labels.iter().map(|x| x.unwrap().to_owned()).collect::<Vec<_>>();
+            values[0] = "2024-03-01".into();
+            columns[i] = Arc::new(StringArray::from(values)) as ArrayRef;
+            columns
+        });
+        let mut descriptor = serde_json::to_value(reference).unwrap();
+        update_artifact_hash(&mut descriptor, &reference_path);
+        descriptor["session_windows"][0] = json!({"session_label":"2024-03-01",
+            "open_timestamp":"2024-03-01T00:00:00Z", "close_timestamp":"2024-03-01T06:30:00Z"});
+        case.input.request.reference_artifacts[0] = serde_json::from_value(descriptor).unwrap();
     }
     case.input.request.cash_open_quote_artifact = None;
     case.input.request.aggregate_metadata.reserved_rows = 9;
@@ -107,19 +243,18 @@ fn seal_scheduled_fixture_with_role(
         _output,
         input,
     } = case;
-    let sealed = seal_market_data_bundle_v3_atomic_ingress(input)
-        .expect("atomic ingress seals OHLC plus exact close/open sidecar rows");
+    let sealed = seal_market_data_bundle_v3_atomic_ingress(input).map_err(|error| error.to_string())?;
     let bundle = serde_json::from_slice::<MarketDataBundleV3>(
         &std::fs::read(PathBuf::from(&sealed.bundle_root).join("manifest.json"))
             .expect("sealed manifest bytes"),
     )
     .expect("sealed synthetic OHLC bundle");
-    SealedV3Fixture {
+    Ok(SealedV3Fixture {
         _allocator,
         _output,
         bundle,
         root: sealed.bundle_root,
-    }
+    })
 }
 
 #[test]

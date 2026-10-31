@@ -674,12 +674,18 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     {
         ensure_cash_quantity_runtime_supported(std::slice::from_ref(&input.engine_request))?;
     }
+    progress(serde_json::json!({"stage":"backtester", "phase":"source_preparation_work",
+        "operation_phase":"single_source_prepare", "operation":"request_validation", "state":"started",
+        "candidate_completed":0, "candidate_total":1}));
     input
         .engine_request
         .validate_v3_preparation()
         .map_err(runtime_request_error)?;
     let _seed_context = evaluation_seed_context(&input.engine_request)?;
     validate_sealed_execution_identity_request(&input.engine_request)?;
+    progress(serde_json::json!({"stage":"backtester", "phase":"source_preparation_work",
+        "operation_phase":"single_source_prepare", "operation":"request_validation", "state":"completed",
+        "candidate_completed":0, "candidate_total":1}));
     if input
         .engine_request
         .simulation
@@ -711,6 +717,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
         "operation_phase": "single_source_prepare", "operation": operation,
         "state": state, "candidate_completed": 0, "candidate_total": 1,
     }));
+    source_phase("sealed_source_replay", "started");
     let base_bundle = RuntimeMarketDataBundle::from_v3_base_with_control(
         &input.engine_request,
         &input.market_data_bundle,
@@ -725,6 +732,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     } else {
         EngineRuntimeError::SealedExecutionIdentityMismatch(message)
     })?;
+    source_phase("sealed_source_replay", "completed");
     let admission = if projection_admission_required(&input.engine_request) {
         Some(
             derive_single_projection_admission(
@@ -764,6 +772,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
         &input.engine_request,
         effective_context.as_ref(),
     )?;
+    source_phase("source_field_materialization", "started");
     let mut runtime_bundle = base_bundle
         .materialize_source_domain_fields_with_counts(
             &input.engine_request,
@@ -771,9 +780,12 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
             &mut operation_counts,
         )
         .map_err(EngineRuntimeError::InvalidBundle)?;
+    source_phase("source_field_materialization", "completed");
+    source_phase("pre_session_proof", "started");
     runtime_bundle
         .issue_sealed_pre_session_proof(&input.engine_request)
         .map_err(EngineRuntimeError::InvalidBundle)?;
+    source_phase("pre_session_proof", "completed");
     runtime_bundle.effective_scoring_context = effective_context.clone();
     apply_workflow_history_window(&input.engine_request, &mut runtime_bundle)?;
     runtime_bundle.release_reference_source_frames();

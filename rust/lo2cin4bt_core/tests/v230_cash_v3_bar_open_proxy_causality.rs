@@ -1,7 +1,6 @@
 include!("v230_cash_open_quote_evidence.rs");
 
-#[path = "../src/cash_quantity_contract.rs"]
-mod cash_quantity_contract;
+use lo2cin4bt_core::cash_quantity_contract;
 
 use arrow_array::Float64Array;
 use cash_quantity_contract::parse_optional_capability;

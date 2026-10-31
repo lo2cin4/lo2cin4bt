@@ -56,7 +56,15 @@ pub(super) fn execute(
         let row = *by_bar.get(&(bar.stream_id.as_str(), bar.session_label.as_str(), bar.external_execution_sequence))
             .ok_or_else(|| fail("scheduled bar requires one sealed evidence row".into()))?;
         if !cash_row_matches_source_bar(row, bar) { return Err(fail("scheduled bar source differs".into())); }
-        if entries[index] {
+        // The globally validated first self-referencing zero-capacity row is a
+        // bootstrap sentinel, not evidence of liquidity at this session's open.
+        // Keep its valuation below, but submit no order until prior capacity exists.
+        let bootstrap_without_capacity = index == 0
+            && rows.first().is_some_and(|first| first.source_row_id == row.source_row_id)
+            && row.capacity == 0
+            && row.capacity_source_row_id == row.source_row_id
+            && row.capacity_completed_ns == row.event_ns;
+        if entries[index] && !bootstrap_without_capacity {
             let open_ns = parse_utc_nanos(&bar.bar_open_timestamp).map_err(|e| fail(format!("{e:?}")))?;
             let close_ns = parse_utc_nanos(&bar.event_timestamp).map_err(|e| fail(format!("{e:?}")))?;
             let capacity = *by_source.get(row.capacity_source_row_id.as_str())
