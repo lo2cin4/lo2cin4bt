@@ -918,15 +918,15 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
             layout={makeChartLayout({xTitle:text('成交時間（UTC）','Fill time (UTC)'),yTitle:text('成交價格','Fill price')})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'280px'}}
             onClick={(event:any) => { const row=event.points?.[0]?.customdata; if(row) setSelected(row) }} />
         </div> : null}
-        <div className="data-table-wrap paged-table-wrap"><table className="data-table"><thead><tr>{columns.map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
+        <div className="data-table-wrap paged-table-wrap account-record-table"><table className="data-table"><thead><tr>{columns.map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
           <tbody>{pageData.rows.map(row => <tr key={String(row.fill_id ?? row.cycle_id ?? row.order_id ?? row.journal_cursor ?? row.observation_time_ns) + ':' + String(row.sequence_decimal ?? row.event_time_ns ?? '')} tabIndex={0} data-testid="perpetual-row" onClick={() => setSelected(row)} onKeyDown={event => { if (event.key === 'Enter') setSelected(row) }}>
             {columns.map(([key]) => <td key={key} title={String(row[key] ?? '—')}>{key === 'completed'
               ? row[key] === true ? text('已平倉', 'Closed') : row[key] === false ? text('未平倉', 'Open') : '—'
-              : key === 'fill_id' ? <TrackingId value={String(row[key])} language={language} /> : ledgerDisplayValue(key, row[key], scales, language)}</td>)}
+              : (key === 'fill_id' || (key === 'order_id' && row[key] != null)) ? <TrackingId value={String(row[key])} language={language} /> : ledgerDisplayValue(key, row[key], scales, language)}</td>)}
           </tr>)}</tbody></table></div>
         {!pageData.rows.length ? <p>{text('沒有此類紀錄。', "No records in this group.")}</p> : null}
         <p className="muted" data-testid="perpetual-page-counts">{text('本頁','Page')} {Math.floor(pageData.pagination.offset/pageSize)+1} · {pageData.rows.length ? pageData.pagination.offset + 1 : 0}–{pageData.pagination.offset + pageData.rows.length} / {pageData.pagination.row_count} · {text('全類別總筆數',"Total records in group")}: {pageData.pagination.global_row_count ?? pageData.pagination.row_count}</p>
-        <div className="inline-actions">
+        <div className="inline-actions account-record-pager">
         <select className="text-input text-input-compact" aria-label={text('每頁筆數', 'Page size')} value={pageSize} onChange={event => { setPageSize(Number(event.target.value)); setCursor(undefined); setSelected(null) }}>
           {[25, 50, 100, 200].map(size => <option key={size} value={size}>{size}</option>)}
         </select>

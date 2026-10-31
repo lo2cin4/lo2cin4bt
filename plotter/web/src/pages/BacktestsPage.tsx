@@ -1868,7 +1868,8 @@ function CashNativeProjection({ runId, backtestId, language }: { runId: string; 
     return ledgerValueLabel(key,raw,language)
   }
   return <SectionCard title={zh ? "訂單與交易" : "Orders and trades"} actions={<InfoHint label={zh?'紀錄編號':'Record IDs'} body={zh?'編號用於模擬追蹤，並非交易所訂單或成交號；點選列可核對精確原始紀錄。':'IDs identify simulation records, not exchange orders or fills. Select a row for the exact original record.'} />}>
-    <select value={family} onChange={event => { setFamily(event.target.value as typeof family); setPage(1); setSelected(null) }}>
+    <div className="account-records-ui">
+    <select className="text-input text-input-compact" value={family} onChange={event => { setFamily(event.target.value as typeof family); setPage(1); setSelected(null) }}>
       <option value="orders">{zh ? '訂單記錄' : 'Order records'}</option><option value="fills">{zh ? '成交' : 'Fills'}</option><option value="trade_cycles">{zh ? "交易" : "Trades"}</option>
     </select>
     {query.error ? <p className="page-error">{zh ? "無法讀取明細。" : "Details could not be read."}</p> : null}
@@ -1877,8 +1878,9 @@ function CashNativeProjection({ runId, backtestId, language }: { runId: string; 
       <div className="table-scroll"><table className="data-table"><thead><tr>{fields.map(([key,chinese,english]) => <th key={key}>{zh ? chinese : english}</th>)}</tr></thead><tbody>{query.data.rows.map(row => <tr key={String(row.event_id ?? row.fill_id ?? row.cycle_id ?? row.order_id) + ':' + String(row.record_order)} tabIndex={0} onKeyDown={event=>{if(event.key==='Enter')setSelected(row)}} onClick={() => setSelected(row)}>
         {fields.map(([key]) => <td key={key}>{['order_id','fill_id','cycle_id'].includes(key) && value(row,key)!=='—' ? <TrackingId value={value(row,key)} language={language} /> : value(row,key)}</td>)}
       </tr>)}</tbody></table></div>
-      <button disabled={page === 1} onClick={() => setPage(page - 1)}>{zh ? '上一頁' : 'Previous'}</button><button disabled={!query.data.pagination?.has_next} onClick={() => setPage(page + 1)}>{zh ? '下一頁' : 'Next'}</button>
+      <div className="account-record-pager"><button className="ghost-button" disabled={page === 1} onClick={() => setPage(page - 1)}>{zh ? '上一頁' : 'Previous'}</button><button className="ghost-button" disabled={!query.data.pagination?.has_next} onClick={() => setPage(page + 1)}>{zh ? '下一頁' : 'Next'}</button></div>
       {selected ? <details open><summary>{zh ? '原始紀錄' : 'Original record'}</summary><pre>{JSON.stringify(selected, null, 2)}</pre></details> : null}</> : null}
+    </div>
   </SectionCard>
 }
 
@@ -2295,7 +2297,7 @@ function CashValuationDetailSection({
             </div>
           )}
           </details>
-          <div className="pagination-row">
+          <div className="pagination-row account-record-pager">
             <label className="muted">
               {language === 'zh-Hant' ? "每頁紀錄 " : 'Rows per page '}
               <select
