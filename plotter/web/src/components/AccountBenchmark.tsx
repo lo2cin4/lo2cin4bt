@@ -85,4 +85,3 @@ export function exactPerpetualAmount(value: unknown, scale: number): string {
   const digits = value.replace(/^-/, '').padStart(scale + 1, '0')
   return (negative ? '-' : '') + (scale ? digits.slice(0, -scale) + '.' + digits.slice(-scale) : digits)
 }
-
