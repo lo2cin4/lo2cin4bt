@@ -75,6 +75,8 @@ class AppAPIService:
             app_server_session_id=self.server_session_id,
         )
         self.payloads = AppPayloadService(self.repo_root, self.registry)
+        # Load the existing research builder before advertising API readiness.
+        _ = self.payloads.heatmap_builder
         self.metrics_contract_payload = MetricsContractPayloadService(self.registry)
         self.backtest_detail_contract = BacktestDetailContractService(self.registry)
         self.cash_financial_detail_contract = CashFinancialDetailContractService(

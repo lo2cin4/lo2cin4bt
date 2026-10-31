@@ -12,7 +12,11 @@ from threading import Timer
 from typing import Sequence
 from urllib.parse import urlsplit
 
-from app.runtime_environment import RuntimeEnvironmentError, assert_runtime_environment
+from app.runtime_environment import (
+    RuntimeEnvironmentError,
+    assert_runtime_environment,
+    configure_app_cargo_target,
+)
 
 
 APP_HOST = "127.0.0.1"
@@ -97,6 +101,7 @@ def ui_helpers():
 
 def run_server(root: Path, *, host: str, port: int, no_browser: bool) -> None:
     assert_runtime_environment(root)
+    configure_app_cargo_target(root)
     uvicorn = importlib.import_module("uvicorn")
     create_app = importlib.import_module("app.api").create_app
     app = create_app(root)

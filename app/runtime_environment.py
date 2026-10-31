@@ -27,6 +27,12 @@ class RuntimeEnvironmentError(RuntimeError):
     """Raised before app startup when the locked project environment is absent."""
 
 
+def configure_app_cargo_target(root: Path) -> None:
+    """Match the launcher cache while respecting an explicit Cargo target."""
+    if not os.environ.get("CARGO_TARGET_DIR", "").strip():
+        os.environ["CARGO_TARGET_DIR"] = str(root.resolve().parent / ".cache" / "rust-target")
+
+
 def _normalized_path(path: Path) -> str:
     return os.path.normcase(str(path.resolve()))
 
