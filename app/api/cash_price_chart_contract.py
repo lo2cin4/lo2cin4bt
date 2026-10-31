@@ -23,6 +23,18 @@ class CashPriceChartContract:
         self.service = service
 
     @staticmethod
+    def _validate_restored_source(source, expected):
+        if (
+            not isinstance(source, dict)
+            or any(source.get(k) != v for k, v in expected.items())
+            or not isinstance(source.get("bars"), list)
+            or not 0 < len(source["bars"]) <= 2000
+            or sum(bar["source_row_count"] for bar in source["bars"])
+            != expected["original_bar_count"]
+        ):
+            raise ValueError("Rust restored price source identity differs")
+
+    @staticmethod
     def _stock_basis_unavailable_reason(row):
         if row["source_basis"] != "provider_split_adjusted":
             return "unsupported_price_basis"
@@ -202,11 +214,13 @@ class CashPriceChartContract:
             or manifest["seal"]["content_hash"] != source_hash
         ):
             raise ValueError("sealed identity differs")
-        replay = validate_market_data_bundle_v3_replay(
-            manifest, Path(io_path(manifest_path.parent)), batch_rows=200, timeout=30
-        )
-        if replay.get("status") != "pass" or replay.get("content_hash") != source_hash:
-            raise ValueError("sealed replay did not verify source")
+        def verify_source_replay():
+            replay = validate_market_data_bundle_v3_replay(
+                manifest, Path(io_path(manifest_path.parent)), batch_rows=200, timeout=30
+            )
+            if replay.get("status") != "pass" or replay.get("content_hash") != source_hash:
+                raise ValueError("sealed replay did not verify source")
+
         sources.extend([source_hash, self._hash(manifest_path)])
         refs.append(manifest_path.relative_to(snapshot).as_posix())
 
@@ -253,12 +267,14 @@ class CashPriceChartContract:
         if not coinbase_raw:
             required.add("stock_basis_action_evidence")
         if not required <= set(manifest["tables"]):
+            verify_source_replay()
             return dict(available=False, reason="unsupported_price_basis")
         if stream["timestamp_semantics"] != dict(
             timestamp_convention="bar_close",
             interval_boundary="left_open_right_closed",
             availability_policy="bar_close",
         ):
+            verify_source_replay()
             return dict(available=False, reason="unsupported_price_basis")
         selected_symbol = symbol or sorted(stream["symbols"])[0]
         if selected_symbol not in stream["symbols"]:
@@ -466,15 +482,12 @@ class CashPriceChartContract:
                         row["symbol"] == instrument for row in executions.values()
                     ),
                 )
-                if (
-                    any(restored_source.get(k) != v for k, v in expected.items())
-                    or not isinstance(restored_source.get("bars"), list)
-                    or not 0 < len(restored_source["bars"]) <= 2000
-                    or sum(bar["source_row_count"] for bar in restored_source["bars"])
-                    != expected["original_bar_count"]
-                ):
-                    raise ValueError("Rust restored price source identity differs")
+                self._validate_restored_source(restored_source, expected)
                 selected_basis_reason = None
+        # Native restored-price projection already fully replays the sealed
+        # bundle and binds its validated result to this request and source.
+        if restored_source is None:
+            verify_source_replay()
         bars, previous = [], None
         for key, row in executions.items():
             cash_row, quote = evidence[key], quotes[key]
