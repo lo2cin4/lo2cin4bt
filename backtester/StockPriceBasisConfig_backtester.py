@@ -25,6 +25,26 @@ COMBINATIONS = {
 }
 
 
+def stock_whole_share_atoms(capability: Mapping[str, Any]) -> int | None:
+    """Return one share in atoms for an explicitly declared stock policy."""
+    policy = capability.get("stock_price_basis_policy")
+    if not isinstance(policy, Mapping) or policy.get("schema_version") not in AUTHORING_VERSIONS | BOUND_VERSIONS:
+        return None
+    scale = capability.get("quantity_scale")
+    if type(scale) is not int or not 0 <= scale <= 9:
+        raise ValueError("stock whole-share quantity_scale must be an integer from 0 to 9")
+    return 10**scale
+
+
+def validate_new_stock_quantity_grid(capability: Mapping[str, Any]) -> None:
+    one_share = stock_whole_share_atoms(capability)
+    if one_share is None:
+        return
+    increment = capability.get("quantity_increment")
+    if type(increment) is not int or increment < one_share or increment % one_share:
+        raise ValueError("stock quantity_increment must be a whole-share multiple")
+
+
 
 def dividends_required(capability: Mapping[str, Any]) -> bool:
     common = capability.get("corporate_actions") or {}

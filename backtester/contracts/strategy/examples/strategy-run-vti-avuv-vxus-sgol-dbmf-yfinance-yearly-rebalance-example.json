@@ -153,7 +153,7 @@
       "The ETF list is static and user-defined; it is not a point-in-time investable universe study.",
       "This public example is for local research and contract testing only.",
       "It is not a profitability claim, WFA pass, live-trading signal, broker instruction, or investment advice.",
-      "Fractional shares are simulated; quantities are frozen from the previous completed common close/NAV. Same-close sells then conditional canonical buys are a zero-latency closing/auction proxy, without a broker auction guarantee.",
+      "Whole shares are simulated; quantities are frozen from the previous completed common close/NAV. Same-close sells then conditional canonical buys are a zero-latency closing/auction proxy, without a broker auction guarantee.",
       "Common precision is price_scale=3, quantity_scale=6, money_scale=9 with increment=1; actual sub-cent Yahoo quotes retain the original half-binary32-ULP admission guard."
     ]
   },
@@ -182,7 +182,7 @@
       "quantity_scale": 6,
       "money_scale": 9,
       "price_increment": 1,
-      "quantity_increment": 1,
+      "quantity_increment": 1000000,
       "money_increment": 1,
       "rounding": "round_half_even",
       "sizing_rounding": "floor_to_quantity_increment",

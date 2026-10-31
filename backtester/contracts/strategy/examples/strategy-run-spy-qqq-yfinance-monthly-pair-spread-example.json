@@ -190,7 +190,7 @@
       "quantity_scale": 6,
       "money_scale": 9,
       "price_increment": 1,
-      "quantity_increment": 1,
+      "quantity_increment": 1000000,
       "money_increment": 1,
       "rounding": "round_half_even",
       "sizing_rounding": "floor_to_quantity_increment",

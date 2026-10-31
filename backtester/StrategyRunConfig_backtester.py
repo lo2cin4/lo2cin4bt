@@ -1258,6 +1258,12 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
                 "mode": "source_required",
                 "source": "same_provider",
             }
+        if "quantity_increment" not in capability:
+            from backtester.StockPriceBasisConfig_backtester import stock_whole_share_atoms
+
+            one_share = stock_whole_share_atoms(capability)
+            if one_share is not None:
+                capability["quantity_increment"] = one_share
         actions = capability.get("corporate_actions")
         if actions is not None and actions.get("schema_version") not in {
             "corporate_action_policy.v2",

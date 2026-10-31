@@ -124,6 +124,11 @@ def build_engine_request(
     validate_bar_time_contract(bar_time)
 
     normalized = normalize_strategy_run_config(raw_config)
+    from backtester.StockPriceBasisConfig_backtester import validate_new_stock_quantity_grid
+
+    validate_new_stock_quantity_grid(
+        _dict(_dict(normalized.get("simulation")).get("cash_quantity_capability"))
+    )
     execution_plan = plan_strategy_execution(normalized)
     platform = _dict(normalized.get("platform"))
     data = _dict(normalized.get("data"))
