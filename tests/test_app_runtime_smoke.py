@@ -4073,6 +4073,125 @@ def test_saved_reporting_context_rejects_changed_formal_validation(saved_reporti
         runtime._load_saved_autorunner_reporting_context(run_id, financial_integrity_receipt=receipt)
 
 
+@pytest.mark.parametrize("case", ["success", "tamper", "post_tamper", "partial"])
+def test_committed_cash_report_resume_preserves_primary(tmp_path, monkeypatch, case):
+    import hashlib
+    from types import SimpleNamespace
+    import backtester.StrategyRunConfig_backtester as config_module
+    import backtester.SavedBenchmark_backtester as benchmarks
+    __import__("backtester.UnifiedBacktestRunner_backtester")
+    from app.runtime import run_orchestration as orchestration
+
+    runtime = AppRuntimeService(tmp_path)
+    root = runtime.registry.resolve_run_paths("recover")["snapshot_dir"]
+    root.mkdir(parents=True, exist_ok=True)
+    config_file = tmp_path / "config.json"
+    def write(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+    def digest(path):
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    write(config_file, {"data": {"tradable_benchmark": {"kind": "buy_and_hold"}}})
+    raw = json.loads(config_file.read_text())
+    normalized = {"schema_version": "strategy_run"}
+    write(root / "strategy_run.json", normalized)
+    write(root / "run_config.json", raw)
+    write(root / "run_snapshot.json", {"resolved_configs": {"run_config": {"config_path": str(config_file)}}})
+    write(root / "dataloader_health.json", {"warnings": []})
+    write(root / "cash_reporting_context.json", {})
+    write(root / "market_data_bundle_ref.json", {"manifest_path": "fixture"})
+    lineage = {"config": {"run_config": {"content_hash": digest(config_file)},
+                           "strategy_run_config": {"content_hash": digest(root / "strategy_run.json")}},
+               "linked_artifacts": [{"artifact_type": k, "content_hash": digest(root / f"{k}.json")}
+                                    for k in ("run_snapshot", "dataloader_health")]}
+    requests = [{"strategy": {"strategy_id": c}, "request_hash": f"request-{c}",
+                 "lineage": {"plan_hash": "plan"}} for c in ("a", "b")]
+    canonical = {"validation": {"status": "valid", "validated_candidates": 2}, "execution_counts": {"domain_count": 2, "selected_count": 2, "executed_count": 2},
+                 "result_hashes": ["result-a", "result-b"], "candidates": [
+                     {"strategy_id": c, "request_hash": f"request-{c}", "source_bundle_id": "bundle",
+                      "source_content_hash": "source", "run_validation": {"result_validation": {
+                          "status": "valid", "result_hash": f"result-{c}"}}} for c in ("a", "b")]}
+    app_root = runtime.registry.app_paths["root"]
+    records = []
+    def artifact(name, kind, value, candidate=None):
+        path = root / name
+        write(path, value)
+        rec = {"relative_path": path.relative_to(app_root).as_posix(), "artifact_type": kind,
+               "candidate_id": candidate, "content_hash": digest(path)}
+        records.append(rec)
+        return path
+    artifact("canonical.json", "canonical_result_bundle_json", canonical)
+    artifact("requests.json", "engine_request_collection.v2", requests)
+    artifact("lineage.json", "data_lineage_manifest_json", lineage)
+    for c in ("a", "b"):
+        artifact(f"{c}-valuation.json", "cash_valuation_result.v1", {}, c)
+        artifact(f"{c}_metrics.parquet", "metricstracker_parquet", {})
+        artifact(f"{c}_metadata.json", "metricstracker_metadata", [{"Backtest_id": c, "Native_result_hash": f"result-{c}"}])
+    package = {"workflow": "parameter_matrix", "artifacts": records, "candidates": [{"candidate_id": c} for c in ("a", "b")]}
+    package_path = root / "commit.json"
+    write(package_path, package)
+    registry = {"run_id": "recover", "status": "failed", "module": "autorunner"}
+    stages = runtime._new_stage_status("recover", "autorunner")
+    for item in stages["stages"]:
+        if item["stage"] in {"config_validation", "dataloader", "backtester", "valid"}:
+            item["status"] = "completed"
+        elif item["stage"] == "validation_workflow":
+            item["status"] = "skipped"
+    manifest = {"artifacts": [{"path": str(app_root / a["relative_path"]), "artifact_type": a["artifact_type"], "status": "ready"} for a in records]}
+    class Store:
+        def __init__(self): self.app_root = app_root
+        def commit_path(self, _): return package_path
+        def load_committed(self, _): return package
+        def verify_artifact_path(self, _, path):
+            record = next(a for a in records if (app_root / a["relative_path"]) == path)
+            if digest(path) != record["content_hash"]: raise ValueError("artifact tampered")
+    runtime.registry.result_packages = Store()
+    monkeypatch.setattr(runtime.registry, "load_registry_entry", lambda _: registry)
+    monkeypatch.setattr(runtime.registry, "load_stage_status", lambda _: stages)
+    monkeypatch.setattr(runtime.registry, "load_artifact_manifest", lambda _: manifest)
+    monkeypatch.setattr(config_module, "normalize_strategy_run_config", lambda *a, **k: normalized)
+    monkeypatch.setattr(config_module, "plan_strategy_execution", lambda _: {"plan_hash": "plan"})
+    monkeypatch.setattr(orchestration, "_autorunner_config_loader_cls", lambda: lambda: SimpleNamespace(load_config=lambda _: SimpleNamespace(statanalyser_config={"enabled": False})))
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda _: SimpleNamespace(bundle_id="bundle", content_hash="source", validate_against_engine_request=lambda request: None))
+    monkeypatch.setattr(runtime, "_load_app_config_metadata", lambda _: {})
+    monkeypatch.setattr(orchestration, "_autorunner_backtest_runner_cls", lambda: pytest.fail("primary rerun"))
+    monkeypatch.setattr(runtime, "_run_metrics_stage", lambda *a, **k: pytest.fail("metrics rerun"))
+    completed = []
+    monkeypatch.setattr(runtime, "_complete_autorunner_registry", lambda *args: completed.append(args) or {"status": "completed"})
+    produced = set()
+    events = []
+    def produce(*_):
+        events.append("reused-a" if "a" in produced else "created-a")
+        produced.add("a")
+        if case == "partial" and "b" not in produced:
+            produced.add("b")
+            raise ValueError("partial benchmark failure")
+        if case == "post_tamper":
+            (root / "canonical.json").write_text("{}")
+        return [{"relation": {"primary": {"candidate_id": c}}} for c in ("a", "b")]
+    monkeypatch.setattr(benchmarks, "produce_config_benchmarks", produce)
+    original = package_path.read_bytes()
+    if case == "tamper":
+        (root / "canonical.json").write_text("{}")
+        with pytest.raises(ValueError, match="tampered"):
+            runtime.resume_validated_autorunner_reports("recover", lambda *_: None, financial_integrity_receipt={})
+        assert not produced and not completed
+    elif case == "post_tamper":
+        with pytest.raises(ValueError, match="tampered"):
+            runtime.resume_validated_autorunner_reports("recover", lambda *_: None, financial_integrity_receipt={})
+        assert not completed
+    else:
+        if case == "partial":
+            with pytest.raises(ValueError, match="partial benchmark failure"):
+                runtime.resume_validated_autorunner_reports("recover", lambda *_: None, financial_integrity_receipt={})
+            assert not completed
+        result = runtime.resume_validated_autorunner_reports("recover", lambda *_: None, financial_integrity_receipt={})
+        assert result["status"] == "completed" and len(completed) == 1
+        if case == "partial":
+            assert events == ["created-a", "reused-a"]
+    assert package_path.read_bytes() == original
+
+
 @pytest.mark.parametrize("damage", ["running", "invalid_stage", "export_started", "committed"])
 def test_report_resume_rejects_ineligible_run_before_any_write(tmp_path, monkeypatch, damage):
     runtime = AppRuntimeService(tmp_path)

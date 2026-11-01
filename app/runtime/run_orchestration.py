@@ -1777,6 +1777,143 @@ class _RunOrchestrationMixin:
                 raise ValueError("cash publication changed a native financial byte")
         return outcome
 
+    def _resume_committed_cash_reports(self, run_id, emit):
+        """Complete benchmark publication for an already committed cash matrix."""
+        import copy
+        from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config, plan_strategy_execution
+        from backtester.SavedBenchmark_backtester import produce_config_benchmarks
+
+        store = self.registry.result_packages
+        paths = self.registry.resolve_run_paths(run_id)
+        root = paths["snapshot_dir"]
+        registry = self.registry.load_registry_entry(run_id)
+        stages = self.registry.load_stage_status(run_id)
+        state = {item["stage"]: item for item in stages["stages"]}
+        if (registry.get("status") not in {"failed", "interrupted"}
+                or not module_matches(str(registry.get("module") or ""), "autorunner")
+                or any(state.get(k, {}).get("status") != "completed" for k in
+                       ("config_validation", "dataloader", "backtester", "valid"))
+                or any(item["status"] not in {"completed", "skipped"} for item in stages["stages"]
+                       if item["stage"] not in {"metricstracker", "statanalyser", "app_export"})):
+            raise ValueError("committed cash resume requires interrupted validated primary")
+        package_path = store.commit_path(run_id)
+        package_hash = self._hash_file(package_path)
+        package = store.load_committed(run_id)
+        if package.get("workflow") != "parameter_matrix":
+            raise ValueError("committed cash resume requires a parameter matrix")
+        artifacts = package["artifacts"]
+        for artifact in artifacts:
+            store.verify_artifact_path(run_id, store.app_root / artifact["relative_path"])
+
+        def one(kind):
+            rows = [a for a in artifacts if a["artifact_type"] == kind]
+            if len(rows) != 1:
+                raise ValueError(f"committed cash resume requires unique {kind}")
+            return self._read_json_artifact(store.app_root / rows[0]["relative_path"])
+
+        canonical = one("canonical_result_bundle_json")
+        requests = one("engine_request_collection.v2")
+        lineage = one("data_lineage_manifest_json")
+        snapshot = self._read_json_artifact(root / "run_snapshot.json")
+        health = self._read_json_artifact(root / "dataloader_health.json")
+        for name, path in (("run_snapshot", root / "run_snapshot.json"),
+                           ("dataloader_health", root / "dataloader_health.json")):
+            links = [x for x in lineage["linked_artifacts"] if x.get("artifact_type") == name]
+            if len(links) != 1 or self._hash_file(path) != links[0].get("content_hash"):
+                raise ValueError(f"committed cash resume {name} identity differs")
+        config_file = Path(snapshot["resolved_configs"]["run_config"]["config_path"])
+        config_file.resolve(strict=True).relative_to(self.repo_root.resolve())
+        strategy_file = root / "strategy_run.json"
+        for key, path in (("run_config", config_file), ("strategy_run_config", strategy_file)):
+            if self._hash_file(path) != lineage["config"][key]["content_hash"]:
+                raise ValueError("committed cash resume CONFIG identity differs")
+        raw = self._load_json_config(config_file)
+        if raw != self._read_json_artifact(root / "run_config.json"):
+            raise ValueError("committed cash resume saved CONFIG differs")
+        normalized = normalize_strategy_run_config(raw, source_path=config_file, repo_root=self.repo_root)
+        if normalized != self._read_json_artifact(strategy_file):
+            raise ValueError("committed cash resume normalization differs")
+        plan = plan_strategy_execution(normalized)
+        config_data = _autorunner_config_loader_cls()().load_config(str(config_file))
+        if config_data is None or config_data.statanalyser_config.get("enabled") is not False:
+            raise ValueError("committed cash resume cannot establish statistics stage")
+        candidates = {x["candidate_id"] for x in package["candidates"]}
+        requested = {x["strategy"]["strategy_id"] for x in requests}
+        saved = {x["strategy_id"] for x in canonical["candidates"]}
+        if (not candidates or candidates != requested or candidates != saved
+                or len(requests) != len(candidates)
+                or len(canonical["candidates"]) != len(candidates)
+                or canonical.get("validation", {}).get("status") != "valid"
+                or canonical.get("validation", {}).get("validated_candidates") != len(candidates)
+                or canonical.get("execution_counts", {}).get("domain_count") != len(candidates)
+                or canonical.get("execution_counts", {}).get("selected_count") != len(candidates)
+                or canonical.get("execution_counts", {}).get("executed_count") != len(candidates)):
+            raise ValueError("committed cash resume candidate set differs")
+        by_id = {x["strategy"]["strategy_id"]: x for x in requests}
+        ref = self._read_json_artifact(root / "market_data_bundle_ref.json")
+        bundle = MarketDataBundleV3.open(io_path(ref["manifest_path"]))
+        for candidate in canonical["candidates"]:
+            request = by_id[candidate["strategy_id"]]
+            validation = candidate["run_validation"]["result_validation"]
+            if (candidate["request_hash"] != request["request_hash"]
+                    or request["lineage"]["plan_hash"] != plan["plan_hash"]
+                    or candidate["source_bundle_id"] != bundle.bundle_id
+                    or candidate["source_content_hash"] != bundle.content_hash
+                    or validation.get("status") != "valid"
+                    or validation.get("result_hash") not in canonical["result_hashes"]):
+                raise ValueError("committed cash resume native identity differs")
+            bundle.validate_against_engine_request(request)
+        ids = [a.get("candidate_id") for a in artifacts if a["artifact_type"] == "cash_valuation_result.v1"]
+        if len(ids) != len(candidates) or set(ids) != candidates:
+            raise ValueError("committed cash resume incomplete valuations")
+        metrics = [a for a in artifacts if a["artifact_type"] == "metricstracker_metadata"]
+        parquet = {Path(a["relative_path"]).name for a in artifacts if a["artifact_type"] == "metricstracker_parquet"}
+        hashes = {c["strategy_id"]: c["run_validation"]["result_validation"]["result_hash"] for c in canonical["candidates"]}
+        if len(set(hashes.values())) != len(candidates) or set(hashes.values()) != set(canonical["result_hashes"]):
+            raise ValueError("committed cash resume result identities differ")
+        seen = set()
+        for record in metrics:
+            name = Path(record["relative_path"]).name
+            rows = self._read_json_artifact(store.app_root / record["relative_path"])
+            if not name.endswith("_metadata.json") or name[:-14] + "_metrics.parquet" not in parquet or len(rows) != 1:
+                raise ValueError("committed cash resume metrics pair differs")
+            candidate_id = rows[0]["Backtest_id"]
+            if candidate_id in seen or hashes.get(candidate_id) != rows[0].get("Native_result_hash"):
+                raise ValueError("committed cash resume metrics identity differs")
+            seen.add(candidate_id)
+        if seen != candidates or len(parquet) != len(candidates):
+            raise ValueError("committed cash resume incomplete metrics")
+        manifest = self.registry.load_artifact_manifest(run_id)
+        committed = {str((store.app_root / a["relative_path"]).resolve()): a for a in artifacts}
+        for item in manifest["artifacts"]:
+            record = committed.get(str(Path(item["path"]).resolve()))
+            if (item.get("status") != "ready" or not record
+                    or (item["artifact_type"] != record["artifact_type"]
+                        and not (item["artifact_type"] == "chart_payload" and record["artifact_type"] == "managed_artifact"))):
+                raise ValueError("committed cash resume artifact manifest differs")
+        receipt_path = root / f"committed_report_resume_{self._new_run_id()}.json"
+        with receipt_path.open("x", encoding="utf-8") as stream:
+            json.dump({"run_id": run_id, "package_hash_observed": package_hash,
+                       "original_registry": copy.deepcopy(registry),
+                       "original_stage_status": copy.deepcopy(stages)}, stream, indent=2)
+        relations = produce_config_benchmarks(self.registry, run_id, raw)
+        if len(relations) != len(candidates) or {r["relation"]["primary"]["candidate_id"] for r in relations} != candidates:
+            raise ValueError("committed cash resume benchmark relations incomplete")
+        if self._hash_file(package_path) != package_hash:
+            raise ValueError("committed cash resume primary package changed")
+        for artifact in artifacts:
+            store.verify_artifact_path(run_id, store.app_root / artifact["relative_path"])
+        self._mark_stage(stages, "metricstracker", "completed", "Committed metrics verified")
+        self._mark_stage(stages, "statanalyser", "skipped", "Disabled in saved CONFIG")
+        self._mark_stage(stages, "app_export", "completed", "Benchmarks and committed artifacts verified")
+        if any(item["status"] not in {"completed", "skipped"} for item in stages["stages"]):
+            raise ValueError("committed cash resume contains unresolved stages")
+        emit("app_export", "Finalizing recovered app registry")
+        return self._complete_autorunner_registry(
+            run_id, config_file, config_data, raw, self._load_app_config_metadata(config_file),
+            health, lineage, manifest, stages, registry, paths,
+        )
+
     def resume_validated_autorunner_reports(
         self,
         run_id: str,
@@ -1800,6 +1937,8 @@ class _RunOrchestrationMixin:
             self.registry.resolve_run_paths(run_id)["snapshot_dir"]
             / "cash_reporting_context.json"
         )
+        if io_is_file(cash_context) and self.registry.result_packages.commit_path(run_id).is_file():
+            return self._resume_committed_cash_reports(run_id, emit)
         if io_is_file(cash_context):
             return self._resume_validated_cash_reports(
                 run_id, emit, financial_integrity_receipt=financial_integrity_receipt
@@ -2298,55 +2437,10 @@ class _RunOrchestrationMixin:
                 total=len(artifact_manifest["artifacts"]),
                 last_successful_substep="export_start",
             )
-            final_status = "completed"
-            if any(
-                item["status"] == "failed" and item["optional"]
-                for item in stage_status["stages"]
-            ):
-                final_status = "partial"
-            identity = self._identity_for_config_data(
-                run_id, "autorunner", config_file, config_data
+            return self._complete_autorunner_registry(
+                run_id, config_file, config_data, raw_config, config_meta, dataloader_health,
+                data_lineage_manifest, artifact_manifest, stage_status, registry_payload, run_paths,
             )
-            registry_payload.update(
-                {
-                    "status": final_status,
-                    "completed_at": self._now_iso(),
-                    "config_filename": config_file.name,
-                    "canonical_config_filename": canonical_config_filename(identity),
-                    "symbol": self._extract_symbol(config_data.dataloader_config),
-                    **self._registry_time_contract(
-                        config_data.dataloader_config,
-                        raw_config,
-                    ),
-                    "strategy_mode": str(
-                        config_data.backtester_config.get("strategy_mode", "auto")
-                    ),
-                    "semantic_label": canonical_stem(identity),
-                    "display_label": config_meta.get("display_label")
-                    or display_identity_label(identity, id_prefix="run"),
-                    "run_type": config_meta.get("run_type"),
-                    "is_default": config_meta.get("is_default") is True,
-                    "warning_count": len(dataloader_health.get("warnings", [])),
-                    "error_count": 0,
-                    "stage_status_path": str(run_paths["stage_status"]),
-                    "lineage_status": data_lineage_manifest.get("lineage_status"),
-                    "audit_summary": {
-                        "source_audit_id": dataloader_health.get("source_audit_id"),
-                        "warning_count": len(dataloader_health.get("warnings", [])),
-                    },
-                    "artifacts_ready": sum(
-                        1
-                        for item in artifact_manifest["artifacts"]
-                        if item["status"] == "ready"
-                    ),
-                    "artifacts_total": len(artifact_manifest["artifacts"]),
-                    "warnings": dataloader_health.get("warnings", []),
-                    "errors": [],
-                }
-            )
-            self.registry.write_stage_status(run_id, stage_status)
-            self.registry.write_registry_entry(registry_payload)
-            return {"run_id": run_id, "status": final_status}
         except Exception as exc:
             self.logger.exception("Autorunner app export failed for %s", run_id)
             failure_builder = getattr(exc, "to_payload", None)
@@ -2359,6 +2453,60 @@ class _RunOrchestrationMixin:
                 message=f"app export failed: {exc}",
                 failure=failure,
             )
+
+    def _complete_autorunner_registry(
+        self, run_id, config_file, config_data, raw_config, config_meta, dataloader_health,
+        data_lineage_manifest, artifact_manifest, stage_status, registry_payload, run_paths,
+    ):
+        final_status = "completed"
+        if any(
+            item["status"] == "failed" and item["optional"]
+            for item in stage_status["stages"]
+        ):
+            final_status = "partial"
+        identity = self._identity_for_config_data(
+            run_id, "autorunner", config_file, config_data
+        )
+        registry_payload.update(
+            {
+                "status": final_status,
+                "completed_at": self._now_iso(),
+                "config_filename": config_file.name,
+                "canonical_config_filename": canonical_config_filename(identity),
+                "symbol": self._extract_symbol(config_data.dataloader_config),
+                **self._registry_time_contract(
+                    config_data.dataloader_config,
+                    raw_config,
+                ),
+                "strategy_mode": str(
+                    config_data.backtester_config.get("strategy_mode", "auto")
+                ),
+                "semantic_label": canonical_stem(identity),
+                "display_label": config_meta.get("display_label")
+                or display_identity_label(identity, id_prefix="run"),
+                "run_type": config_meta.get("run_type"),
+                "is_default": config_meta.get("is_default") is True,
+                "warning_count": len(dataloader_health.get("warnings", [])),
+                "error_count": 0,
+                "stage_status_path": str(run_paths["stage_status"]),
+                "lineage_status": data_lineage_manifest.get("lineage_status"),
+                "audit_summary": {
+                    "source_audit_id": dataloader_health.get("source_audit_id"),
+                    "warning_count": len(dataloader_health.get("warnings", [])),
+                },
+                "artifacts_ready": sum(
+                    1
+                    for item in artifact_manifest["artifacts"]
+                    if item["status"] == "ready"
+                ),
+                "artifacts_total": len(artifact_manifest["artifacts"]),
+                "warnings": dataloader_health.get("warnings", []),
+                "errors": [],
+            }
+        )
+        self.registry.write_stage_status(run_id, stage_status)
+        self.registry.write_registry_entry(registry_payload)
+        return {"run_id": run_id, "status": final_status}
 
     @staticmethod
     def _load_json_config(config_file: Path) -> Dict[str, Any]:
