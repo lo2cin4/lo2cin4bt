@@ -550,6 +550,67 @@ def test_reference_evidence_failure_keeps_exact_substep_and_last_completed(
     assert observed_steps == list(range(1, max(observed_steps) + 1))
 
 
+@pytest.mark.parametrize("send_event", [True, False])
+def test_native_backtest_progress_survives_failure(tmp_path, monkeypatch, send_event):
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "native-progress-failure"
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
+    config_path = REPO_ROOT / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+
+    class ProbeBundle:
+        content_hash = "source-hash"
+        manifest_path = tmp_path / "manifest.json"
+        def read_manifest(self):
+            return {"schema_version": "market_data_bundle.v3", "bundle_id": "source-id", "tables": []}
+        def primary_frame(self, **_kwargs):
+            return pd.DataFrame({"BTCUSDT": [1.0]})
+
+    class ProbeLoader:
+        def __init__(self, logger): pass
+        def load_market_data_bundle(self, *_args, **_kwargs): return ProbeBundle()
+
+    class ProbeBacktester:
+        def __init__(self, logger): pass
+        def run_backtest(self, *_args, **kwargs):
+            callback = kwargs["progress_callback"]
+            if send_event:
+                for rows in (0, 1, 2):
+                    callback({"phase": "source_preparation_work", "operation_phase": "single_source_prepare",
+                              "operation": "sealed_source_replay", "state": "started",
+                              "table_id": "execution_rows", "rows_processed": rows,
+                              "candidate_completed": 0, "candidate_total": 1})
+            raise RuntimeError("native interrupted")
+
+    monkeypatch.setattr(orchestration, "_autorunner_data_loader_cls", lambda: ProbeLoader)
+    monkeypatch.setattr(orchestration, "_autorunner_backtest_runner_cls", lambda: ProbeBacktester)
+    events = []
+    persisted_rows = []
+    write_stage = runtime.registry.write_stage_status
+    def record_stage(run, status):
+        native = next((item.get("native_progress") for item in status["stages"]
+                       if item["stage"] == "backtester"), None)
+        if native is not None:
+            persisted_rows.append(native["rows_processed"])
+        return write_stage(run, status)
+    monkeypatch.setattr(runtime.registry, "write_stage_status", record_stage)
+    def emit(stage, message): pass
+    emit.progress = lambda _stage, _message, event: events.append(event)
+    result = runtime.run_autorunner_config(str(config_path), emit)
+    assert result["status"] == "failed"
+    status = runtime.registry.load_stage_status(run_id)
+    backtest = next(item for item in status["stages"] if item["stage"] == "backtester")
+    assert backtest["status"] == "failed"
+    if send_event:
+        assert backtest["native_progress"] == {"phase": "source_preparation_work",
+            "operation_phase": "single_source_prepare", "operation": "sealed_source_replay",
+            "state": "started", "table_id": "execution_rows", "rows_processed": 2,
+            "candidate_completed": 0, "candidate_total": 1}
+        assert sum("source_preparation_work" in str(event.get("message")) for event in events) == 3
+        assert persisted_rows[0] == 0 and persisted_rows[-1] == 2 and 1 not in persisted_rows
+    else:
+        assert "native_progress" not in backtest
+
+
 def test_data_progress_success_path_is_consecutive_and_finishes_at_total(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

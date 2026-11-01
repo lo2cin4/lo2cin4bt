@@ -1182,6 +1182,24 @@ class _RunOrchestrationMixin:
         backtest_runner = _autorunner_backtest_runner_cls()(logger=self.logger)
         backtest_substep_total = 5
         last_candidate_progress = 0
+        last_native_event = None
+        persisted_native_key = None
+
+        def persist_native_progress(force: bool = False) -> None:
+            nonlocal persisted_native_key
+            if last_native_event is None:
+                return
+            key = tuple(last_native_event.get(name) for name in
+                        ("phase", "operation_phase", "operation", "state", "table_id"))
+            key += tuple((last_native_event.get(name) // 8192)
+                         if isinstance(last_native_event.get(name), int) else None
+                         for name in ("rows_processed", "processed_items"))
+            if not force and key == persisted_native_key:
+                return
+            record = next(item for item in stage_status["stages"] if item["stage"] == "backtester")
+            record["native_progress"] = dict(last_native_event)
+            sync_live_state()
+            persisted_native_key = key
         progress(
             major_stage="backtester",
             substep="engine_prepare",
@@ -1193,10 +1211,19 @@ class _RunOrchestrationMixin:
         )
 
         def publish_backtest_progress(event: Dict[str, Any]) -> None:
-            nonlocal last_candidate_progress
+            nonlocal last_candidate_progress, last_native_event
             phase = str(event.get("phase") or "")
             from .run_progress import native_backtest_work_progress
 
+            if phase:
+                last_native_event = {
+                    name: (value[:160] if isinstance(value, str) else value)
+                    for name in ("phase", "operation_phase", "operation", "state", "table_id",
+                                 "rows_processed", "processed_items", "candidate_completed", "candidate_total")
+                    if (value := event.get(name)) is not None
+                    and (isinstance(value, str) or type(value) is int)
+                }
+                persist_native_progress()
             work = native_backtest_work_progress(event)
             if work is not None:
                 progress(
@@ -1288,6 +1315,7 @@ class _RunOrchestrationMixin:
                 progress_callback=publish_backtest_progress,
             )
         except Exception as exc:
+            persist_native_progress(force=True)
             self.logger.exception("Autorunner backtester failed for %s", run_id)
             failure_builder = getattr(exc, "to_payload", None)
             failure = failure_builder() if callable(failure_builder) else None
@@ -1299,6 +1327,7 @@ class _RunOrchestrationMixin:
                 message=f"backtester failed: {exc}",
                 failure=failure,
             )
+        persist_native_progress(force=True)
         if not backtest_results:
             return self._fail_run(
                 run_id=run_id,
