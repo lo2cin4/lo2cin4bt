@@ -18,6 +18,71 @@ fn scheduled_request() -> EngineRequestV2 {
     request
 }
 
+fn fixed_portfolio_observer_request() -> EngineRequestV2 {
+    let fixture: Value = serde_json::from_str(ENGINE_REQUEST_FIXTURES_V3).unwrap();
+    let template = &fixture["requests"][1];
+    let mut raw = serde_json::to_value(scheduled_request()).unwrap();
+    raw["strategy"] = template["strategy"].clone();
+    raw["request_id"] = raw["strategy"]["strategy_id"].clone();
+    raw["strategy"]["stream_binding"]["execution_stream_id"] = json!("execution_1d");
+    raw["strategy"]["stream_binding"]["decision_stream_id"] = json!("execution_1d");
+    raw["strategy"]["profile_contract"]["symbol_count"] = json!(1);
+    raw["strategy"]["profile_contract"]["weight_keys"] = json!(["SNDK"]);
+    raw["strategy"]["decision_plan"]["allocation"]["weights"] = json!({"SNDK": 1.0});
+    raw["strategy"]["decision_plan"]["rebalance"]["trigger"]["op"] = json!("calendar.every_session");
+    raw["strategy"]["decision_plan"]["required_operations"] = json!(["calendar.every_session"]);
+    raw["data_requirements"]["benchmark"] = json!({});
+    raw["simulation"]["fill_model"] = template["simulation"]["fill_model"].clone();
+    raw["simulation"]["risk"]["max_positions"] = json!(1);
+    raw["simulation"]["cash_quantity_capability"]["execution_timing"] = json!({
+        "mode":"scheduled_bar_proxy", "reference_policy":"previous_completed_close",
+        "rebalance_ordering":"sell_then_canonical_buy"
+    });
+    raw["simulation"]["cash_quantity_capability"]["raw_price_source"]["execution_price_field"] = json!("close");
+    let mut request: EngineRequestV2 = serde_json::from_value(raw).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request
+}
+
+#[test]
+fn portfolio_replay_observer_reports_real_work_and_preserves_results() {
+    let fixture = seal_scheduled_fixture_with_role(BASE_DESTINATION, false, true, None, None);
+    let request = fixed_portfolio_observer_request();
+    let events = std::cell::RefCell::new(Vec::new());
+    let run = |output: &TempDir, id: &str, progress: &dyn Fn(Value)| {
+        lo2cin4bt_core::engine_runtime::execute_engine_request_v3_with_callbacks(
+            EngineRequestExecutionV3Input { engine_request: request.clone(),
+                market_data_bundle: fixture.bundle.clone(), market_data_bundle_root: fixture.root.clone(),
+                artifact_output_dir: Some(output.path().to_string_lossy().into_owned()), artifact_run_id: Some(id.into()) },
+            &|| false, progress)
+    };
+    let original = run(&TempDir::new().unwrap(), "portfolio-plain", &|_| {}).unwrap();
+    let observed = run(&TempDir::new().unwrap(), "portfolio-observed", &|event| events.borrow_mut().push(event)).unwrap();
+    assert_eq!(original["cash_valuation_result"]["final_nav_atoms"], observed["cash_valuation_result"]["final_nav_atoms"]);
+    assert_eq!(original["cash_ledger_result"]["cash_atoms"], observed["cash_ledger_result"]["cash_atoms"]);
+    let events = events.borrow();
+    assert!(events.iter().any(|e| e["phase"] == "source_replay" && e["operation_phase"] == "portfolio_symbol_replay:SNDK" && e["rows_processed"].as_u64().is_some_and(|n| n > 0)));
+    for operation in ["prepare_runtime_streams", "symbol_replay:SNDK", "target_intents_prepare"] {
+        assert!(events.iter().any(|e| e["operation"] == operation && e["state"] == "started"));
+        assert!(events.iter().any(|e| e["operation"] == operation && e["state"] == "completed"));
+    }
+}
+
+#[test]
+fn portfolio_replay_observer_cancels_at_real_batch_boundary() {
+    let fixture = seal_scheduled_fixture_with_role(BASE_DESTINATION, false, true, None, None);
+    let output = TempDir::new().unwrap();
+    let canceled = std::cell::Cell::new(false);
+    let result = lo2cin4bt_core::engine_runtime::execute_engine_request_v3_with_callbacks(
+        EngineRequestExecutionV3Input { engine_request: fixed_portfolio_observer_request(),
+            market_data_bundle: fixture.bundle, market_data_bundle_root: fixture.root,
+            artifact_output_dir: Some(output.path().to_string_lossy().into_owned()), artifact_run_id: Some("portfolio-cancel".into()) },
+        &|| canceled.get(), &|event| {
+            if event["phase"] == "source_replay" && event["operation_phase"] == "portfolio_symbol_replay:SNDK" { canceled.set(true); }
+        });
+    assert!(matches!(result, Err(lo2cin4bt_core::EngineRuntimeError::Canceled)), "{result:?}");
+}
+
 #[test]
 fn scheduled_calendar_enters_and_closes_original_session_on_real_matcher() {
     let output = TempDir::new().unwrap();

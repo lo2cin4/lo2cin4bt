@@ -7,6 +7,36 @@ mod reporting;
 mod target_intents;
 use crate::cash_wallet::CashWallet;
 
+struct PortfolioReplayObserver<'a> {
+    collector: CashEvidenceCollector,
+    symbol: &'a str,
+    canceled: &'a dyn Fn() -> bool,
+    progress: &'a dyn Fn(Value),
+    rows: usize,
+}
+
+impl MarketDataBundleV3ReplayBatchConsumer for PortfolioReplayObserver<'_> {
+    fn checkpoint(&mut self) -> Result<(), String> {
+        if (self.canceled)() { Err("runtime_source_preparation_canceled".into()) } else { Ok(()) }
+    }
+    fn phase_progress(&mut self, phase: &str, state: &str) -> Result<(), String> {
+        self.checkpoint()?;
+        (self.progress)(json!({"stage":"backtester", "phase":"source_preparation_work",
+            "operation_phase":format!("portfolio_symbol_replay:{}", self.symbol),
+            "operation":phase, "state":state, "candidate_completed":0, "candidate_total":1}));
+        self.checkpoint()
+    }
+    fn consume_validated_batch(&mut self, spec: &TableSpec, batch: &RecordBatch) -> Result<(), String> {
+        self.checkpoint()?;
+        self.collector.consume_validated_batch(spec, batch)?;
+        self.rows = self.rows.checked_add(batch.num_rows()).ok_or("portfolio replay row count overflow")?;
+        (self.progress)(json!({"stage":"backtester", "phase":"source_replay",
+            "operation_phase":format!("portfolio_symbol_replay:{}", self.symbol),
+            "table_id":spec.table_id, "rows_processed":self.rows, "candidate_completed":0, "candidate_total":1}));
+        self.checkpoint()
+    }
+}
+
 fn stock_rank_next_open_timing(fill: &Value) -> bool {
     fill["timing"] == "signal_close_for_next_bar" && fill["price"] == "next_open"
 }
@@ -346,7 +376,15 @@ pub(super) fn execute_with_callbacks(
     if margin {wallet.enable_stock_margin(crate::stock_margin::StockMarginPolicy::parse(&capability["stock_margin_policy"]).map_err(error)?).map_err(error)?;}
     // Physical bars must never consume unavailable decision prehistory prices.
     let physical_bundle = if margin && route == RuntimeRoute::DailyRank { evaluation_bundle(request, bundle)? } else { bundle.clone() };
+    let boundary = |operation: &str, state: &str| {
+        progress(json!({"stage":"backtester", "phase":"source_preparation_work",
+            "operation_phase":"portfolio_prepare", "operation":operation, "state":state,
+            "candidate_completed":0, "candidate_total":1}));
+    };
+    if canceled() { return Err(EngineRuntimeError::Canceled); }
+    boundary("prepare_runtime_streams", "started");
     let prepared = prepare_runtime_streams(request, &physical_bundle)?;
+    boundary("prepare_runtime_streams", "completed");
     let stock = match &manifest.tables.stock_basis_action_evidence {
         Some(spec) => crate::market_data_kernel::read_stock_basis_rows(
             &Path::new(bundle_root).join(&spec.path),
@@ -367,9 +405,11 @@ pub(super) fn execute_with_callbacks(
         {
             return unsupported("stock_source_binding_required_before_finance");
         }
-        let mut collector = CashEvidenceCollector {
-            target_symbol: symbol.clone(),
-            ..Default::default()
+        if canceled() { return Err(EngineRuntimeError::Canceled); }
+        boundary(&format!("symbol_replay:{symbol}"), "started");
+        let mut observer = PortfolioReplayObserver {
+            collector: CashEvidenceCollector { target_symbol: symbol.clone(), ..Default::default() },
+            symbol, canceled, progress, rows: 0,
         };
         replay_market_data_bundle_v3_with_consumer(
             MarketDataBundleV3ReplayInput {
@@ -377,9 +417,13 @@ pub(super) fn execute_with_callbacks(
                 bundle_root: bundle_root.into(),
                 batch_rows: 1024,
             },
-            &mut collector,
+            &mut observer,
         )
-        .map_err(error)?;
+        .map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
+            EngineRuntimeError::Canceled
+        } else { error(message) })?;
+        boundary(&format!("symbol_replay:{symbol}"), "completed");
+        let mut collector = observer.collector;
         collector
             .rows
             .sort_by_key(|row| (row.event_ns, row.sequence));
@@ -578,7 +622,10 @@ pub(super) fn execute_with_callbacks(
             "cash fixed portfolio financial sessions must have complete common source coverage",
         );
     }
+    if canceled() { return Err(EngineRuntimeError::Canceled); }
+    boundary("target_intents_prepare", "started");
     let target_sessions = target_intents::prepare(request, bundle, &financial, manifest)?;
+    boundary("target_intents_prepare", "completed");
     let prior=sessions.iter().filter(|label|**label<window.start).last();
     let first=financial.first().ok_or_else(||error("financial session missing"))?;
     let first_nonzero=target_sessions.first().ok_or_else(||error("initial target session missing"))?.iter().any(|intent|intent.weights.values().any(|weight|weight.as_f64().is_none_or(|w|w!=0.0)));
