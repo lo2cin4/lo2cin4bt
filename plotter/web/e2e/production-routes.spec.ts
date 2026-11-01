@@ -500,3 +500,59 @@ test('empty and error states render through the same production UI contracts', a
   await expect(page.locator('.app-shell')).toBeVisible()
   await expect(page.locator('.page-error')).toBeVisible()
 })
+
+
+test('run center retains tracked batches through transient failures and reconciles authoritative changes', async ({ page }) => {
+  let session = 'session-a'
+  let commandFailure = true
+  let batchStatus = 503
+  let successfulBatchReads = 0
+  let missingBatchReads = 0
+  const batchId = 'mock-tracked-batch'
+  await page.addInitScript(({ id }) => {
+    if (!localStorage.getItem('lo2cin4bt-app-store-v5')) localStorage.setItem('lo2cin4bt-app-store-v5', JSON.stringify({ state: { batchIds: [id], serverSessionId: '' }, version: 11 }))
+  }, { id: batchId })
+  await page.routeWebSocket('**/api/app/batches/**/stream', () => {})
+  await page.route('**/api/app/**', async (route) => {
+    const url = new URL(route.request().url())
+    if (route.request().method() !== 'GET') return route.abort()
+    if (url.pathname.endsWith('/command-center')) {
+      if (commandFailure) return route.fulfill({ status: 503, body: 'temporary' })
+      return route.fulfill({ json: { server_session_id: session, active_batches: [], successful_runs: [] } })
+    }
+    if (url.pathname.endsWith('/batches/' + batchId)) {
+      if (batchStatus !== 200) {
+        if (batchStatus === 404) missingBatchReads += 1
+        return route.fulfill({ status: batchStatus, body: 'unavailable' })
+      }
+      successfulBatchReads += 1
+      return route.fulfill({ json: { batch_id: batchId, status: 'running', jobs: [] } })
+    }
+    return route.fulfill({ json: [] })
+  })
+  const tracked = () => page.evaluate(() => JSON.parse(localStorage.getItem('lo2cin4bt-app-store-v5') || '{}').state?.batchIds || [])
+  await page.goto('/run-center')
+  await expect.poll(tracked).toContain(batchId)
+  await page.waitForTimeout(2500)
+  expect(await tracked()).toContain(batchId)
+  commandFailure = false
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('lo2cin4bt-app-store-v5') || '{}').state?.serverSessionId), { timeout: 12000 }).toBe(session)
+  expect(await tracked()).toContain(batchId)
+  batchStatus = 200
+  await expect.poll(() => successfulBatchReads, { timeout: 12000 }).toBeGreaterThan(0)
+  expect(await tracked()).toContain(batchId)
+  session = 'session-b'
+  await expect.poll(tracked, { timeout: 12000 }).not.toContain(batchId)
+
+  // A fresh tracked ID with a confirmed 404 is also removed.
+  await page.evaluate((id) => {
+    const store = JSON.parse(localStorage.getItem('lo2cin4bt-app-store-v5') || '{}')
+    store.state.batchIds = [id]
+    store.state.serverSessionId = 'session-b'
+    localStorage.setItem('lo2cin4bt-app-store-v5', JSON.stringify(store))
+  }, batchId)
+  batchStatus = 404
+  await page.reload()
+  await expect.poll(tracked, { timeout: 12000 }).not.toContain(batchId)
+  expect(missingBatchReads).toBeGreaterThan(0)
+})

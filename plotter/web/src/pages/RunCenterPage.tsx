@@ -690,7 +690,7 @@ export function RunCenterPage() {
       .map((batch: any) => String(batch?.batch_id || ''))
       .filter(Boolean)
     const nextServerSessionId = String(commandCenterQuery.data.server_session_id || '')
-    if (nextServerSessionId && nextServerSessionId !== serverSessionId) {
+    if (nextServerSessionId && serverSessionId && nextServerSessionId !== serverSessionId) {
       setServerSessionId(nextServerSessionId)
       setLiveBatches(
         Object.fromEntries(
@@ -710,6 +710,7 @@ export function RunCenterPage() {
       socketsRef.current = {}
       return
     }
+    if (nextServerSessionId && !serverSessionId) setServerSessionId(nextServerSessionId)
     if (activeBatches.length > 0) {
       setLiveBatches((current) => {
         const next = { ...current }
@@ -725,7 +726,7 @@ export function RunCenterPage() {
     }
     const liveIds = trackedBatchIds.filter((batchId) => {
       const batch = liveBatches[batchId]
-      return Boolean(batch) && isTrackedBatchStatus(batch?.status)
+      return !batch || isTrackedBatchStatus(batch.status)
     })
     const nextBatchIds = Array.from(new Set([...activeIds, ...liveIds])).slice(0, 8)
     if (!sameIds(trackedBatchIds, nextBatchIds)) {
@@ -734,46 +735,40 @@ export function RunCenterPage() {
   }, [commandCenterQuery.data, liveBatches, replaceBatchIds, serverSessionId, setServerSessionId, syncCompletedBatchResults, trackedBatchIds])
 
   useEffect(() => {
-    if (!commandCenterQuery.isError) return
-    Object.values(socketsRef.current).forEach((socket) => {
-      try {
-        socket.close()
-      } catch {
-        // Ignore cleanup close failures.
-      }
-    })
-    socketsRef.current = {}
-    setLiveBatches({})
-    setServerSessionId('')
-    replaceBatchIds([])
-  }, [commandCenterQuery.isError, replaceBatchIds, setServerSessionId])
-
-  useEffect(() => {
     const activeIds = new Set(
       (Array.isArray(commandCenterQuery.data?.active_batches) ? commandCenterQuery.data?.active_batches : [])
         .map((batch: any) => String(batch?.batch_id || ''))
         .filter(Boolean),
     )
-    trackedBatchIds
-      .filter((batchId) => !activeIds.has(batchId))
-      .forEach((batchId) => {
-        api.getBatch(batchId)
-          .then((batch) => {
-            setLiveBatches((current) => ({ ...current, [batchId]: batch }))
-            syncCompletedBatchResults(batch)
-            if (!isTrackedBatchStatus(batch?.status)) {
-              removeBatchId(batchId)
-            }
+    let disposed = false
+    let retryTimer: number | undefined
+    const refreshMissingBatches = async () => {
+      await Promise.all(trackedBatchIds.filter((batchId) => !activeIds.has(batchId)).map(async (batchId) => {
+        try {
+          const batch = await api.getBatch(batchId)
+          if (disposed) return
+          setLiveBatches((current) => ({ ...current, [batchId]: batch }))
+          syncCompletedBatchResults(batch)
+          if (!isTrackedBatchStatus(batch?.status)) removeBatchId(batchId)
+        } catch (error) {
+          if (disposed || !(error instanceof AppApiError) || error.status !== 404) return
+          removeBatchId(batchId)
+          setLiveBatches((current) => {
+            const next = { ...current }
+            delete next[batchId]
+            return next
           })
-          .catch(() => {
-            removeBatchId(batchId)
-            setLiveBatches((current) => {
-              const next = { ...current }
-              delete next[batchId]
-              return next
-            })
-          })
-      })
+        }
+      }))
+      if (!disposed && trackedBatchIds.some((batchId) => !activeIds.has(batchId))) {
+        retryTimer = window.setTimeout(refreshMissingBatches, 1500)
+      }
+    }
+    void refreshMissingBatches()
+    return () => {
+      disposed = true
+      window.clearTimeout(retryTimer)
+    }
   }, [commandCenterQuery.data?.active_batches, removeBatchId, syncCompletedBatchResults, trackedBatchIds])
 
   useEffect(() => {
@@ -803,7 +798,8 @@ export function RunCenterPage() {
           setLiveBatches((current) => ({ ...current, [batchId]: batch }))
           syncCompletedBatchResults(batch)
         })
-        .catch(() => {
+        .catch((error) => {
+          if (!(error instanceof AppApiError) || error.status !== 404) return
           removeBatchId(batchId)
           setLiveBatches((current) => {
             const next = { ...current }
@@ -817,7 +813,8 @@ export function RunCenterPage() {
           const batch = await api.getBatch(batchId)
           setLiveBatches((current) => ({ ...current, [batchId]: batch }))
           syncCompletedBatchResults(batch)
-        } catch {
+        } catch (error) {
+          if (!(error instanceof AppApiError) || error.status !== 404) return
           removeBatchId(batchId)
           setLiveBatches((current) => {
             const next = { ...current }
