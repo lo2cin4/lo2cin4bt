@@ -299,8 +299,8 @@ function ExecutedMatrixTradeSummary({runId,row,zh,resultType}:{runId:string;row:
   const overview=useQuery({queryKey:['metrics-overview',runId],queryFn:({signal})=>api.metricsOverview(runId,signal),enabled:cash,retry:false,staleTime:60000})
   const detail=query.data
   const verified=cash && validCashPerformanceContext(detail,overview.data,runId,row.backtest_id)
-  const analysis=useQuery({queryKey:['cash-analysis',runId,row.backtest_id,detail?.native_result_hash,detail?.request_hash,detail?.source_content_hash],
-    queryFn:({signal})=>api.cashAnalysis(runId,row.backtest_id,signal),enabled:verified,retry:false,staleTime:60000})
+  const analysis=useQuery({queryKey:['cash-analysis-summary',runId,row.backtest_id,detail?.native_result_hash,detail?.request_hash,detail?.source_content_hash],
+    queryFn:({signal})=>api.cashAnalysisSummary(runId,row.backtest_id,signal),enabled:verified,retry:false,staleTime:60000})
   const noCompletedTrades = <>— <InfoHint label={zh?'勝率與獲利因子':'Win rate and profit factor'} body={zh?'沒有已平倉交易，勝率及獲利因子暫不適用。':'There are no completed trades; win rate and profit factor do not apply yet.'} /></>
   if(cash){
     if(query.isFetching || overview.isFetching || analysis.isFetching)return <>{zh?'載入交易統計…':'Loading trade statistics…'}</>

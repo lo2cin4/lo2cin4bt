@@ -4,6 +4,8 @@ import copy
 import math
 import hashlib
 import tempfile
+import threading
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -1988,10 +1990,85 @@ class AppAPIService:
         candidate_id = self._canonical_backtest_id(run_id, backtest_id)
         return CashPriceChartContract(self).load(run_id, candidate_id, symbol)
 
-    def cash_analysis(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+    def cash_analysis(self, run_id: str, backtest_id: str, *, view: str = "full") -> Dict[str, Any]:
         from .cash_analysis_contract import CashAnalysisContract
+        if view not in ("full", "summary"):
+            raise ValueError("cash analysis view must be full or summary")
         with self.registry.result_packages.read_scope():
-            return CashAnalysisContract(self).load(run_id, self._canonical_backtest_id(run_id, backtest_id))
+            candidate_id = self._canonical_backtest_id(run_id, backtest_id)
+            if view == "full":
+                return CashAnalysisContract(self).load(run_id, candidate_id)
+            return self._cash_analysis_summary(run_id, candidate_id)
+
+    def _cash_analysis_summary(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
+        from .cash_analysis_contract import CashAnalysisContract
+        from .cash_financial_detail_contract import CashFinancialDetailError
+        from runtime_transport import rust_core_bridge as bridge
+
+        package = self.registry.result_packages
+        snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"].resolve()
+        package.require_candidate(run_id, candidate_id)
+        cash = self._cash_ledger_projection(run_id, candidate_id)
+        if cash is None:
+            raise CashFinancialDetailError("cash_analysis_invalid", "one validated cash ledger candidate required")
+        canonical_path = snapshot / "canonical_result_bundle.json"
+        canonical_record = package.verify_artifact_path(run_id, canonical_path)
+        canonical = AppPayloadService._load_json(canonical_path, {})
+        native = [row for row in canonical.get("candidates", []) if row.get("strategy_id") == candidate_id]
+        if (canonical.get("artifact_type") != "cash_spot_bundle" or canonical.get("validation", {}).get("status") != "valid"
+                or len(native) != 1 or native[0].get("run_validation", {}).get("result_validation", {}).get("status") != "valid"):
+            raise CashFinancialDetailError("cash_analysis_invalid", "cash canonical identity/validation differs")
+        def current_key():
+            process = bridge._ENGINE_SERVICE_CLIENT.process
+            if process is None or process.poll() is not None or not bridge._ENGINE_SERVICE_BIN.is_file():
+                return None
+            files = {}
+            for name in ("backtest_result_index.json", "cash_matrix_validation.json", "cash_ledger_validation.json"):
+                path = snapshot / name
+                files[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+            identity = {"method": "cash_summary.v1", "run": run_id, "candidate": candidate_id,
+                        "commit": hashlib.sha256(package.commit_path(run_id).read_bytes()).hexdigest(),
+                        "canonical": canonical_record["content_hash"], "cash": cash, "indexes": files,
+                        "cli_sha256": hashlib.sha256(bridge._ENGINE_SERVICE_BIN.read_bytes()).hexdigest(), "cli_pid": process.pid}
+            return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        def verify_dependencies(summary):
+            if summary["equity"].get("available"):
+                _, link = self._cash_verified_performance_link(run_id, candidate_id, cash)
+                if (not link.get("available") or any(link.get(key) != summary.get(key)
+                        for key in ("native_result_hash", "request_hash", "source_bundle_id", "source_content_hash"))):
+                    raise CashFinancialDetailError("cash_analysis_invalid", "formal cash performance identity differs")
+            for population in ("equity", "trade"):
+                refs = summary["artifact_source_refs"][population]
+                hashes = summary["source_hashes"][population]
+                if len(refs) != len(hashes):
+                    raise CashFinancialDetailError("cash_analysis_invalid", "cash source reference count differs")
+                for ref, expected in zip(refs, hashes):
+                    path = (snapshot / ref).resolve()
+                    path.relative_to(snapshot)
+                    record = package.verify_artifact_path(run_id, path)
+                    if record["content_hash"] != expected or record.get("candidate_id") not in (None, candidate_id):
+                        raise CashFinancialDetailError("cash_analysis_invalid", "cash source binding differs")
+        lock = self.__dict__.setdefault("_cash_summary_lock", threading.RLock())
+        with lock:
+            cache = self.__dict__.setdefault("_cash_summary_cache", OrderedDict())
+            key = current_key()
+            if key is not None and key in cache:
+                summary = json.loads(cache[key])
+                verify_dependencies(summary)
+                cache.move_to_end(key)
+                return summary
+        response = CashAnalysisContract(self).load(run_id, candidate_id)
+        summary = CashAnalysisContract.summary(response)
+        verify_dependencies(summary)
+        encoded = json.dumps(summary, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        key = current_key()
+        if key is not None and summary["equity"].get("available") and len(encoded) <= 2 * 1024 * 1024:
+            with lock:
+                cache[key] = encoded
+                cache.move_to_end(key)
+                while len(cache) > 64 or sum(map(len, cache.values())) > 2 * 1024 * 1024:
+                    cache.popitem(last=False)
+        return json.loads(encoded)
 
     def backtest_detail_section(
         self,

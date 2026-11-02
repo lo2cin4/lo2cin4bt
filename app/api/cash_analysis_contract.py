@@ -186,6 +186,19 @@ class CashAnalysisContract:
             raise ValueError("cash analysis output budget exceeded")
         return response
 
+    @staticmethod
+    def summary(response):
+        """Project a validated full Rust report without altering its statistics."""
+        result = {key: value for key, value in response.items() if key not in ("equity", "trade")}
+        for name in ("equity", "trade"):
+            report = response[name]
+            keys = ("schema_version", "available", "reason", "run_id", "candidate_id", "scope",
+                    "source_hash", "currency", "money_scale", "valuation_row_count", "cycle_row_count",
+                    "statistics", "exposure", "cycle_metrics", "percentage_analysis")
+            result[name] = {key: report[key] for key in keys if key in report}
+        result["delivery_view"] = "summary"
+        return result
+
     def verify(self, path, population):
         path = Path(path)
         path.resolve().relative_to(self.snapshot)

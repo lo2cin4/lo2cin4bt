@@ -20,8 +20,8 @@ export function cashCycleValues(detail:any,overview:any,data:any,runId:string,ca
 
 export function SelectedCashCycles({detailQuery,overview,runId,candidateId,language}:{detailQuery:any;overview:any;runId:string;candidateId:string;language:'en'|'zh-Hant'}) {
   const detail=detailQuery.data,verified=validCashPerformanceContext(detail,overview,runId,candidateId) && validCashLedgerAnalysisContext(detail,runId,candidateId)
-  const query=useQuery({queryKey:['cash-analysis',runId,candidateId,detail?.native_result_hash,detail?.request_hash,detail?.source_content_hash],
-    queryFn:({signal})=>api.cashAnalysis(runId,candidateId,signal),enabled:verified,retry:false,staleTime:60000})
+  const query=useQuery({queryKey:['cash-analysis-summary',runId,candidateId,detail?.native_result_hash,detail?.request_hash,detail?.source_content_hash],
+    queryFn:({signal})=>api.cashAnalysisSummary(runId,candidateId,signal),enabled:verified,retry:false,staleTime:60000})
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const source:any=query.data
   const values=cashCycleValues(detail,overview,query.data,runId,candidateId)

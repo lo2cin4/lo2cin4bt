@@ -556,3 +556,30 @@ test('run center retains tracked batches through transient failures and reconcil
   await expect.poll(tracked, { timeout: 12000 }).not.toContain(batchId)
   expect(missingBatchReads).toBeGreaterThan(0)
 })
+
+
+test('cash matrix requests verified summary view', async ({ page }) => {
+  const run='mock-cash-run',cid='mock:parameter_matrix:one',h='a'.repeat(64),src='b'.repeat(64),file='sha256:'+'c'.repeat(64),tradeHash='sha256:'+'d'.repeat(64)
+  const link={schema_version:'cash_performance_link.v1',available:true,status:'verified',reason:null,result_type:'cash_spot',run_id:run,candidate_id:cid,currency:'USD',money_scale:2,curve_row_count:2,native_result_hash:h,request_hash:h,source_bundle_id:'mdbv3-sha256-'+src,source_content_hash:src,performance_source_hash:file,curve_source_hash:file}
+  const native=Object.fromEntries(['total_return','cagr','sharpe','sortino','max_drawdown','calmar','annualized_std','std'].map(k=>[k,0.1]))
+  const row={backtest_id:cid,label:'Mock cash',result_type:'cash_spot',params:{day:'mon'},semantic_combo:{day:'mon'},...native}
+  const detail={schema_version:'cash_ledger_detail.v1',contract_id:'lo2cin4bt.cash-ledger-only-detail.v1',result_type:'cash_ledger_only',performance_claims:false,run_id:run,backtest_id:cid,candidate_id:cid,native_result_hash:h,request_hash:h,source_bundle_id:link.source_bundle_id,source_content_hash:src,cash_performance_link:link}
+  const overview={run_id:run,result_type:'cash_spot',rows:[row],source_hashes:[h],candidate_metadata:{[cid]:{...link}},strategy_summary:{}}
+  const trade={schema_version:'cash_trade_report.v1',available:true,run_id:run,candidate_id:cid,scope:'candidate',currency:'USD',money_scale:2,source_hash:tradeHash,statistics:{completed_count:5,profit_factor:1.5},cycle_metrics:{sample_count:5,population:'all_completed_native_cycles_excluding_open_cycles',completed_cycle_win_fraction:{denominator:5,unit:'fraction',winning_count:3,value:0.6,reason:null}}}
+  const summary={schema_version:'cash_analysis.v1',delivery_view:'summary',run_id:run,candidate_id:cid,result_type:'cash_ledger_only',performance_claims:false,native_result_hash:h,request_hash:h,source_bundle_id:link.source_bundle_id,source_content_hash:src,equity:{schema_version:'cash_equity_report.v1',available:false,reason:'unavailable'},trade,source_hashes:{equity:[],trade:[tradeHash]},artifact_source_refs:{equity:[],trade:['trade.json']}}
+  let summaryReads=0,fullReads=0
+  await page.route('**/api/app/**',async route=>{
+    if(route.request().method()!=='GET')return route.abort()
+    const url=new URL(route.request().url()),path=url.pathname
+    if(path.endsWith('/metrics/runs'))return route.fulfill({json:[{run_id:run,status:'completed',display_label:'Mock cash'}]})
+    if(path.endsWith('/overview'))return route.fulfill({json:overview})
+    if(path.endsWith('/parameter-matrix'))return route.fulfill({json:{run_id:run,result_type:'cash_spot',availability:'table_only_single_axis',rows:[row],shortlist_rows:[],param_axes:['day'],axis_values:{day:['mon']},objectives:['sharpe'],aggregation_modes:['mean'],reduction_modes:['fixed'],default_search_source:'all_existing_results',study_summary:{},cluster_summary:[],parameter_importance:[],plateau_summary:{top_cells:[]},search_source_options:[{id:'all_existing_results',label:'All'}],wfa_pack_previews:{}}})
+    if(path.endsWith('/cash-analysis')){if(url.searchParams.get('view')==='summary')summaryReads++;else fullReads++;return route.fulfill({json:summary})}
+    if(path.includes('/backtests/'))return route.fulfill({json:detail})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/metrics/parameter-matrix?runId='+run)
+  await expect(page.getByText('60.00% / 1.50',{exact:false})).toBeVisible({timeout:20000})
+  expect(summaryReads).toBeGreaterThan(0)
+  expect(fullReads).toBe(0)
+})

@@ -594,9 +594,11 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
             return JSONResponse(status_code=409, content={'error': {'code': getattr(exc, 'code', 'market_price_reference_invalid'), 'message': str(exc)}})
 
     @app.get('/api/app/backtests/{run_id}/{backtest_id}/cash-analysis')
-    def cash_analysis(run_id: str, backtest_id: str):
+    def cash_analysis(run_id: str, backtest_id: str, view: str = "full"):
+        if view not in ("full", "summary"):
+            raise HTTPException(status_code=422, detail="cash analysis view must be full or summary")
         try:
-            return JSONResponse(service.cash_analysis(run_id, backtest_id))
+            return JSONResponse(service.cash_analysis(run_id, backtest_id, view=view))
         except ValueError as exc:
             return JSONResponse(status_code=409, content={'error': {
                 'code': getattr(exc, 'code', 'cash_analysis_invalid'), 'message': str(exc)}})

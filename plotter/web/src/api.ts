@@ -367,6 +367,8 @@ export const api = {
     getJson<CashPriceChart>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-price-chart${symbol?'?'+new URLSearchParams({symbol}):''}`, signal),
   cashAnalysis: (runId:string,candidateId:string,signal?:AbortSignal) =>
     getJson<CashAnalysis>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-analysis`,signal),
+  cashAnalysisSummary: (runId:string,candidateId:string,signal?:AbortSignal) =>
+    getJson<CashAnalysis>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-analysis?view=summary`,signal),
   perpetualTradeReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<PerpetualTradeReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-trade-report`, signal),
   accountBenchmarkReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
