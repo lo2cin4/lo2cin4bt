@@ -517,3 +517,89 @@ def test_intraday_alignment_prefers_unique_matching_timestamps_over_repeated_ses
         "time:2026-06-01T00:02:00Z",
     ]
     assert metric_key.tolist() == detail_key.tolist()
+
+
+def test_cash_detail_validates_only_selected_candidate_and_shared_authority(tmp_path):
+    import hashlib
+
+    run_id = "run-cash"
+    source_hash = "a" * 64
+    request_hash = "b" * 64
+    result_hash = "c" * 64
+    digests = {}
+    calls = []
+
+    def seal(path, content):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        digests[path] = "sha256:" + hashlib.sha256(content).hexdigest()
+
+    class Package:
+        def verify_artifact_path(self, _run_id, path):
+            path = Path(path)
+            if "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() != digests[path]:
+                raise ValueError("tampered artifact")
+            return {"content_hash": digests[path]}
+
+        def require_artifact_path(self, _run_id, path):
+            return {"content_hash": digests[Path(path)]}
+
+    natives = []
+    cash_by_id = {}
+    for candidate_id in ("chosen", "other"):
+        curve = tmp_path / candidate_id / "equity.parquet"
+        seal(curve, (candidate_id + " curve").encode())
+        performance = {"schema_version": "cash_performance.v1", "candidate_id": candidate_id,
+            "request_hash": request_hash, "source_bundle_id": "source", "source_content_hash": source_hash,
+            "result_hash": result_hash, "currency": "USD", "money_scale": 2,
+            "equity_curve": {"sha256": digests[curve][7:], "row_count": 1}}
+        seal(curve.parent / "cash_performance.v1.json", json.dumps(performance).encode())
+        natives.append({"strategy_id": candidate_id, "request_hash": request_hash, "source_bundle_id": "source",
+            "source_content_hash": source_hash, "table_paths": {"equity_curve": str(curve)},
+            "run_validation": {"result_validation": {"status": "valid", "result_hash": result_hash}}})
+        valuation = {"candidate_id": candidate_id, "request_hash": request_hash, "source_bundle_id": "source",
+            "source_content_hash": source_hash, "currency": "USD"}
+        cash_by_id[candidate_id] = {"candidate": {"backtest_id": candidate_id, "cash_valuation": valuation},
+            "validation": {"run_id": run_id, "candidate_id": candidate_id, "source_bundle_id": "source",
+                           "source_content_hash": source_hash}}
+
+    canonical_path = tmp_path / "canonical_result_bundle.json"
+    canonical = {"artifact_type": "cash_spot_bundle", "validation": {"status": "valid"},
+                 "result_hashes": [result_hash], "candidates": natives}
+    seal(canonical_path, json.dumps(canonical).encode())
+    metrics = {"run_id": run_id, "source_hashes": [result_hash], "rows": [
+        {"backtest_id": candidate_id, **{key: 0.0 for key in
+          ("total_return", "cagr", "sharpe", "sortino", "max_drawdown", "calmar", "annualized_std", "std")}}
+        for candidate_id in cash_by_id]}
+    service = AppAPIService.__new__(AppAPIService)
+    service.registry = SimpleNamespace(result_packages=Package(), resolve_run_paths=lambda _: {"snapshot_dir": tmp_path})
+    service.metrics_contract_payload = SimpleNamespace(load=lambda _: metrics)
+    service._cash_ledger_projection = lambda _, candidate_id: (calls.append(candidate_id) or cash_by_id[candidate_id])
+
+    assert set(service.metrics_overview(run_id)["candidate_metadata"]) == {"chosen", "other"}
+    assert calls == ["chosen", "other"]
+    calls.clear()
+
+    # A different candidate's corrupt bytes no longer block this selected detail.
+    other_curve = tmp_path / "other" / "equity.parquet"
+    other_curve.write_bytes(b"corrupt")
+    _, link = service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])
+    assert link["status"] == "verified"
+    assert calls == []  # the selected cash projection was already supplied
+    with pytest.raises(ValueError, match="tampered artifact"):
+        service.metrics_overview(run_id)  # overview still checks all candidates
+    assert calls == ["chosen", "other"]
+
+    chosen_curve = tmp_path / "chosen" / "equity.parquet"
+    chosen_curve.write_bytes(b"corrupt")
+    assert service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])[1]["status"] == "error"
+    chosen_curve.write_bytes(b"chosen curve")
+    cash_by_id["chosen"]["candidate"]["cash_valuation"]["request_hash"] = "d" * 64
+    assert service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])[1]["status"] == "error"
+    cash_by_id["chosen"]["candidate"]["cash_valuation"]["request_hash"] = request_hash
+    cash_by_id["chosen"]["validation"]["source_content_hash"] = "e" * 64
+    assert service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])[1]["status"] == "error"
+    cash_by_id["chosen"]["validation"]["source_content_hash"] = source_hash
+    canonical["result_hashes"] = ["f" * 64]
+    canonical_path.write_text(json.dumps(canonical), encoding="utf-8")
+    assert service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])[1]["status"] == "error"

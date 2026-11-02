@@ -766,6 +766,11 @@ class AppAPIService:
         ]
 
     def metrics_overview(self, run_id: str) -> Dict[str, Any]:
+        return self._cash_scoped_metrics_overview(run_id)
+
+    def _cash_scoped_metrics_overview(
+        self, run_id: str, *, candidate_id: str | None = None, cash=None
+    ) -> Dict[str, Any]:
         snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
         canonical_path = snapshot / "canonical_result_bundle.json"
         canonical = AppPayloadService._load_json(canonical_path, {})
@@ -779,11 +784,15 @@ class AppAPIService:
                 self.metrics_contract_payload.load(run_id)
             )
             projections = {}
+            if candidate_id is not None:
+                candidates = [native for native in candidates if native.get("strategy_id") == candidate_id]
+                if len(candidates) != 1:
+                    raise ValueError("cash native candidate identity is ambiguous or missing")
             for native in candidates:
-                cash = self._cash_ledger_projection(run_id, native["strategy_id"])
-                if cash is None:
+                selected_cash = cash if candidate_id is not None and cash is not None else self._cash_ledger_projection(run_id, native["strategy_id"])
+                if selected_cash is None:
                     raise ValueError("cash native candidate validation is missing")
-                candidate = cash["candidate"]
+                candidate = selected_cash["candidate"]
                 metadata = {}
                 curve = Path(native["table_paths"]["equity_curve"])
                 performance_path = curve.parent / "cash_performance.v1.json"
@@ -800,7 +809,7 @@ class AppAPIService:
                     or performance.get("source_content_hash")
                     != native.get("source_content_hash")
                     or performance.get("source_content_hash")
-                    != cash["validation"].get("source_content_hash")
+                    != selected_cash["validation"].get("source_content_hash")
                     or report.get("status") != "valid"
                     or performance.get("result_hash") != report.get("result_hash")
                     or report.get("result_hash") not in canonical.get("result_hashes", [])
@@ -949,7 +958,7 @@ class AppAPIService:
         if canonical.get('artifact_type')!='cash_spot_bundle':
             return unavailable('formal_cash_performance_not_generated')
         try:
-            overview=self.metrics_overview(run_id)  # existing mandatory/package/hash reader
+            overview=self._cash_scoped_metrics_overview(run_id, candidate_id=candidate_id, cash=cash)
             metadata=overview['candidate_metadata'][candidate_id]
             selected=[r for r in overview['rows'] if r.get('backtest_id')==candidate_id]
             valuation=cash['candidate']['cash_valuation']
