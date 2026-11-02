@@ -779,6 +779,8 @@ def test_read_scope_revalidates_changed_commit_and_current_artifacts(tmp_path, m
 
 def test_verified_json_bytes_reuses_only_successful_proof_within_read_scope(tmp_path, monkeypatch):
     store = ResultPackageStore(tmp_path)
+    with pytest.raises(ResultPackageError, match="package_not_committed"):
+        store.read_verified_json_bytes("absent-run", tmp_path / "missing.json")
     artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
     store.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id": "c-1"}], artifacts=[artifact])
     path = artifact["path"]
