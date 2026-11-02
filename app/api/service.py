@@ -1163,12 +1163,12 @@ class AppAPIService:
                 for item in payload.get('series', [])}
         return payload
 
-    def parameter_matrix(self, run_id: str) -> Dict[str, Any]:
+    def parameter_matrix(self, run_id: str, *, include_benchmark: bool = True) -> Dict[str, Any]:
         from backtester.EngineRequest_backtester import matrix_request_validation_scope
         with self.registry.result_packages.read_scope(), matrix_request_validation_scope():
-            return self._parameter_matrix_scoped(run_id)
+            return self._parameter_matrix_scoped(run_id, include_benchmark=include_benchmark)
 
-    def _parameter_matrix_scoped(self, run_id: str) -> Dict[str, Any]:
+    def _parameter_matrix_scoped(self, run_id: str, *, include_benchmark: bool = True) -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()
         from .matrix_presentation import normalize_matrix_metrics
         payload = normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
@@ -1178,6 +1178,13 @@ class AppAPIService:
             acceptance_config_override=default_overrides["acceptance"],
             reuse_research=True,
         ))
+        if payload.get("result_type") == "cash_spot" and not include_benchmark:
+            for row in payload.get("rows", []):
+                row["Benchmark_available"] = None
+            for row in payload.get("shortlist_rows", []):
+                row["Benchmark_available"] = None
+            payload["benchmark_verification"] = "deferred"
+            return payload
         if payload.get("result_type") == "cash_spot":
             from metricstracker.PerpetualBenchmarkReport_metricstracker import _verified_cash_relation
 

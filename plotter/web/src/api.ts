@@ -452,7 +452,7 @@ export const api = {
     return mergeMetricsSeriesPayloads(payloads)
   },
   parameterMatrix: (runId: string) =>
-    getJson<any>(`/metrics/${runId}/parameter-matrix`),
+    getJson<any>(`/metrics/${runId}/parameter-matrix?include_benchmark=false`),
   parameterMatrixCandidateDetail: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<any>(`/metrics/${runId}/parameter-matrix/candidates/${encodeURIComponent(candidateId)}/detail`, signal),
   parameterMatrixCandidateDetailRawUrl: (runId: string, candidateId: string) =>

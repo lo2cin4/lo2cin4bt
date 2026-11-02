@@ -452,6 +452,10 @@ def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
     monkeypatch.setattr(reports, "_verified_cash_relation", lambda *_, **__: (_ for _ in ()).throw(ValueError("bad binding")))
     with pytest.raises(ValueError, match="bad binding"):
         service.parameter_matrix("run")
+    deferred = service.parameter_matrix("run", include_benchmark=False)
+    assert [r["Benchmark_available"] for r in deferred["rows"]] == [None, None]
+    assert deferred["shortlist_rows"][0]["Benchmark_available"] is None
+    assert deferred["benchmark_verification"] == "deferred"
 
 
 def test_cash_report_keeps_verified_relation_identity_through_projector(tmp_path, monkeypatch):
@@ -561,3 +565,30 @@ def test_cash_prepare_reuses_shared_inputs_without_cross_candidate_leaks(tmp_pat
     manifest_path.write_text(json.dumps({"bundle_id": "source", "seal": {"content_hash": "tampered"}}))
     with pytest.raises(ValueError, match="sealed source differs"): prepare("one", common)
     with pytest.raises(ValueError, match="sealed source differs"): prepare("one", {})
+
+
+def test_matrix_route_asgi_defaults_and_deferred_query(tmp_path, monkeypatch):
+    import asyncio
+    from app.api import create_app
+    from app.api.service import AppAPIService
+    monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
+    calls = []
+    def matrix(self, run_id, *, include_benchmark=True):
+        calls.append((run_id, include_benchmark))
+        return {"include_benchmark": include_benchmark}
+    monkeypatch.setattr(AppAPIService, "parameter_matrix", matrix)
+    app = create_app(tmp_path)
+    async def invoke(query):
+        messages = []
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+                 "scheme": "http", "path": "/api/app/metrics/run-1/parameter-matrix",
+                 "raw_path": b"/api/app/metrics/run-1/parameter-matrix", "query_string": query,
+                 "headers": [(b"host", b"127.0.0.1:2424")], "server": ("127.0.0.1", 2424), "client": ("127.0.0.1", 1), "root_path": ""}
+        async def receive(): return {"type": "http.request", "body": b"", "more_body": False}
+        async def send(message): messages.append(message)
+        await app(scope, receive, send)
+        assert messages[0]["status"] == 200
+        return json.loads(b"".join(m.get("body", b"") for m in messages).decode())
+    assert asyncio.run(invoke(b"")) == {"include_benchmark": True}
+    assert asyncio.run(invoke(b"include_benchmark=false")) == {"include_benchmark": False}
+    assert calls == [("run-1", True), ("run-1", False)]
