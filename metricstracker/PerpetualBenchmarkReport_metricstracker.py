@@ -352,19 +352,14 @@ def _normalize_cash_opening_anchors(accounts, references, formal_session):
     )
 
 
-def _load_cash_report(registry, run_id, candidate_id):
-    """Read exact saved cash NAVs; the existing Rust pair projector owns statistics."""
+def _verified_cash_relation(registry, run_id, candidate_id, *, verified_baselines=None):
+    """Validate the committed cash relation and both account bindings without projection."""
     from backtester.SavedBenchmark_backtester import (
         _prepare_saved_cash,
         relation_run_id,
         _verify_baseline,
         financial_terms,
     )
-    from runtime_transport.rust_core_bridge import (
-        run_perpetual_benchmark_report_via_cli,
-    )
-    import pyarrow as pa
-
     def read(path):
         return json.loads(Path(io_path(path)).read_text(encoding="utf-8"))
 
@@ -380,15 +375,7 @@ def _load_cash_report(registry, run_id, candidate_id):
     result_hash = selected[0]["run_validation"]["result_validation"]["result_hash"]
     link = relation_run_id(run_id, candidate_id, result_hash)
     if not store.commit_path(link).exists():
-        return dict(
-            schema_version="perpetual_benchmark_report.v1",
-            run_id=run_id,
-            candidate_id=candidate_id,
-            available=False,
-            reason="tradable_benchmark_not_requested",
-            display_points=[],
-            market_price_reference_is_tradable=False,
-        )
+        return None
     record, path = store.require_candidate_artifact(
         link, candidate_id, ("tradable_benchmark_relation.v1",)
     )
@@ -431,7 +418,35 @@ def _load_cash_report(registry, run_id, candidate_id):
             / "benchmark_accounts"
         ),
     )
-    _verify_baseline(registry, binding, plan)
+    baseline_key = json.dumps({
+        "binding": binding,
+        **{key: plan[key] for key in ("request", "account_kind", "baseline_run_id", "output_root",
+                                      "terms", "comparison_terms", "source_bundle_id", "source_content_hash")},
+    }, sort_keys=True, separators=(",", ":"))
+    if verified_baselines is None or baseline_key not in verified_baselines:
+        _verify_baseline(registry, binding, plan)
+        if verified_baselines is not None:
+            verified_baselines.add(baseline_key)
+    return relation, plan, baseline_request
+
+
+def _load_cash_report(registry, run_id, candidate_id):
+    """Read exact saved cash NAVs; the existing Rust pair projector owns statistics."""
+    from backtester.SavedBenchmark_backtester import financial_terms
+    from runtime_transport.rust_core_bridge import run_perpetual_benchmark_report_via_cli
+    import pyarrow as pa
+
+    def read(path):
+        return json.loads(Path(io_path(path)).read_text(encoding="utf-8"))
+
+    verified = _verified_cash_relation(registry, run_id, candidate_id)
+    if verified is None:
+        return dict(schema_version="perpetual_benchmark_report.v1", run_id=run_id,
+                    candidate_id=candidate_id, available=False,
+                    reason="tradable_benchmark_not_requested", display_points=[],
+                    market_price_reference_is_tradable=False)
+    relation, plan, baseline_request = verified
+    store = registry.result_packages
     from backtester.InitialHoldBenchmark_backtester import comparison_terms
 
     accounts = []

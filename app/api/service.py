@@ -1164,12 +1164,29 @@ class AppAPIService:
     def parameter_matrix(self, run_id: str) -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()
         from .matrix_presentation import normalize_matrix_metrics
-        return normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
+        payload = normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
             run_id,
             force=True,
             ranking_config_override=default_overrides["ranking"],
             acceptance_config_override=default_overrides["acceptance"],
         ))
+        if payload.get("result_type") == "cash_spot":
+            from metricstracker.PerpetualBenchmarkReport_metricstracker import _verified_cash_relation
+
+            available = {}
+            verified_baselines = set()
+            for row in payload.get("rows", []):
+                candidate_id = row.get("backtest_id") or row.get("Backtest_id")
+                if not candidate_id or candidate_id in available:
+                    raise ValueError("cash matrix candidate identity is missing or duplicated")
+                available[candidate_id] = _verified_cash_relation(self.registry, run_id, candidate_id, verified_baselines=verified_baselines) is not None
+                row["Benchmark_available"] = available[candidate_id]
+            for row in payload.get("shortlist_rows", []):
+                candidate_id = row.get("backtest_id") or row.get("Backtest_id")
+                if candidate_id not in available:
+                    raise ValueError("cash matrix shortlist candidate differs")
+                row["Benchmark_available"] = available[candidate_id]
+        return payload
 
     def parameter_matrix_candidate_detail(
         self, run_id: str, candidate_id: str

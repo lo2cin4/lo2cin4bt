@@ -370,3 +370,78 @@ def test_saved_prepare_rejects_profile_and_timer_before_native_dispatch(
         with pytest.raises(ValueError, match=match):
             mod.prepare_saved_benchmark(registry, "run", "candidate")
         assert path.read_bytes() == before
+
+
+def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
+    from app.api.service import AppAPIService
+    from metricstracker import PerpetualBenchmarkReport_metricstracker as reports
+    from backtester import SavedBenchmark_backtester as saved
+    from backtester import InitialHoldBenchmark_backtester as initial
+
+    snapshot = tmp_path / "primary"
+    snapshot.mkdir()
+    (snapshot / "canonical_result_bundle.json").write_text(json.dumps({"candidates": [
+        {"strategy_id": "chosen", "run_validation": {"result_validation": {"result_hash": "result"}}}]}))
+    relation_path = tmp_path / "relation.json"
+    relation = {"declaration": {}, "primary": {"id": "primary"}, "window": {"start": 1},
+        "benchmark": {"run_id": "baseline", "native_result_path": str(tmp_path / "baseline" / "native.json")},
+        "source_contract": {"benchmark": {"source_bundle_id": "bundle", "source_content_hash": "hash"}}}
+    relation_path.write_text(json.dumps(relation))
+    (tmp_path / "baseline").mkdir()
+    (tmp_path / "baseline" / "bound_benchmark_request.json").write_text('{}')
+    commit = tmp_path / "commit"
+    class Store:
+        def verify_artifact_path(self, *_): return {}
+        def commit_path(self, _): return commit
+        def require_candidate_artifact(self, *_): return {}, relation_path
+    registry = SimpleNamespace(result_packages=Store(), resolve_run_paths=lambda _: {"snapshot_dir": snapshot},
+                               app_paths={"root": tmp_path})
+    monkeypatch.setattr(saved, "relation_run_id", lambda *_: "relation")
+    monkeypatch.setattr(saved, "_prepare_saved_cash", lambda *a, **k: {"primary": {"id": "primary"},
+        "window": {"start": 1}, "primary_request": {}, "account_kind": "cash"})
+    monkeypatch.setattr(saved, "financial_terms", lambda _: {"terms": 1})
+    monkeypatch.setattr(initial, "comparison_terms", lambda _: {"comparison": 1})
+    checked = []
+    monkeypatch.setattr(saved, "_verify_baseline", lambda _r, binding, plan: checked.append((binding, plan)))
+    assert reports._verified_cash_relation(registry, "run", "chosen") is None
+    commit.write_text('ok')
+    assert reports._verified_cash_relation(registry, "run", "chosen") is not None
+    assert checked[0][1]["source_content_hash"] == "hash"
+    relation["window"] = {"start": 2}
+    relation_path.write_text(json.dumps(relation))
+    with pytest.raises(ValueError, match="primary relation differs"):
+        reports._verified_cash_relation(registry, "run", "chosen")
+    relation["window"] = {"start": 1}
+    relation_path.write_text(json.dumps(relation))
+    monkeypatch.setattr(saved, "_verify_baseline", lambda *_: (_ for _ in ()).throw(ValueError("bad baseline")))
+    with pytest.raises(ValueError, match="bad baseline"):
+        reports._verified_cash_relation(registry, "run", "chosen")
+    verified = set()
+    with pytest.raises(ValueError, match="bad baseline"):
+        reports._verified_cash_relation(registry, "run", "chosen", verified_baselines=verified)
+    assert not verified
+    checked.clear()
+    monkeypatch.setattr(saved, "_verify_baseline", lambda _r, binding, plan: checked.append((binding, plan)))
+    reports._verified_cash_relation(registry, "run", "chosen", verified_baselines=verified)
+    reports._verified_cash_relation(registry, "run", "chosen", verified_baselines=verified)
+    assert len(checked) == 1
+    monkeypatch.setattr(initial, "comparison_terms", lambda _: {"comparison": 2})
+    reports._verified_cash_relation(registry, "run", "chosen", verified_baselines=verified)
+    reports._verified_cash_relation(registry, "run", "chosen", verified_baselines=set())
+    assert len(checked) == 3
+
+    service = AppAPIService.__new__(AppAPIService)
+    service.registry = registry
+    service._default_parameter_review_overrides = lambda: {"ranking": {}, "acceptance": {}}
+    source = {"result_type": "cash_spot", "rows": [{"backtest_id": "chosen", "Benchmark_available": False},
+        {"backtest_id": "missing", "Benchmark_available": True}],
+        "shortlist_rows": [{"backtest_id": "chosen", "Benchmark_available": False}]}
+    service.payloads = SimpleNamespace(build_parameter_matrix_payload=lambda *a, **k: source)
+    monkeypatch.setattr(reports, "_verified_cash_relation", lambda _r, _id, cid, **kwargs: (object() if cid == "chosen" else None))
+    result = service.parameter_matrix("run")
+    assert [r["Benchmark_available"] for r in result["rows"]] == [True, False]
+    assert result["shortlist_rows"][0]["Benchmark_available"] is True
+    assert source["rows"][0]["Benchmark_available"] is False
+    monkeypatch.setattr(reports, "_verified_cash_relation", lambda *_, **__: (_ for _ in ()).throw(ValueError("bad binding")))
+    with pytest.raises(ValueError, match="bad binding"):
+        service.parameter_matrix("run")
