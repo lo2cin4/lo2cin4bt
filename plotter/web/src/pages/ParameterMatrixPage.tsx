@@ -41,7 +41,7 @@ type RobustSelectionConfig = { enabled?: boolean; cluster_method?: string | null
 type FutureLiveSearchConfig = { label?: string; source_filename?: string; config_path?: string; mode?: string | null; sampler?: string | null; n_trials?: number | null; n_startup_trials?: number | null; multivariate?: boolean | null; timeout_seconds?: number | null; note?: string | null; ranking?: RankingConfig; acceptance?: AcceptanceConfig; robust_selection?: RobustSelectionConfig }
 type ParameterReviewTemplate = { name: string; acceptance?: AcceptanceConfig; ranking?: RankingConfig; updated_at?: string; is_default?: boolean }
 type ParameterReviewTemplatePayload = { schema_version?: string; default_template_name?: string; templates?: ParameterReviewTemplate[] }
-type HeatmapPayload = { execution_counts?: {domain_count?:number;selected_count?:number;executed_count?:number}; rows: HeatmapRow[]; shortlist_rows: ShortlistRow[]; cluster_summary: ClusterSummaryRow[]; parameter_importance: ParameterImportanceRow[]; study_summary: StudySummary; objectives: string[]; param_axes: string[]; default_x_axis: string; default_y_axis: string; aggregation_modes: string[]; reduction_modes: string[]; axis_values: Record<string, Array<string | number>>; search_source_options: Array<{ id: string; label: string }>; default_search_source: string; ml_search_status: string; selected_representative_mode: string; availability?: string; reason?: string; source_row_count?: number; result_type?: string; artifact_type?: string; plateau_summary?: { top_cells?: Array<Record<string, unknown>> }; future_live_search_config?: FutureLiveSearchConfig; ranking_config?: RankingConfig; pre_review_acceptance_config?: AcceptanceConfig; strategy_summary?: { asset_label?: string; display_label?: string } }
+type HeatmapPayload = { run_id?: string; execution_counts?: {domain_count?:number;selected_count?:number;executed_count?:number}; rows: HeatmapRow[]; shortlist_rows: ShortlistRow[]; cluster_summary: ClusterSummaryRow[]; parameter_importance: ParameterImportanceRow[]; study_summary: StudySummary; objectives: string[]; param_axes: string[]; default_x_axis: string; default_y_axis: string; aggregation_modes: string[]; reduction_modes: string[]; axis_values: Record<string, Array<string | number>>; search_source_options: Array<{ id: string; label: string }>; default_search_source: string; ml_search_status: string; selected_representative_mode: string; availability?: string; reason?: string; source_row_count?: number; result_type?: string; artifact_type?: string; plateau_summary?: { top_cells?: Array<Record<string, unknown>> }; future_live_search_config?: FutureLiveSearchConfig; ranking_config?: RankingConfig; pre_review_acceptance_config?: AcceptanceConfig; strategy_summary?: { asset_label?: string; display_label?: string } }
 type SelectedHeatmapCell = { x: string; y: string }
 
 const formatLabel = (value: string) => value.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase())
@@ -367,8 +367,7 @@ export function ParameterMatrixPage() {
   const runsQuery = useQuery({ queryKey: ['metrics-runs'], queryFn: api.metricsRuns, staleTime: 60000 })
   const requestedRunId = search.runId || selectedMetricsRunId || ''
   const runId = requestedRunId || runsQuery.data?.[0]?.run_id || ''
-  const availableRunIds = (runsQuery.data || []).map((run: any) => run.run_id)
-  const hasResolvedRun = Boolean(runId && availableRunIds.includes(String(runId)))
+  const hasResolvedRun = Boolean(runId)
   const highlightedBacktestId = search.backtestId || ''
 
   const [objective, setObjective] = useState('robust_score')
@@ -422,8 +421,8 @@ export function ParameterMatrixPage() {
   const detailPageSize = 50
   const detailTotalPages = Math.max(1, Math.ceil(detailRowsForStream.length / detailPageSize))
   const visibleDetailRows = detailRowsForStream.slice((detailPage - 1) * detailPageSize, detailPage * detailPageSize)
-  const serverPayload = query.data as HeatmapPayload | undefined
-  const payload = previewPayload || serverPayload
+  const serverPayload = query.data?.run_id === runId ? query.data as HeatmapPayload : undefined
+  const payload = previewPayload && previewPayload.run_id === runId ? previewPayload : serverPayload
   const isTableOnlyParameterReview = requiresParameterTable(payload)
   const templatesQuery = useQuery({
     queryKey: ['parameter-review-templates'],
@@ -750,10 +749,8 @@ export function ParameterMatrixPage() {
               ) : null}
             </div>)
 
-  if (runsQuery.isLoading || query.isLoading) return <div className="page-loading">{t('common.loading.parameterMatrix')}</div>
-  if (runId && runsQuery.data?.length && !hasResolvedRun) {
-    return <MissingState message={pm('指定的回測批次不存在；系統不會改用其他參數結果。', 'The requested run does not exist; the system will not substitute another parameter result.')} />
-  }
+  if ((!runId && runsQuery.isLoading) || (hasResolvedRun && query.isLoading)) return <div className="page-loading">{t('common.loading.parameterMatrix')}</div>
+  if (!runId && runsQuery.error) return <MissingState message={pm('無法載入回測清單。', 'Unable to load the run list.')} />
   if (!runId) return <MissingState message={t('parameterMatrix.selectMetricsFirst')} />
   if (query.error) return <MissingState message={t('parameterMatrix.noMatrix')} />
   if (!payload) return <div className="page-error">{pm('無法載入參數研究資料。', 'Unable to load parameter research data.')}</div>

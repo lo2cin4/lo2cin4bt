@@ -190,9 +190,9 @@ function MetricsLayout({ children }: PropsWithChildren) {
     () => (runsQuery.data || []).map((run: any) => run.run_id),
     [runsQuery.data],
   )
-  const resolvedRunId = search.runId || (availableRunIds.includes(String(requestedRunId))
+  const resolvedRunId = search.runId || (pathname === '/metrics/parameter-matrix' && requestedRunId
     ? String(requestedRunId)
-    : runsQuery.data?.[0]?.run_id || '')
+    : availableRunIds.includes(String(requestedRunId)) ? String(requestedRunId) : runsQuery.data?.[0]?.run_id || '')
   const selectedMetricsRun = (runsQuery.data || []).find((run: any) => run.run_id === resolvedRunId) || {}
   const isBacktestsPage = pathname === '/metrics/backtests'
   const needsOverviewForLayout = pathname === '/metrics' || isBacktestsPage || pathname === '/metrics/parameter-matrix'
@@ -232,7 +232,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
     ? {...detailStrategySummary,annualization:(detailSummaryQuery.data as any)?.annualization??detailStrategySummary.annualization}
     : overviewMatches ? {...overviewStrategySummary,annualization:(overviewQuery.data as any)?.annualization??overviewStrategySummary.annualization}
     : runStrategySummary
-  const strategyLoading = runsQuery.isLoading || Boolean(needsOverviewForLayout && resolvedRunId && !overviewQuery.data && !overviewQuery.error)
+  const strategyLoading = !overviewMatches && (runsQuery.isLoading || Boolean(needsOverviewForLayout && resolvedRunId && !overviewQuery.data && !overviewQuery.error))
 
   useEffect(() => {
     if (resolvedRunId && resolvedRunId !== runId) {

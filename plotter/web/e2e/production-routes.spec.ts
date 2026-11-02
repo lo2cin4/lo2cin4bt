@@ -583,3 +583,54 @@ test('cash matrix requests verified summary view', async ({ page }) => {
   expect(summaryReads).toBeGreaterThan(0)
   expect(fullReads).toBe(0)
 })
+
+const directRun = 'mock-direct-run'
+const directRow = {backtest_id:'mock:parameter_matrix:one',label:'Direct candidate marker',result_type:'single_asset',params:{day:'mon'},semantic_combo:{day:'mon'},sharpe:0.3,total_return:0.1,max_drawdown:-0.1}
+const directMatrix = {run_id:directRun,result_type:'single_asset',availability:'table_only_single_axis',rows:[directRow],shortlist_rows:[],param_axes:['day'],axis_values:{day:['mon']},objectives:['sharpe'],aggregation_modes:['mean'],reduction_modes:['fixed'],default_search_source:'all_existing_results',study_summary:{},cluster_summary:[],parameter_importance:[],plateau_summary:{top_cells:[]},search_source_options:[{id:'all_existing_results',label:'All'}],wfa_pack_previews:{}}
+
+async function directMocks(page:any, runs:(route:any)=>Promise<void>, missing=false, matrixPaths:string[]=[]) {
+  await page.route('**/api/app/**',async (route:any)=>{
+    if(route.request().method()!=='GET')return route.abort()
+    const path=new URL(route.request().url()).pathname
+    if(path.endsWith('/metrics/runs'))return runs(route)
+    if(path.endsWith('/parameter-matrix')){matrixPaths.push(path);return missing?route.fulfill({status:404,json:{detail:'missing'}}):route.fulfill({json:directMatrix})}
+    if(path.endsWith('/overview'))return route.fulfill({json:{run_id:directRun,rows:[directRow],strategy_summary:{}}})
+    return route.fulfill({json:[]})
+  })
+}
+
+test('direct matrix renders before delayed run list and survives late empty list',async ({page})=>{
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  await directMocks(page,async route=>{await gate;await route.fulfill({json:[]})})
+  await page.goto('/metrics/parameter-matrix?runId='+directRun)
+  await expect(page.getByText('day=mon').first()).toBeVisible({timeout:10000})
+  const listResponse=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/metrics/runs'))
+  release()
+  await listResponse
+  await expect(page.getByText('day=mon').first()).toBeVisible()
+})
+
+test('direct matrix survives rejected run list',async ({page})=>{
+  await directMocks(page,async route=>{await route.fulfill({status:503,json:{detail:'unavailable'}})})
+  await page.goto('/metrics/parameter-matrix?runId='+directRun)
+  await expect(page.getByText('day=mon').first()).toBeVisible({timeout:10000})
+})
+
+test('invalid explicit matrix never falls back to another run',async ({page})=>{
+  const matrixPaths:string[]=[]
+  await directMocks(page,async route=>{await route.fulfill({json:[{run_id:'other-run',display_label:'Other'}]})},true,matrixPaths)
+  await page.goto('/metrics/parameter-matrix?runId=missing-run')
+  await expect(page.getByText('day=mon')).toHaveCount(0)
+  await expect(page.locator('.page-loading')).toHaveCount(0,{timeout:10000})
+  await expect(page.locator('.missing-state, .page-error').first()).toBeVisible()
+  expect(matrixPaths).toContain('/api/app/metrics/missing-run/parameter-matrix')
+  expect(matrixPaths.some(path=>path.includes('/other-run/'))).toBe(false)
+})
+
+test('empty matrix run list without selection finishes loading',async ({page})=>{
+  await directMocks(page,async route=>{await route.fulfill({json:[]})})
+  await page.goto('/metrics/parameter-matrix')
+  await expect(page.locator('.page-loading')).toHaveCount(0,{timeout:10000})
+  await expect(page.locator('.missing-state').first()).toBeVisible()
+})
