@@ -384,3 +384,45 @@ def test_validation_window_requires_explicit_ordered_history_start() -> None:
                 "end": "2024-03-31",
             },
         )
+
+
+def test_matrix_validation_scope_reuses_only_canonical_registry_and_resets(monkeypatch):
+    import backtester.EngineRequest_backtester as engine
+    request = engine.build_engine_request(_load(PROFILE_SOURCES["selection_timing_portfolio"]))
+    original = engine.build_registry
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(engine, "build_registry", counted)
+    with engine.matrix_request_validation_scope():
+        engine.validate_engine_request(request)
+        engine.validate_engine_request(request)
+        assert len(calls) == 1
+        bad = copy.deepcopy(request)
+        bad["strategy"]["decision_plan"]["required_operations"] = ["nonexistent.fake"]
+        bad["request_hash"] = engine.engine_request_hash(bad)
+        with pytest.raises(ValueError, match="Unknown EngineRequest operations"):
+            engine.validate_engine_request(bad)
+        with engine.matrix_request_validation_scope():
+            engine.validate_engine_request(request)
+            assert len(calls) == 2
+        engine.validate_engine_request(request)
+        assert len(calls) == 2
+    engine.validate_engine_request(request)
+    assert len(calls) == 3
+    with engine.matrix_request_validation_scope():
+        engine.validate_engine_request(request)
+    assert len(calls) == 4
+    attempts = []
+    def flaky():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("registry unavailable")
+        return original()
+    monkeypatch.setattr(engine, "build_registry", flaky)
+    with engine.matrix_request_validation_scope():
+        with pytest.raises(RuntimeError, match="registry unavailable"):
+            engine.validate_engine_request(request)
+        engine.validate_engine_request(request)
+    assert len(attempts) == 2

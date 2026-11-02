@@ -1164,7 +1164,8 @@ class AppAPIService:
         return payload
 
     def parameter_matrix(self, run_id: str) -> Dict[str, Any]:
-        with self.registry.result_packages.read_scope():
+        from backtester.EngineRequest_backtester import matrix_request_validation_scope
+        with self.registry.result_packages.read_scope(), matrix_request_validation_scope():
             return self._parameter_matrix_scoped(run_id)
 
     def _parameter_matrix_scoped(self, run_id: str) -> Dict[str, Any]:

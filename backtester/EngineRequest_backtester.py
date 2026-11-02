@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from copy import deepcopy
 from datetime import date, datetime, timezone
@@ -642,6 +644,19 @@ def engine_request_hash(request: Mapping[str, Any]) -> str:
     return _stable_hash(payload)
 
 
+_matrix_validation_registry = ContextVar("matrix_validation_registry", default=None)
+
+
+@contextmanager
+def matrix_request_validation_scope():
+    """Reuse only canonical operation IDs for one synchronous matrix read."""
+    token = _matrix_validation_registry.set({})
+    try:
+        yield
+    finally:
+        _matrix_validation_registry.reset(token)
+
+
 def validate_engine_request(request: Mapping[str, Any]) -> None:
     payload = dict(request or {})
     unknown_fields = sorted(set(payload) - ENGINE_REQUEST_TOP_LEVEL_FIELDS)
@@ -809,9 +824,12 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
         )
     except StrategyRunConfigError as exc:
         raise ValueError(str(exc)) from exc
-    valid_operations = {
-        str(spec["canonical_id"]) for spec in build_registry().all_ops()
-    }
+    scope = _matrix_validation_registry.get()
+    valid_operations = scope.get("operations") if scope is not None else None
+    if valid_operations is None:
+        valid_operations = frozenset(str(spec["canonical_id"]) for spec in build_registry().all_ops())
+        if scope is not None:
+            scope["operations"] = valid_operations
     operations = list(decision_plan.get("required_operations") or [])
     unknown_operations = sorted({str(item) for item in operations} - valid_operations)
     if unknown_operations:
