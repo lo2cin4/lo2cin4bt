@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import type { PropsWithChildren } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
@@ -180,12 +180,15 @@ function MetricsLayout({ children }: PropsWithChildren) {
   const screenshotCaptureMode = search.captureScreenshot === '1'
   const language = useAppStore((state) => state.language)
   const t = useCopy(language)
+  const requestedRunId = search.runId || runId || ''
+  const [runSelectorOpened, setRunSelectorOpened] = useState(false)
+  const deferRunList = pathname === '/metrics/parameter-matrix' && Boolean(requestedRunId)
   const runsQuery = useQuery({
     queryKey: ['metrics-runs'],
     queryFn: api.metricsRuns,
+    enabled: !deferRunList || runSelectorOpened,
     staleTime: 60000,
   })
-  const requestedRunId = search.runId || runId || ''
   const availableRunIds = useMemo(
     () => (runsQuery.data || []).map((run: any) => run.run_id),
     [runsQuery.data],
@@ -288,8 +291,9 @@ function MetricsLayout({ children }: PropsWithChildren) {
                 className="metrics-header-select"
                 wrapLabel
                 value={resolvedRunId}
+                onOpen={() => setRunSelectorOpened(true)}
                 placeholder={language==='zh-Hant'?'載入結果名稱…':'Loading result name…'}
-                options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: language==='zh-Hant'?'載入結果名稱…':'Loading result name…' }] : []), ...(runsQuery.data || []).map((run: any) => ({
+                options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: overviewMatches && overviewStrategySummary.display_label ? formatRunLabel({run_id:resolvedRunId,display_label:overviewStrategySummary.display_label},language) : language==='zh-Hant'?'載入結果名稱…':'Loading result name…' }] : []), ...(runsQuery.data || []).map((run: any) => ({
                   value: run.run_id,
                   label: formatRunLabel(run, language),
                 }))]}

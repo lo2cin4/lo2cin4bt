@@ -364,8 +364,8 @@ export function ParameterMatrixPage() {
     console.debug('[ParameterMatrix]', code, error)
     setReviewRulesFeedback(operationErrorLabel(code, language))
   }
-  const runsQuery = useQuery({ queryKey: ['metrics-runs'], queryFn: api.metricsRuns, staleTime: 60000 })
   const requestedRunId = search.runId || selectedMetricsRunId || ''
+  const runsQuery = useQuery({ queryKey: ['metrics-runs'], queryFn: api.metricsRuns, enabled: !requestedRunId, staleTime: 60000 })
   const runId = requestedRunId || runsQuery.data?.[0]?.run_id || ''
   const hasResolvedRun = Boolean(runId)
   const highlightedBacktestId = search.backtestId || ''

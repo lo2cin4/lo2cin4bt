@@ -601,13 +601,17 @@ async function directMocks(page:any, runs:(route:any)=>Promise<void>, missing=fa
 
 test('direct matrix renders before delayed run list and survives late empty list',async ({page})=>{
   let release!:()=>void
+  let listCalls=0
   const gate=new Promise<void>(resolve=>{release=resolve})
-  await directMocks(page,async route=>{await gate;await route.fulfill({json:[]})})
+  await directMocks(page,async route=>{listCalls++;await gate;await route.fulfill({json:[]})})
   await page.goto('/metrics/parameter-matrix?runId='+directRun)
   await expect(page.getByText('day=mon').first()).toBeVisible({timeout:10000})
+  expect(listCalls).toBe(0)
   const listResponse=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/metrics/runs'))
+  await page.locator('.metrics-header-select .custom-select-trigger').click()
   release()
   await listResponse
+  expect(listCalls).toBe(1)
   await expect(page.getByText('day=mon').first()).toBeVisible()
 })
 
@@ -615,6 +619,10 @@ test('direct matrix survives rejected run list',async ({page})=>{
   await directMocks(page,async route=>{await route.fulfill({status:503,json:{detail:'unavailable'}})})
   await page.goto('/metrics/parameter-matrix?runId='+directRun)
   await expect(page.getByText('day=mon').first()).toBeVisible({timeout:10000})
+  const listResponse=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/metrics/runs') && response.status()===503)
+  await page.locator('.metrics-header-select .custom-select-trigger').click()
+  await listResponse
+  await expect(page.getByText('day=mon').first()).toBeVisible()
 })
 
 test('invalid explicit matrix never falls back to another run',async ({page})=>{
@@ -624,6 +632,8 @@ test('invalid explicit matrix never falls back to another run',async ({page})=>{
   await expect(page.getByText('day=mon')).toHaveCount(0)
   await expect(page.locator('.page-loading')).toHaveCount(0,{timeout:10000})
   await expect(page.locator('.missing-state, .page-error').first()).toBeVisible()
+  await page.locator('.metrics-header-select .custom-select-trigger').click()
+  await expect(page.getByRole('option',{name:'Other'})).toBeVisible()
   expect(matrixPaths).toContain('/api/app/metrics/missing-run/parameter-matrix')
   expect(matrixPaths.some(path=>path.includes('/other-run/'))).toBe(false)
 })

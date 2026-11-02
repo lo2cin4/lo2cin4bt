@@ -10,6 +10,7 @@ type CustomSelectProps = {
   value: string
   options: CustomSelectOption[]
   onChange: (value: string) => void
+  onOpen?: () => void
   className?: string
   placeholder?: string
   redactValues?: boolean
@@ -20,6 +21,7 @@ export function CustomSelect({
   value,
   options,
   onChange,
+  onOpen,
   className = '',
   placeholder = 'Select',
   redactValues = false,
@@ -53,7 +55,7 @@ export function CustomSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         title={selected?.title}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => { if (!open) onOpen?.(); setOpen(!open) }}
       >
         <span className="custom-select-label" style={wrapLabel?{whiteSpace:'normal',overflow:'visible',textOverflow:'clip',overflowWrap:'anywhere'}:undefined} data-private-strategy={redactValues ? 'identity' : undefined}>
           {selected?.label || placeholder}
