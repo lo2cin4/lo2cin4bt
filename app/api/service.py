@@ -1173,6 +1173,7 @@ class AppAPIService:
             force=True,
             ranking_config_override=default_overrides["ranking"],
             acceptance_config_override=default_overrides["acceptance"],
+            reuse_research=True,
         ))
         if payload.get("result_type") == "cash_spot":
             from metricstracker.PerpetualBenchmarkReport_metricstracker import _verified_cash_relation

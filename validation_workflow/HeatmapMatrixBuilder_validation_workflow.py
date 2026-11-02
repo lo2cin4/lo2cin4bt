@@ -213,6 +213,7 @@ class HeatmapMatrixBuilder:
             self._to_cluster_candidate(row)
             for row in ranked_rows[: max(20, min(100, len(ranked_rows)))]
         ]
+        from validation_workflow.RobustSelector_validation_workflow import CLUSTERING_METHOD_VERSION
         cluster_payload = self.robust_selector.cluster_candidates(
             clustering_input,
             representative_mode="cluster_median",
@@ -269,7 +270,7 @@ class HeatmapMatrixBuilder:
             "research_basis": {"method": "saved_candidate_research.v1", "based_on_saved_candidates": True,
                                "metric_basis": "in_sample", "sample_count": len(materialized_rows),
                                "scorable_count": len(scorable_rows), "validation_status": "not_performed",
-                               "scope": "observed_candidates_only",
+                               "scope": "observed_candidates_only", "clustering_method_version": CLUSTERING_METHOD_VERSION,
                                "plateau_neighborhood": "existing_numeric_axis_distance_at_most_20",
                                "importance": "dispersion_of_saved_composite_score_group_means"},
             "parameter_importance": parameter_importance,

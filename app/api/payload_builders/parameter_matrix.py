@@ -4,6 +4,8 @@ import copy
 import hashlib
 import json
 import math
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -184,12 +186,14 @@ class _ParameterMatrixMixin:
         force: bool = False,
         ranking_config_override: Optional[Dict[str, Any]] = None,
         acceptance_config_override: Optional[Dict[str, Any]] = None,
+        reuse_research: bool = False,
     ) -> Dict[str, Any]:
         return self._build_parameter_matrix_payload(
             run_id,
             force=force,
             ranking_config_override=ranking_config_override,
             acceptance_config_override=acceptance_config_override,
+            reuse_research=reuse_research,
         )
 
     def load_persisted_parameter_matrix_payload(self, run_id: str) -> Dict[str, Any]:
@@ -383,6 +387,7 @@ class _ParameterMatrixMixin:
         force: bool = False,
         ranking_config_override: Optional[Dict[str, Any]] = None,
         acceptance_config_override: Optional[Dict[str, Any]] = None,
+        reuse_research: bool = False,
     ) -> Dict[str, Any]:
         path = self._chart_path(run_id, "parameter_heatmap_payload.json")
         if (
@@ -392,12 +397,15 @@ class _ParameterMatrixMixin:
             and acceptance_config_override is None
         ):
             cached_payload = self._load_json(path, {})
+            from validation_workflow.RobustSelector_validation_workflow import CLUSTERING_METHOD_VERSION
             if (
                 isinstance(cached_payload, dict)
                 and cached_payload.get("schema_version")
                 == PARAMETER_HEATMAP_SCHEMA_VERSION
                 and (cached_payload.get("result_type") not in {"cash_spot", "usdt_perpetual"}
                      or cached_payload.get("research_projection_version") == "saved_candidate_research.v1")
+                and (not cached_payload.get("research_projection_version") and not cached_payload.get("research_basis") and not cached_payload.get("cluster_summary")
+                     or cached_payload.get("research_basis", {}).get("clustering_method_version") == CLUSTERING_METHOD_VERSION)
             ):
                 return cached_payload
         matrix_summary_path, matrix_summary = self._load_portfolio_matrix_summary(
@@ -446,6 +454,8 @@ class _ParameterMatrixMixin:
                 overview_path=overview_path,
                 ranking_config_override=ranking_config_override,
                 acceptance_config_override=acceptance_config_override,
+                reuse_research=reuse_research,
+                strategy_summary=strategy_summary,
             )
             payload["schema_version"] = PARAMETER_HEATMAP_SCHEMA_VERSION
             payload["generated_at"] = self._now_iso()
@@ -609,6 +619,8 @@ class _ParameterMatrixMixin:
         overview_path: Path,
         ranking_config_override: Optional[Dict[str, Any]],
         acceptance_config_override: Optional[Dict[str, Any]],
+        reuse_research: bool = False,
+        strategy_summary: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         matrix_summary_path, matrix_summary = self._load_portfolio_matrix_summary(
             run_id
@@ -646,12 +658,24 @@ class _ParameterMatrixMixin:
             return payload
 
         param_axes = self._infer_param_axes(matrix_rows)
+        authority_identity = None
+        if reuse_research and overview.get("result_type") == "cash_spot" and matrix_summary_path is not None:
+            record = self.registry.result_packages.verify_artifact_path(run_id, matrix_summary_path)
+            raw = io_read_bytes(matrix_summary_path)
+            if "sha256:" + hashlib.sha256(raw).hexdigest() != record["content_hash"] or json.loads(raw) != matrix_summary:
+                raise ResultPackageError("artifact_hash", "matrix summary changed during read")
+            self._verified_matrix_metadata(run_id, {"run_id": run_id, "rows": rows})
+            canonical_path = self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "canonical_result_bundle.json"
+            canonical_record = self.registry.result_packages.verify_artifact_path(run_id, canonical_path)
+            authority_identity = {"summary": record["content_hash"], "canonical": canonical_record["content_hash"]}
         if overview.get("result_type") in {"cash_spot", "usdt_perpetual"}:
             payload = self._build_native_parameter_matrix_payload(
                 run_id=run_id, rows=matrix_rows, param_axes=param_axes,
                 overview_path=source_path, result_type=str(overview["result_type"]),
                 artifact_type=str(overview.get("artifact_type") or "native_account_bundle"),
-                ranking_config=ranking_config_override, acceptance_config=acceptance_config_override)
+                ranking_config=ranking_config_override, acceptance_config=acceptance_config_override,
+                reuse_research=reuse_research and overview.get("result_type") == "cash_spot" and matrix_summary_path is not None,
+                strategy_summary=strategy_summary, authority_identity=authority_identity)
             payload["study_summary"]["mode"] = "selected_native_summary"
             return with_shared_metadata(payload)
 
@@ -825,6 +849,9 @@ class _ParameterMatrixMixin:
         artifact_type: str,
         ranking_config: Optional[Dict[str, Any]] = None,
         acceptance_config: Optional[Dict[str, Any]] = None,
+        reuse_research: bool = False,
+        strategy_summary: Optional[Dict[str, Any]] = None,
+        authority_identity: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         axis_values = {}
         for axis in param_axes:
@@ -892,8 +919,40 @@ class _ParameterMatrixMixin:
             if builder is None:
                 from validation_workflow.HeatmapMatrixBuilder_validation_workflow import HeatmapMatrixBuilder
                 builder = HeatmapMatrixBuilder()
-            research = builder.build_payload(run_id=run_id, rows=rows, param_axes=param_axes,
-                                             ranking_config=ranking_config, acceptance_config=acceptance_config)
+            research = None
+            key = None
+            if reuse_research:
+                from validation_workflow.RobustSelector_validation_workflow import CLUSTERING_METHOD_VERSION
+                try:
+                    identity = json.dumps({"root": str(self.repo_root), "run_id": run_id, "rows": rows,
+                        "axes": param_axes, "ranking": builder._resolve_ranking_config(ranking_config),
+                        "acceptance": builder._resolve_pre_review_acceptance_config(acceptance_config),
+                        "strategy_summary": strategy_summary, "authority": authority_identity,
+                        "method": CLUSTERING_METHOD_VERSION},
+                        sort_keys=True, separators=(",", ":"), allow_nan=False)
+                    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+                except (TypeError, ValueError):
+                    key = None
+                lock = self.__dict__.setdefault("_research_cache_lock", threading.RLock())
+                with lock:
+                    cache = self.__dict__.setdefault("_research_cache", OrderedDict())
+                    if key is not None and key in cache:
+                        cache.move_to_end(key)
+                        research = json.loads(cache[key])
+            if research is None:
+                research = builder.build_payload(run_id=run_id, rows=rows, param_axes=param_axes,
+                                                 ranking_config=ranking_config, acceptance_config=acceptance_config)
+                if reuse_research and key is not None:
+                    try:
+                        encoded = json.dumps(research, separators=(",", ":"), allow_nan=False).encode("utf-8")
+                    except (TypeError, ValueError):
+                        encoded = b""
+                    if encoded and len(encoded) <= 8 * 1024 * 1024:
+                        with lock:
+                            cache[key] = encoded
+                            cache.move_to_end(key)
+                            while len(cache) > 8 or sum(map(len, cache.values())) > 8 * 1024 * 1024:
+                                cache.popitem(last=False)
             derived_by_id = {str(row["backtest_id"]): row for row in research["rows"]}
             payload["rows"] = []
             for original in rows:

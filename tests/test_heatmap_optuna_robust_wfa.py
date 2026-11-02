@@ -386,3 +386,20 @@ def test_optuna_search_engine_runs_tpe_study(tmp_path) -> None:
     )
     assert payload["completed_trials"] >= 1
     assert "best_params" in payload
+
+
+def test_cluster_categorical_encoding_repeatable_across_hash_seeds():
+    import json, os, subprocess, sys
+    code = """
+import json
+from validation_workflow.RobustSelector_validation_workflow import RobustSelector
+rows=[{'backtest_id':str(i),'params':{'n':n,'day':d},'robust_score':float(i)} for i,(n,d) in enumerate([(1,'mon'),(2,'fri'),(None,'mon'),(4,'sun'),(float('nan'),'fri'),(6,None)])]
+r=RobustSelector().cluster_candidates(rows,n_clusters=2)
+print(json.dumps({'groups': sorted([sorted(x['backtest_id'] for x in c['rows']) for c in r['clusters']]), 'representatives':r['representatives']},sort_keys=True))
+"""
+    results = []
+    for seed in ("1", "777"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True, timeout=90)
+        results.append(json.loads(result.stdout))
+    assert results[0] == results[1]

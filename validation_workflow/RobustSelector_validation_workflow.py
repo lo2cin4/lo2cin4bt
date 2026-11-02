@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, cast
 
 import math
+import json
 
 import numpy as np
 from sklearn.cluster import KMeans
@@ -24,6 +25,9 @@ class ClusterRepresentative:
     params: Dict[str, Any]
     score: Optional[float]
     size: int
+
+
+CLUSTERING_METHOD_VERSION = "stable_onehot_minmax.v1"
 
 
 class RobustSelector:
@@ -47,16 +51,15 @@ class RobustSelector:
         if not rows:
             return {"clusters": [], "representatives": []}
 
+        rows.sort(key=lambda row: (str(row.get("backtest_id") or row.get("candidate_key") or ""),
+                                   json.dumps(row.get("params", {}), sort_keys=True, default=str)))
         param_keys = sorted(
             {key for row in rows for key in (row.get("params", {}) or {}).keys()}
         )
         if not param_keys:
             return {"clusters": [], "representatives": []}
 
-        encoded = np.array(
-            [self._encode_params(row.get("params", {}), param_keys) for row in rows],
-            dtype=float,
-        )
+        encoded = self._encode_candidates(rows, param_keys)
         cluster_count = n_clusters or self._default_cluster_count(len(rows))
         cluster_count = max(1, min(cluster_count, len(rows)))
 
@@ -201,17 +204,25 @@ class RobustSelector:
         return ranked[0]
 
     @staticmethod
-    def _encode_params(params: Dict[str, Any], param_keys: List[str]) -> List[float]:
-        encoded: List[float] = []
+    def _encode_candidates(rows: List[Dict[str, Any]], param_keys: List[str]) -> np.ndarray:
+        columns = []
         for key in param_keys:
-            value = params.get(key)
-            try:
-                if value is None:
-                    raise TypeError
-                encoded.append(float(value))
-            except (TypeError, ValueError):
-                encoded.append(float(abs(hash((key, str(value)))) % 1000))
-        return encoded
+            values = [(row.get("params") or {}).get(key) for row in rows]
+            numeric = [float(v) for v in values if type(v) in (int, float) and math.isfinite(v)]
+            low, high = (min(numeric), max(numeric)) if numeric else (0.0, 0.0)
+            if numeric:
+                scale = max(abs(low), abs(high), 1.0)
+                span = high / scale - low / scale
+                columns.append([((float(v) / scale - low / scale) / span if span else 0.0)
+                                if type(v) in (int, float) and math.isfinite(v) else 0.0 for v in values])
+            categories = sorted({json.dumps(v, sort_keys=True, ensure_ascii=False)
+                                 for v in values if isinstance(v, (str, bool))})
+            for category in categories:
+                columns.append([float(isinstance(v, (str, bool)) and
+                                      json.dumps(v, sort_keys=True, ensure_ascii=False) == category) for v in values])
+            columns.append([float(v is None or (type(v) in (int, float) and not math.isfinite(v)) or
+                                  not isinstance(v, (str, bool, int, float))) for v in values])
+        return np.asarray(columns, dtype=float).T
 
     @staticmethod
     def _default_cluster_count(size: int) -> int:
