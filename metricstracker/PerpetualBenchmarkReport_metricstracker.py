@@ -427,7 +427,7 @@ def _verified_cash_relation(registry, run_id, candidate_id, *, verified_baseline
         _verify_baseline(registry, binding, plan)
         if verified_baselines is not None:
             verified_baselines.add(baseline_key)
-    return relation, plan, baseline_request
+    return relation, plan, baseline_request, record, result_hash
 
 
 def _load_cash_report(registry, run_id, candidate_id):
@@ -445,7 +445,8 @@ def _load_cash_report(registry, run_id, candidate_id):
                     candidate_id=candidate_id, available=False,
                     reason="tradable_benchmark_not_requested", display_points=[],
                     market_price_reference_is_tradable=False)
-    relation, plan, baseline_request = verified
+    relation, plan, baseline_request, record, result_hash = verified
+    binding = relation["benchmark"]
     store = registry.result_packages
     from backtester.InitialHoldBenchmark_backtester import comparison_terms
 

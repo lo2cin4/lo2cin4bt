@@ -445,3 +445,51 @@ def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
     monkeypatch.setattr(reports, "_verified_cash_relation", lambda *_, **__: (_ for _ in ()).throw(ValueError("bad binding")))
     with pytest.raises(ValueError, match="bad binding"):
         service.parameter_matrix("run")
+
+
+def test_cash_report_keeps_verified_relation_identity_through_projector(tmp_path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from metricstracker import PerpetualBenchmarkReport_metricstracker as reports
+    from backtester import SavedBenchmark_backtester as saved
+    from runtime_transport import rust_core_bridge
+
+    relation = {"window": {"start": "2020-01-01", "end": "2020-01-02"},
+                "source_bundle_id": "bundle", "source_content_hash": "source"}
+    artifacts = {}
+    for side in ("primary", "benchmark"):
+        directory = tmp_path / side
+        directory.mkdir()
+        cid, request_hash, result_hash = side, side + "-request", side + "-result"
+        native = directory / "native.json"
+        curve, nav, performance_path = directory / "curve.parquet", directory / "nav.parquet", directory / "cash_performance.v1.json"
+        pq.write_table(pa.table({"Time": pa.array([0, 1], type=pa.timestamp("ns", tz="UTC")),
+            "Session_label": ["2020-01-01", "2020-01-02"], "Backtest_id": [cid, cid]}), curve)
+        pq.write_table(pa.table({"event_time_ns": ["1"], "nav_atoms": ["100"], "currency": ["USD"]}), nav)
+        native.write_text(json.dumps({"candidate_id": cid, "request_hash": request_hash, "source_bundle_id": "bundle",
+            "source_content_hash": "source", "observed_mark_count": 1, "final_nav_atoms": "100",
+            "artifacts": {"valuation_series": {"sha256": side + "-nav"}}}))
+        performance_path.write_text(json.dumps({"result_hash": result_hash, "request_hash": request_hash,
+            "source_content_hash": "source", "equity_curve": {"path": str(curve)}, "nav_source_sha256": side + "-nav",
+            "projection_policy": "opening_cash_then_exact_raw_close_nav.v1", "opening_cash_atoms": "100",
+            "currency": "USD", "money_scale": 2, "metrics": {}}))
+        artifacts[side] = {"relative_path": str(nav.relative_to(tmp_path)), "content_hash": "sha256:" + side + "-nav"}
+        relation[side] = {"run_id": side, "candidate_id": cid, "request_hash": request_hash,
+                          "result_hash": result_hash, "native_result_path": str(native)}
+    class Store:
+        def verify_artifact_path(self, *_): return {}
+        def require_candidate_artifact(self, run, *_): return {}, tmp_path / run / "cash_performance.v1.json"
+        def load_committed(self, run): return {"artifacts": [artifacts[run]]}
+    registry = SimpleNamespace(result_packages=Store(), app_paths={"root": tmp_path})
+    plan = {"primary_request": {}, "primary_performance_path": str(tmp_path / "primary" / "cash_performance.v1.json"), "terms": {}}
+    monkeypatch.setattr(reports, "_verified_cash_relation", lambda *_: (relation, plan, {}, {"content_hash": "sha256:relation"}, "primary-result"))
+    monkeypatch.setattr(saved, "financial_terms", lambda _: {})
+    def projector(payload, **_):
+        return {"run_id": payload["run_id"], "candidate_id": "primary", "benchmark_candidate_id": "benchmark",
+            "primary_request_hash": "primary-request", "benchmark_request_hash": "benchmark-request",
+            "primary_result_hash": "primary-result", "benchmark_result_hash": "benchmark-result",
+            "relation_hash": payload["relation_hash"], "source_content_hash": "source", "valuation_count": 2}
+    monkeypatch.setattr(rust_core_bridge, "run_perpetual_benchmark_report_via_cli", projector)
+    result = reports._load_cash_report(registry, "run", "primary")
+    assert result["relation_hash"] == "sha256:relation"
+    assert result["pair_contract"]["validation"] == "mandatory_native_reports_and_committed_file_sha_rechecked"
