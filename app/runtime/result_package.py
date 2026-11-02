@@ -467,6 +467,49 @@ class ResultPackageStore:
             self._validate_json_payload_schema(record, payload)
         return record
 
+    def read_verified_json_bytes(self, run_id: str, path: Path) -> tuple[dict[str, Any], bytes]:
+        """Read current committed JSON bytes, reusing successful proofs only in this scope."""
+        commit_before = self.commit_path(run_id).read_bytes()
+        record = self.require_artifact_path(run_id, path)
+        commit = self.commit_path(run_id).read_bytes()
+        if commit != commit_before:
+            raise ResultPackageError("artifact_changed", str(path))
+        resolved = self._resolve_record_path(record)
+        if resolved.suffix.lower() != ".json":
+            raise ResultPackageError("artifact_schema", str(resolved))
+        try:
+            with open_binary(resolved) as handle:
+                before = os.fstat(handle.fileno())
+                content = handle.read()
+                after = os.fstat(handle.fileno())
+        except OSError as exc:
+            raise ResultPackageError("artifact_unavailable", str(resolved)) from exc
+        if (before.st_size, before.st_mtime_ns, before.st_dev, before.st_ino) != (
+            after.st_size, after.st_mtime_ns, after.st_dev, after.st_ino
+        ):
+            raise ResultPackageError("artifact_changed", str(resolved))
+        if len(content) != record["size_bytes"]:
+            raise ResultPackageError("artifact_size", record["relative_path"])
+        if self._hash_bytes(content) != record["content_hash"]:
+            raise ResultPackageError("artifact_hash", record["relative_path"])
+        scope = _read_scope_state.get()
+        key = ("json-proof", self, self.app_root, run_id, str(resolved), commit,
+               json.dumps(record, sort_keys=True, separators=(",", ":")))
+        if scope is None or key not in scope:
+            try:
+                payload = json.loads(content.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise ResultPackageError("artifact_schema", record["relative_path"]) from exc
+            rows = len(payload) if isinstance(payload, list) else (
+                len(payload["rows"]) if isinstance(payload, dict) and isinstance(payload.get("rows"), list) else 1
+            )
+            if rows != record["row_count"]:
+                raise ResultPackageError("row_count", record["relative_path"])
+            self._validate_json_payload_schema(record, payload)
+            if scope is not None:
+                scope[key] = True
+        return record, content
+
     def require_candidate_artifact(
         self,
         run_id: str,

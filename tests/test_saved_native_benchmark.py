@@ -397,6 +397,8 @@ def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
         def read_scope(self):
             from contextlib import nullcontext
             return nullcontext()
+        def read_verified_json_bytes(self, run, path):
+            return self.verify_artifact_path(run, path), Path(path).read_bytes()
         def commit_path(self, _): return commit
         def require_candidate_artifact(self, *_): return {}, relation_path
     registry = SimpleNamespace(result_packages=Store(), resolve_run_paths=lambda _: {"snapshot_dir": snapshot},
@@ -534,6 +536,8 @@ def test_cash_prepare_reuses_shared_inputs_without_cross_candidate_leaks(tmp_pat
         def require_candidate_artifact(self, _run, cid, _types): return {}, native_paths[cid]
         def verify_artifact_path(self, _run, path):
             return {"content_hash": "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()}
+        def read_verified_json_bytes(self, run, path):
+            return self.verify_artifact_path(run, path), Path(path).read_bytes()
         def load_committed(self, _run):
             return {"artifacts": [{"artifact_type": "engine_request_collection.v2", "relative_path": str(request_path.relative_to(tmp_path))}]}
     registry = SimpleNamespace(result_packages=Store(), resolve_run_paths=lambda _: {"snapshot_dir": snapshot}, app_paths={"root": tmp_path})

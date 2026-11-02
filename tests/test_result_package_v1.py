@@ -775,3 +775,43 @@ def test_read_scope_revalidates_changed_commit_and_current_artifacts(tmp_path, m
     before = len(calls)
     with store.read_scope(): store.load_committed("run-1")
     assert len(calls) == before + 1
+
+
+def test_verified_json_bytes_reuses_only_successful_proof_within_read_scope(tmp_path, monkeypatch):
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id": "c-1"}], artifacts=[artifact])
+    path = artifact["path"]
+    original = path.read_bytes()
+    checks = []
+    validate = store._validate_json_payload_schema
+    def checked(*args):
+        checks.append(1)
+        return validate(*args)
+    monkeypatch.setattr(store, "_validate_json_payload_schema", checked)
+    with store.read_scope():
+        record, first = store.read_verified_json_bytes("run-1", path)
+        assert first == original
+        assert store.read_verified_json_bytes("run-1", path) == (record, original)
+        assert len(checks) == 1
+        path.write_bytes(b"X" + original[1:])
+        with pytest.raises(ResultPackageError, match="artifact_hash"):
+            store.read_verified_json_bytes("run-1", path)
+        path.write_bytes(original)
+        commit = store.commit_path("run-1")
+        original_commit = commit.read_bytes()
+        changed = json.loads(original_commit)
+        changed["artifacts"][0]["row_count"] += 1
+        commit.write_text(json.dumps(changed), encoding="utf8")
+        for _ in range(2):
+            with pytest.raises(ResultPackageError, match="row_count"):
+                store.read_verified_json_bytes("run-1", path)
+        changed["artifacts"][0]["row_count"] -= 1
+        changed["artifacts"][0]["schema_version"] = "invalid.v1"
+        commit.write_text(json.dumps(changed), encoding="utf8")
+        with pytest.raises(ResultPackageError, match="artifact_schema"):
+            store.read_verified_json_bytes("run-1", path)
+        commit.write_bytes(original_commit)
+    with store.read_scope():
+        store.read_verified_json_bytes("run-1", path)
+        assert len(checks) == 3

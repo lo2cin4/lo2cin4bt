@@ -164,10 +164,7 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, so
 
 
 def _verified_shared_json(store, run_id, path, common_inputs):
-    record = store.verify_artifact_path(run_id, path)
-    raw = Path(io_path(path)).read_bytes()
-    if 'sha256:' + hashlib.sha256(raw).hexdigest() != record['content_hash']:
-        raise ValueError('saved cash benchmark: verified JSON changed during read')
+    record, raw = store.read_verified_json_bytes(run_id, path)
     key = ('verified_json', str(Path(path).resolve()), record['content_hash'])
     if common_inputs is not None and key in common_inputs:
         return common_inputs[key]
