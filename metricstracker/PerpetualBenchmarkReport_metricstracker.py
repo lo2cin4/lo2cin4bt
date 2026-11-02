@@ -352,13 +352,14 @@ def _normalize_cash_opening_anchors(accounts, references, formal_session):
     )
 
 
-def _verified_cash_relation(registry, run_id, candidate_id, *, verified_baselines=None):
+def _verified_cash_relation(registry, run_id, candidate_id, *, verified_baselines=None, common_inputs=None):
     """Validate the committed cash relation and both account bindings without projection."""
     from backtester.SavedBenchmark_backtester import (
         _prepare_saved_cash,
         relation_run_id,
         _verify_baseline,
         financial_terms,
+        _verified_shared_json,
     )
     def read(path):
         return json.loads(Path(io_path(path)).read_text(encoding="utf-8"))
@@ -366,9 +367,9 @@ def _verified_cash_relation(registry, run_id, candidate_id, *, verified_baseline
     store = registry.result_packages
     snapshot = registry.resolve_run_paths(run_id)["snapshot_dir"]
     canonical = snapshot / "canonical_result_bundle.json"
-    store.verify_artifact_path(run_id, canonical)
+    canonical_data = _verified_shared_json(store, run_id, canonical, common_inputs)
     selected = [
-        c for c in read(canonical)["candidates"] if c["strategy_id"] == candidate_id
+        c for c in canonical_data["candidates"] if c["strategy_id"] == candidate_id
     ]
     if len(selected) != 1:
         raise ValueError("cash benchmark primary must be unique")
@@ -388,6 +389,7 @@ def _verified_cash_relation(registry, run_id, candidate_id, *, verified_baseline
         relation["declaration"],
         relation.get("source_run_id"),
         derive=False,
+        common_inputs=common_inputs,
     )
     if relation["primary"] != plan["primary"] or relation["window"] != plan["window"]:
         raise ValueError("cash benchmark primary relation differs")

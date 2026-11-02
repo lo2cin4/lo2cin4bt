@@ -741,3 +741,37 @@ def test_reader_does_not_skip_tampered_committed_artifact_for_same_type(
         payloads._artifact_path("run-1", "candidate_detail_json")
 
     assert registry.calls == ["tampered.json"]
+
+
+def test_read_scope_revalidates_changed_commit_and_current_artifacts(tmp_path, monkeypatch):
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id": "c-1"}], artifacts=[artifact])
+    commit = store.commit_path("run-1")
+    original_commit = commit.read_bytes()
+    original_artifact = artifact["path"].read_bytes()
+    calls = []
+    original_validate = store._validate_manifest
+    def validate(*args):
+        calls.append(1)
+        return original_validate(*args)
+    monkeypatch.setattr(store, "_validate_manifest", validate)
+    with store.read_scope():
+        first = store.load_committed("run-1")
+        first["candidates"][0]["candidate_id"] = "contaminated"
+        assert store.load_committed("run-1")["candidates"][0]["candidate_id"] == "c-1"
+        assert len(calls) == 1
+        artifact["path"].write_bytes(original_artifact + b" ")
+        with pytest.raises(ResultPackageError, match="artifact_size"):
+            store.verify_artifact_path("run-1", artifact["path"])
+        artifact["path"].write_bytes(original_artifact)
+        commit.write_text('{"status":"bad"}', encoding="utf8")
+        with pytest.raises(ResultPackageError): store.load_committed("run-1")
+        with pytest.raises(ResultPackageError): store.load_committed("run-1")
+        commit.write_bytes(original_commit)
+        with store.read_scope():
+            assert store.load_committed("run-1")["run_id"] == "run-1"
+        assert store.load_committed("run-1")["run_id"] == "run-1"
+    before = len(calls)
+    with store.read_scope(): store.load_committed("run-1")
+    assert len(calls) == before + 1

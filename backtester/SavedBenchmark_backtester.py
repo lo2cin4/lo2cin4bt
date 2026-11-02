@@ -163,7 +163,21 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, so
                 expected_execute_candidate_ids=[request['strategy']['strategy_id']], primary_execute=False)
 
 
-def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id, *, derive=True):
+def _verified_shared_json(store, run_id, path, common_inputs):
+    record = store.verify_artifact_path(run_id, path)
+    raw = Path(io_path(path)).read_bytes()
+    if 'sha256:' + hashlib.sha256(raw).hexdigest() != record['content_hash']:
+        raise ValueError('saved cash benchmark: verified JSON changed during read')
+    key = ('verified_json', str(Path(path).resolve()), record['content_hash'])
+    if common_inputs is not None and key in common_inputs:
+        return common_inputs[key]
+    value = json.loads(raw.decode('utf-8'))
+    if common_inputs is not None:
+        common_inputs[key] = value
+    return value
+
+
+def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id, *, derive=True, common_inputs=None):
     """Bind the saved native cash account before deriving a single hold request."""
     from backtester.EngineRequest_backtester import build_engine_request, validate_engine_request
     from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
@@ -178,8 +192,8 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
     native = json.loads(read_text(native_path, encoding='utf-8'))
     snapshot = registry.resolve_run_paths(run_id)['snapshot_dir']
     canonical_path, config_path = snapshot / 'canonical_result_bundle.json', snapshot / 'run_config.json'
-    store.verify_artifact_path(run_id, canonical_path)
-    canonical = json.loads(read_text(canonical_path, encoding='utf-8'))
+    common_inputs = common_inputs if not derive else None
+    canonical = _verified_shared_json(store, run_id, canonical_path, common_inputs)
     selected = [c for c in canonical['candidates'] if c['strategy_id'] == candidate_id]
     if len(selected) != 1 or native['candidate_id'] != candidate_id:
         raise ValueError('saved cash benchmark: primary candidate binding differs')
@@ -190,10 +204,20 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
     if performance['result_hash'] != report['result_hash']:
         raise ValueError('saved cash benchmark: primary validation differs')
     manifest_path = snapshot / 'market_data_bundle' / native['source_bundle_id'] / 'manifest.json'
-    bundle = MarketDataBundleV3.open(io_path(manifest_path))
-    manifest = bundle.read_manifest()
-    if manifest['bundle_id'] != native['source_bundle_id'] or manifest['seal']['content_hash'] != native['source_content_hash']:
-        raise ValueError('saved cash benchmark: sealed source differs')
+    manifest_bytes = Path(io_path(manifest_path)).read_bytes()
+    bundle_key = ('bundle', str(manifest_path.resolve()), native['source_bundle_id'], native['source_content_hash'])
+    cached = common_inputs.get(bundle_key) if common_inputs is not None else None
+    if cached is not None and cached[0] == manifest_bytes:
+        bundle, manifest = cached[1], cached[2]
+    else:
+        bundle = MarketDataBundleV3.open(io_path(manifest_path))
+        manifest = bundle.read_manifest()
+        if Path(io_path(manifest_path)).read_bytes() != manifest_bytes:
+            raise ValueError('saved cash benchmark: manifest changed during read')
+        if manifest['bundle_id'] != native['source_bundle_id'] or manifest['seal']['content_hash'] != native['source_content_hash']:
+            raise ValueError('saved cash benchmark: sealed source differs')
+        if common_inputs is not None:
+            common_inputs[bundle_key] = (manifest_bytes, bundle, manifest)
     collections = [a for a in store.load_committed(run_id)['artifacts'] if a['artifact_type'] == 'engine_request_collection.v2']
     local = [a for a in collections if (registry.app_paths['root'] / a['relative_path']).parent == Path(native_path).parent]
     chosen = local or collections
@@ -201,18 +225,20 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
         if len(chosen) != 1:
             raise ValueError('saved cash benchmark: request collection is not unique')
         bound_path = registry.app_paths['root'] / chosen[0]['relative_path']
-        store.verify_artifact_path(run_id, bound_path)
     else:
         bound_path = snapshot / 'bound_engine_request.json'
     bound_path.resolve().relative_to(snapshot.resolve())
     if bound_path.is_symlink() or not Path(io_path(bound_path)).is_file() or Path(io_path(bound_path)).stat().st_size > 32 * 1024 * 1024:
         raise ValueError('saved cash benchmark: invalid request path or budget')
-    saved = json.loads(read_text(bound_path, encoding='utf-8'))
+    if collections:
+        saved = _verified_shared_json(store, run_id, bound_path, common_inputs)
+    else:
+        saved = json.loads(read_text(bound_path, encoding='utf-8'))
     candidates = saved if collections else [saved]
     matches = [r for r in candidates if r['strategy']['strategy_id'] == candidate_id]
     if len(matches) != 1:
         raise ValueError('saved cash benchmark: primary request identity is not unique')
-    primary = matches[0]
+    primary = copy.deepcopy(matches[0])
     original_hash = primary['request_hash']
     if original_hash != native['request_hash']:
         from backtester.EvaluationInterval_backtester import resolve_evaluation_interval, apply_evaluation_interval

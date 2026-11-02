@@ -391,7 +391,12 @@ def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
     (tmp_path / "baseline" / "bound_benchmark_request.json").write_text('{}')
     commit = tmp_path / "commit"
     class Store:
-        def verify_artifact_path(self, *_): return {}
+        def verify_artifact_path(self, _run, path):
+            import hashlib
+            return {"content_hash": "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()}
+        def read_scope(self):
+            from contextlib import nullcontext
+            return nullcontext()
         def commit_path(self, _): return commit
         def require_candidate_artifact(self, *_): return {}, relation_path
     registry = SimpleNamespace(result_packages=Store(), resolve_run_paths=lambda _: {"snapshot_dir": snapshot},
@@ -493,3 +498,62 @@ def test_cash_report_keeps_verified_relation_identity_through_projector(tmp_path
     result = reports._load_cash_report(registry, "run", "primary")
     assert result["relation_hash"] == "sha256:relation"
     assert result["pair_contract"]["validation"] == "mandatory_native_reports_and_committed_file_sha_rechecked"
+
+
+def test_cash_prepare_reuses_shared_inputs_without_cross_candidate_leaks(tmp_path, monkeypatch):
+    import hashlib
+    from backtester import SavedBenchmark_backtester as saved
+    from backtester import EngineRequest_backtester as engine
+    from dataloader.market_data_bundle import MarketDataBundleV3
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    native_paths = {}
+    canonical = {"candidates": []}
+    requests = []
+    for cid in ("one", "two"):
+        owner = snapshot / cid
+        owner.mkdir()
+        native = owner / "native.json"
+        native.write_text(json.dumps({"candidate_id": cid, "request_hash": cid + "-hash",
+            "source_bundle_id": "source", "source_content_hash": "seal",
+            "window_start": "2020-01-01", "window_end": "2020-12-31"}))
+        native_paths[cid] = native
+        (owner / "cash_performance.v1.json").write_text(json.dumps({"result_hash": cid + "-result"}))
+        canonical["candidates"].append({"strategy_id": cid, "table_paths": {"equity_curve": str(owner / "curve.parquet")},
+            "run_validation": {"result_validation": {"result_hash": cid + "-result"}}})
+        requests.append({"strategy": {"strategy_id": cid}, "request_hash": cid + "-hash",
+            "workflow": {"window": {"start": "2020-01-01", "end": "2020-12-31"}}})
+    (snapshot / "canonical_result_bundle.json").write_text(json.dumps(canonical))
+    request_path = snapshot / "requests.json"
+    request_path.write_text(json.dumps(requests))
+    manifest_path = snapshot / "market_data_bundle" / "source" / "manifest.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(json.dumps({"bundle_id": "source", "seal": {"content_hash": "seal"}}))
+    class Store:
+        def require_candidate(self, *_): return {}
+        def require_candidate_artifact(self, _run, cid, _types): return {}, native_paths[cid]
+        def verify_artifact_path(self, _run, path):
+            return {"content_hash": "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()}
+        def load_committed(self, _run):
+            return {"artifacts": [{"artifact_type": "engine_request_collection.v2", "relative_path": str(request_path.relative_to(tmp_path))}]}
+    registry = SimpleNamespace(result_packages=Store(), resolve_run_paths=lambda _: {"snapshot_dir": snapshot}, app_paths={"root": tmp_path})
+    opened = []
+    class Bundle:
+        def read_manifest(self): return json.loads(manifest_path.read_text())
+    monkeypatch.setattr(MarketDataBundleV3, "open", lambda *_: (opened.append(1) or Bundle()))
+    monkeypatch.setattr(engine, "validate_engine_request", lambda _: None)
+    monkeypatch.setattr(saved, "financial_terms", lambda _: {})
+    common = {}
+    def prepare(cid, cache): return saved._prepare_saved_cash(registry, "run", cid, {"kind": "buy_and_hold"}, None, derive=False, common_inputs=cache)
+    first = prepare("one", common)
+    first["primary_request"]["request_hash"] = "polluted"
+    second = prepare("two", common)
+    assert second["primary_request"]["request_hash"] == "two-hash"
+    assert prepare("one", common)["primary_request"]["request_hash"] == "one-hash"
+    assert len(opened) == 1
+    requests[1]["workflow"]["window"]["end"] = "2021-01-01"
+    request_path.write_text(json.dumps(requests))
+    with pytest.raises(ValueError, match="period differs"): prepare("two", common)
+    manifest_path.write_text(json.dumps({"bundle_id": "source", "seal": {"content_hash": "tampered"}}))
+    with pytest.raises(ValueError, match="sealed source differs"): prepare("one", common)
+    with pytest.raises(ValueError, match="sealed source differs"): prepare("one", {})

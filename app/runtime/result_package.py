@@ -8,6 +8,8 @@ detail reads verify one referenced artifact on demand.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
 import csv
 import io
 import json
@@ -26,6 +28,9 @@ from runtime_contracts.windows_path_io import (
     read_bytes as io_read_bytes,
     read_text as io_read_text,
 )
+
+
+_read_scope_state = ContextVar("result_package_read_scope", default=None)
 
 
 PACKAGE_SCHEMA = "result_package_manifest.v1"
@@ -60,6 +65,15 @@ class ResultPackageStore:
         self.app_root = Path(app_root).resolve()
         self.package_root = self.app_root / "result_packages"
         self._require_managed_root()
+
+    @contextmanager
+    def read_scope(self):
+        """Reuse only validated manifests while comparing current commit bytes."""
+        token = _read_scope_state.set({})
+        try:
+            yield
+        finally:
+            _read_scope_state.reset(token)
 
     @staticmethod
     def _filesystem_path(value: Path | str) -> Path:
@@ -524,14 +538,23 @@ class ResultPackageStore:
         except (OSError, ValueError) as exc:
             raise ResultPackageError("package_path", run_id) from exc
         try:
-            raw = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
+            raw = path.read_bytes()
+        except OSError as exc:
             raise ResultPackageError("package_unavailable", run_id) from exc
+        scope = _read_scope_state.get()
+        key = (self, self.app_root, run_id)
+        cached = scope.get(key) if scope is not None else None
+        if cached is not None and cached == raw:
+            return json.loads(raw.decode("utf-8"))
         try:
-            payload = json.loads(raw)
+            payload = json.loads(raw.decode("utf-8"))
+        except UnicodeError as exc:
+            raise ResultPackageError("package_unavailable", run_id) from exc
         except json.JSONDecodeError as exc:
             raise ResultPackageError("package_schema", run_id) from exc
         self._validate_manifest(payload, run_id)
+        if scope is not None:
+            scope[key] = raw
         return payload
 
     def _validate_manifest(self, payload: Any, run_id: str) -> None:

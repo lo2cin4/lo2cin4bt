@@ -1162,6 +1162,10 @@ class AppAPIService:
         return payload
 
     def parameter_matrix(self, run_id: str) -> Dict[str, Any]:
+        with self.registry.result_packages.read_scope():
+            return self._parameter_matrix_scoped(run_id)
+
+    def _parameter_matrix_scoped(self, run_id: str) -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()
         from .matrix_presentation import normalize_matrix_metrics
         payload = normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
@@ -1175,11 +1179,12 @@ class AppAPIService:
 
             available = {}
             verified_baselines = set()
+            common_inputs = {}
             for row in payload.get("rows", []):
                 candidate_id = row.get("backtest_id") or row.get("Backtest_id")
                 if not candidate_id or candidate_id in available:
                     raise ValueError("cash matrix candidate identity is missing or duplicated")
-                available[candidate_id] = _verified_cash_relation(self.registry, run_id, candidate_id, verified_baselines=verified_baselines) is not None
+                available[candidate_id] = _verified_cash_relation(self.registry, run_id, candidate_id, verified_baselines=verified_baselines, common_inputs=common_inputs) is not None
                 row["Benchmark_available"] = available[candidate_id]
             for row in payload.get("shortlist_rows", []):
                 candidate_id = row.get("backtest_id") or row.get("Backtest_id")
@@ -1984,7 +1989,8 @@ class AppAPIService:
 
     def cash_analysis(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
         from .cash_analysis_contract import CashAnalysisContract
-        return CashAnalysisContract(self).load(run_id, self._canonical_backtest_id(run_id, backtest_id))
+        with self.registry.result_packages.read_scope():
+            return CashAnalysisContract(self).load(run_id, self._canonical_backtest_id(run_id, backtest_id))
 
     def backtest_detail_section(
         self,
