@@ -4,6 +4,14 @@ import { chunkMetricsSeriesIds, mergeMetricsSeriesPayloads } from './metricsSeri
 
 const API_BASE = '/api/app'
 
+export type CompositionSavedProjection = {
+  drawdown: Array<{time_ms:number; drawdown:number}>; equity_count:number;
+  source_return_distribution: { histogram:Array<{lower_fraction:number;upper_fraction:number;count:number}> };
+  index_point_distribution: Array<{lower:number;upper:number;count:number}>;
+  positive_concentration: Array<{trade_share:number;profit_share:number}>;
+  acf_unavailable_reason:string; streak_unavailable_reason:string;
+}
+
 export type MetricsNavigationHeader = {
   projection: 'header'
   analytics_complete: false
@@ -428,6 +436,7 @@ export const api = {
   compositionResult: (runId: string, signal?: AbortSignal) => getJson<CompositionPublicResult>(`/compositions/${encodeURIComponent(runId)}`, signal),
   compositionMetricExport: (runId: string, surface: 'export' | 'ai-readable', signal?: AbortSignal) =>
     getJson<Record<string, unknown>>(`/compositions/${encodeURIComponent(runId)}/${surface}`, signal),
+  compositionSavedProjection: (runId: string, signal?: AbortSignal) => getJson<CompositionSavedProjection>(`/compositions/${encodeURIComponent(runId)}/saved-projection`, signal),
   compositionCharts: (runId: string, signal?: AbortSignal) => getJson<CompositionCharts>(`/compositions/${encodeURIComponent(runId)}/charts`, signal),
   compositionTable: (runId: string, role: string, page: number, pageSize: number, signal?: AbortSignal) =>
     getJson<TablePage>(`/compositions/${encodeURIComponent(runId)}/tables/${encodeURIComponent(role)}?page=${page}&page_size=${pageSize}`, signal),

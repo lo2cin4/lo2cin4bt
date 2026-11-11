@@ -1,6 +1,12 @@
+import { InfoHint } from '../components/InfoHint'
+import { SharedReturnHistogram } from '../components/PerpetualPercentageAnalysis'
+import { SharedProfitCurve } from '../components/PerpetualTradeAnalysisCharts'
+import { SharedTradeOutcome } from '../components/SharedTradeOutcome'
+import { useAppStore } from '../store'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, AppApiError } from '../api'
+import type { CompositionSavedProjection } from '../api'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Plot } from '../components/LazyPlot'
 import { SectionCard } from '../components/SectionCard'
@@ -30,12 +36,12 @@ const metricLabels: Record<string, [string, string]> = {
   total_turnover: ['累計雙邊換手率', 'Total two-sided turnover'],
   avg_scheduled_turnover: ['全部檢查點平均雙邊換手率', 'Mean scheduled two-sided turnover'],
   source_funding_pnl_total: ['資金費損益', 'Funding P&L'],
-  time_weighted_long_exposure: ['時間加權多頭曝險', 'Time-weighted long exposure'],
-  time_weighted_short_exposure: ['時間加權空頭曝險', 'Time-weighted short exposure'],
-  time_weighted_cash_weight: ['時間加權現金權重', 'Time-weighted cash weight'],
-  time_weighted_gross_exposure: ['時間加權總曝險', 'Time-weighted gross exposure'],
-  time_weighted_net_exposure: ['時間加權淨曝險', 'Time-weighted net exposure'],
-  time_weighted_gross_holdings: ['時間加權實際持倉資產數', 'Time-weighted gross-held asset count'],
+  time_weighted_long_exposure: ['觀測點加權多頭曝險', 'Time-weighted long exposure'],
+  time_weighted_short_exposure: ['觀測點加權空頭曝險', 'Time-weighted short exposure'],
+  time_weighted_cash_weight: ['觀測點加權現金權重', 'Time-weighted cash weight'],
+  time_weighted_gross_exposure: ['觀測點加權總曝險', 'Time-weighted gross exposure'],
+  time_weighted_net_exposure: ['觀測點加權淨曝險', 'Time-weighted net exposure'],
+  time_weighted_gross_holdings: ['觀測點加權持倉資產數', 'Time-weighted gross-held asset count'],
   winning_closed_count: ['配置後盈利交易數', 'Funded winning cycles'],
   losing_closed_count: ['配置後虧損交易數', 'Funded losing cycles'],
   flat_closed_count: ['配置後平手交易數', 'Funded flat cycles'],
@@ -119,7 +125,7 @@ function Metrics({ values, namespace = 'metrics', definitions = {}, compact = fa
   const text = useCompositionCopy()
   const priority = ['total_return', 'cagr', 'sharpe_effective_rf', 'sortino_mar_zero', 'max_drawdown', 'annualized_std', 'win_rate', 'profit_factor']
   const rank = (key: string) => priority.includes(key) ? priority.indexOf(key) : priority.length
-  return <div className={primary ? 'composition-metrics composition-trade-primary' : 'composition-metrics'} style={compact && !primary ? { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 6 } : undefined}>{Object.entries(values).filter(([, v]) => v && typeof v === 'object' && 'value' in v).sort(([a], [b]) => rank(a) - rank(b)).map(([key, v]) => {
+  return <div className={primary ? 'composition-metrics composition-trade-primary' : 'composition-metrics'} style={primary ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : compact ? { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 6 } : undefined}>{Object.entries(values).filter(([, v]) => v && typeof v === 'object' && 'value' in v).sort(([a], [b]) => rank(a) - rank(b)).map(([key, v]) => {
     const metric = v as Metric
     const reason = metric.unavailable_reason || ''
     const definition = definitions[`${namespace}.${key}`]
@@ -197,6 +203,7 @@ function EquityChart({ charts, result }: { charts: CompositionCharts; result: Co
 function ResultCharts({ charts, result }: { charts: CompositionCharts; result: CompositionResult }) {
   const text = useCompositionCopy()
   const [correlationKind, setCorrelationKind] = useState('pearson')
+  const trades = useQuery({ queryKey: ['composition-timeline', result.run_id], queryFn: ({ signal }) => api.compositionTable(result.run_id, 'composition_trades', 1, 50, signal), enabled: Boolean(result.tables.composition_trades), gcTime: 0 })
   const matrix = useMemo(() => {
     const rows = result.sources.map(() => result.sources.map(() => null as Cell))
     for (const pair of charts.correlations) {
@@ -206,18 +213,23 @@ function ResultCharts({ charts, result }: { charts: CompositionCharts; result: C
     return rows
   }, [charts, result, correlationKind])
   return <>
-<SectionCard title={text('底層多／空曝險與帳戶餘額', 'Look-through exposure and wallet balance')}>
-      <p className="section-subtitle">{text('衍生品曝險按名義本金計；帳戶餘額不代表可用保證金。', 'Derivative exposure is notional; wallet balance is not available margin.')}</p>
+<SectionCard title={text('觀測時點的持倉', 'Positions at observation times')}>
+      <p className="section-subtitle">{text('顯示各觀測時點；不代表整日持倉。衍生品曝險為名義本金。', 'Snapshots do not represent positions throughout the day. Derivative exposure is notional.')}</p>
       <Plot data={(['long_exposure', 'short_exposure', 'cash_weight', ...(charts.equity.some(row => row.receivable_weight != null) ? ['receivable_weight' as const] : [])] as const).map((key, i) => ({
         x: charts.equity.map(row => new Date(row.time_ms!).toISOString()), y: charts.equity.map(row => row[key]),
-        name: text(...columns[key]), type: 'scatter', mode: 'lines', line: { color: ['#5ad3a2', '#ee7d81', '#e8b97d', '#b8a4d9'][i] },
+        name: text(...columns[key]), type: 'scatter', mode: 'lines', hovertemplate: '%{x} UTC · %{y:.2%}<extra>%{fullData.name}</extra>', line: { color: ['#5ad3a2', '#ee7d81', '#e8b97d', '#b8a4d9'][i] },
       }))} layout={makeChartLayout({ height: 300, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 300 }} />
     </SectionCard>
-    <SectionCard title={text('策略相關性', 'Strategy correlations')} actions={<select aria-label={text('相關性種類', 'Correlation measure')} value={correlationKind} onChange={e => setCorrelationKind(e.target.value)}>
+    <SectionCard title={text('已保存交易時段', 'Saved trade intervals')} subtitle={text('已平倉交易的進出時間，不代表完整持倉或持倉比例。', 'Entry and exit times of saved closed trades; not complete holdings or exposure.') }>
+      {trades.error && <p role="alert">{errorText(trades.error)}</p>}
+      {trades.data && <><p className="section-subtitle">{text(`顯示 ${trades.data.rows.length} / ${trades.data.total_rows} 筆；完整記錄見下方明細。`, `Showing ${trades.data.rows.length} / ${trades.data.total_rows}; see records below for all trades.`)}</p>
+        <Plot data={result.sources.map((source, i) => { const rows = trades.data!.rows.filter(row => row.source_index === i && typeof row.entry_time_ms === 'number' && typeof row.exit_time_ms === 'number'); return { type: 'scatter', mode: 'lines', name: source.label, x: rows.flatMap(row => [new Date(Number(row.entry_time_ms)).toISOString(), new Date(Number(row.exit_time_ms)).toISOString(), null]), y: rows.flatMap(() => [`${i + 1}. ${source.label.slice(0, 22)}`, `${i + 1}. ${source.label.slice(0, 22)}`, null]), customdata: rows.flatMap(row => { const info = `${String(row.asset)} · ${new Date(Number(row.entry_time_ms)).toISOString()} → ${new Date(Number(row.exit_time_ms)).toISOString()}`; return [info, info, null] }), connectgaps: false, line: {width:6}, hovertemplate: '%{customdata}<extra>%{fullData.name}</extra>' } })} layout={makeChartLayout({ height: 260, showlegend: false, xTitle: 'UTC', yaxis: { type: 'category' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 260 }} /></>}
+    </SectionCard>
+    <SectionCard title={text('策略相關性', 'Strategy correlations')} actions={<><InfoHint label={text('相關性說明', 'Correlation')} body={text('相關係數 -1 表示反向、0 表示沒有明顯線性關係、+1 表示同向；同虧比例是兩策略同時虧損的期間比例。', 'Correlation -1 is opposite, 0 has no clear linear relationship, and +1 moves together; joint loss is the share of periods when both lose.')} /><select aria-label={text('相關性種類', 'Correlation measure')} value={correlationKind} onChange={e => setCorrelationKind(e.target.value)}>
       {['pearson', 'spearman', 'joint_loss_frequency', 'joint_drawdown_frequency'].map(key => <option value={key} key={key}>{text(...columns[key])}</option>)}
-    </select>}>
+    </select></>}>
       <Plot data={[{ type: 'heatmap', z: matrix, x: result.sources.map((_, i) => String(i + 1)), y: result.sources.map((_, i) => String(i + 1)),
-        zmin: correlationKind.includes('frequency') ? 0 : -1, zmax: 1, colorscale: 'RdBu', reversescale: true, hoverongaps: false }]}
+        zmin: correlationKind.includes('frequency') ? 0 : -1, zmax: 1, colorscale: correlationKind.includes('frequency') ? [[0, '#222733'], [1, '#477d7d']] : [[0, '#554565'], [0.5, '#262b34'], [1, '#477d7d']], customdata: result.sources.map(left => result.sources.map(right => `${left.label} / ${right.label}`)), colorbar: correlationKind.includes('frequency') ? { tickformat: '.0%' } : { tickvals: [-1, 0, 1] }, hovertemplate: correlationKind.includes('frequency') ? '%{customdata}: %{z:.2%}<extra></extra>' : '%{customdata}: %{z:.2f}<extra></extra>', hoverongaps: false }]}
         layout={makeChartLayout({ height: 370, xTitle: text('策略編號', 'Source number'), yTitle: text('策略編號', 'Source number'), xaxis: { type: 'category' }, yaxis: { type: 'category' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 370 }} />
       <p className="section-subtitle">{text('空白代表未定義；零變異及不足樣本不當作零相關。完整值、樣本數及原因見下方全期相關性表。', 'Blank means undefined, not zero correlation. Exact values, sample counts and reasons are in the correlation table.')}</p>
     </SectionCard>
@@ -272,10 +284,33 @@ function ResultTable({ result }: { result: Pick<CompositionPublicResult, 'run_id
   </SectionCard>
 }
 
+function TradeBoard({cash,trades,definitions,v2,projection,projectionError}:{cash:Record<string, Metric | number | string | number[]>;trades:Record<string, Metric | number | string | number[]>;definitions?:Record<string,MetricDefinition>;v2:boolean;projection?:CompositionSavedProjection;projectionError?:unknown}) {
+  const text = useCompositionCopy()
+  const language = useAppStore(state => state.language)
+  return <SectionCard title={text('交易表現', 'Trading performance')} subtitle={<span title={text('包含來源費用；策略間再平衡費另列，未平倉及跨期盈虧分開核對。', 'Includes source costs; inter-strategy fees, open and boundary cycles are separate.')}>{text('按各期實際配置資金歸屬。 ⓘ', 'Attributed to allocated capital. ⓘ')}</span>}>
+      <div className="trade-analysis-grid"><div className="trade-analysis-panel trade-board-main trade-quality-primary">{['win_rate', 'profit_factor', 'closed_net_pnl', 'average_net_pnl'].map(key => { const metric = cash[key] as Metric | undefined; return <div className="trade-primary-stat" key={key}><div className="metric-label">{metricLabels[key] ? text(...metricLabels[key]) : key}{['closed_net_pnl', 'average_net_pnl'].includes(key) && text('（點）', ' (points)')}</div><strong className="metric-value">{metricText(metric, percentages.has(key))}</strong></div> })}</div>
+      {typeof cash.closed_count === 'number' && ['winning_closed_count', 'losing_closed_count', 'flat_closed_count'].every(key => typeof (cash[key] as Metric | undefined)?.value === 'number') && <SharedTradeOutcome completed={cash.closed_count} winning={(cash.winning_closed_count as Metric).value!} losing={(cash.losing_closed_count as Metric).value!} flat={(cash.flat_closed_count as Metric).value!} total={cash.closed_count} language={language} onRendered={() => {}} onError={() => {}} />}</div>
+      {projection && <div className="trade-analysis-grid">
+        <section className="trade-analysis-panel trade-board-main"><h3>{text('來源交易報酬分布', 'Source trade return distribution')}</h3><SharedReturnHistogram histogram={projection.source_return_distribution.histogram} language={language} onRendered={() => {}} onError={() => {}} /></section>
+        <section className="trade-analysis-panel trade-board-main"><h3>{text('配置後盈虧分布（指數點）', 'Allocated P&L distribution (index points)')}</h3><Plot data={[{type:'bar', x:projection.index_point_distribution.map((_,i) => i), y:projection.index_point_distribution.map(row => row.count), customdata:projection.index_point_distribution.map(row => `${row.lower.toFixed(2)} – ${row.upper.toFixed(2)}`), hovertemplate:'%{customdata}<br>%{y}<extra></extra>'}]} layout={makeChartLayout({height:340, xTitle:text('盈虧（點）', 'P&L (points)'), yTitle:text('已平倉筆數', 'Closed trades'), xaxis:{showticklabels:false}, yaxis:{dtick:Math.max(...projection.index_point_distribution.map(row => row.count),0) <= 5 ? 1 : undefined}})} config={plotConfig} useResizeHandler style={{width:'100%',height:340}} /></section>
+        <section className="trade-analysis-panel trade-board-main"><h3>{text('盈利集中度', 'Profit concentration')} <InfoHint label={text('盈利集中度', 'Profit concentration')} body={text('曲線越偏離平均分佈參考線，盈利越集中於少數交易。', 'The farther the curve from equality, the more profit is concentrated in fewer trades.')} /></h3>{projection.positive_concentration.length ? <SharedProfitCurve points={projection.positive_concentration.map(row => ({cycle_fraction:row.trade_share,profit_fraction:row.profit_share}))} language={language} onRendered={() => {}} onError={() => {}} /> : <p>{text('沒有盈利交易。', 'No winning trades.')}</p>}</section>
+      </div>}
+      <div><h3>{text('其他資金盈虧', 'Other cash attribution')}</h3><Metrics values={Object.fromEntries(Object.entries(cash).filter(([key]) => !['win_rate', 'profit_factor', 'closed_net_pnl', 'average_net_pnl'].includes(key)))} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={definitions} compact /></div>
+      {cash.account_dividend_tax_policy === 'not_modeled' && <p>{text('此結果未計入股息預扣稅。','This result does not include dividend withholding tax.')}</p>}
+      <h3>{text('來源交易報酬', 'Source trade returns')}</h3>
+      <p>{text('已納入交易', 'Included trades')}：{String(trades.included_count)} · {text('跨邊界排除交易', 'Boundary exclusions')}：{String(trades.excluded_boundary_count)}</p>
+      <Metrics values={Object.fromEntries(Object.entries(trades).filter(([key]) => ['capital_weighted_profit_factor', 'average_winning_trade_return', 'average_losing_trade_return'].includes(key)))} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={definitions} compact />
+      <div><h3>{text('其他交易統計', 'Other trade statistics')}</h3><Metrics values={Object.fromEntries(Object.entries(trades).filter(([key]) => !['capital_weighted_profit_factor', 'average_winning_trade_return', 'average_losing_trade_return'].includes(key)))} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={definitions} compact /></div>
+      {Boolean(projectionError) && <p>{text('交易分布暫不可用。', 'Trade distributions are unavailable.')}</p>}
+      <p>{text('跨來源交易的先後次序未經證實，連續交易及關聯分析暫不可用。', 'Cross-source order is unverified; streak and serial association are unavailable.')}</p>
+    </SectionCard>
+}
+
 export function CompositionResultView({ runId, onAnalyze }: { runId: string; onAnalyze?: () => void }) {
   const text = useCompositionCopy()
   const query = useQuery({ queryKey: ['composition-result', runId], queryFn: ({ signal }) => api.compositionResult(runId, signal), gcTime: 0 })
   const charts = useQuery({ queryKey: ['composition-charts', runId], queryFn: ({ signal }) => api.compositionCharts(runId, signal), enabled: Boolean(query.data), gcTime: 0 })
+  const projection = useQuery({ queryKey: ['composition-saved-projection', runId], queryFn: ({ signal }) => api.compositionSavedProjection(runId, signal), enabled: Boolean(query.data) && query.data?.schema_version !== 'strategy_composition_analysis_bundle.v2', gcTime: 0, retry: false })
   if (query.error) return <SectionCard><p role="alert">{errorText(query.error)}</p></SectionCard>
   if (!query.data) return <p role="status">{text('載入組合結果…', 'Loading composition…')}</p>
   const result = query.data
@@ -313,25 +348,19 @@ export function CompositionResultView({ runId, onAnalyze }: { runId: string; onA
       {charts.data && <EquityChart charts={charts.data} result={result} />}
     </SectionCard>
     {charts.error && <SectionCard><p role="alert">{errorText(charts.error)}</p></SectionCard>}
+    <SectionCard title={text('回撤與風險', 'Drawdown and risk')}>
+      {projection.data ? <Plot data={[{ type: 'scatter', mode: 'lines', x: projection.data.drawdown.map(row => new Date(row.time_ms).toISOString()), y: projection.data.drawdown.map(row => row.drawdown), name: text('回撤', 'Drawdown') }]} layout={makeChartLayout({ height: 300, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 300 }} /> : <p>{projection.isPending ? text('載入風險資料…', 'Loading risk data…') : text('回撤資料暫不可用。', 'Drawdown data is unavailable.')}</p>}
+    </SectionCard>
     <CompositionSummaryCharts result={result} />
     {charts.data && <ResultCharts charts={charts.data} result={result} />}
     <BenchmarkMetadata benchmark={result.benchmark} window={v2 ? result.effective_window : undefined} />
     <SectionCard title={text('來源策略與資金貢獻', 'Sources and cash contribution')}>
-      <div className="composition-table-scroll"><table><thead><tr>{[text('策略／參數', 'Source / parameters'), text('初始配置', 'Initial weight'), text('淨盈虧貢獻', 'Net P&L contribution'), text('變異數貢獻', 'Variance contribution')].map(label => <th key={label}>{label}</th>)}</tr></thead>
+      <div className="composition-table-scroll"><table><thead><tr>{[text('策略／參數', 'Source / parameters'), text('初始配置', 'Initial weight'), text('淨盈虧貢獻（點）', 'Net P&L contribution (points)'), text('變異數貢獻', 'Variance contribution')].map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{result.sources.map((source, i) => <tr key={i}><td><Link to="/metrics/backtests" search={sourceSearch(source.identity)}>{i + 1}. {source.label}</Link>
-          <details><summary>{text('來源識別資料', 'Source identity')}</summary><small>{source.identity.candidate_id} · {result.source_currencies[i]}</small></details></td><td>{result.weights_bps[i] / 100}%</td><td>{result.cumulative_sleeve_pnl[i]?.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td><td>{metricText(result.variance_contributions[i], true)}</td></tr>)}
-          <tr><td>{text('策略間再平衡成本（另計）', 'Inter-strategy rebalance cost (separate)')}</td><td>—</td><td>-{result.total_rebalance_fees.toLocaleString()}</td><td>{metricText(result.variance_contributions[result.variance_contributions.length - 1], true)}</td></tr></tbody></table></div>
+          <details><summary>{text('來源識別資料', 'Source identity')}</summary><small>{source.identity.candidate_id} · {result.source_currencies[i]}</small></details></td><td>{result.weights_bps[i] / 100}%</td><td>{result.cumulative_sleeve_pnl[i]?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td><td>{metricText(result.variance_contributions[i], true)}</td></tr>)}
+          <tr><td>{text('策略間再平衡成本（另計）', 'Inter-strategy rebalance cost (separate)')}</td><td>—</td><td>{(result.total_rebalance_fees ? -result.total_rebalance_fees : 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td><td>{metricText(result.variance_contributions[result.variance_contributions.length - 1], true)}</td></tr></tbody></table></div>
     </SectionCard>
-    <SectionCard title={text('交易表現：組合資金盈虧', 'Trading performance: funded cash P&L')} subtitle={<span title={text('包含來源費用；策略間再平衡費另列，未平倉及跨期盈虧分開核對。', 'Includes source costs; inter-strategy fees, open and boundary cycles are separate.')}>{text('按各期實際配置資金歸屬。 ⓘ', 'Attributed to allocated capital. ⓘ')}</span>}>
-      <Metrics values={Object.fromEntries(Object.entries(cash).filter(([key]) => ['win_rate', 'profit_factor', 'average_profit', 'average_loss'].includes(key)))} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={result.metric_definitions} compact primary />
-      <div><h3>{text('其他資金盈虧', 'Other cash attribution')}</h3><Metrics values={Object.fromEntries(Object.entries(cash).filter(([key]) => !['win_rate', 'profit_factor', 'average_profit', 'average_loss'].includes(key)))} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={result.metric_definitions} compact /></div>
-      {cash.account_dividend_tax_policy === 'not_modeled' && <p>{text('此結果未計入股息預扣稅。','This result does not include dividend withholding tax.')}</p>}
-    </SectionCard>
-    <SectionCard title={text('交易表現：來源交易統計', 'Trading performance: source trades')} subtitle={<span title={text('不平均策略勝率；零股現金結算另計入資金損益。', 'Win rates are not averaged; cash-in-lieu is included in funded P&L.')}>{text('共同期間內的來源已平倉交易。 ⓘ', 'Closed source trades in the common window. ⓘ')}</span>}>
-      <p>{text('已納入交易', 'Included trades')}：{String(trades.included_count)} · {text('跨邊界排除交易', 'Boundary exclusions')}：{String(trades.excluded_boundary_count)}</p>
-      <Metrics values={Object.fromEntries(Object.entries(trades).filter(([key]) => ['win_rate', 'capital_weighted_profit_factor', 'average_winning_trade_return', 'average_losing_trade_return'].includes(key)))} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={result.metric_definitions} compact primary />
-      <div><h3>{text('其他交易統計', 'Other trade statistics')}</h3><Metrics values={Object.fromEntries(Object.entries(trades).filter(([key]) => !['win_rate', 'capital_weighted_profit_factor', 'average_winning_trade_return', 'average_losing_trade_return'].includes(key)))} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={result.metric_definitions} compact /></div>
-    </SectionCard>
+    <TradeBoard cash={cash} trades={trades} definitions={result.metric_definitions} v2={v2} projection={projection.data} projectionError={projection.error} />
     <SectionCard title={text('其他績效指標', 'Additional performance metrics')}>
       <MetricGroups values={Object.fromEntries(Object.entries(shownMetrics).filter(([key]) => !kpiKeys.some(primary => metricKey(primary, Boolean(explicitMetrics)) === key)))} definitions={result.metric_definitions} />
       {Object.keys(benchmarkMissing).length > 0 && <details><summary>{text('尚未選擇組合基準', 'No composition benchmark selected')}</summary><Metrics values={benchmarkMissing} definitions={result.metric_definitions} /></details>}
@@ -339,7 +368,7 @@ export function CompositionResultView({ runId, onAnalyze }: { runId: string; onA
         <Metrics values={legacyMetrics} definitions={result.metric_definitions} />
       </details>}
       <p className="section-subtitle">{explicitMetrics
-        ? text('新下行風險使用全部報酬樣本、目標為 0%。時間加權曝險以估值格點估算；可將游標放在指標上查看公式與成本範圍。', 'New downside metrics use all return samples and a 0% target. Time-weighted exposure is a valuation-grid estimate; hover a metric for its formula and cost scope.')
+        ? text('新下行風險使用全部報酬樣本、目標為 0%。曝險按保存的估值觀測點估算，不代表整日持倉；可將游標放在指標上查看公式與成本範圍。', 'New downside metrics use all return samples and a 0% target. Time-weighted exposure is a valuation-grid estimate; hover a metric for its formula and cost scope.')
         : text('此為舊版已保存結果；新增計算方式需重新建立組合，畫面不會自行重算舊數值。', 'This saved result uses legacy metrics. Create a new composition for the additional definitions; the browser does not recalculate saved values.')}</p>
     </SectionCard>
     <ResultTable result={result} />
@@ -374,15 +403,10 @@ function SavedAnalysisResult({ result, charts, chartError }: {
       <details><summary>{text('圖表資料說明', 'Chart data')}</summary><small>{text('完整資料點', 'Full observations')} {charts.source_observations} · {text('圖上資料點', 'Display observations')} {charts.display_observations}</small></details>
       </>}
     </SectionCard>
+    <p className="section-subtitle">{text('此保存分析暫不支援回撤投影。', 'Drawdown projection is unavailable for this saved analysis.')}</p>
     <CompositionSummaryCharts result={result} />
     <SectionCard title={text('其他績效指標', 'Additional performance metrics')}><MetricGroups values={Object.fromEntries(Object.entries(result.metrics).filter(([key]) => !kpiKeys.some(primary => metricKey(primary, Boolean(result.metric_contract_version?.startsWith('composition_metrics.v2')), true) === key)))} definitions={result.metric_definitions} /></SectionCard>
-    <SectionCard title={text('分析窗口資金盈虧', 'Window cash attribution')}>
-      <Metrics values={result.analysis_cash_attribution} namespace="analysis_cash_attribution" definitions={result.metric_definitions} />
-      {result.analysis_cash_attribution.account_dividend_tax_policy === 'not_modeled' && <p>{text('此結果未計入股息預扣稅。','This result does not include dividend withholding tax.')}</p>}
-    </SectionCard>
-    <SectionCard title={text('分析窗口交易統計', 'Window trade statistics')}>
-      <Metrics values={result.analysis_trade_statistics} namespace="analysis_trade_statistics" definitions={result.metric_definitions} />
-    </SectionCard>
+    <TradeBoard cash={result.analysis_cash_attribution} trades={result.analysis_trade_statistics} definitions={result.metric_definitions} v2 />
     <SectionCard title={text('已保存期間與相關性診斷', 'Saved period and correlation diagnostics')}>
       <details><summary>{text('查看詳細資料', 'View saved producer data')}</summary><pre>{JSON.stringify({
         monthly_returns: result.monthly_returns, yearly_returns: result.yearly_returns,

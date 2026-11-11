@@ -1,0 +1,79 @@
+use super::{io, FileRef, Row};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedProjectionRequest {
+    pub root: PathBuf,
+    pub equity: FileRef,
+    pub trades: FileRef,
+    pub attribution: FileRef,
+    pub periods_per_year: f64,
+    pub risk_free_rate: f64,
+    pub expected_closed_count: usize,
+}
+
+fn project(equity: &[Row], trades: &[Row], attribution: &[Row], periods: f64, rf: f64) -> Result<Value, String> {
+    if equity.is_empty() { return Err("empty equity".into()); }
+    let values: Vec<f64> = equity.iter().map(|row| io::number(row, "equity")).collect::<Result<_,_>>()?;
+    let times: Vec<i64> = equity.iter().map(|row| io::millis(row, "time_ms")).collect::<Result<_,_>>()?;
+    if times.windows(2).any(|pair| pair[0] >= pair[1]) { return Err("equity timestamps not strictly increasing".into()); }
+    let years = (times[times.len()-1] - times[0]) as f64 / (365.0 * 86_400_000.0);
+    let nav = crate::metrics::nav_performance(&values, years, periods, rf).map_err(|e| e.to_string())?;
+    let count = times.len();
+    let limit = count.min(1200);
+    let points: Vec<Value> = (0..limit).map(|i| { let n = if limit == 1 { 0 } else { i * (count-1)/(limit-1) }; json!({"time_ms":times[n],"drawdown":nav.drawdown[n]}) }).collect();
+    let returns: Vec<f64> = trades.iter().map(|row| io::number(row, "net_return")).collect::<Result<_,_>>()?;
+    let mut returns_summary = crate::perpetual_trade_report::summarize_percentages(&returns);
+    // Cross-source event ordering is not a single account chronology.
+    if let Some(object) = returns_summary.as_object_mut() { object.remove("acf"); }
+    let mut pnl = Vec::new();
+    for row in attribution {
+        match io::text(row, "scope")? {
+            "closed" => pnl.push(io::number(row, "net_pnl")?),
+            "boundary_closed" | "open_at_end" => {},
+            _ => return Err("unknown attribution scope".into()),
+        }
+    }
+    let mut positive: Vec<f64> = pnl.iter().copied().filter(|v| *v > 0.0).collect();
+    positive.sort_by(f64::total_cmp);
+    let total: f64 = positive.iter().sum();
+    let mut sum = 0.0;
+    let mut lorenz = if positive.is_empty() { Vec::new() } else { vec![json!({"trade_share":0.0,"profit_share":0.0})] };
+    for (i,value) in positive.iter().enumerate() { sum += value; if i == positive.len()-1 || (i+1)*200/positive.len() != i*200/positive.len() { lorenz.push(json!({"trade_share":(i+1) as f64 / positive.len() as f64,"profit_share":sum/total})); } }
+    let (min,max) = pnl.iter().copied().fold((f64::INFINITY,f64::NEG_INFINITY), |(lo,hi),x| (lo.min(x),hi.max(x)));
+    let bins = if pnl.is_empty() { vec![] } else if min == max { vec![json!({"lower":min,"upper":max,"count":pnl.len()})] } else {
+        let n = 10usize.min(pnl.len()); let width = (max-min)/n as f64; let mut counts=vec![0usize;n];
+        for value in &pnl { counts[(((*value-min)/width) as usize).min(n-1)] += 1; }
+        counts.into_iter().enumerate().map(|(i,count)| json!({"lower":min+i as f64*width,"upper":if i+1==n {max} else {min+(i+1) as f64*width},"count":count})).collect()
+    };
+    Ok(json!({"schema":"composition_saved_projection.v1","equity_count":count,"drawdown":points,"total_return":nav.total_return,"max_drawdown":nav.max_drawdown,"trade_count":returns.len(),"source_return_distribution":returns_summary,"attribution_count":pnl.len(),"index_point_distribution":bins,"positive_concentration":lorenz,"acf_unavailable_reason":"cross_source_chronology_not_verified","streak_unavailable_reason":"cross_source_chronology_not_verified"}))
+}
+
+pub fn run(request: SavedProjectionRequest, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+    let mut budget = io::ReadBudget::default();
+    let equity=io::read(&request.root,&request.equity,None,&mut budget,cancelled)?;
+    let trades=io::read(&request.root,&request.trades,None,&mut budget,cancelled)?;
+    let attribution=io::read(&request.root,&request.attribution,None,&mut budget,cancelled)?;
+    let mut result=project(&equity,&trades,&attribution,request.periods_per_year,request.risk_free_rate)?;
+    if result["attribution_count"].as_u64() != Some(request.expected_closed_count as u64) { return Err("closed attribution count differs from saved summary".into()); }
+    result["source_hashes"]=json!({"equity":request.equity.content_hash,"trades":request.trades.content_hash,"attribution":request.attribution.content_hash});
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn row(pairs: &[(&str, Value)]) -> Row { pairs.iter().map(|(k,v)| ((*k).to_string(),v.clone())).collect() }
+    #[test]
+    fn excludes_boundary_and_open_from_trade_distribution() {
+        let equity=vec![row(&[("time_ms",json!(0)),("equity",json!(100.0))]),row(&[("time_ms",json!(86400000)),("equity",json!(90.0))])];
+        let trades=vec![row(&[("net_return",json!(0.1))])];
+        let attribution=vec![row(&[("scope",json!("closed")),("net_pnl",json!(2.0))]),row(&[("scope",json!("boundary_closed")),("net_pnl",json!(99.0))]),row(&[("scope",json!("open_at_end")),("net_pnl",json!(-100.0))])];
+        let result=project(&equity,&trades,&attribution,365.0,0.04).unwrap();
+        assert_eq!(result["attribution_count"],1); assert_eq!(result["positive_concentration"][0]["trade_share"],0.0); assert_eq!(result["positive_concentration"][1]["profit_share"],1.0);
+        assert!((result["max_drawdown"].as_f64().unwrap()+0.1).abs()<1e-12);
+    }
+}

@@ -5,6 +5,7 @@ mod cash;
 mod perpetual;
 mod io;
 mod publish;
+pub mod projection;
 mod saved;
 mod source;
 

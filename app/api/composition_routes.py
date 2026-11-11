@@ -147,6 +147,10 @@ def composition_router(service) -> APIRouter:
     def overview(run_id: str):
         return read(lambda: views.overview(run_id))
 
+    @router.get("/{run_id}/saved-projection")
+    def saved_projection(run_id: str):
+        return read(lambda: views.saved_projection(run_id))
+
     @router.get("/{run_id}/charts")
     def charts(run_id: str):
         return read(lambda: views.charts(run_id))

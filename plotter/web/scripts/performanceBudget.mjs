@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 const DEFAULT_BUDGET = Object.freeze({
   maxMainJavaScriptBytes: 270_000,
   maxChartJavaScriptBytes: 5_100_000,
-  maxTotalJavaScriptBytes: 5_737_000,
+  maxTotalJavaScriptBytes: 5_750_000,
   maxTotalCssBytes: 106_000,
 })
 

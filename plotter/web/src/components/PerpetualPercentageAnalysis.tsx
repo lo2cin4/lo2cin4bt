@@ -7,6 +7,19 @@ import {Plot} from './LazyPlot'
 import {makeChartLayout,plotConfig} from '../chartTheme'
 import {percentageAnalysis,percentageReason} from './perpetualPercentage'
 
+export function SharedReturnHistogram({histogram,language,onRendered,onError}:{histogram:Array<{lower_fraction:number;upper_fraction:number;count:number}>;language:'en'|'zh-Hant';onRendered:()=>void;onError:()=>void}) {
+  const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
+  const percent=(n:number)=>new Intl.NumberFormat(language,{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2}).format(n)
+  return <Plot
+        onInitialized={()=>onRendered()} onUpdate={()=>onRendered()} onError={onError}
+        data={[{type:'bar',x:histogram.map((_,i)=>i),y:histogram.map(b=>b.count),customdata:histogram.map(b=>percent(b.lower_fraction)+' → '+percent(b.upper_fraction)),hovertemplate:'%{customdata}<br>%{y}<extra></extra>'}]}
+        layout={makeChartLayout({autosize:true,xTitle:text('淨報酬百分比區間','Net return percentage range'),yTitle:text('已平倉交易數','Completed trade count'),
+          yaxis:{dtick:Math.max(...histogram.map(row=>row.count),0)<=5 ? 1 : undefined},
+          xaxis:{type:'linear',tickmode:'array',tickvals:histogram.map((_,i)=>i).filter(i=>i===0||i===histogram.length-1||i%Math.ceil(histogram.length/4)===0),
+            ticktext:histogram.filter((_,i)=>i===0||i===histogram.length-1||i%Math.ceil(histogram.length/4)===0).map(b=>new Intl.NumberFormat(language,{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2}).format(b.lower_fraction)),tickangle:0,automargin:true},margin:{l:60,r:20,t:20,b:65}})}
+        config={plotConfig} className="trade-analysis-plot" useResizeHandler style={{width:'100%',height:'340px'}} />
+}
+
 /** Display native aggregates only. Audit samples and page rows never enter these charts. */
 export function PerpetualPercentageAnalysis({report,language,onRendered,onError,verifiedSourceHashes}:{
   report:AccountTradeReport;verifiedSourceHashes?:string[];language:'en'|'zh-Hant';onRendered:(kind:'percentage'|'acf')=>void;onError:()=>void
@@ -39,13 +52,7 @@ export function PerpetualPercentageAnalysis({report,language,onRendered,onError,
     {method}
       <div className="trade-analysis-grid" style={{display:'contents'}}>
       <section className="trade-analysis-panel trade-board-percent-hist trade-board-main" style={{order:3}}>{heading}
-      {p.histogram.length ? <div data-testid="trade-percentage-histogram"><Plot
-        onInitialized={()=>onRendered('percentage')} onUpdate={()=>onRendered('percentage')} onError={onError}
-        data={[{type:'bar',x:p.histogram.map((_,i)=>i),y:p.histogram.map(b=>b.count),customdata:p.histogram.map(b=>percent(b.lower_fraction)+' → '+percent(b.upper_fraction)),hovertemplate:'%{customdata}<br>%{y}<extra></extra>'}]}
-        layout={makeChartLayout({autosize:true,xTitle:text('淨報酬百分比區間','Net return percentage range'),yTitle:text('已平倉交易數','Completed trade count'),
-          xaxis:{type:'linear',tickmode:'array',tickvals:p.histogram.map((_,i)=>i).filter(i=>i===0||i===p.histogram.length-1||i%Math.ceil(p.histogram.length/4)===0),
-            ticktext:p.histogram.filter((_,i)=>i===0||i===p.histogram.length-1||i%Math.ceil(p.histogram.length/4)===0).map(b=>new Intl.NumberFormat(language,{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2}).format(b.lower_fraction)),tickangle:0,automargin:true},margin:{l:60,r:20,t:20,b:65}})}
-        config={plotConfig} className="trade-analysis-plot" useResizeHandler style={{width:'100%',height:'340px'}} />
+      {p.histogram.length ? <div data-testid="trade-percentage-histogram"><SharedReturnHistogram histogram={p.histogram} language={language} onRendered={() => onRendered('percentage')} onError={onError} />
       </div> : <p>{percentageReason('no_completed_cycles',language)}</p>}
       </section>
       <section className="trade-analysis-panel trade-board-acf trade-board-main" style={{order:6}}><header className="trade-analysis-header"><h4>{text('交易報酬關聯','Trade-return association')} <InfoHint label={text('交易報酬自相關','Trade-return autocorrelation')} body={text('比較平倉順序中相隔幾筆交易的報酬關聯。接近 1 表示同向，接近 -1 表示反向；這張圖不能證明策略有效。','Compares returns separated by a number of completed trades. Near 1 means positive association and near -1 negative association; this chart does not establish strategy validity.')} /></h4>{p.acf.available && <p className="trade-analysis-note" title={String(p.acf.available?p.acf.reference_band:undefined)} data-testid="trade-percentage-acf-band">{text('參考帶','Reference band')} <InfoHint label={text('自相關參考帶','Autocorrelation reference band')} body={text('用於觀察相關係數的參考範圍；超出或未超出都不能單獨作為統計顯著性的判決。','A reference range for correlations; being inside or outside it alone is not a statistical significance verdict.')} />: ±{p.acf.reference_band.toFixed(2)}</p>}</header>

@@ -81,6 +81,7 @@ pub enum EngineServiceCommand {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineOperation {
+    StrategyCompositionSavedProjection,
     StrategyCompositionFiles,
     StrategyCompositionAnalysisFiles,
     StrategyCompositionBenchmarkFiles,
@@ -494,6 +495,7 @@ where
             "market_data_bundle_schema_version": MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
             "market_data_bundle_contract_id": MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
             "operations": [
+                "strategy_composition_saved_projection",
                 "strategy_composition_files",
                 "strategy_composition_analysis_files",
                 "strategy_composition_benchmark_files",
@@ -1305,6 +1307,7 @@ fn execute_operation_with_cancellation_and_progress(
         );
     }
     match operation {
+        EngineOperation::StrategyCompositionSavedProjection => parse_and_run::<crate::composition_files::projection::SavedProjectionRequest, _, _>(payload, |input| crate::composition_files::projection::run(input, canceled)),
         EngineOperation::StrategyCompositionFiles => {
             parse_and_run::<crate::composition_files::CompositionFileRequest, _, _>(
                 payload,

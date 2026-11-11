@@ -928,3 +928,8 @@ def run_daily_rank_batch_via_cli(
 def run_perpetual_benchmark_report_via_cli(payload, *, timeout=30):
     """Pure comparison of verified saved accounts; no replay."""
     return _run_engine_service_operation("perpetual_benchmark_report", payload, timeout=timeout)
+
+
+def project_saved_composition(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Analyze verified saved tables with the existing native service."""
+    return _ENGINE_SERVICE_CLIENT.execute("strategy_composition_saved_projection", payload, timeout=None, max_payload_bytes=128 * 1024)

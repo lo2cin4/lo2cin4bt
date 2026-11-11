@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from contextlib import contextmanager
 from typing import Any
 
@@ -49,6 +50,8 @@ class CompositionQueries:
         self.registry = registry
         self.packages = registry.result_packages
         self.sources = CompositionSources(self.packages)
+        self._projection_cache = {}
+        self._projection_lock = threading.Lock()
 
     @staticmethod
     def _run_order(row: dict[str, Any]) -> tuple[str, str]:
@@ -357,6 +360,45 @@ class CompositionQueries:
                 if len(rows) > 1500:
                     raise ValueError("Benchmark chart exceeds display budget")
         return rows
+
+    def saved_projection(self, run_id: str):
+        from runtime_transport.rust_core_bridge import project_saved_composition
+        from runtime_contracts.windows_path_io import io_path
+
+        overview = self.overview(run_id)
+        periods = (overview.get("metrics", {}).get("periods_per_year") or {}).get("value")
+        config = overview.get("config") or {}
+        if not isinstance(periods, (int, float)) or periods <= 0 or "risk_free_rate_annual" not in config:
+            raise ValueError("Saved projection unavailable: aligned period or calculation basis missing")
+        expected_closed = (overview.get("analysis_cash_attribution") or overview.get("cash_attribution") or {}).get("closed_count")
+        if type(expected_closed) is not int or expected_closed < 0:
+            raise ValueError("Saved projection unavailable: closed count missing")
+        refs = {}
+        for role in ("composition_equity", "composition_trades", "composition_trade_attribution"):
+            record, path = self._record(run_id, role)
+            refs[role] = self.sources._table(run_id, path, record["row_count"])
+        key = ("composition_saved_projection.v1",) + tuple(refs[role]["content_hash"] for role in refs) + (periods, config["risk_free_rate_annual"], expected_closed)
+        with self._projection_lock:
+            if key not in self._projection_cache:
+                result = project_saved_composition({
+                    "root": str(io_path(self.packages.app_root)), "equity": refs["composition_equity"],
+                    "trades": refs["composition_trades"], "attribution": refs["composition_trade_attribution"],
+                    "periods_per_year": periods,
+                    "risk_free_rate": config["risk_free_rate_annual"],
+                    "expected_closed_count": expected_closed,
+                })
+                saved_metrics = overview.get("metrics") or {}
+                for name in ("total_return", "max_drawdown"):
+                    expected = (saved_metrics.get(name) or {}).get("value")
+                    if expected is not None and abs(result[name] - expected) > 1e-9:
+                        raise ValueError("Saved projection does not match " + name)
+                trade_summary = overview.get("analysis_trade_statistics") or overview.get("trade_statistics") or {}
+                if result["trade_count"] != trade_summary.get("included_count"):
+                    raise ValueError("Saved projection trade count differs from summary")
+                if len(self._projection_cache) >= 8:
+                    self._projection_cache.pop(next(iter(self._projection_cache)))
+                self._projection_cache[key] = result
+            return self._projection_cache[key]
 
     def charts(self, run_id: str):
         manifest = self.manifest(run_id)
