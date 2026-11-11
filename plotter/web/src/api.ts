@@ -6,10 +6,10 @@ const API_BASE = '/api/app'
 
 export type CompositionSavedProjection = {
   drawdown: Array<{time_ms:number; drawdown:number}>; equity_count:number;
-  source_return_distribution: { histogram:Array<{lower_fraction:number;upper_fraction:number;count:number}> };
-  index_point_distribution: Array<{lower:number;upper:number;count:number}>;
-  positive_concentration: Array<{trade_share:number;profit_share:number}>;
-  acf_unavailable_reason:string; streak_unavailable_reason:string;
+  source_return_distribution?: { histogram:Array<{lower_fraction:number;upper_fraction:number;count:number}> };
+  index_point_distribution?: Array<{lower:number;upper:number;count:number}>;
+  positive_concentration?: Array<{trade_share:number;profit_share:number}>;
+  acf_unavailable_reason?:string; streak_unavailable_reason?:string;
 }
 
 export type MetricsNavigationHeader = {

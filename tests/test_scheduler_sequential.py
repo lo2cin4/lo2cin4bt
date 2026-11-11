@@ -244,3 +244,55 @@ def test_scheduler_no_run_id_creates_no_timing_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(service.registry,'write_snapshot_file',lambda *_: (_ for _ in ()).throw(AssertionError('must not write')))
     batch=service.scheduler.submit_batch('autorunner',[str(config)]); terminal=_wait_for_terminal(service,batch['batch_id'])
     assert terminal['jobs'][0]['run_id'] is None and terminal['jobs'][0]['status']=='failed'
+
+
+def _analysis_scheduler_case(tmp_path: Path):
+    import json
+    from types import SimpleNamespace
+    from app.api.scheduler import AppBatchScheduler
+    scheduler = object.__new__(AppBatchScheduler)
+    scheduler.runtime = SimpleNamespace(repo_root=tmp_path)
+    root = tmp_path / "workspace" / "composition_analysis"
+    root.mkdir(parents=True)
+    job = {
+        "schema_version": "strategy_composition_job.v2", "name": "test",
+        "execution_mode": "analyze_saved",
+        "saved_composition_identity": {
+            "run_id": "20261111_abcdef123456", "composition_output_hash": "sha256:" + "1" * 64,
+            "manifest_content_hash": "sha256:" + "2" * 64, "result_package_hash": "sha256:" + "3" * 64,
+            "metric_contract_version": "composition_metrics.v2",
+        },
+        "analysis_window": {"start_time_ms": 0, "end_time_ms": 86400000},
+        "calculation": {"schema_version": "strategy_composition_analysis.v2", "risk_free_rate_annual": 0.04,
+                        "minimum_acceptable_return_annual": 0.0, "interval_boundary": "left_open_right_closed",
+                        "initial_allocation_fee_policy": "no_initial_allocation_fee"},
+    }
+    path = root / "analysis.json"
+    path.write_text(json.dumps(job), encoding="utf-8")
+    return scheduler, path, job
+
+
+def test_scheduler_analysis_root_accepts_valid_v2(tmp_path: Path):
+    scheduler, path, _ = _analysis_scheduler_case(tmp_path)
+    assert scheduler._resolve_job_config("composition", str(path)) == ("composition", path.resolve())
+
+
+def test_scheduler_analysis_root_rejects_invalid_v2(tmp_path: Path):
+    import json
+    import pytest
+    scheduler, path, job = _analysis_scheduler_case(tmp_path)
+    job["schema_version"] = "strategy_composition_job.v1"
+    path.write_text(json.dumps(job), encoding="utf-8")
+    with pytest.raises(ValueError):
+        scheduler._resolve_job_config("composition", str(path))
+
+
+def test_scheduler_composition_rejects_other_workspace_root(tmp_path: Path):
+    import pytest
+    scheduler, path, _ = _analysis_scheduler_case(tmp_path)
+    other = tmp_path / "workspace" / "other"
+    other.mkdir()
+    moved = other / path.name
+    moved.write_bytes(path.read_bytes())
+    with pytest.raises(ValueError, match="batch config must be under"):
+        scheduler._resolve_job_config("composition", str(moved))

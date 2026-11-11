@@ -290,7 +290,7 @@ function TradeBoard({cash,trades,definitions,v2,projection,projectionError}:{cas
   return <SectionCard title={text('交易表現', 'Trading performance')} subtitle={<span title={text('包含來源費用；策略間再平衡費另列，未平倉及跨期盈虧分開核對。', 'Includes source costs; inter-strategy fees, open and boundary cycles are separate.')}>{text('按各期實際配置資金歸屬。 ⓘ', 'Attributed to allocated capital. ⓘ')}</span>}>
       <div className="trade-analysis-grid"><div className="trade-analysis-panel trade-board-main trade-quality-primary">{['win_rate', 'profit_factor', 'closed_net_pnl', 'average_net_pnl'].map(key => { const metric = cash[key] as Metric | undefined; return <div className="trade-primary-stat" key={key}><div className="metric-label">{metricLabels[key] ? text(...metricLabels[key]) : key}{['closed_net_pnl', 'average_net_pnl'].includes(key) && text('（點）', ' (points)')}</div><strong className="metric-value">{metricText(metric, percentages.has(key))}</strong></div> })}</div>
       {typeof cash.closed_count === 'number' && ['winning_closed_count', 'losing_closed_count', 'flat_closed_count'].every(key => typeof (cash[key] as Metric | undefined)?.value === 'number') && <SharedTradeOutcome completed={cash.closed_count} winning={(cash.winning_closed_count as Metric).value!} losing={(cash.losing_closed_count as Metric).value!} flat={(cash.flat_closed_count as Metric).value!} total={cash.closed_count} language={language} onRendered={() => {}} onError={() => {}} />}</div>
-      {projection && <div className="trade-analysis-grid">
+      {projection?.source_return_distribution && projection.index_point_distribution && projection.positive_concentration && <div className="trade-analysis-grid">
         <section className="trade-analysis-panel trade-board-main"><h3>{text('來源交易報酬分布', 'Source trade return distribution')}</h3><SharedReturnHistogram histogram={projection.source_return_distribution.histogram} language={language} onRendered={() => {}} onError={() => {}} /></section>
         <section className="trade-analysis-panel trade-board-main"><h3>{text('配置後盈虧分布（指數點）', 'Allocated P&L distribution (index points)')}</h3><Plot data={[{type:'bar', x:projection.index_point_distribution.map((_,i) => i), y:projection.index_point_distribution.map(row => row.count), customdata:projection.index_point_distribution.map(row => `${row.lower.toFixed(2)} – ${row.upper.toFixed(2)}`), hovertemplate:'%{customdata}<br>%{y}<extra></extra>'}]} layout={makeChartLayout({height:340, xTitle:text('盈虧（點）', 'P&L (points)'), yTitle:text('已平倉筆數', 'Closed trades'), xaxis:{showticklabels:false}, yaxis:{dtick:Math.max(...projection.index_point_distribution.map(row => row.count),0) <= 5 ? 1 : undefined}})} config={plotConfig} useResizeHandler style={{width:'100%',height:340}} /></section>
         <section className="trade-analysis-panel trade-board-main"><h3>{text('盈利集中度', 'Profit concentration')} <InfoHint label={text('盈利集中度', 'Profit concentration')} body={text('曲線越偏離平均分佈參考線，盈利越集中於少數交易。', 'The farther the curve from equality, the more profit is concentrated in fewer trades.')} /></h3>{projection.positive_concentration.length ? <SharedProfitCurve points={projection.positive_concentration.map(row => ({cycle_fraction:row.trade_share,profit_fraction:row.profit_share}))} language={language} onRendered={() => {}} onError={() => {}} /> : <p>{text('沒有盈利交易。', 'No winning trades.')}</p>}</section>
@@ -306,15 +306,22 @@ function TradeBoard({cash,trades,definitions,v2,projection,projectionError}:{cas
     </SectionCard>
 }
 
+function DrawdownSection({ data, pending }: { data?: CompositionSavedProjection; pending: boolean }) {
+  const text = useCompositionCopy()
+  return <SectionCard title={text('回撤與風險', 'Drawdown and risk')}>
+    {data ? <Plot data={[{ type: 'scatter', mode: 'lines', x: data.drawdown.map(row => new Date(row.time_ms).toISOString()), y: data.drawdown.map(row => row.drawdown), name: text('回撤', 'Drawdown') }]} layout={makeChartLayout({ height: 300, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 300 }} /> : <p>{pending ? text('載入風險資料…', 'Loading risk data…') : text('回撤資料暫不可用。', 'Drawdown data is unavailable.')}</p>}
+  </SectionCard>
+}
+
 export function CompositionResultView({ runId, onAnalyze }: { runId: string; onAnalyze?: () => void }) {
   const text = useCompositionCopy()
   const query = useQuery({ queryKey: ['composition-result', runId], queryFn: ({ signal }) => api.compositionResult(runId, signal), gcTime: 0 })
   const charts = useQuery({ queryKey: ['composition-charts', runId], queryFn: ({ signal }) => api.compositionCharts(runId, signal), enabled: Boolean(query.data), gcTime: 0 })
-  const projection = useQuery({ queryKey: ['composition-saved-projection', runId], queryFn: ({ signal }) => api.compositionSavedProjection(runId, signal), enabled: Boolean(query.data) && query.data?.schema_version !== 'strategy_composition_analysis_bundle.v2', gcTime: 0, retry: false })
+  const projection = useQuery({ queryKey: ['composition-saved-projection', runId], queryFn: ({ signal }) => api.compositionSavedProjection(runId, signal), enabled: Boolean(query.data), gcTime: 0, retry: false })
   if (query.error) return <SectionCard><p role="alert">{errorText(query.error)}</p></SectionCard>
   if (!query.data) return <p role="status">{text('載入組合結果…', 'Loading composition…')}</p>
   const result = query.data
-  if (result.schema_version === 'strategy_composition_analysis_bundle.v2') return <SavedAnalysisResult result={result} charts={charts.data} chartError={charts.error} />
+  if (result.schema_version === 'strategy_composition_analysis_bundle.v2') return <SavedAnalysisResult result={result} charts={charts.data} chartError={charts.error} projection={projection.data} projectionPending={projection.isPending} />
   const v2 = result.schema_version === 'strategy_composition_bundle.v2'
   const cash = v2 ? result.analysis_cash_attribution! : result.cash_attribution!
   const trades = v2 ? result.analysis_trade_statistics! : result.trade_statistics!
@@ -348,9 +355,7 @@ export function CompositionResultView({ runId, onAnalyze }: { runId: string; onA
       {charts.data && <EquityChart charts={charts.data} result={result} />}
     </SectionCard>
     {charts.error && <SectionCard><p role="alert">{errorText(charts.error)}</p></SectionCard>}
-    <SectionCard title={text('回撤與風險', 'Drawdown and risk')}>
-      {projection.data ? <Plot data={[{ type: 'scatter', mode: 'lines', x: projection.data.drawdown.map(row => new Date(row.time_ms).toISOString()), y: projection.data.drawdown.map(row => row.drawdown), name: text('回撤', 'Drawdown') }]} layout={makeChartLayout({ height: 300, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 300 }} /> : <p>{projection.isPending ? text('載入風險資料…', 'Loading risk data…') : text('回撤資料暫不可用。', 'Drawdown data is unavailable.')}</p>}
-    </SectionCard>
+    <DrawdownSection data={projection.data} pending={projection.isPending} />
     <CompositionSummaryCharts result={result} />
     {charts.data && <ResultCharts charts={charts.data} result={result} />}
     <BenchmarkMetadata benchmark={result.benchmark} window={v2 ? result.effective_window : undefined} />
@@ -376,8 +381,8 @@ export function CompositionResultView({ runId, onAnalyze }: { runId: string; onA
 }
 
 
-function SavedAnalysisResult({ result, charts, chartError }: {
-  result: CompositionAnalysisResult; charts?: CompositionCharts; chartError: unknown
+function SavedAnalysisResult({ result, charts, chartError, projection, projectionPending }: {
+  result: CompositionAnalysisResult; charts?: CompositionCharts; chartError: unknown; projection?: CompositionSavedProjection; projectionPending: boolean
 }) {
   const text = useCompositionCopy()
   return <div className="page-stack" data-testid="composition-result">
@@ -403,7 +408,7 @@ function SavedAnalysisResult({ result, charts, chartError }: {
       <details><summary>{text('圖表資料說明', 'Chart data')}</summary><small>{text('完整資料點', 'Full observations')} {charts.source_observations} · {text('圖上資料點', 'Display observations')} {charts.display_observations}</small></details>
       </>}
     </SectionCard>
-    <p className="section-subtitle">{text('此保存分析暫不支援回撤投影。', 'Drawdown projection is unavailable for this saved analysis.')}</p>
+    <DrawdownSection data={projection} pending={projectionPending} />
     <CompositionSummaryCharts result={result} />
     <SectionCard title={text('其他績效指標', 'Additional performance metrics')}><MetricGroups values={Object.fromEntries(Object.entries(result.metrics).filter(([key]) => !kpiKeys.some(primary => metricKey(primary, Boolean(result.metric_contract_version?.startsWith('composition_metrics.v2')), true) === key)))} definitions={result.metric_definitions} /></SectionCard>
     <TradeBoard cash={result.analysis_cash_attribution} trades={result.analysis_trade_statistics} definitions={result.metric_definitions} v2 />

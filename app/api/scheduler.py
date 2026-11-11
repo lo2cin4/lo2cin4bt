@@ -838,6 +838,19 @@ class AppBatchScheduler:
             ) from exc
 
         job_module = self._resolve_job_module(module, resolved, repo_root)
+        if job_module == "composition":
+            analysis_root = repo_root / "workspace" / "composition_analysis"
+            if not analysis_root.is_symlink() and analysis_root.resolve() == analysis_root:
+                try:
+                    resolved.relative_to(analysis_root)
+                except ValueError:
+                    pass
+                else:
+                    from app.runtime.composition_service import read_composition_job
+                    job = read_composition_job(resolved)
+                    if job.get("schema_version") != "strategy_composition_job.v2":
+                        raise ValueError("Composition analysis root requires a valid v2 job")
+                    return job_module, resolved
         expected_parts = CONFIG_ROOTS.get(job_module)
         if expected_parts is None:
             raise ValueError(f"Unsupported batch module: {job_module}")

@@ -8,14 +8,17 @@ use std::path::PathBuf;
 pub struct SavedProjectionRequest {
     pub root: PathBuf,
     pub equity: FileRef,
-    pub trades: FileRef,
-    pub attribution: FileRef,
+    #[serde(default)]
+    pub trades: Option<FileRef>,
+    #[serde(default)]
+    pub attribution: Option<FileRef>,
     pub periods_per_year: f64,
     pub risk_free_rate: f64,
-    pub expected_closed_count: usize,
+    #[serde(default)]
+    pub expected_closed_count: Option<usize>,
 }
 
-fn project(equity: &[Row], trades: &[Row], attribution: &[Row], periods: f64, rf: f64) -> Result<Value, String> {
+fn nav_project(equity: &[Row], periods: f64, rf: f64) -> Result<Value, String> {
     if equity.is_empty() { return Err("empty equity".into()); }
     let values: Vec<f64> = equity.iter().map(|row| io::number(row, "equity")).collect::<Result<_,_>>()?;
     let times: Vec<i64> = equity.iter().map(|row| io::millis(row, "time_ms")).collect::<Result<_,_>>()?;
@@ -25,6 +28,11 @@ fn project(equity: &[Row], trades: &[Row], attribution: &[Row], periods: f64, rf
     let count = times.len();
     let limit = count.min(1200);
     let points: Vec<Value> = (0..limit).map(|i| { let n = if limit == 1 { 0 } else { i * (count-1)/(limit-1) }; json!({"time_ms":times[n],"drawdown":nav.drawdown[n]}) }).collect();
+    Ok(json!({"schema":"composition_saved_projection.v1","equity_count":count,"drawdown":points,"total_return":nav.total_return,"max_drawdown":nav.max_drawdown}))
+}
+
+fn project(equity: &[Row], trades: &[Row], attribution: &[Row], periods: f64, rf: f64) -> Result<Value, String> {
+    let mut result = nav_project(equity, periods, rf)?;
     let returns: Vec<f64> = trades.iter().map(|row| io::number(row, "net_return")).collect::<Result<_,_>>()?;
     let mut returns_summary = crate::perpetual_trade_report::summarize_percentages(&returns);
     // Cross-source event ordering is not a single account chronology.
@@ -49,18 +57,29 @@ fn project(equity: &[Row], trades: &[Row], attribution: &[Row], periods: f64, rf
         for value in &pnl { counts[(((*value-min)/width) as usize).min(n-1)] += 1; }
         counts.into_iter().enumerate().map(|(i,count)| json!({"lower":min+i as f64*width,"upper":if i+1==n {max} else {min+(i+1) as f64*width},"count":count})).collect()
     };
-    Ok(json!({"schema":"composition_saved_projection.v1","equity_count":count,"drawdown":points,"total_return":nav.total_return,"max_drawdown":nav.max_drawdown,"trade_count":returns.len(),"source_return_distribution":returns_summary,"attribution_count":pnl.len(),"index_point_distribution":bins,"positive_concentration":lorenz,"acf_unavailable_reason":"cross_source_chronology_not_verified","streak_unavailable_reason":"cross_source_chronology_not_verified"}))
+    result.as_object_mut().unwrap().extend(json!({"trade_count":returns.len(),"source_return_distribution":returns_summary,"attribution_count":pnl.len(),"index_point_distribution":bins,"positive_concentration":lorenz,"acf_unavailable_reason":"cross_source_chronology_not_verified","streak_unavailable_reason":"cross_source_chronology_not_verified"}).as_object().unwrap().clone());
+    Ok(result)
 }
 
 pub fn run(request: SavedProjectionRequest, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
     let mut budget = io::ReadBudget::default();
     let equity=io::read(&request.root,&request.equity,None,&mut budget,cancelled)?;
-    let trades=io::read(&request.root,&request.trades,None,&mut budget,cancelled)?;
-    let attribution=io::read(&request.root,&request.attribution,None,&mut budget,cancelled)?;
-    let mut result=project(&equity,&trades,&attribution,request.periods_per_year,request.risk_free_rate)?;
-    if result["attribution_count"].as_u64() != Some(request.expected_closed_count as u64) { return Err("closed attribution count differs from saved summary".into()); }
-    result["source_hashes"]=json!({"equity":request.equity.content_hash,"trades":request.trades.content_hash,"attribution":request.attribution.content_hash});
-    Ok(result)
+    match (&request.trades, &request.attribution, request.expected_closed_count) {
+        (None, None, None) => {
+            let mut result=nav_project(&equity,request.periods_per_year,request.risk_free_rate)?;
+            result["source_hashes"]=json!({"equity":request.equity.content_hash});
+            Ok(result)
+        }
+        (Some(trade_ref), Some(attribution_ref), Some(expected)) => {
+            let trades=io::read(&request.root,trade_ref,None,&mut budget,cancelled)?;
+            let attribution=io::read(&request.root,attribution_ref,None,&mut budget,cancelled)?;
+            let mut result=project(&equity,&trades,&attribution,request.periods_per_year,request.risk_free_rate)?;
+            if result["attribution_count"].as_u64() != Some(expected as u64) { return Err("closed attribution count differs from saved summary".into()); }
+            result["source_hashes"]=json!({"equity":request.equity.content_hash,"trades":trade_ref.content_hash,"attribution":attribution_ref.content_hash});
+            Ok(result)
+        }
+        _ => Err("trades, attribution and closed count must be supplied together".into()),
+    }
 }
 
 #[cfg(test)]

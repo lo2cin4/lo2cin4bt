@@ -366,35 +366,41 @@ class CompositionQueries:
         from runtime_contracts.windows_path_io import io_path
 
         overview = self.overview(run_id)
+        analysis = overview.get("schema_version") == "strategy_composition_analysis_bundle.v2"
         periods = (overview.get("metrics", {}).get("periods_per_year") or {}).get("value")
-        config = overview.get("config") or {}
+        config = (overview.get("calculation") if analysis else overview.get("config")) or {}
         if not isinstance(periods, (int, float)) or periods <= 0 or "risk_free_rate_annual" not in config:
             raise ValueError("Saved projection unavailable: aligned period or calculation basis missing")
-        expected_closed = (overview.get("analysis_cash_attribution") or overview.get("cash_attribution") or {}).get("closed_count")
-        if type(expected_closed) is not int or expected_closed < 0:
-            raise ValueError("Saved projection unavailable: closed count missing")
+        roles = ("composition_analysis_equity",) if analysis else ("composition_equity", "composition_trades", "composition_trade_attribution")
         refs = {}
-        for role in ("composition_equity", "composition_trades", "composition_trade_attribution"):
+        for role in roles:
             record, path = self._record(run_id, role)
             refs[role] = self.sources._table(run_id, path, record["row_count"])
-        key = ("composition_saved_projection.v1",) + tuple(refs[role]["content_hash"] for role in refs) + (periods, config["risk_free_rate_annual"], expected_closed)
+        expected_closed = None if analysis else (overview.get("analysis_cash_attribution") or overview.get("cash_attribution") or {}).get("closed_count")
+        if not analysis and (type(expected_closed) is not int or expected_closed < 0):
+            raise ValueError("Saved projection unavailable: closed count missing")
+        key = ("composition_saved_projection.v1",) + tuple(refs[role]["content_hash"] for role in roles) + (periods, config["risk_free_rate_annual"], expected_closed)
         with self._projection_lock:
             if key not in self._projection_cache:
-                result = project_saved_composition({
-                    "root": str(io_path(self.packages.app_root)), "equity": refs["composition_equity"],
-                    "trades": refs["composition_trades"], "attribution": refs["composition_trade_attribution"],
-                    "periods_per_year": periods,
-                    "risk_free_rate": config["risk_free_rate_annual"],
-                    "expected_closed_count": expected_closed,
-                })
+                payload = {"root": str(io_path(self.packages.app_root)), "equity": refs[roles[0]],
+                           "periods_per_year": periods, "risk_free_rate": config["risk_free_rate_annual"]}
+                if not analysis:
+                    payload.update(trades=refs["composition_trades"], attribution=refs["composition_trade_attribution"], expected_closed_count=expected_closed)
+                result = project_saved_composition(payload)
                 saved_metrics = overview.get("metrics") or {}
                 for name in ("total_return", "max_drawdown"):
                     expected = (saved_metrics.get(name) or {}).get("value")
-                    if expected is not None and abs(result[name] - expected) > 1e-9:
+                    if (analysis and expected is None) or (expected is not None and abs(result[name] - expected) > 1e-9):
                         raise ValueError("Saved projection does not match " + name)
-                trade_summary = overview.get("analysis_trade_statistics") or overview.get("trade_statistics") or {}
-                if result["trade_count"] != trade_summary.get("included_count"):
-                    raise ValueError("Saved projection trade count differs from summary")
+                if analysis:
+                    window = overview.get("effective_window") or {}
+                    points = result.get("drawdown") or []
+                    if not points or points[0]["time_ms"] != window.get("start_time_ms") or points[-1]["time_ms"] != window.get("end_time_ms"):
+                        raise ValueError("Saved projection does not match effective window")
+                else:
+                    trade_summary = overview.get("analysis_trade_statistics") or overview.get("trade_statistics") or {}
+                    if result["trade_count"] != trade_summary.get("included_count"):
+                        raise ValueError("Saved projection trade count differs from summary")
                 if len(self._projection_cache) >= 8:
                     self._projection_cache.pop(next(iter(self._projection_cache)))
                 self._projection_cache[key] = result
