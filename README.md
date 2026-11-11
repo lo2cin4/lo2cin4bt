@@ -12,6 +12,8 @@
 
 lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需要向 AI 說出想要的策略，無須寫任何代碼，便可以建立本機回測，並在瀏覽器應用程式中檢查結果。
 
+目前程式版本為 2.3.0 草稿，尚未正式發布；狀態見[更新紀錄](docs/CHANGELOG.md)。
+
 注意：lo2cin4bt 不涉及任何投資建議。
 
 ## ✨ 為何使用 lo2cin4bt
@@ -27,13 +29,15 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 - **績效假設可設定**：策略設定可以指定年化日數（annualization days）與無風險利率（risk-free rate），夏普比率（Sharpe ratio）、複合年增長率（Compound Annual Growth Rate，CAGR）等指標不必只靠固定預設。
 - **實用安全檢查**：工作區檢查、設定驗證、固定示範回歸測試（regression test）、前後端顯示檢查與量化審查（quant review）會一起攔截常見錯誤。
 
-可在 CONFIG 啟用買入持有基準帳戶，比較策略與基準的資金曲線及績效。已有結果可重用保存資料補建基準，無須重跑主策略；資料不足會明示。市場價格參考線與模擬帳戶績效分開顯示。詳見[基準設定](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in)。
+可在 CONFIG 啟用買入持有基準帳戶；部分內建範例已明確啟用。支援的設定會在主策略結果發布後嘗試建立基準帳戶。已有結果可在來源資料足夠時補建基準，無須重跑主策略；市場價格參考線與模擬帳戶績效分開顯示。詳見[基準設定](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in)。
+
+策略組合已實作為 2.3.0 未發布候選中的研究模式。頁面可選取相容的已保存策略、分配比例、確認並執行，再重開保存結果及曲線。只做初始配置時，權重其後會自由漂移。結果以 100 為起點，是未換匯研究指數，不是共用現金或聯合成交帳戶；原股票回測的本金與整股政策仍各自適用。
 
 ## ⚡ 三步快速開始
 
 1. 在 GitHub 點擊「程式碼（Code）」，選擇「下載壓縮檔（Download ZIP）」，然後解壓縮資料夾。
 2. 如果你使用命令列介面（Command-Line Interface，CLI）助手，請在 PowerShell 輸入 `cd <你下載後的 lo2cin4bt 資料夾>`，然後啟動工具，例如 `opencode`、`claude`、`aider` 或 `codex`。
-3. 叫你的 AI 代理先讀完整個資料夾，然後把以下提示詞貼給 AI：
+3. 叫你的 AI 代理先讀 `AGENTS.md`、README、指定的 skill 和 AI manual，再按任務讀取相關文件；不要掃描快取、生成結果或私人資料。然後貼上以下提示詞：
 
 ```text
 你現在是 lo2cin4bt 的專案經理（Project Manager，PM）。請先閱讀 AGENTS.md、README.md、agents/lo2cin4bt_PM.agent.md，以及必要的技能（skills）與文件（docs）。
@@ -49,7 +53,7 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 - 成功啟動 lo2cin4bt。
 - 打開瀏覽器回測平台。
 - 找到並執行內建策略示範。
-- 試跑目前 12 個公開內建回測範例。
+- 試跑目前 11 個公開內建回測範例。
 - 查看結果、圖表、績效指標、持倉與交易紀錄。
 - 打開網頁（HTML）教學或相關教學文件（tutorial）。
 - 由 `lo2cin4btWorkAgent` 使用 `lo2cin4bt-teaching` 技能（skill）學習平台操作方式。
@@ -135,7 +139,7 @@ git pull
 
 之後雙擊桌面上的 `lo2cin4bt` 捷徑即可啟動本機回測平台。如果日後你移動了專案資料夾，請重新執行一次捷徑建立指令。
 
-安裝 Python 與前端依賴時，建議預留至少 1.5 GB 本機空間。實際用量會因作業系統與套件版本而異。
+Python 與前端依賴建議至少預留 1.5 GB；這不包括 Rust 工具鏈、編譯快取、市場資料及結果。Rust 編譯產物可能佔用數十 GiB，詳見 [Rust 工具鏈](docs/RUST_TOOLCHAIN.md)。
 
 詳細安裝步驟見 [`docs/INSTALL.md`](docs/INSTALL.md)，常見問題見 [`Troubleshooting.md`](Troubleshooting.md)。
 
@@ -158,8 +162,8 @@ git pull
 
 這個範例使用 QQQ 日線資料，策略邏輯是短均線上穿長均線進場、短均線下穿長均線出場。新手安全預設包括：
 
-- 短均線 `20` 到 `100`
-- 長均線 `120` 到 `300`
+- 短均線 `20` 到 `50`，每次增加 `10`
+- 長均線 `120` 到 `240`，每次增加 `30`；內建設定共選取 `20` 組
 - 工作流程：參數矩陣
 - 在成交模型（`fill_model`）內清楚聲明成本與滑點
 - 不做實盤交易
@@ -198,14 +202,13 @@ cp backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-y
 
 ## 🧩 目前支援的策略與研究流程
 
-公開版本提供 12 個可初始化的回測示範。它們不是 12 條獨立引擎路線，而是用不同策略積木組合設定，再交由同一個 Rust 核心執行。
+目前提供 11 個可初始化的回測示範。它們以不同策略積木組合設定，再交由同一個 Rust 核心執行。
 
 | 公開示範 | 展示的策略能力 |
 | --- | --- |
 | QQQ 日線均線交叉 | 單資產訊號與擇時 |
-| BTCUSDT 1 分鐘 SMA(10,20) | 完整月份分鐘線、下一根開市成交與日內資金曲線 |
 | BTCUSDT 1 分鐘 SMA 參數矩陣 | USDT 結算永續合約的 110 組 SMA 參數研究 |
-| BTCUSDT 1 分鐘跌幅／持有矩陣 | 跌幅 2%、持有 1 或 20 根 K 線，共 2 組候選；另有 WFA 設定 |
+| BTCUSDT 1 分鐘跌幅／持有矩陣 | 跌幅 1%、持有 1 或 20 根 K 線，共 2 組候選；另有 WFA 設定 |
 | KOSPI→SNDK 跨市場方向 | 來源市場時序、官方交易日、無沿用與同日帶正負號目標 |
 | BTC 月內第 N 個星期事件 | 日曆與交易時段事件 |
 | QQQ、TLT、GLD 月度避險覆蓋 | 多腿事件與避險配置 |

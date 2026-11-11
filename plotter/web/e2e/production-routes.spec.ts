@@ -1,5 +1,22 @@
 import { expect, test, type Page } from '@playwright/test'
 
+test('unlisted child result names use only matching saved identity', async ({ page }) => {
+  await page.goto('/')
+  const values = await page.evaluate(async () => {
+    const load = new Function('path', 'return import(path)')
+    const { unlistedRunLabel } = await load('/src/router.tsx')
+    const base = { runId: '20261104_child123', language: 'zh-Hant', detailMatches: true,
+      overviewMatches: false, detailSummary: { strategy_id: 'saved_strategy', asset_label: 'QQQ' },
+      overviewSummary: {}, pending: false }
+    return [unlistedRunLabel(base), unlistedRunLabel({...base, detailMatches:false, pending:true}),
+      unlistedRunLabel({...base, detailMatches:false, pending:false})]
+  })
+  expect(values[0]).toContain('saved_strategy')
+  expect(values[0]).toContain('QQQ')
+  expect(values[1]).toBe('載入結果名稱…')
+  expect(values[2]).toBe('結果名稱未提供')
+})
+
 const ROUTES = [
   '/',
   '/run-center',
@@ -287,7 +304,7 @@ test('metrics renders a real Plotly chart from the public production contract', 
     })
   })
   await page.setViewportSize({ width: 1400, height: 900 })
-  await page.goto('/metrics')
+  await page.goto('/metrics?runId=' + runId)
   await expectAppShell(page)
   await expect(page.locator('.js-plotly-plot')).toHaveCount(1, { timeout: 20_000 })
   await expect(page.locator('.js-plotly-plot')).toBeVisible()
@@ -324,7 +341,7 @@ test('metrics renders a real Plotly chart from the public production contract', 
 
   expect(heapAfterLeavingPage).toBeLessThanOrEqual(heapWithChart + 2_000_000)
   await page.waitForTimeout(5_500)
-  expect(metricsRunRequestCount).toBe(1)
+  expect(metricsRunRequestCount).toBe(0)
   await browserSession.detach()
 })
 
@@ -643,4 +660,255 @@ test('empty matrix run list without selection finishes loading',async ({page})=>
   await page.goto('/metrics/parameter-matrix')
   await expect(page.locator('.page-loading')).toHaveCount(0,{timeout:10000})
   await expect(page.locator('.missing-state').first()).toBeVisible()
+})
+
+test('run center module switching retains search and selections and submits matching paths', async ({ page }) => {
+  const payloads: unknown[] = []
+  await page.route('**/api/app/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() !== 'GET') {
+      if (path.endsWith('/batches')) { payloads.push(route.request().postDataJSON()); return route.fulfill({status: 400, json: {detail:'intercepted'}}) }
+      return route.abort()
+    }
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[{label:'Alpha strategy',value:'runs/alpha',summary:{}},{label:'Beta strategy',value:'runs/beta',summary:{}}],wfa:[{label:'Walk strategy',value:'wfa/walk',summary:{}}],statanalyser:[]}})
+    if (path.endsWith('/command-center')) return route.fulfill({json:{server_session_id:'test',active_batches:[],successful_runs:[]}})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/run-center')
+  const backtest = page.getByRole('button', {name:/^(回測|Backtests) ·/i})
+  const wfa = page.getByRole('button', {name:/^(前向分析|Walk.Forward).* ·/i})
+  await expect(backtest).toBeVisible()
+  const search = page.getByPlaceholder(/搜尋|Search/i).first()
+  await search.fill('Alpha')
+  await page.getByLabel('Alpha strategy').check()
+  await wfa.click()
+  await page.getByLabel('Walk strategy').check()
+  await backtest.click()
+  await expect(search).toHaveValue('Alpha')
+  await expect(page.getByLabel('Alpha strategy')).toBeChecked()
+  await page.getByRole('button',{name:/執行回測|Run Backtest/i}).click()
+  await expect.poll(() => payloads.length).toBe(1)
+  expect(payloads[0]).toEqual({module:'autorunner',config_paths:['runs/alpha']})
+  await wfa.click()
+  await page.getByRole('button',{name:/執行.*WFA|Run Walk.Forward/i}).click()
+  await expect.poll(() => payloads.length).toBe(2)
+  expect(payloads[1]).toEqual({module:'wfa',config_paths:['wfa/walk']})
+})
+
+test('catalog filters preserve selected paths and select only visible', async ({ page }) => {
+  const payloads: unknown[] = []
+  await page.route('**/api/app/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() !== 'GET') {
+      if (path.endsWith('/batches')) { payloads.push(route.request().postDataJSON()); return route.fulfill({status:400,json:{detail:'intercepted'}}) }
+      return route.abort()
+    }
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[{label:'Built one',value:'runs/built',catalog_kind:'builtin',summary:{}},{label:'Custom one',value:'runs/custom',catalog_kind:'custom',summary:{}},{label:'Unknown one',value:'runs/unknown',summary:{}}],wfa:[],statanalyser:[]}})
+    if (path.endsWith('/command-center')) return route.fulfill({json:{server_session_id:'test',active_batches:[],successful_runs:[]}})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/run-center')
+  await expect(page.getByLabel('Built one')).toBeVisible()
+  await expect(page.getByLabel('Custom one')).toHaveCount(0)
+  await page.getByLabel('Built one').check()
+  await page.getByRole('button',{name:/^(自訂|Custom)$/}).click()
+  await page.getByPlaceholder(/搜尋|Search/i).first().fill('Unknown')
+  await page.getByRole('button',{name:/^(全選|Select all)$/i}).click()
+  await page.getByRole('button',{name:/^(已選|Selected) 2$/}).click()
+  await expect(page.getByLabel('Built one')).toBeChecked()
+  await expect(page.getByLabel('Unknown one')).toBeChecked()
+  await page.getByRole('button',{name:/執行回測|Run Backtest/i}).click()
+  await expect.poll(() => payloads.length).toBe(1)
+  expect(payloads[0]).toEqual({module:'autorunner',config_paths:['runs/built','runs/unknown']})
+})
+
+test('tracked terminal batch wins over stale active snapshot after socket closes', async ({ page }) => {
+  const id = 'mock-terminal-sync', runId = 'mock-completed-run'
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  await page.addInitScript((batchId) => localStorage.setItem('lo2cin4bt-app-store-v5', JSON.stringify({state:{batchIds:[batchId],serverSessionId:'test'},version:11})), id)
+  await page.routeWebSocket('**/api/app/batches/**/stream', socket => socket.close())
+  const old = {batch_id:id,module:'autorunner',status:'running',updated_at:'2026-11-04T01:00:00Z',jobs:[{job_id:'job',module:'autorunner',status:'running',stage:'dataloader',stage_message:'old dataloader',updated_at:'2026-11-04T01:00:00Z'}]}
+  const done = {batch_id:id,module:'autorunner',status:'completed',updated_at:'2026-11-04T01:01:00Z',jobs:[{job_id:'job',module:'autorunner',status:'completed',stage:'completed',run_id:runId,display_label:'Mock sector',updated_at:'2026-11-04T01:01:00Z'}]}
+  await page.route('**/api/app/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() !== 'GET') return route.abort()
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[],wfa:[],statanalyser:[]}})
+    if (path.endsWith('/command-center')) return route.fulfill({json:{server_session_id:'test',active_batches:[old],successful_runs:[]}})
+    if (path.endsWith('/batches/'+id)) return route.fulfill({json:done})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/run-center')
+  await expect(page.getByText(runId,{exact:true})).toBeVisible({timeout:10000})
+  await page.waitForTimeout(2000)
+  await expect(page.getByText(runId,{exact:true})).toBeVisible()
+  expect(errors.filter(x => x.includes('Maximum update depth'))).toEqual([])
+})
+
+test('primary complete while payload processing remains an active job', async ({ page }) => {
+  const id='mock-postprocess'
+  await page.addInitScript(batchId => localStorage.setItem('lo2cin4bt-app-store-v5', JSON.stringify({state:{batchIds:[batchId],serverSessionId:'test'},version:11})), id)
+  await page.routeWebSocket('**/api/app/batches/**/stream', socket => socket.close())
+  const batch={batch_id:id,module:'autorunner',status:'running',updated_at:'2026-11-04T02:00:00Z',jobs:[{job_id:'job',module:'autorunner',status:'running',stage:'postprocessing',stage_message:'building payload',run_id:'primary-complete',stage_durations:{valid:3,postprocessing:540}}]}
+  await page.route('**/api/app/**', route => {
+    const path=new URL(route.request().url()).pathname
+    if (route.request().method()!=='GET') return route.abort()
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[],wfa:[],statanalyser:[]}})
+    if (path.endsWith('/command-center')) return route.fulfill({json:{server_session_id:'test',active_batches:[batch],successful_runs:[]}})
+    if (path.endsWith('/batches/'+id)) return route.fulfill({json:batch})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/run-center')
+  await expect(page.getByText('結果整理',{exact:false}).first()).toBeVisible()
+  await expect(page.getByText('執行中',{exact:true}).first()).toBeVisible()
+  await expect(page.getByText('primary-complete',{exact:true})).toHaveCount(0)
+})
+
+test('backtest explicit run defers list and keeps price mounted when selector opens', async ({page}) => {
+  const run='deferred-run', cid='deferred-candidate', paths:string[]=[]
+  let release!:()=>void, listCalls=0
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  await page.route('**/api/app/**', async route=>{
+    const url=new URL(route.request().url()), path=url.pathname; paths.push(path)
+    if(route.request().method()!=='GET')return route.abort()
+    if(path.endsWith('/metrics/runs')){listCalls++;await gate;return route.fulfill({json:[{run_id:run,display_label:'Deferred run'}]})}
+    if(path.endsWith('/overview'))return route.fulfill({json:{run_id:run,rows:[{backtest_id:cid,label:'Deferred candidate'}],strategy_summary:{}}})
+    if(path.endsWith('/cash-price-chart'))return route.fulfill({json:{available:false,reason:'test_unavailable'}})
+    if(path.includes('/sections/') || path.endsWith('/cash-analysis') || path.endsWith('/account-benchmark-report'))return route.fulfill({status:404,json:{detail:'fixture unavailable'}})
+    if(path.includes('/backtests/'))return route.fulfill({json:{run_id:run,backtest_id:cid,candidate_id:cid,result_type:'cash_ledger_only',performance_claims:false}})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/metrics/backtests?runId='+run+'&backtestId='+cid,{waitUntil:'domcontentloaded'})
+  await expect.poll(()=>paths.filter(p=>p.endsWith('/cash-price-chart')).length,{timeout:12000}).toBeGreaterThan(0)
+  const priceCalls=paths.filter(p=>p.endsWith('/cash-price-chart')).length
+  expect(listCalls).toBe(0)
+  await page.locator('.metrics-header-select .custom-select-trigger').first().click()
+  await expect.poll(()=>listCalls).toBe(1)
+  await expect(page.locator('.backtest-analysis-page')).toBeVisible()
+  release()
+  await expect(page.locator('.backtest-analysis-page')).toBeVisible()
+  expect(paths.filter(p=>p.endsWith('/cash-price-chart')).length).toBe(priceCalls)
+})
+
+test('backtest without URL run still loads list and picks latest', async ({page}) => {
+  const run='latest-run',cid='latest-candidate';let listCalls=0;const paths:string[]=[]
+  await page.route('**/api/app/**',async route=>{
+    const path=new URL(route.request().url()).pathname;paths.push(path)
+    if(path.endsWith('/metrics/runs')){listCalls++;return route.fulfill({json:[{run_id:run,display_label:'Latest run'}]})}
+    if(path.endsWith('/overview'))return route.fulfill({json:{run_id:run,rows:[{backtest_id:cid,label:'Latest candidate'}],strategy_summary:{}}})
+    if(path.endsWith('/cash-price-chart'))return route.fulfill({json:{available:false,reason:'test_unavailable'}})
+    if(path.includes('/sections/') || path.endsWith('/cash-analysis') || path.endsWith('/account-benchmark-report'))return route.fulfill({status:404,json:{detail:'fixture unavailable'}})
+    if(path.includes('/backtests/'))return route.fulfill({json:{run_id:run,backtest_id:cid,candidate_id:cid,result_type:'cash_ledger_only',performance_claims:false}})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/metrics/backtests')
+  await expect.poll(()=>listCalls).toBeGreaterThan(0)
+  await expect.poll(()=>paths.some(p=>p.includes('/metrics/latest-run/overview')),{timeout:12000}).toBe(true)
+})
+
+test('backtest unknown explicit run never substitutes another result', async ({page}) => {
+  const paths:string[]=[]
+  await page.route('**/api/app/**',async route=>{
+    const path=new URL(route.request().url()).pathname;paths.push(path)
+    if(path.endsWith('/metrics/runs'))return route.fulfill({json:[{run_id:'other-run',display_label:'Other'}]})
+    if(path.includes('/missing-run/'))return route.fulfill({status:404,json:{detail:'missing'}})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/metrics/backtests?runId=missing-run&backtestId=missing-candidate')
+  await expect(page.locator('.page-loading')).toHaveCount(0,{timeout:12000})
+  await expect(page.locator('.page-error, .missing-state').first()).toBeVisible()
+  await page.locator('.metrics-header-select .custom-select-trigger').first().click()
+  await expect(page.getByRole('option',{name:'Other'})).toBeVisible()
+  expect(paths.some(p=>p.includes('/other-run/'))).toBe(false)
+  expect(paths.some(p=>p.includes('/missing-run/'))).toBe(true)
+})
+
+test('cash account records load only on first expansion per candidate',async ({page})=>{
+  const run='lazy-cash-run',one='lazy-one',two='lazy-two',requests:string[]=[]
+  await page.route('**/api/app/**',async route=>{
+    const path=new URL(route.request().url()).pathname;requests.push(path)
+    if(route.request().method()!=='GET')return route.abort()
+    if(path.endsWith('/metrics/runs'))return route.fulfill({json:[{run_id:run,display_label:'Lazy cash'}]})
+    if(path.endsWith('/overview'))return route.fulfill({json:{run_id:run,rows:[{backtest_id:one,label:'Candidate one'},{backtest_id:two,label:'Candidate two'}],strategy_summary:{}}})
+    if(path.endsWith('/cash-price-chart'))return route.fulfill({json:{available:false,reason:'test_unavailable'}})
+    if(path.endsWith('/sections/cash_valuation'))return route.fulfill({json:{rows:[],pagination:{next_cursor:null},nav_status:'unavailable',series_complete:false}})
+    if(path.endsWith('/sections/cash_financial_events'))return route.fulfill({json:{detail_availability:'unavailable',pagination:{next_cursor:null},rows:{}}})
+    if(path.includes('/sections/') || path.endsWith('/cash-analysis') || path.endsWith('/account-benchmark-report'))return route.fulfill({status:404,json:{detail:'fixture unavailable'}})
+    if(path.includes('/backtests/')){const cid=decodeURIComponent(path).includes(two)?two:one;return route.fulfill({json:{run_id:run,backtest_id:cid,candidate_id:cid,result_type:'cash_ledger_only',performance_claims:false}})}
+    return route.fulfill({json:[]})
+  })
+  const sectionCalls=()=>requests.filter(p=>p.includes('/sections/cash_valuation')||p.includes('/sections/cash_financial_events')||p.includes('/sections/cash_orders'))
+  await page.goto('/metrics/backtests?runId='+run+'&backtestId='+one,{waitUntil:'domcontentloaded'})
+  const details=page.getByTestId('cash-account-records')
+  await expect(details).toBeVisible();expect(sectionCalls()).toHaveLength(0)
+  const valuationDone=page.waitForResponse(r=>r.url().includes('/sections/cash_valuation'))
+  const financialDone=page.waitForResponse(r=>r.url().includes('/sections/cash_financial_events'))
+  await details.locator(':scope > summary').click()
+  await Promise.all([valuationDone,financialDone])
+  await expect.poll(()=>sectionCalls().length).toBeGreaterThanOrEqual(2)
+  const count=sectionCalls().length
+  await details.locator(':scope > summary').click();await details.locator(':scope > summary').click()
+  await expect(details).toHaveAttribute('open','');expect(sectionCalls()).toHaveLength(count)
+  await page.locator('.metrics-header-select .custom-select-trigger').nth(1).click()
+  await page.getByRole('option',{name:'Candidate two'}).click()
+  await expect(page).toHaveURL(/backtestId=lazy-two/)
+  await expect(details).not.toHaveAttribute('open','')
+  expect(sectionCalls().filter(p=>p.includes(two))).toHaveLength(0)
+})
+
+
+test('metrics waits for explicit selection even with a stale stored run', async ({ page }) => {
+  const requests: string[] = []
+  await page.addInitScript(() => localStorage.setItem('lo2cin4bt-app-store-v5', JSON.stringify({state:{selectedMetricsRunId:'stale-run'},version:11})))
+  await page.route('**/api/app/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    requests.push(path)
+    if (path === '/api/app/metrics/runs') return route.fulfill({json:[{run_id:'chosen-run',display_label:'Chosen result',status:'completed'}]})
+    if (path.includes('/overview')) return route.fulfill({status:404,json:{detail:'missing'}})
+    return route.fulfill({json:[]})
+  })
+  await page.goto('/metrics')
+  await expect(page.getByText('請先選擇回測結果。')).toBeVisible()
+  expect(requests.some(path => /\/(overview|series|backtests)(\/|$)/.test(path))).toBe(false)
+  await page.locator('.metrics-header-select .custom-select-trigger').click()
+  await page.locator('.custom-select-option').getByText('Chosen result').click()
+  await expect(page).toHaveURL(/runId=chosen-run/)
+  await expect.poll(() => requests.includes('/api/app/metrics/chosen-run/overview')).toBe(true)
+  expect(requests.some(path => path.includes('stale-run'))).toBe(false)
+})
+
+test('applied matrix gates filter full candidate set, heatmap and empty results', async ({page}) => {
+  const run='mock-gate-run'
+  const rows=[
+    {backtest_id:'a',params:{x:1,y:1},label:'A',sharpe:1,win_rate:.95},
+    {backtest_id:'b',params:{x:2,y:1},label:'B',sharpe:.8,win_rate:.92},
+    {backtest_id:'c',params:{x:1,y:2},label:'C',sharpe:.7,win_rate:.4},
+    {backtest_id:'d',params:{x:2,y:2},label:'D',sharpe:.6,win_rate:null},
+  ]
+  const matrix=(mode:string)=>({...directMatrix,run_id:run,availability:'available',rows:rows.map((r,i)=>({...r,pre_review_status:mode==='all'?'not_configured':mode==='zero'?'pre_review_fail':i<2?'pre_review_pass':i===2?'pre_review_fail':'pre_review_unavailable'})),shortlist_rows:[{...rows[0],representative_type:'Top Trial',source:'Saved Candidates'}],param_axes:['x','y'],axis_values:{x:[1,2],y:[1,2]},default_x_axis:'x',default_y_axis:'y',aggregation_modes:['mean'],reduction_modes:['fixed'],pre_review_acceptance_config:mode==='all'?{}:{min_win_rate:.9,...(mode==='zero'?{min_trade_count:99999}:{})},ranking_config:{sharpe:1}})
+  await page.route('**/api/app/**',async route=>{const request=route.request();const path=new URL(request.url()).pathname;if(path.endsWith('/review-preview')){const a=request.postDataJSON().acceptance;return route.fulfill({json:matrix(a.min_trade_count===99999?'zero':a.min_win_rate===.9?'pass':'all')})}if(path.endsWith('/parameter-matrix'))return route.fulfill({json:matrix('all')});if(path.endsWith('/overview'))return route.fulfill({json:{run_id:run,rows:[],strategy_summary:{}}});return route.fulfill({json:[]})})
+  await page.goto('/metrics/parameter-matrix?runId='+run)
+  const table=page.locator('.matrix-comparison-table'),strip=page.locator('.matrix-filter-strip')
+  await expect(table.locator('tbody tr')).toHaveCount(4)
+  await strip.getByLabel('最低勝率 (%)').fill('90')
+  await expect(table.locator('tbody tr')).toHaveCount(4) // draft is not applied
+  await strip.getByRole('button',{name:'套用',exact:true}).click()
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+  await expect(table.locator('td[title="a"]')).toHaveCount(1)
+  await expect(table.locator('td[title="b"]')).toHaveCount(1) // not in shortlist
+  await expect(table.locator('td[title="c"]')).toHaveCount(0)
+  const counts=await page.locator('.research-heatmap-main .js-plotly-plot').evaluate((e:any)=>e.data[0].customdata.map((r:any[])=>r.map(x=>x[0])))
+  expect(counts).toEqual([[1,1],[0,0]])
+  await strip.getByLabel('最低交易數').fill('99999')
+  await strip.getByRole('button',{name:'套用',exact:true}).click()
+  await expect(table.locator('tbody tr')).toHaveCount(0)
+  await expect(page.getByText('沒有符合目前條件的組合。')).toBeVisible()
+  await strip.getByRole('button',{name:'顯示全部',exact:true}).click()
+  await expect(table.locator('tbody tr')).toHaveCount(4)
+  await strip.getByLabel('最低交易數').fill('')
+  await strip.getByLabel('最低勝率 (%)').fill('')
+  await strip.getByRole('button',{name:'套用',exact:true}).click()
+  await expect(table.locator('tbody tr')).toHaveCount(4)
+  await expect(strip.getByRole('button',{name:'顯示全部',exact:true})).toHaveCount(0)
 })

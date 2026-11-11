@@ -442,6 +442,13 @@ pub fn load(
             long_exposure: optional_number(row, "long_exposure")?,
             short_exposure: optional_number(row, "short_exposure")?,
             cash_weight: optional_number(row, "cash_weight")?,
+            receivable_weight: optional_number(row, "receivable_weight")?,
+            position_value_weight: optional_number(row, "position_value_weight")?,
+            valuation_basis: match row.get("valuation_basis").and_then(Value::as_str) {
+                None | Some("market_value") => crate::composition::PositionValuationBasis::MarketValue,
+                Some("separate_position_value") => crate::composition::PositionValuationBasis::SeparatePositionValue,
+                _ => return Err("saved valuation basis invalid".into()),
+            },
             asset_weights: Some(asset_weights),
         });
     }
@@ -480,7 +487,8 @@ pub fn load(
             &mut budget,
             cancelled,
         )?;
-        let mut stored: BTreeMap<(i64, usize, String), [f64; 3]> = BTreeMap::new();
+        let mut stored: BTreeMap<(i64, usize, String), [f64; 4]> = BTreeMap::new();
+        let mut stored_income: BTreeMap<(i64, usize, String), [f64; 2]> = BTreeMap::new();
         for row in &ledger {
             let time = io::millis(row, "time_ms")?;
             if time <= times[0] || time > *times.last().unwrap() {
@@ -493,23 +501,42 @@ pub fn load(
             if source_index >= sources.len() || !times.contains(&time) {
                 return Err("period ledger clock/source mismatch".into());
             }
+            if row.get("scope").and_then(Value::as_str) == Some("account_income") {
+                if row.get("trade_id").is_some_and(|v| !v.is_null()) {
+                    return Err("account income must not reference a trade".into());
+                }
+                let policy = io::text(row, "tax_policy")?.to_owned();
+                let income = io::number(row, "account_income")? * scale;
+                let tax = optional_number(row, "withholding_tax")?.map(|v| v * scale);
+                if !matches!(policy.as_str(), "not_modeled" | "modeled")
+                    || (policy == "not_modeled" && tax.is_some())
+                    || (policy == "modeled" && tax.is_none_or(|v| v < 0.0))
+                    || (income - tax.unwrap_or(0.0) - io::number(row, "net_pnl")? * scale).abs() > 1e-8 {
+                    return Err("period account income mismatch".into());
+                }
+                let amount = stored_income.entry((time, source_index, policy)).or_insert([0.0;2]);
+                amount[0] += income; amount[1] += tax.unwrap_or(0.0);
+                continue;
+            }
             let key = (time, source_index, io::text(row, "trade_id")?.to_owned());
             let values = [
                 io::number(row, "gross_pnl")? * scale,
                 io::number(row, "source_trade_cost")? * scale,
                 io::number(row, "source_borrow_cost")? * scale,
+                optional_number(row, "source_funding_pnl")?.unwrap_or(0.0) * scale,
             ];
-            if (values[0] - values[1] - values[2] - io::number(row, "net_pnl")? * scale).abs()
+            if (values[0] - values[1] - values[2] + values[3] - io::number(row, "net_pnl")? * scale).abs()
                 > 1e-8
             {
                 return Err("period ledger net mismatch".into());
             }
-            let amount = stored.entry(key).or_insert([0.0; 3]);
-            for k in 0..3 {
+            let amount = stored.entry(key).or_insert([0.0; 4]);
+            for k in 0..4 {
                 amount[k] += values[k];
             }
         }
-        let mut proved: BTreeMap<(i64, usize, String), [f64; 3]> = BTreeMap::new();
+        let mut proved: BTreeMap<(i64, usize, String), [f64; 4]> = BTreeMap::new();
+        let mut proved_income: BTreeMap<(i64, usize, String), [f64; 2]> = BTreeMap::new();
         for (source_index, source) in sources.iter().enumerate() {
             let ledger = source
                 .attribution
@@ -530,20 +557,30 @@ pub fn load(
                         source_index,
                         ledger.cycles[flow.cycle_index].trade_id.clone(),
                     );
-                    let amount = proved.entry(key).or_insert([0.0; 3]);
-                    for (k, value) in [flow.gross_pnl, flow.trade_cost, flow.borrow_cost]
+                    let amount = proved.entry(key).or_insert([0.0; 4]);
+                    for (k, value) in [flow.gross_pnl, flow.trade_cost, flow.borrow_cost, flow.funding_pnl]
                         .iter()
                         .enumerate()
                     {
                         amount[k] += value * units;
                     }
                 }
+                for flow in ledger.account_income.iter().filter(|f| f.observation_index > lo && f.observation_index <= hi) {
+                    let amount = proved_income.entry((times[interval], source_index, flow.tax_policy.clone())).or_insert([0.0;2]);
+                    amount[0] += flow.dividend_income * units;
+                    amount[1] += flow.withholding_tax.unwrap_or(0.0) * units;
+                }
             }
+        }
+        if stored_income.len() != proved_income.len() || proved_income.iter().any(|(key, amount)|
+            stored_income.get(key).is_none_or(|actual| (0..2).any(|k| !actual[k].is_finite()
+                || (actual[k] - amount[k]).abs() > 1e-8 * amount[k].abs().max(1.0)))) {
+            return Err("saved_composition_boundary_evidence_insufficient: account income mismatch".into());
         }
         if stored.len() != proved.len()
             || proved.iter().any(|(key, amount)| {
                 stored.get(key).is_none_or(|actual| {
-                    (0..3).any(|k| {
+                    (0..4).any(|k| {
                         !actual[k].is_finite()
                             || (actual[k] - amount[k]).abs() > 1e-8 * amount[k].abs().max(1.0)
                     })

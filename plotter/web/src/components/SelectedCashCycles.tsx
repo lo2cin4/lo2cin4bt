@@ -3,7 +3,7 @@ import {useQuery} from '@tanstack/react-query'
 import {api} from '../api'
 import {validCashPerformanceContext,validCashAnalysisReports,validCashLedgerAnalysisContext} from './cashAnalysisContext'
 import {InfoHint} from './InfoHint'
-import {ResultSource} from './ResultSources'
+
 import {percentageAnalysis,percentageReason} from './perpetualPercentage'
 import {summaryMetric,summaryExposure,summaryMeanReturn,summaryDisplay} from './selectedSummaryFields'
 
@@ -51,6 +51,6 @@ export function SelectedCashCycles({detailQuery,overview,runId,candidateId,langu
       ].map(([label,value,exact])=><div className="kpi-compact-row" key={String(label)}><span>{label}{label===text('獲利因子','Profit factor') && <InfoHint label={text('獲利因子','Profit factor')} body={text('已平倉交易的盈利合計除以虧損合計的絕對值；缺少有效分母時不提供。','Total profits divided by absolute total losses across completed trades; unavailable without a valid denominator.')} />}</span><strong title={exact===null?undefined:String(exact)}>{value}</strong></div>)}
       {extra.map(([key,label,metric,percent],i)=><div className="kpi-compact-row" key={label}><span>{label} <InfoHint label={label} body={help[i]} /></span><strong className={`kpi-compact-value ${metricTone(key,metric.value)}`} title={metric.value===null?metric.reason||undefined:String(metric.value)}>{metric.value===null?'—':summaryDisplay(metric,percent,language,percentageReason)}</strong></div>)}</div>
       {values.count===0 && <p>{text('未有已平倉交易，勝率及交易報酬暫不適用。','There are no completed trades; win rate and trade returns do not apply yet.')}</p>}
-      <ResultSource label={text('所選交易來源','Selected trade source')} data={{runId,candidateId,statistics:source?.trade.statistics,cycle_metrics:source?.trade.cycle_metrics,source_hashes:source?.source_hashes.trade}} /></>}
+      </>}
   </div>
 }

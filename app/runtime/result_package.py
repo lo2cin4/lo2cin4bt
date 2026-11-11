@@ -8,6 +8,7 @@ detail reads verify one referenced artifact on demand.
 from __future__ import annotations
 
 import hashlib
+import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
 import csv
@@ -409,7 +410,7 @@ class ResultPackageStore:
     def list_metadata(self, run_id: str) -> dict[str, Any]:
         """Return bounded package metadata; never opens detail artifacts."""
 
-        payload = self._load_committed(run_id)
+        payload = self._verified_entry(run_id)["payload"]
         return {
             "schema_version": payload["schema_version"],
             "contract_id": payload["contract_id"],
@@ -428,22 +429,22 @@ class ResultPackageStore:
         return self._load_committed(run_id)
 
     def require_candidate(self, run_id: str, candidate_id: str) -> dict[str, Any]:
-        payload = self._load_committed(run_id)
+        entry = self._verified_entry(run_id)
         self._require_id(candidate_id, "candidate_identity")
-        for row in payload["candidates"]:
-            if row["candidate_id"] == candidate_id:
-                return row
+        row = entry["candidates"].get(candidate_id)
+        if row is not None:
+            return copy.deepcopy(row)
         raise ResultPackageError("candidate_not_published", candidate_id)
 
     def require_artifact_path(self, run_id: str, path: Path) -> dict[str, Any]:
-        payload = self._load_committed(run_id)
+        entry = self._verified_entry(run_id)
         try:
             relative = self._filesystem_path(path).resolve().relative_to(self.app_root).as_posix()
         except (OSError, ValueError) as exc:
             raise ResultPackageError("artifact_path", str(path)) from exc
-        for row in payload["artifacts"]:
-            if row["relative_path"] == relative:
-                return row
+        row = entry["artifacts"].get(relative)
+        if row is not None:
+            return copy.deepcopy(row)
         raise ResultPackageError("artifact_locator", relative)
 
     def verify_artifact_path(self, run_id: str, path: Path) -> dict[str, Any]:
@@ -469,7 +470,7 @@ class ResultPackageStore:
 
     def read_verified_json_bytes(self, run_id: str, path: Path) -> tuple[dict[str, Any], bytes]:
         """Read current committed JSON bytes, reusing successful proofs only in this scope."""
-        self._load_committed(run_id)
+        self._verified_entry(run_id)
         commit_before = self.commit_path(run_id).read_bytes()
         record = self.require_artifact_path(run_id, path)
         commit = self.commit_path(run_id).read_bytes()
@@ -522,33 +523,24 @@ class ResultPackageStore:
         candidate = self.require_candidate(run_id, candidate_id)
         allowed = {str(value) for value in artifact_types}
         refs = set(candidate.get("artifact_refs") or [])
-        payload = self._load_committed(run_id)
-        matches = [
-            row
-            for row in payload["artifacts"]
-            if row.get("candidate_id") == candidate_id
-            and row.get("artifact_type") in allowed
-            and row.get("relative_path") in refs
-        ]
+        entry = self._verified_entry(run_id)
+        matches = [row for kind in allowed for row in entry["by_candidate_type"].get((candidate_id, kind), ())
+                   if row.get("relative_path") in refs]
         if len(matches) != 1:
             raise ResultPackageError(
                 "artifact_locator", "candidate artifact is not uniquely published"
             )
-        return matches[0], self._resolve_record_path(matches[0])
+        record = copy.deepcopy(matches[0])
+        return record, self._resolve_record_path(record)
 
     @serialized_package_read
     def read_artifact(self, run_id: str, candidate_id: str, artifact_type: str) -> Any:
-        payload = self._load_committed(run_id)
+        entry = self._verified_entry(run_id)
         self._require_id(candidate_id, "candidate_identity")
-        matches = [
-            row
-            for row in payload["artifacts"]
-            if row.get("candidate_id") == candidate_id
-            and row.get("artifact_type") == artifact_type
-        ]
+        matches = entry["by_candidate_type"].get((candidate_id, artifact_type), ())
         if len(matches) != 1:
             raise ResultPackageError("artifact_locator", "candidate artifact is not unique")
-        record = matches[0]
+        record = copy.deepcopy(matches[0])
         path = self._resolve_record_path(record)
         content = io_read_bytes(path)
         if self._hash_bytes(content) != record["content_hash"]:
@@ -569,8 +561,11 @@ class ResultPackageStore:
             return result
         return {"path": str(path), "metadata": record}
 
-    @serialized_package
     def _load_committed(self, run_id: str) -> dict[str, Any]:
+        return copy.deepcopy(self._verified_entry(run_id)["payload"])
+
+    @serialized_package
+    def _verified_entry(self, run_id: str) -> dict[str, Any]:
         self._require_managed_root()
         path = self.commit_path(run_id)
         if not path.exists():
@@ -588,8 +583,8 @@ class ResultPackageStore:
         scope = _read_scope_state.get()
         key = (self, self.app_root, run_id)
         cached = scope.get(key) if scope is not None else None
-        if cached is not None and cached == raw:
-            return json.loads(raw.decode("utf-8"))
+        if cached is not None and cached["raw"] == raw:
+            return cached
         try:
             payload = json.loads(raw.decode("utf-8"))
         except UnicodeError as exc:
@@ -597,9 +592,15 @@ class ResultPackageStore:
         except json.JSONDecodeError as exc:
             raise ResultPackageError("package_schema", run_id) from exc
         self._validate_manifest(payload, run_id)
+        entry = {"raw": raw, "payload": payload,
+                 "candidates": {row["candidate_id"]: row for row in payload["candidates"]},
+                 "artifacts": {row["relative_path"]: row for row in payload["artifacts"]},
+                 "by_candidate_type": {}}
+        for row in payload["artifacts"]:
+            entry["by_candidate_type"].setdefault((row.get("candidate_id"), row.get("artifact_type")), []).append(row)
         if scope is not None:
-            scope[key] = raw
-        return payload
+            scope[key] = entry
+        return entry
 
     def _validate_manifest(self, payload: Any, run_id: str) -> None:
         if not isinstance(payload, dict):

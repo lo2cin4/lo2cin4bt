@@ -325,6 +325,7 @@ class AppBatchScheduler:
         if job is None:
             return
         heartbeat_stop = threading.Event()
+        registry_entry: Dict[str, Any] = {}
 
         def heartbeat() -> None:
             while not heartbeat_stop.wait(5.0):
@@ -412,6 +413,9 @@ class AppBatchScheduler:
                         "Canceled by user request",
                         run_id=str(run_id or ""),
                     )
+                if live_job is not None and run_id:
+                    live_job["run_id"] = run_id
+            registry_entry = self.registry.load_registry_entry(run_id) if run_id else {}
             if run_id and status in {"completed", "partial"} and payload_module is not None:
                 def report_payload_step(event: Dict[str, Any]) -> None:
                     message = str(event.get("message") or "Post-processing")
@@ -423,7 +427,6 @@ class AppBatchScheduler:
                     module=payload_module,
                     on_step=report_payload_step,
                 )
-            registry_entry = self.registry.load_registry_entry(run_id) if run_id else {}
             with self._lock:
                 live_job = self._locate_job(batch_id, job_id)
                 if live_job is not None:
@@ -566,14 +569,42 @@ class AppBatchScheduler:
                     )
         finally:
             heartbeat_stop.set()
+            receipt = None
             with self._condition:
                 live_job = self._locate_job(batch_id, job_id)
                 if live_job is not None:
                     self._record_resource_release(live_job)
+                    run_id = live_job.get("run_id")
+                    if run_id:
+                        receipt = {
+                            "schema_version": "run_stage_timing.v1",
+                            "timing_basis": "scheduler_emit_elapsed_wall_clock",
+                            "run_id": run_id, "batch_id": batch_id, "job_id": job_id,
+                            "module": live_job.get("module"), "status": live_job.get("status"),
+                            "created_at": live_job.get("created_at"), "started_at": live_job.get("started_at"),
+                            "completed_at": live_job.get("completed_at"),
+                            "primary_created_at": registry_entry.get("created_at"),
+                            "primary_completed_at": registry_entry.get("completed_at"),
+                            "stage_durations": dict(live_job.get("stage_durations") or {}),
+                        }
                 self._active_weight = max(0, self._active_weight - int(job["weight"]))
                 self._refresh_batch_status(batch_id)
                 self._prune_terminal_batches_locked()
                 self._condition.notify_all()
+            if receipt is not None:
+                try:
+                    path = self.registry.build_run_paths(str(receipt["run_id"]))["snapshot_dir"] / "run_stage_timing.json"
+                    if path.exists():
+                        with path.open(encoding="utf-8") as stream:
+                            if json.load(stream) != receipt:
+                                raise ValueError("existing timing receipt differs")
+                    else:
+                        self.registry.write_snapshot_file(str(receipt["run_id"]), "run_stage_timing.json", receipt)
+                except Exception as exc:
+                    with self._lock:
+                        live_job = self._locate_job(batch_id, job_id)
+                        if live_job is not None:
+                            self._append_job_log(live_job, "warning", f"Timing receipt could not be saved: {exc}")
 
     def _refresh_batch_status(self, batch_id: str) -> None:
         batch = self._batches.get(batch_id)

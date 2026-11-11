@@ -24,8 +24,8 @@
       "calmar"
     ],
     "primary_objective": "sharpe",
-    "candidate_limit": 28,
-    "random_seed": 42,
+
+
     "selection_constraints": {
       "enabled": true,
       "min_is_active_rebalances": 2,

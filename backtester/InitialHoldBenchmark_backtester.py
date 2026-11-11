@@ -212,7 +212,7 @@ def _initial_execution_identity(*, request, declaration, manifest, window, engin
 
 
 def prepare_initial(registry, run_id, candidate_id, declaration, primary, native, native_path,
-                    report, manifest_path, immutable, performance_path=None, source_run_id=None):
+                    report, manifest_path, immutable, performance_path=None, source_run_id=None, *, verified_wfa_context=None):
     from backtester.SavedBenchmark_backtester import digest, identity_hash, relation_run_id, financial_terms
     from backtester.EngineRequest_backtester import build_engine_request, engine_request_hash, validate_engine_request
     from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
@@ -231,6 +231,8 @@ def prepare_initial(registry, run_id, candidate_id, declaration, primary, native
         for key in ('stock_price_basis_policy', 'instrument_policies', 'raw_price_source', 'settlement_currency_source'):
             if key in source_cap:
                 cap[key] = copy.deepcopy(source_cap[key])
+            else:
+                cap.pop(key, None)
         base['simulation']['cash_quantity_capability'] = cap
         base['simulation']['instrument_terms'] = copy.deepcopy(source['request']['simulation']['instrument_terms'])
     base['fill_model'] = copy.deepcopy(registry_config(registry, run_id)['fill_model'])
@@ -247,6 +249,9 @@ def prepare_initial(registry, run_id, candidate_id, declaration, primary, native
     for field in ('start_date', 'end_date'):
         config['data'][field] = config['data'][field].split('T')[0]
     config['data']['start_date'] = min(config['data']['start_date'], window['history_start'][:10])
+    if cash and verified_wfa_context is not None and source['run_id'] == run_id:
+        from backtester.SavedBenchmark_backtester import _restore_cash_acquisition_bounds
+        _restore_cash_acquisition_bounds(config, verified_wfa_context, window)
     config['metadata']['strategy_id'] = 'benchmark_initial_hold'
     request = build_engine_request(config, request_id='benchmark_initial_hold', run_scope='single', window=window)
     request['data_requirements'] = copy.deepcopy(source['request']['data_requirements'])

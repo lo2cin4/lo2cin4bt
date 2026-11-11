@@ -47,6 +47,9 @@ cash. The development app now exposes `/compositions` and the dedicated
 `/api/app/compositions` adapter. It queues through the same FIFO, never an HTTP
 calculation loop or a new worker pool. `composition_queries.py` verifies saved
 artifacts and serves bounded views; it does not calculate financial values.
+The saved result starts at 100 as an unconverted research index. Initial-only
+weights drift after allocation; this is not a shared-cash account or a joint
+fill simulation, and it does not alter the source backtests' account policies.
 
 Before enabling it, verify full source identities, time availability, closed
 asset trades and actual holdings. Portfolio NAV intervals are not asset trades.
@@ -82,7 +85,8 @@ do not force an intraday result through a sampled daily equity table.
 最多 1500 個 NAV 點、6000 個策略點及6000 個滾動配對點；首尾保留，統計使用全量。
 離頁取消查詢並移除圖表／query cache。不得恢復巨大 JSON 曲線傳輸、外部 CDN 或第二套圖表框架。
 實作及測試入口見 `composition_files/README.md` 和 `references/frontend-pages.md`。
-尚未提供任意組合基準／正式 FX、巢狀組合或全套舊回測指標與圖表的等價承諾。
+組合不會自動假設任何來源為基準；已支援的明確基準選項仍須符合各自來源契約。
+尚未提供正式 FX、巢狀組合或全套舊回測指標與圖表的等價承諾。
 
 Rust owns result-changing calculations:
 

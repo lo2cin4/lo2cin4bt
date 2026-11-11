@@ -1025,6 +1025,9 @@ fn table_schema(table_key: &str) -> &'static [(&'static str, ColumnKind)] {
                 ("long_exposure", F),
                 ("short_exposure", F),
                 ("cash_weight", F),
+                ("receivable_weight", F),
+                ("position_value_weight", F),
+                ("valuation_basis", S),
             ]
         }
         "composition_period_cash_attribution" => {
@@ -1036,7 +1039,11 @@ fn table_schema(table_key: &str) -> &'static [(&'static str, ColumnKind)] {
                 ("gross_pnl", F),
                 ("source_trade_cost", F),
                 ("source_borrow_cost", F),
+                ("source_funding_pnl", F),
                 ("net_pnl", F),
+                ("account_income", F),
+                ("withholding_tax", F),
+                ("tax_policy", S),
             ]
         }
         "composition_sleeves" => {
@@ -1121,6 +1128,7 @@ fn table_schema(table_key: &str) -> &'static [(&'static str, ColumnKind)] {
                 ("gross_pnl", F),
                 ("source_trade_cost", F),
                 ("source_borrow_cost", F),
+                ("source_funding_pnl", F),
                 ("net_pnl", F),
                 ("scaled_new_entry_notional", F),
             ]

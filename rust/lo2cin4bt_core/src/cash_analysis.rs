@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 mod percentage;
 use crate::{perpetual_equity_report as equity, perpetual_trade_report as trade};
 
+/// Reuse the same strict cash cycle/filled-opening proof for composition.
+pub(crate) fn verified_cycles(input:&trade::TradeReportInput,e:&serde_json::Value)->Result<serde_json::Value,String> {
+    percentage::verified_cycles(input,e)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CashAnalysisInput {

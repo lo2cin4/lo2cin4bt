@@ -5,7 +5,7 @@ import io
 import mimetypes
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -358,9 +358,9 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
         return service.stat_runs()
 
     @app.get("/api/app/metrics/{run_id}/overview", response_model=None)
-    def metrics_overview(run_id: str):
+    def metrics_overview(run_id: str, projection: Literal["header", "full"] = "full"):
         try:
-            return JSONResponse(service.metrics_overview(run_id))
+            return JSONResponse(service.metrics_overview(run_id, projection=projection))
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -458,9 +458,9 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
             )
 
     @app.get("/api/app/metrics/{run_id}/parameter-matrix")
-    def parameter_matrix(run_id: str, include_benchmark: bool = Query(default=True)) -> Dict[str, Any]:
+    def parameter_matrix(run_id: str, include_benchmark: bool = Query(default=True), projection: Literal["basic", "full"] = "full") -> Dict[str, Any]:
         try:
-            return service.parameter_matrix(run_id, include_benchmark=include_benchmark)
+            return service.parameter_matrix(run_id, include_benchmark=include_benchmark, projection=projection)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

@@ -143,3 +143,7 @@ For `supported`, `config_status` can be `runnable_config_written` only after the
 For `needs_clarification`, `config_status` must be `waiting_for_answers`.
 
 For `unsupported_needs_new_building_block`, `config_status` must be `no_runnable_config_until_new_building_block_exists`.
+
+## Config visibility and authoring
+
+Keep development and validation copies in the task-owned temporary workspace. If a manual UI validation requires a new copy in `workspace/runs`, declare `platform.visibility` as `internal` at creation. For already sealed historical configs, preserve their bytes and path and use the approved hash-bound `workspace/config-visibility.json` sidecar instead. A changed hash remains visible for review. `platform.is_default` in a copied file does not make it an official built-in. Normal reruns add results, not picker CONFIGs. Create a new strategy entry only for an explicit user-requested new CONFIG or Save As; use the existing strategy building blocks and JSON configuration.

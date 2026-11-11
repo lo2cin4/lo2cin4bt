@@ -11,6 +11,7 @@ export function CompositionPagination({ data, page, setPage }: {
 }) {
   const text = useCompositionCopy()
   const pages = Math.max(1, Math.ceil((data?.total_rows || 0) / (data?.page_size || 10)))
+  if (pages <= 1) return null
   const start = Math.max(1, Math.min(page - 2, pages - 4))
   return <div className="pagination-row composition-pagination">
     <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>{text('上一頁', 'Previous')}</button>

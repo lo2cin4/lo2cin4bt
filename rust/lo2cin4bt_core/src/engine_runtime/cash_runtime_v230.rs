@@ -283,8 +283,15 @@ pub(super) fn execute_retained_with_callbacks(
         return portfolio::execute_with_callbacks(request, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id, materialization,canceled,progress);
     }
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| matches!(c["stock_price_basis_policy"]["schema_version"].as_str(),Some("stock_price_basis_authoring.v1"|"stock_price_basis_authoring.v2"))) {return unsupported("stock_source_binding_required_before_finance");}
+    let validation_window = matches!(request.workflow.workflow_id, crate::config::WorkflowId::WalkForwardAnalysis | crate::config::WorkflowId::RollingValidation)
+        && matches!(request.workflow.run_scope, crate::engine_request::RunScopeId::ValidationTrainWindow | crate::engine_request::RunScopeId::ValidationTestWindow)
+        && request.workflow.window.is_some()
+        && materialization == ResultMaterializationV1::Full
+        && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c|
+            (c["schema_version"] == "cash_quantity_execution.v4" && crate::runtime_route::classify_runtime_route(request).is_ok_and(|route| route == crate::runtime_route::RuntimeRoute::CalendarSameSession))
+            || (c["schema_version"] == "cash_quantity_execution.v3" && c["execution_timing"]["mode"] == "next_bar_open_proxy" && crate::runtime_route::is_single_asset_signal_request(request)));
     if request.data_requirements.symbols.len() != 1
-        || request.workflow.run_scope != crate::engine_request::RunScopeId::Single
+        || (request.workflow.run_scope != crate::engine_request::RunScopeId::Single && !validation_window)
         || (request.simulation.cash_quantity_capability.as_ref().is_none_or(|c| c["schema_version"] != "cash_quantity_execution.v4")
             && !crate::runtime_route::is_single_asset_signal_request(request)
             && request
@@ -338,6 +345,8 @@ pub(super) fn execute_retained_with_callbacks(
             "cash_quantity_execution.v2 requires sealed cash_open_quote_evidence".into(),
         ));
     }
+    let phase = |operation: &str, state: &str| progress(json!({"stage":"backtester", "phase":"cash_runtime_work", "operation_phase":"cash_runtime_v230", "operation":operation, "state":state}));
+    phase("prepare", "started");
     let target = exact_target_weight(request)?;
     let target_enabled = target == 1;
     let asset = request.data_requirements.symbols[0].clone();
@@ -823,6 +832,13 @@ pub(super) fn execute_retained_with_callbacks(
             EngineRuntimeError::Accounting(format!("cash matcher initialization failed: {error:?}"))
         })?;
     let context = matcher_context(&identity, account_atoms, &scales, &cost);
+    phase("prepare", "completed");
+    phase("financial_loop", "started");
+    let evidence_lookup = CashEvidenceLookup::new(&collector.rows);
+    let mut execution_first = BTreeMap::new();
+    for (index, bar) in execution_bars.iter().enumerate() {
+        if let Some(key) = cash_bar_key(bar) { execution_first.entry(key).or_insert(index); }
+    }
     let mut valuation_snapshots = Vec::new();
     let mut valuation_series_rows = Vec::new();
     let mut valuation_unavailable_reason = None;
@@ -850,8 +866,7 @@ pub(super) fn execute_retained_with_callbacks(
             valuation_unavailable_reason = Some("signal_session_missing_from_scored_window");
         }
         for (index, bar) in required_mark_bars.iter().enumerate() {
-            let row = v3_legal_mark_row(
-                &collector.rows,
+            let row = evidence_lookup.legal_mark(
                 bar,
                 &evidence.raw_price_source,
                 &evidence.currency,
@@ -1149,9 +1164,8 @@ pub(super) fn execute_retained_with_callbacks(
             let signal_index = signal_mark_index.expect("validated signal mark index");
             for index in signal_index + 1..score_mark_rows.len() {
                 if let Some(row) = score_mark_rows[index] {
-                    let execution_index = execution_bars
-                        .iter()
-                        .position(|bar| cash_row_matches_source_bar(row, bar))
+                    let execution_index = execution_first
+                        .get(&cash_row_key(row)).copied()
                         .ok_or_else(|| {
                             EngineRuntimeError::InvalidBundle(
                                 "cash score row has no execution bar".into(),
@@ -1296,6 +1310,8 @@ pub(super) fn execute_retained_with_callbacks(
                 "cash accepted, filled, and canceled quantities do not reconcile".into(),
             )
         })?;
+    phase("financial_loop", "completed");
+    phase("artifact_writes", "started");
     drop(matcher);
     let (financial_count, financial_digest, artifact) = publish_financial_artifact(
         &run_root,
@@ -1511,18 +1527,27 @@ pub(super) fn execute_retained_with_callbacks(
     let mut response = json!({"cash_runtime":runtime_result});
     if let Some(series) = &valuation_artifact {
         if valuation_unavailable_reason.is_none() {
-            let raw_bars:BTreeMap<_,_> = execution_bars.iter().map(|bar|((bar.stream_id.as_str(),bar.session_label.as_str(),bar.external_execution_sequence),bar)).collect();
-            let sources=collector.rows.iter().map(|row| {
-                let bar=raw_bars.get(&(row.stream_id.as_str(),row.session_label.as_str(),row.sequence)).ok_or_else(||EngineRuntimeError::InvalidBundle("cash native source mapping missing".into()))?;
-                Ok((row.source_row_id.clone(),(*bar).clone()))
-            }).collect::<Result<BTreeMap<_,_>,EngineRuntimeError>>()?;
+            let by_bar:BTreeMap<_,_> = collector.rows.iter().map(|row|((row.stream_id.as_str(),row.session_label.as_str(),row.sequence),row)).collect();
+            if by_bar.len() != collector.rows.len() { return Err(EngineRuntimeError::InvalidBundle("cash native source mapping ambiguous".into())); }
+            let mut sources = BTreeMap::new();
+            for bar in execution_bars {
+                let row = by_bar.get(&(bar.stream_id.as_str(),bar.session_label.as_str(),bar.external_execution_sequence)).ok_or_else(||EngineRuntimeError::InvalidBundle("cash native source mapping missing".into()))?;
+                if !cash_row_matches_source_bar(row, bar) || sources.insert(row.source_row_id.clone(), bar.clone()).is_some() {
+                    return Err(EngineRuntimeError::InvalidBundle("cash native source mapping differs or is ambiguous".into()));
+                }
+            }
+            phase("artifact_writes", "completed");
+            phase("native_validation", "started");
             let validation=crate::result_validator::validate_cash_account_projection(
                 ReducerConfig {scales:scales.clone(),initial_cash:account_atoms,identity:identity.clone()},&context,&cost,&sink_path,
                 &sources,&valuation_series_rows,&lineage_rows,&snapshot.reducer,&manifest.seal.content_hash,&request.request_hash,&financial_digest,
                 capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(),&stock_basis_rows,true,request.simulation.account.dividend_settlement_policy.as_ref(),None,Some(request),None)
                 .map_err(|e|EngineRuntimeError::Accounting(format!("cash native validation: {e:?}")))?;
+            phase("native_validation", "completed");
+            phase("performance_export", "started");
             response["cash_performance"]=scheduled_actions::write_performance(request,manifest,&identity,&scales,account_atoms,&sources,&valuation_series_rows,
-                &run_root,&validation,&series.artifact_file_sha256,lineage_rows.len(),if actions_enabled{Some(stock_basis_rows.values().filter(|row|row.scope=="execution_parent" && row.dividends.is_some_and(|v|v>0.0)).count())}else{None},Some(&json!({"dividend_reinvestment":reinvestments.summary()})),Some(bundle_root))?;
+                &run_root,&validation,&series.artifact_file_sha256,&lineage_rows,if actions_enabled{Some(stock_basis_rows.values().filter(|row|row.scope=="execution_parent" && row.dividends.is_some_and(|v|v>0.0)).count())}else{None},Some(&json!({"dividend_reinvestment":reinvestments.summary()})),Some(bundle_root))?;
+            phase("performance_export", "completed");
             response["cash_native_validation"]=serde_json::to_value(validation).map_err(|e|EngineRuntimeError::Accounting(e.to_string()))?;
         }
     }
@@ -1621,6 +1646,7 @@ pub(super) fn execute_retained_with_callbacks(
             ledger["artifacts"]["execution_projection"] = artifact.clone();
         }
     }
+    phase("cash_total", "completed");
     Ok(response)
 }
 
@@ -1981,12 +2007,12 @@ fn materialize_no_entry_v3_valuation(
         .and_then(|value| value.get("source_identity"))
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let evidence_lookup = CashEvidenceLookup::new(evidence_rows);
     let mut snapshots = Vec::new();
     let mut series_rows = Vec::new();
     let mut unavailable_reason = None;
     for bar in &score_bars {
-        let row = v3_legal_mark_row(
-            evidence_rows,
+        let row = evidence_lookup.legal_mark(
             bar,
             price_source_identity,
             currency,
@@ -2386,6 +2412,39 @@ pub(super) fn cash_row_matches_source_bar(row: &CashEvidenceRow, bar: &super::So
         && row.available_ns == available_ns
 }
 
+type CashIdentity = (String, String, u64, i64, i64);
+
+fn cash_row_key(row: &CashEvidenceRow) -> CashIdentity {
+    (row.stream_id.clone(), row.session_label.clone(), row.sequence, row.event_ns, row.available_ns)
+}
+
+fn cash_bar_key(bar: &super::SourceBar) -> Option<CashIdentity> {
+    Some((bar.stream_id.clone(), bar.session_label.clone(), bar.external_execution_sequence,
+        parse_utc_nanos(&bar.event_timestamp).ok()?, parse_utc_nanos(&bar.available_timestamp).ok()?))
+}
+
+struct CashEvidenceLookup<'a> { rows: BTreeMap<CashIdentity, Vec<&'a CashEvidenceRow>> }
+impl<'a> CashEvidenceLookup<'a> {
+    fn new(rows: &'a [CashEvidenceRow]) -> Self {
+        let mut indexed: BTreeMap<CashIdentity, Vec<&CashEvidenceRow>> = BTreeMap::new();
+        for row in rows { indexed.entry(cash_row_key(row)).or_default().push(row); }
+        Self { rows: indexed }
+    }
+    fn legal_mark(&self, bar: &super::SourceBar, price_source_identity: &str, currency: &str, currency_source_identity: &str) -> Option<&'a CashEvidenceRow> {
+        let matches = self.rows.get(&cash_bar_key(bar)?)?;
+        if matches.len() != 1 { return None; }
+        valid_mark(matches[0], bar, price_source_identity, currency, currency_source_identity)
+    }
+}
+
+fn valid_mark<'a>(row: &'a CashEvidenceRow, bar: &super::SourceBar, price_source_identity: &str, currency: &str, currency_source_identity: &str) -> Option<&'a CashEvidenceRow> {
+    (row.evidence_v2 && row.price_basis == "raw_tradable"
+        && matches!(row.corporate_action_status.as_str(), "none" | "stock_basis_action_evidence")
+        && row.raw_price_source == price_source_identity && row.currency == currency
+        && row.currency_source_identity == currency_source_identity
+        && cash_row_close_matches_bar(row, row.price_scale, bar.close)).then_some(row)
+}
+
 fn v3_legal_mark_row<'a>(
     rows: &'a [CashEvidenceRow],
     bar: &super::SourceBar,
@@ -2401,14 +2460,7 @@ fn v3_legal_mark_row<'a>(
         return None;
     }
     let row = matching_rows[0];
-    (row.evidence_v2
-        && row.price_basis == "raw_tradable"
-        && matches!(row.corporate_action_status.as_str(), "none" | "stock_basis_action_evidence")
-        && row.raw_price_source == price_source_identity
-        && row.currency == currency
-        && row.currency_source_identity == currency_source_identity
-        && cash_row_close_matches_bar(row, row.price_scale, bar.close))
-    .then_some(row)
+    valid_mark(row, bar, price_source_identity, currency, currency_source_identity)
 }
 
 pub(super) fn apply_v3_valuation_mark(
@@ -2915,7 +2967,7 @@ fn valid_capacity_provenance(rows: &[CashEvidenceRow], index: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_utc_nanos, v3_legal_mark_row, valid_capacity_provenance, CashEvidenceRow};
+    use super::{parse_utc_nanos, v3_legal_mark_row, valid_capacity_provenance, CashEvidenceRow, CashEvidenceLookup, cash_bar_key, cash_row_key};
     use crate::bar_aggregation::SourceBar;
 
     fn row(
@@ -2994,6 +3046,30 @@ mod tests {
         mark.close_price = 12_500;
         mark.evidence_v2 = true;
         mark
+    }
+
+    #[test]
+    fn indexed_mark_preserves_linear_identity_and_ambiguity() {
+        let bar = mark_bar();
+        let mark = mark_row(&bar);
+        let mut invalid = mark.clone(); invalid.currency = "EUR".into();
+        let cases = vec![vec![], vec![mark.clone()], vec![mark.clone(), invalid], vec![mark.clone(), mark.clone()]];
+        for rows in cases {
+            let lookup = CashEvidenceLookup::new(&rows);
+            let linear = v3_legal_mark_row(&rows, &bar, "provider:fixture:SNDK:raw", "USD", "resolver:fixture:SNDK:USD");
+            let indexed = lookup.legal_mark(&bar, "provider:fixture:SNDK:raw", "USD", "resolver:fixture:SNDK:USD");
+            assert_eq!(linear.map(|r| &r.source_row_id), indexed.map(|r| &r.source_row_id));
+        }
+        let rows = vec![mark.clone()]; let lookup = CashEvidenceLookup::new(&rows);
+        let mut variants = Vec::new();
+        let mut b = bar.clone(); b.stream_id = "other".into(); variants.push(b);
+        let mut b = bar.clone(); b.external_execution_sequence += 1; variants.push(b);
+        let mut b = bar.clone(); b.event_timestamp = "bad".into(); variants.push(b);
+        let mut b = bar.clone(); b.available_timestamp = "2024-07-03T17:00:02Z".into(); variants.push(b);
+        let mut b = bar.clone(); b.close += 1.0; variants.push(b);
+        for b in variants { assert!(lookup.legal_mark(&b, "provider:fixture:SNDK:raw", "USD", "resolver:fixture:SNDK:USD").is_none()); }
+        assert!(lookup.legal_mark(&bar, "provider:fixture:SNDK:raw", "EUR", "resolver:fixture:SNDK:USD").is_none());
+        assert_eq!(cash_bar_key(&bar), Some(cash_row_key(&mark)));
     }
 
     #[test]

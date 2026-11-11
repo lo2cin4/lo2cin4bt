@@ -18,6 +18,8 @@ fn rows(values: &[f64]) -> Vec<CompositionRow> {
             long_exposure: None,
             short_exposure: None,
             cash_weight: None,
+            receivable_weight: None,
+                position_value_weight: None, valuation_basis: crate::composition::PositionValuationBasis::MarketValue,
             asset_weights: None,
         })
         .collect()

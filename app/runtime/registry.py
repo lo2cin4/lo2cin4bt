@@ -105,11 +105,16 @@ class AppRegistry:
         path = self.resolve_run_paths(run_id)["stage_status"]
         return self._read_json(path, {})
 
-    def load_artifact_manifest(self, run_id: str) -> Dict[str, Any]:
+    def load_artifact_manifest(self, run_id: str, *, artifact_types: frozenset[str] | None = None, artifact_filenames: frozenset[str] | None = None) -> Dict[str, Any]:
         package = self.result_packages.load_committed(run_id)
         artifacts = []
         for record in package["artifacts"]:
             relative = str(record["relative_path"])
+            if artifact_types is not None or artifact_filenames is not None:
+                type_match = artifact_types is not None and record["artifact_type"] in artifact_types
+                filename_match = artifact_filenames is not None and Path(relative).name in artifact_filenames
+                if not type_match and not filename_match:
+                    continue
             artifacts.append(
                 {
                     **record,

@@ -35,11 +35,11 @@ _RUST_BIN_SUFFIX = ".exe" if os.name == "nt" else ""
 
 
 def _rust_target_root(value: Optional[str] = None) -> Path:
-    """Resolve Cargo's optional external target without changing its default."""
+    """Resolve the shared target or an explicit override from the Cargo cwd."""
 
     raw = value if value is not None else os.getenv("CARGO_TARGET_DIR", "")
     if not raw.strip():
-        return _CRATE_DIR / "target"
+        return (_REPO_ROOT.parent / ".cache" / "rust-target").resolve()
     target = Path(raw).expanduser()
     # Cargo resolves a relative CARGO_TARGET_DIR from the command working
     # directory. This bridge always invokes Cargo from the crate directory.

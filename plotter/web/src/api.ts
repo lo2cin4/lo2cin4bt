@@ -4,6 +4,18 @@ import { chunkMetricsSeriesIds, mergeMetricsSeriesPayloads } from './metricsSeri
 
 const API_BASE = '/api/app'
 
+export type MetricsNavigationHeader = {
+  projection: 'header'
+  analytics_complete: false
+  run_id: string
+  strategy_summary: Record<string, any>
+  time_context: Record<string, any> | null
+  annualization: null
+  annualization_status: 'unavailable'
+  candidates: Array<{ backtest_id: string; parameters: Record<string, unknown> }>
+  unavailable_summary_fields: string[]
+}
+
 export type CashPerformanceLink = {schema_version:'cash_performance_link.v1';run_id:string;candidate_id:string} & (
   {available:false;status:'unavailable'|'error';reason:string} | {
     available:true;status:'verified';reason:null;result_type:'cash_spot';metric_keys:string[]
@@ -437,6 +449,8 @@ export const api = {
   statRuns: () => getJson<any[]>('/statanalyser/runs'),
   metricsOverview: (runId: string, signal?: AbortSignal) =>
     getJson<MetricsOverviewPayloadV1>(`/metrics/${runId}/overview`, signal),
+  metricsHeader: (runId: string, signal?: AbortSignal) =>
+    getJson<MetricsNavigationHeader>(`/metrics/${encodeURIComponent(runId)}/overview?projection=header`, signal),
   metricsPortfolioRun: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<any>(`/metrics/${runId}/portfolio-runs/${encodeURIComponent(candidateId)}`, signal),
   metricsSeries: async (runId: string, candidateIds: string[], signal?: AbortSignal) => {
@@ -451,8 +465,8 @@ export const api = {
     }
     return mergeMetricsSeriesPayloads(payloads)
   },
-  parameterMatrix: (runId: string) =>
-    getJson<any>(`/metrics/${runId}/parameter-matrix?include_benchmark=false`),
+  parameterMatrix: (runId: string, projection: 'basic' | 'full' = 'full') =>
+    getJson<any>(`/metrics/${runId}/parameter-matrix?include_benchmark=false&projection=${projection}`),
   parameterMatrixCandidateDetail: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<any>(`/metrics/${runId}/parameter-matrix/candidates/${encodeURIComponent(candidateId)}/detail`, signal),
   parameterMatrixCandidateDetailRawUrl: (runId: string, candidateId: string) =>

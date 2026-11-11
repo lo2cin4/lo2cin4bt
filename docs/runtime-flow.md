@@ -6,6 +6,26 @@ market-data loading, artifact freezing, registries, payload indexes, and
 lineage. Result-changing strategy, simulation, risk, validation, metric, and
 plot-projection calculations belong to the shared Rust engine.
 
+## Saved strategy composition
+
+In `/compositions`, select compatible committed candidates, allocate weights,
+review and submit. The existing queue verifies sources and publishes a separate
+saved result that can be reopened with its curve and metrics. Initial-only
+weights drift after allocation; periodic rebalancing is a separate option.
+The result starts at 100 as an unconverted research index. It is not a shared
+cash account, a simulation of joint fills or a 1,000,000-unit account. This does
+not change the account or whole-share policy of an underlying stock backtest.
+An accepted example does not establish that all current configs have passed.
+
+For periodic inter-strategy rebalancing, `rebalance_fee_bps` is one user-entered
+total rate for commission plus estimated slippage. For example, 0.10% commission
+plus 0.05% estimated slippage is entered as 0.15% (15 bps). The rate applies
+once to the sum of absolute purchases and redemptions. Zero does not trigger an
+automatic estimate. Source NAV already includes source costs; attribution
+reports them without debiting them again. Initial-only allocation has no outer
+rebalance cost, and the model assumes no opening or terminal allocation cost.
+Saved scalar values do not provide a historical commission/slippage breakdown.
+
 ## Run Center: Run Button Flow
 
 ```mermaid

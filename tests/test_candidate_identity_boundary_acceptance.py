@@ -27,11 +27,7 @@ from utils.filename_utils import artifact_run_id_from_canonical_id
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = (
     REPO_ROOT
-    / "backtester"
-    / "contracts"
-    / "strategy"
-    / "examples"
-    / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
 )
 
 

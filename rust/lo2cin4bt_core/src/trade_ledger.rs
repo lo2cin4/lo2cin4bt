@@ -432,6 +432,9 @@ impl AssetTradeLedger {
         let closed_pnl=cycles().filter_map(|c|match c {
             Ok(c) if c.exit_time.is_some()=>Some(Ok(c.net_pnl())),Ok(_)=>None,Err(e)=>Some(Err(e)),
         }).sum::<Result<f64,LedgerError>>()?;
+        let open_pnl=cycles().filter_map(|c|match c {
+            Ok(c) if c.exit_time.is_none()=>Some(Ok(c.net_pnl())),Ok(_)=>None,Err(e)=>Some(Err(e)),
+        }).sum::<Result<f64,LedgerError>>()?;
         let mut summary = BTreeMap::from([
             ("Ledger_contract".into(), json!(CONTRACT)),
             ("Status".into(), json!("validated")),
@@ -452,7 +455,7 @@ impl AssetTradeLedger {
             ("Closed_net_pnl".into(), json!(closed_pnl)),
             (
                 "Open_cycle_net_pnl".into(),
-                json!(equity - self.start - closed_pnl),
+                json!(open_pnl),
             ),
         ]);
         if self.marks.count > 0 {

@@ -1,9 +1,5 @@
 # Changelog
 
-## 開發中 — 多策略資金配置
-
-多策略資金配置仍在開發中，未納入 2.3.0。
-
 All notable project changes should be recorded here.
 
 Version policy follows `MAJOR.MINOR.PATCH`:
@@ -19,6 +15,8 @@ Status: Draft / Unreleased.
 Release date: TBD.
 
 ### 繁體中文
+
+已實作已保存策略的資金配置研究模式。再平衡總成本由使用者輸入手續費及估計滑點；來源成本已包含在淨值內，不會再次扣除，系統不自動推算滑點或換匯。
 
 2.3.0 草稿加入模擬帳戶回測與股息再投資選項，並修正回測、參數矩陣及總覽頁的結果檢視。版本尚未發布，發佈日期待定。
 
@@ -40,11 +38,13 @@ Release date: TBD.
 
 - 舊本機 BTCUSD 設定及 WFA 副本不會自動切換市場或重算結果；研究 BTCUSDT 永續合約時，請選用新範例重新回測。
 
-- 內建 12 份回測設定，請透過所選資料來源執行；新市場與完整參數網格仍須自行檢查。
+- 內建 11 份普通回測設定及 11 份 WFA 設定，請透過所選資料來源執行；新市場與完整參數網格仍須自行檢查。
 - 資料供應商、日期、周期及成本資料仍限制可執行的研究。缺少必要資料或成本時會顯示缺值或停止執行，不補造結果。
 - 市場價格參考不等同可交易的買入持有比較；本次回測未啟用該比較時會明示。訂單、成交、成本及資金費均屬回測模擬，不代表券商報價或實盤成交，也不保證盈利。
 
 ### English
+
+Saved-strategy composition is implemented as a research mode. Users enter total rebalancing fees and estimated slippage; source NAV already includes source costs. Slippage and currency conversion are not inferred automatically.
 
 The 2.3.0 draft adds simulated-account backtests and optional dividend reinvestment, and fixes result views in Backtests, Parameter Matrix and Overview. The version remains unreleased, with its release date to be determined.
 
@@ -66,7 +66,7 @@ The 2.3.0 draft adds simulated-account backtests and optional dividend reinvestm
 
 - Existing local BTCUSD settings and WFA copies do not switch markets or recalculate results automatically; select the new examples and run a new backtest to study BTCUSDT perpetual contracts.
 
-- Run the 12 included backtest configurations through your selected data source; new markets and complete parameter grids still need your own checks.
+- Run the 11 included backtest and 11 WFA configurations through your selected data source; new markets and complete parameter grids still need your own checks.
 - Providers, dates, timeframes and cost data still limit which studies can run. Missing required data or costs produce missing values or stop execution; results are not fabricated.
 - A market-price reference is not a tradable buy-and-hold comparison. A backtest states when that comparison was not enabled. Orders, fills, costs and funding fees are backtest simulations; they do not represent broker quotes or live executions and do not guarantee profits.
 

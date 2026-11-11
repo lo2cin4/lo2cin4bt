@@ -517,6 +517,22 @@ def test_preferred_artifact_folder_rejects_corrupt_manifest(
         service._preferred_artifact_folder(run_id, "autorunner")  # noqa: SLF001
 
 
+def test_wfa_runs_include_failed_only_with_renderable_current_report(monkeypatch):
+    from types import SimpleNamespace
+    from app.api.service import AppAPIService
+
+    service = object.__new__(AppAPIService)
+    rows = [{"run_id": name, "status": status} for name, status in (
+        ("failed_report", "failed"), ("failed_empty", "failed"),
+        ("failed_old", "failed"), ("running", "running"), ("complete", "completed"),
+    )]
+    service.registry = SimpleNamespace(list_runs=lambda **_: rows)
+    monkeypatch.setattr(service, "_has_renderable_wfa", lambda run: run != "failed_empty")
+    monkeypatch.setattr(service, "_has_current_time_context", lambda run: run != "failed_old")
+    monkeypatch.setattr(service, "_decorate_run", lambda row: dict(row))
+    assert service.wfa_runs() == [rows[0], rows[4]]
+
+
 def test_renderable_wfa_requires_canonical_parquet_artifact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

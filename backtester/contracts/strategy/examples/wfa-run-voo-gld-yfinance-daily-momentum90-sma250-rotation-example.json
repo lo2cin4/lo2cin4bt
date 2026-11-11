@@ -21,8 +21,8 @@
     "type": "grid",
     "objectives": ["sharpe", "calmar"],
     "primary_objective": "sharpe",
-    "candidate_limit": 1,
-    "random_seed": 42,
+
+
     "selection_constraints": {
       "enabled": false
     }

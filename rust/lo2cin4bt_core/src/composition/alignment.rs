@@ -124,14 +124,21 @@ fn validate_sources(input: &CompositionInput) -> Result<(), CompositionError> {
             }
             match (row.long_exposure, row.short_exposure, row.cash_weight) {
                 (Some(long), Some(short), Some(cash)) => {
+                    let receivable = row.receivable_weight.unwrap_or(0.0);
                     if !long.is_finite()
                         || !short.is_finite()
                         || !cash.is_finite()
+                        || !receivable.is_finite()
                         || long < 0.0
                         || short < 0.0
-                        || (long - short + cash - 1.0).abs() > 1e-8
+                        || match row.valuation_basis {
+                            PositionValuationBasis::MarketValue => row.position_value_weight.is_some_and(|v| !v.is_finite() || (v - (long-short)).abs() > 1e-8)
+                                || (long - short + cash + receivable - 1.0).abs() > 1e-8,
+                            PositionValuationBasis::SeparatePositionValue => row.position_value_weight.is_none_or(|v| !v.is_finite() || (v + cash + receivable - 1.0).abs() > 1e-8)
+                                || row.asset_weights.is_none(),
+                        }
                     {
-                        return Err(fail("look-through long - short + cash must reconcile to 1"));
+                        return Err(fail("look-through positions, cash and receivable must reconcile to 1"));
                     }
                     if let Some(assets) = &row.asset_weights {
                         if assets.keys().any(|a| a.trim().is_empty())
@@ -145,7 +152,7 @@ fn validate_sources(input: &CompositionInput) -> Result<(), CompositionError> {
                         }
                     }
                 }
-                (None, None, None) if row.asset_weights.is_none() => {}
+                (None, None, None) if row.asset_weights.is_none() && row.receivable_weight.is_none() && row.position_value_weight.is_none() && row.valuation_basis == PositionValuationBasis::MarketValue => {}
                 _ => return Err(fail("partial look-through evidence is not admissible")),
             }
         }

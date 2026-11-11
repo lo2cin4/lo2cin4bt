@@ -12,6 +12,7 @@ from backtester.StrategyRunConfig_backtester import (
     StrategyRunConfigError,
     is_wfa_run_schema_version,
     normalize_wfa_run_config,
+    prepare_wfa_allocation_search,
     validate_repo_relative_json_path,
     validate_strategy_run_config,
 )
@@ -79,6 +80,8 @@ class ConfigValidator:
             if not isinstance(strategy_payload, dict):
                 return ["strategy_run_path must point to a JSON object config"]
             validate_strategy_run_config(strategy_payload)
+            if "allocation_search" in normalized:
+                prepare_wfa_allocation_search(strategy_payload, normalized["allocation_search"])
             return []
         except StrategyRunConfigError as exc:
             return [str(exc)]

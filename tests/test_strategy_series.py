@@ -50,7 +50,7 @@ def test_missing_or_invalid_snapshot_is_never_merged(tmp_path):
     assert invalid.series_id != missing.series_id
 
 
-def test_metrics_selector_uses_exact_config_and_keeps_latest_run(tmp_path):
+def test_metrics_selector_retains_history_and_marks_latest(tmp_path):
     registry = AppRegistry(tmp_path)
     for run_id, config in (
         ("old", strategy_config()),
@@ -69,8 +69,9 @@ def test_metrics_selector_uses_exact_config_and_keeps_latest_run(tmp_path):
             "created_at": "2026-08-03",
         },
     ]
-    selected = service._dedupe_preferred_runs(copy.deepcopy(rows))
-    assert {row["run_id"] for row in selected} == {"new", "changed"}
+    selected = service._metrics_runs_with_history(copy.deepcopy(rows))
+    assert {row["run_id"] for row in selected} == {"old", "new", "changed"}
     latest = next(row for row in selected if row["run_id"] == "new")
     assert latest["history_count"] == 2
     assert latest["is_latest"] is True
+    assert next(row for row in selected if row["run_id"] == "old")["is_latest"] is False

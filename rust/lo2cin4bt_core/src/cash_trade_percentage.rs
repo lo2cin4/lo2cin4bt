@@ -22,14 +22,18 @@ fn valid_hash(v:&Value)->bool {
     v.as_str().and_then(|s|s.strip_prefix("sha256:")).map(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())).unwrap_or(false)
 }
 pub(super) fn project(input:&trade::TradeReportInput,e:&Value)->Result<Value,String> {
-    match calculate(input,e) {
+    match calculate(input,e,false) {
         Ok(v)=>Ok(v),
         Err(Unavailable(reason))=>Ok(json!({"available":false,"reason":reason})),
         Err(Invalid(reason))=>Err(reason.into()),
     }
 }
 
-fn calculate(input:&trade::TradeReportInput,e:&Value)->EResult<Value> {
+pub(super) fn verified_cycles(input:&trade::TradeReportInput,e:&Value)->Result<Value,String> {
+    calculate(input,e,true).map_err(|err| match err { Invalid(reason)|Unavailable(reason)=>reason.to_owned() })
+}
+
+fn calculate(input:&trade::TradeReportInput,e:&Value,include_all:bool)->EResult<Value> {
     if e["unavailable_reason"]=="percentage_input_budget_exceeded" {return Err(Unavailable("percentage_input_budget_exceeded"));}
     if serde_json::to_vec(e).map_err(|_|Invalid("cash_invalid_evidence"))?.len()>32*1024*1024 {return Err(Unavailable("percentage_input_budget_exceeded"));}
     for key in ["cycles","fills","financial"] {
@@ -83,8 +87,18 @@ fn calculate(input:&trade::TradeReportInput,e:&Value)->EResult<Value> {
             let i=active[0];let factor=10i128.pow(9-quantity_scales[i]);
             if time<last_time[i] || positions[i]!=eligible*factor {return Err(Unavailable("cash_split_eligible_quantity_unattested"));}
             let product=eligible.checked_mul(numerator).ok_or(Unavailable("cash_split_quantity_overflow"))?;
-            if product%denominator!=0 {return Err(Unavailable("cash_split_fractional_atoms_unsupported"));}
-            let after=product/denominator;
+            let after=if f.get("simulation_resolution").is_some_and(|v|!v.is_null()) {
+                let action:crate::cash_quantity::cash_event_sink::CorporateActionPayloadV1=serde_json::from_value(f.clone()).map_err(|_|Invalid("cash_split_resolution_invalid"))?;
+                let spec=ScaleSpec{money_scale:scale(f,"money_scale")?,price_scale:scale(f,"price_scale")?,quantity_scale:scale(f,"quantity_scale")?,
+                    money_increment:atom(f,"money_increment")?,price_increment:atom(f,"price_increment")?,quantity_increment:atom(f,"quantity_increment")?};
+                let (quantity,_,_,_)=crate::cash_quantity::verified_split_resolution(i64::try_from(eligible).map_err(|_|Unavailable("cash_split_quantity_overflow"))?,
+                    atom(f,"position_basis_atoms")?,atom(f,"entry_fee_pool_atoms")?,&action,&spec,||Ok(false)).map_err(|_|Unavailable("cash_split_resolution_unattested"))?;
+                if quantity!=atom(f,"resolved_quantity_atoms")? {return Err(Invalid("cash_split_resolution_quantity_mismatch"));}
+                quantity as i128
+            } else {
+                if product%denominator!=0 {return Err(Unavailable("cash_split_fractional_atoms_unsupported"));}
+                product/denominator
+            };
             if after==0 || i64::try_from(after).is_err() {return Err(Unavailable("cash_split_quantity_overflow"));}
             positions[i]=after.checked_mul(factor).ok_or(Unavailable("cash_split_quantity_overflow"))?;
             last_time[i]=time;
@@ -141,6 +155,12 @@ fn calculate(input:&trade::TradeReportInput,e:&Value)->EResult<Value> {
     let mut out=trade::summarize_percentages(&values);
     let samples:Vec<_>=sequence.iter().take(20).map(|x|json!({"instrument":x.1,"cycle_id":x.2,"exit_time_ns":x.0.to_string(),"opening_notional_atoms":x.3.to_string(),"net_realized_atoms":x.4.to_string(),"net_return_fraction":x.5})).collect();
     for (key,value) in [("available",json!(true)),("reason",Value::Null),("definition",json!("cash_cycle_native_net_over_opening_gross_consideration.v1")),("source_hashes",e["source_hashes"].clone()),("cycle_row_count",json!(cycles.len())),("fill_row_count",json!(fills.len())),("completed_count",json!(sequence.len())),("audit_samples",json!(samples))] {out[key]=value;}
+    if include_all {
+        out["verified_cycles"]=json!(sequence.iter().map(|x|json!({"instrument":x.1,"cycle_id":x.2,"exit_time_ns":x.0.to_string(),"opening_notional_atoms":x.3.to_string(),"net_realized_atoms":x.4.to_string(),"net_return_fraction":x.5})).collect::<Vec<_>>());
+        out["verified_cycle_openings"]=json!(cycles.iter().enumerate().map(|(i,c)|json!({
+            "instrument":c["instrument"],"cycle_id":c["cycle_id"],"opening_notional_atoms":gross[i].to_string(),"direction":directions[i]
+        })).collect::<Vec<_>>());
+    }
     Ok(out)
 }
 

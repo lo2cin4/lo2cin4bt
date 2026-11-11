@@ -3,7 +3,7 @@ import { type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, type PerpetualBenchmarkReport } from '../api'
 import { validBenchmark, type BenchmarkIdentity } from './perpetualBenchmark'
-import {ResultSource} from './ResultSources'
+
 import {InfoHint} from './InfoHint'
 import {useSelectedCandidateDetail} from './SelectedNativeAnalysis'
 
@@ -42,6 +42,16 @@ export function SelectedAccountBenchmark({runId,candidateId,language,strategy}:{
     ? <AccountBenchmarkSummary detail={detail.data} strategy={strategy} runId={runId} candidateId={candidateId} language={language} /> : null
 }
 
+export function benchmarkBarGeometry(values: unknown[]) {
+  const known=values.filter((v):v is number=>typeof v==='number' && Number.isFinite(v))
+  const low=Math.min(0,...known),high=Math.max(0,...known),range=high-low,zero=range?(-low/range)*100:50
+  return {zero,bars:values.map(value=>{
+    if(typeof value!=='number' || !Number.isFinite(value)) return null
+    const endpoint=range?(value-low)/range*100:zero
+    return {left:Math.min(zero,endpoint),width:Math.abs(endpoint-zero)}
+  })}
+}
+
 export function AccountBenchmarkSummary({detail,runId,candidateId,language,strategy}:{detail:BenchmarkIdentity;runId:string;candidateId:string;strategy?:{backtest_id:string;total_return?:number|null;cagr?:number|null;sharpe?:number|null;calmar?:number|null};language:'en'|'zh-Hant'}) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const query=useNativeBenchmark(detail,runId,candidateId),report=query.report
@@ -55,19 +65,17 @@ export function AccountBenchmarkSummary({detail,runId,candidateId,language,strat
   const labelHelpIR=()=> <>{text('資訊比率','Information ratio')} <InfoHint label={text('資訊比率','Information ratio')} body={text('策略相對基準的報酬穩定程度；正數平均領先、負數平均落後。按每次資產快照計，未年化。','Stability of returns relative to the benchmark: positive means ahead on average, negative means behind. Per asset snapshot, not annualized.')+' '+(report.information_ratio.reason?text('這批資料暫不提供可核對的比率。','A verified ratio is unavailable for these records.'):'')} /></>
   const m=report.benchmark_metrics,e=report.excess
   const primary=strategy?.backtest_id===candidateId?strategy:undefined
-  const metrics=[['total_return',text('總報酬','Total return'),'percent'],['cagr',text('年化報酬','Annual return'),'percent'],['sharpe',text('夏普比率','Sharpe'),'ratio'],['calmar',text('卡瑪比率','Calmar'),'ratio']] as const
+  const returns=[['total_return',text('總報酬','Total return'),e.total_return],['cagr',text('年化報酬','Annual return'),e.cagr]] as const
+  const comparisons=[['sharpe',text('夏普比率','Sharpe')],['calmar',text('卡瑪比率','Calmar')]] as const
   return <div className="kpi-panel account-benchmark-comparison" data-testid="native-benchmark-summary">
     <div className="kpi-panel-title">{text('基準帳戶比較','Benchmark account')} <InfoHint label={text('基準帳戶比較','Benchmark account')} body={text('首個合法時點投入後持有，沿原資金及成本。差額為策略減基準（百分點）；年化為複利年增長；夏普按總波動衡量回報；卡瑪為年化報酬除以最大回撤。','Invests at the first eligible time, then holds with the same cash and costs. Gaps are strategy minus benchmark (pp); annual return is compounded growth; Sharpe adjusts for volatility; Calmar is annual return / maximum drawdown.')} /></div>
-    <div className="data-table-wrap"><table className="data-table account-comparison-table">
-      <thead><tr><th></th><th>{text('策略帳戶','Strategy account')}</th><th>{text('基準帳戶','Benchmark account')}</th></tr></thead>
-      <tbody>{metrics.map(([key,label,kind])=><tr key={key}><th scope="row">{label}</th><td className={key==='total_return'||key==='cagr'?metricTone(key,primary?.[key]):undefined}>{nativeNumber(primary?.[key],language,kind)}</td><td className={key==='total_return'||key==='cagr'?metricTone(key,m[key].value):undefined} title={m[key].reason??String(m[key].value)}>{nativeNumber(m[key].value,language,kind)}</td></tr>)}</tbody>
-    </table></div>
-    <div className="benchmark-gap-row">
-      <BenchmarkGap label={text('總報酬差','Total return gap')} value={e.total_return} reason={e.reason} language={language} />
-      <BenchmarkGap label={text('年化報酬差','Annual return gap')} value={e.cagr} reason={e.reason} language={language} />
-    </div>
-    <SummaryCards items={[[labelHelpIR(),nativeNumber(report.information_ratio.value,language),report.information_ratio.value===null?text('這批資料暫不提供此值。','Unavailable for these records.'):String(report.information_ratio.value),'tone-neutral']]} />
-    <ResultSource label={text('比較來源','Comparison source')} data={report} />
+    <div className="benchmark-return-grid">{returns.map(([key,label,gap])=>{
+      const values=[primary?.[key],m[key].value],{zero,bars}=benchmarkBarGeometry(values)
+      return <div className="benchmark-return" key={key}><div className="benchmark-return-heading"><strong>{label}</strong><BenchmarkGap label={key==='total_return'?text('總報酬差','Total return gap'):text('年化報酬差','Annual return gap')} value={gap} reason={e.reason} language={language}/></div>
+        {values.map((value,index)=>{const bar=bars[index];return <div className="benchmark-pair" key={index}><span>{index===0?text('策略帳戶','Strategy account'):text('基準帳戶','Benchmark account')}</span><strong className={metricTone(key,value)} title={index===1?(m[key].reason??String(value)):String(value)}>{nativeNumber(value,language,'percent')}</strong><div className="benchmark-track" aria-hidden="true"><i className="benchmark-zero" style={{left:zero+'%'}}/>{bar&&<i className={`benchmark-bar ${index?'reference':''}`} style={{left:bar.left+'%',width:bar.width+'%'}}/>}</div></div>})}
+      </div>})}</div>
+    <div className="benchmark-support">{comparisons.map(([key,label])=><div key={key}><span>{label}</span><strong>{text('策略','Strategy')} {nativeNumber(primary?.[key],language)}</strong><strong title={m[key].reason??String(m[key].value)}>{text('基準','Benchmark')} {nativeNumber(m[key].value,language)}</strong></div>)}<div><span>{labelHelpIR()}</span><strong title={report.information_ratio.reason??String(report.information_ratio.value)}>{nativeNumber(report.information_ratio.value,language)}</strong></div></div>
+
   </div>
 }
 

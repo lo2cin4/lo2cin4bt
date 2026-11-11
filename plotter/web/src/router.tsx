@@ -7,7 +7,7 @@ import { AppShell } from './components/AppShell'
 import { CustomSelect } from './components/CustomSelect'
 import { ShareToolbar } from './components/ShareToolbar'
 import {supplementStrategyRuleEvidence} from './strategyPresentation'
-import {ResultSources} from './components/ResultSources'
+
 import { StrategyRulesPanel, hasRenderableStrategySummary } from './components/StrategyRulesPanel'
 import { Language, useCopy } from './i18n'
 import { BrowserRouter, Link, useNavigate, useRouterState } from './routing'
@@ -145,6 +145,43 @@ function formatRunLabel(run: any, language: Language) {
   return language==='zh-Hant'?'結果名稱未提供':'Result name unavailable'
 }
 
+function runNavigationOption(run: any, language: Language) {
+  const summary = run?.strategy_summary || {}
+  const group = String(summary.display_label || '').trim()
+    || [summary.asset_label, String(summary.strategy_profile_id || '').replace(/_/g, ' ')].filter(Boolean).join(' · ')
+    || (language==='zh-Hant'?'結果名稱未提供':'Result name unavailable')
+  const candidates = Array.isArray(run?.navigation_candidates) ? run.navigation_candidates : []
+  const singleParams = candidates.length === 1 && candidates[0]?.parameters && typeof candidates[0].parameters === 'object'
+    ? Object.entries(candidates[0].parameters).map(([key, value]) => `${key}=${String(value)}`).join(' · ') : ''
+  const domains = summary.parameter_domains && typeof summary.parameter_domains === 'object' ? summary.parameter_domains : {}
+  const domainLabel = Object.entries(domains).map(([key, raw]: [string, any]) => {
+    if (Array.isArray(raw)) return `${key}: ${raw.join(', ')}`
+    if (raw && Array.isArray(raw.values)) return `${key}: ${raw.values.join(', ')}`
+    if (raw && raw.start !== undefined && raw.end !== undefined) return `${key}: ${raw.start}–${raw.end}${raw.step !== undefined ? ` / ${raw.step}` : ''}`
+    return key
+  }).join(' · ')
+  const settings = singleParams || domainLabel || (language==='zh-Hant'?'固定配置':'Fixed configuration')
+  const rawDate = String(run?.created_at || '').trim()
+  const match = rawDate.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/)
+  const date = match ? `${match[1]} ${match[2]}` : rawDate.slice(0, 10)
+  const count = language==='zh-Hant' ? `${candidates.length}組` : `${candidates.length} candidates`
+  const period = summary.start_date && summary.end_date ? `${summary.start_date} – ${summary.end_date}` : ''
+  return {value: String(run.run_id), group, label: [count, settings, period, date].filter(Boolean).join(' | '),
+    shortLabel: [group, count, date].filter(Boolean).join(' | '), title: [group, settings, period, rawDate, run.run_id].filter(Boolean).join(' | ')}
+}
+
+export function unlistedRunLabel({ runId, language, detailMatches, overviewMatches, detailSummary, overviewSummary, pending }: {
+  runId: string; language: Language; detailMatches: boolean; overviewMatches: boolean;
+  detailSummary: any; overviewSummary: any; pending: boolean
+}) {
+  const summaries = [detailMatches ? detailSummary : null, overviewMatches ? overviewSummary : null].filter(Boolean)
+  const label = summaries.map((item: any) => String(item.display_label || item.name || '').trim()).find(Boolean)
+  if (label) return formatRunLabel({ run_id: runId, display_label: label }, language)
+  const saved = summaries.find((item: any) => typeof item.strategy_id === 'string' && item.strategy_id.trim())
+  if (saved) return [String(saved.asset_label || '').trim(), saved.strategy_id.trim(), `run ${runShortId({run_id: runId})}`].filter(Boolean).join(' | ')
+  return pending ? (language === 'zh-Hant' ? '載入結果名稱…' : 'Loading result name…') : (language === 'zh-Hant' ? '結果名稱未提供' : 'Result name unavailable')
+}
+
 export function candidateDisplayOptions(rows: any[], summary: any, language: Language) {
   const name = typeof summary?.display_label === 'string' ? summary.display_label.trim() : ''
   const options = rows.map((row: any) => {
@@ -180,9 +217,10 @@ function MetricsLayout({ children }: PropsWithChildren) {
   const screenshotCaptureMode = search.captureScreenshot === '1'
   const language = useAppStore((state) => state.language)
   const t = useCopy(language)
-  const requestedRunId = search.runId || runId || ''
+  const requestedRunId = pathname === '/metrics' ? search.runId || '' : search.runId || runId || ''
   const [runSelectorOpened, setRunSelectorOpened] = useState(false)
-  const deferRunList = pathname === '/metrics/parameter-matrix' && Boolean(requestedRunId)
+  const deferRunList = pathname === '/metrics' || (pathname === '/metrics/parameter-matrix' && Boolean(requestedRunId))
+    || (pathname === '/metrics/backtests' && Boolean(search.runId))
   const runsQuery = useQuery({
     queryKey: ['metrics-runs'],
     queryFn: api.metricsRuns,
@@ -193,36 +231,53 @@ function MetricsLayout({ children }: PropsWithChildren) {
     () => (runsQuery.data || []).map((run: any) => run.run_id),
     [runsQuery.data],
   )
-  const resolvedRunId = search.runId || (pathname === '/metrics/parameter-matrix' && requestedRunId
+  const resolvedRunId = pathname === '/metrics' ? (search.runId || '') : search.runId || (pathname === '/metrics/parameter-matrix' && requestedRunId
     ? String(requestedRunId)
     : availableRunIds.includes(String(requestedRunId)) ? String(requestedRunId) : runsQuery.data?.[0]?.run_id || '')
   const selectedMetricsRun = (runsQuery.data || []).find((run: any) => run.run_id === resolvedRunId) || {}
   const isBacktestsPage = pathname === '/metrics/backtests'
-  const needsOverviewForLayout = pathname === '/metrics' || isBacktestsPage || pathname === '/metrics/parameter-matrix'
-  const overviewQuery = useQuery({
+  const compactMetricsPage = pathname === '/metrics' || isBacktestsPage
+  const needsHeaderForLayout = isBacktestsPage || pathname === '/metrics/parameter-matrix'
+  const fullOverviewQuery = useQuery({
     queryKey: ['metrics-overview', resolvedRunId],
-    queryFn: () => api.metricsOverview(resolvedRunId),
-    enabled: Boolean(resolvedRunId && needsOverviewForLayout),
+    queryFn: ({ signal }) => api.metricsOverview(resolvedRunId, signal),
+    enabled: Boolean(resolvedRunId && pathname === '/metrics'),
     staleTime: 60000,
   })
+  const headerQuery = useQuery({
+    queryKey: ['metrics-overview', resolvedRunId, 'header'],
+    queryFn: ({ signal }) => api.metricsHeader(resolvedRunId, signal),
+    enabled: Boolean(resolvedRunId && needsHeaderForLayout),
+    staleTime: 60000,
+  })
+  const layoutQuery = needsHeaderForLayout ? headerQuery : fullOverviewQuery
+  const layoutData = layoutQuery.data?.run_id === resolvedRunId ? layoutQuery.data : undefined
+  const navigationRows = useMemo(() => {
+    if (needsHeaderForLayout) {
+      const header = headerQuery.data?.run_id === resolvedRunId ? headerQuery.data : undefined
+      return (header?.candidates || []).map(candidate => ({backtest_id: candidate.backtest_id,
+        semantic_combo: candidate.parameters, semantic_fields: Object.keys(candidate.parameters)}))
+    }
+    return fullOverviewQuery.data?.run_id === resolvedRunId ? fullOverviewQuery.data?.rows || [] : []
+  }, [needsHeaderForLayout, headerQuery.data, fullOverviewQuery.data, resolvedRunId])
   const availableBacktestIds = useMemo(
-    () => (overviewQuery.data?.rows || []).map((row: any) => row.backtest_id),
-    [overviewQuery.data],
+    () => navigationRows.map((row: any) => row.backtest_id),
+    [navigationRows],
   )
   const searchBacktestId = typeof search.backtestId === 'string' ? search.backtestId : ''
   const resolvedBacktestId = searchBacktestId || (availableBacktestIds.includes(String(backtestId))
     ? String(backtestId)
-    : overviewQuery.data?.rows?.[0]?.backtest_id || '')
+    : availableBacktestIds[0] || '')
   const detailSummaryQuery = useQuery({
     queryKey: ['backtest-detail', resolvedRunId, resolvedBacktestId],
     queryFn: ({ signal }) => api.backtestDetail(resolvedRunId, resolvedBacktestId, signal),
-    enabled: Boolean(isBacktestsPage && resolvedRunId && resolvedBacktestId),
+    enabled: Boolean(isBacktestsPage && resolvedRunId && resolvedBacktestId && availableBacktestIds.includes(resolvedBacktestId)),
     staleTime: 60000,
   })
   const detailStrategySummary = detailSummaryQuery.data?.strategy_summary || {}
-  const overviewStrategySummary = overviewQuery.data?.strategy_summary || {}
+  const overviewStrategySummary = layoutData?.strategy_summary || {}
   const runStrategySummary = selectedMetricsRun.strategy_summary || {}
-  const overviewMatches=overviewQuery.data?.run_id===resolvedRunId
+  const overviewMatches=layoutData?.run_id===resolvedRunId
     && (!isBacktestsPage || availableBacktestIds.includes(resolvedBacktestId))
   const detailMatches=detailSummaryQuery.data?.run_id===resolvedRunId
     && detailSummaryQuery.data?.backtest_id===resolvedBacktestId
@@ -233,9 +288,9 @@ function MetricsLayout({ children }: PropsWithChildren) {
     : runStrategySummary
   const timeSummary = isBacktestsPage && detailMatches
     ? {...detailStrategySummary,annualization:(detailSummaryQuery.data as any)?.annualization??detailStrategySummary.annualization}
-    : overviewMatches ? {...overviewStrategySummary,annualization:(overviewQuery.data as any)?.annualization??overviewStrategySummary.annualization}
+    : overviewMatches ? {...overviewStrategySummary,annualization:(layoutData as any)?.annualization??overviewStrategySummary.annualization}
     : runStrategySummary
-  const strategyLoading = !overviewMatches && (runsQuery.isLoading || Boolean(needsOverviewForLayout && resolvedRunId && !overviewQuery.data && !overviewQuery.error))
+  const strategyLoading = !overviewMatches && (runsQuery.isLoading || Boolean(resolvedRunId && !layoutData && !layoutQuery.error))
 
   useEffect(() => {
     if (resolvedRunId && resolvedRunId !== runId) {
@@ -250,11 +305,12 @@ function MetricsLayout({ children }: PropsWithChildren) {
   }, [backtestId, isBacktestsPage, resolvedBacktestId, setSelectedBacktestId])
 
   return (
-    <ResultSources key={`${resolvedRunId}:${isBacktestsPage?resolvedBacktestId:pathname}`}><div
-      className={`page-stack metrics-cosmos ${shareMosaicMode || captureMosaicMode ? 'share-mosaic-mode' : ''} ${screenshotCaptureMode ? 'screenshot-capture-mode' : ''}`}
+    <div
+      className={`page-stack metrics-cosmos ${compactMetricsPage ? 'metrics-compact-page' : ''} ${isBacktestsPage ? 'metrics-compact-backtests' : ''} ${shareMosaicMode || captureMosaicMode ? 'share-mosaic-mode' : ''} ${screenshotCaptureMode ? 'screenshot-capture-mode' : ''}`}
       data-share-capture-root
     >
       <div className="metrics-header-shell">
+        <div className="metrics-header-top">
         <div className="metrics-header-title">{t('metrics.title')}</div>
         <ShareToolbar />
         <div className="metrics-subnav">
@@ -283,6 +339,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
             {t('workflow.backtests')}
           </Link>
         </div>
+        </div>
         <div className="metrics-header-controls">
           <div className="metrics-selector-stack">
             <div className="metrics-header-field">
@@ -290,13 +347,12 @@ function MetricsLayout({ children }: PropsWithChildren) {
               <div className="metrics-name-rules" style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center'}}><div style={{flex:'1 1 20rem',minWidth:0}}><CustomSelect
                 className="metrics-header-select"
                 wrapLabel
+                searchable
+                searchLabel={language==='zh-Hant'?'搜尋':'Search'}
                 value={resolvedRunId}
                 onOpen={() => setRunSelectorOpened(true)}
-                placeholder={language==='zh-Hant'?'載入結果名稱…':'Loading result name…'}
-                options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: overviewMatches && overviewStrategySummary.display_label ? formatRunLabel({run_id:resolvedRunId,display_label:overviewStrategySummary.display_label},language) : language==='zh-Hant'?'載入結果名稱…':'Loading result name…' }] : []), ...(runsQuery.data || []).map((run: any) => ({
-                  value: run.run_id,
-                  label: formatRunLabel(run, language),
-                }))]}
+                placeholder={!resolvedRunId && pathname === '/metrics' ? (language==='zh-Hant'?'請選擇回測結果':'Select a result') : (language==='zh-Hant'?'載入結果名稱…':'Loading result name…')}
+                options={[...(!availableRunIds.includes(resolvedRunId) && resolvedRunId ? [{ value: resolvedRunId, label: unlistedRunLabel({runId:resolvedRunId,language,detailMatches,overviewMatches,detailSummary:detailStrategySummary,overviewSummary:overviewStrategySummary,pending:layoutQuery.isFetching || detailSummaryQuery.isFetching}) }] : []), ...(runsQuery.data || []).map((run: any) => runNavigationOption(run, language)).sort((a, b) => a.group.localeCompare(b.group))]}
                 redactValues
                 onChange={(nextRunId) => {
                   navigate({
@@ -309,7 +365,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
                     search: { runId: nextRunId },
                   })
                 }}
-              /></div><div style={{flex:'1 1 100%',minWidth:0}}><StrategyRulesPanel summary={strategySummary} timeSummary={timeSummary} loading={strategyLoading} collapsible includeTime /></div></div>
+              /></div>{!compactMetricsPage && <div style={{flex:'1 1 100%',minWidth:0}}><StrategyRulesPanel summary={strategySummary} timeSummary={timeSummary} loading={strategyLoading} collapsible includeTime /></div>}</div>
             </div>
             {isBacktestsPage ? (
               <div className="metrics-header-field">
@@ -318,7 +374,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
                   className="metrics-header-select"
                   value={resolvedBacktestId}
                   placeholder={language==='zh-Hant'?'載入候選名稱…':'Loading candidate name…'}
-                  options={[...(!availableBacktestIds.includes(resolvedBacktestId) && resolvedBacktestId ? [{ value: resolvedBacktestId, label: language==='zh-Hant'?'載入候選名稱…':'Loading candidate name…' }] : []), ...candidateDisplayOptions(overviewQuery.data?.rows || [], overviewStrategySummary, language)]}
+                  options={[...(!availableBacktestIds.includes(resolvedBacktestId) && resolvedBacktestId ? [{ value: resolvedBacktestId, label: language==='zh-Hant'?'載入候選名稱…':'Loading candidate name…' }] : []), ...candidateDisplayOptions(navigationRows, overviewStrategySummary, language)]}
                   redactValues
                   onChange={(nextBacktestId) => {
                     navigate({
@@ -329,11 +385,12 @@ function MetricsLayout({ children }: PropsWithChildren) {
                 /></div></div>
               </div>
             ) : null}
+            {compactMetricsPage && <StrategyRulesPanel summary={strategySummary} timeSummary={timeSummary} loading={strategyLoading} collapsible includeTime />}
           </div>
         </div>
       </div>
       {children}
-    </div></ResultSources>
+    </div>
   )
 }
 

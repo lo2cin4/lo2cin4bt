@@ -38,13 +38,17 @@ pub(super) fn project(input: &TradeReportInput) -> Value {
     let Some(e) = &input.percentage_evidence else {
         return unavailable("opening_evidence_not_generated");
     };
-    match calculate(input, e) {
+    match calculate(input, e, false) {
         Ok(v) => v,
         Err(reason) => unavailable(reason),
     }
 }
 
-fn calculate(input: &TradeReportInput, e: &Value) -> Result<Value, &'static str> {
+pub(super) fn verified_cycles(input: &TradeReportInput, e: &Value) -> Result<Value, &'static str> {
+    calculate(input,e,true)
+}
+
+fn calculate(input: &TradeReportInput, e: &Value, include_all: bool) -> Result<Value, &'static str> {
     if serde_json::to_vec(e).map_err(|_| "invalid_evidence")?.len() > 32 * 1024 * 1024 {
         return Err("percentage_input_budget_exceeded");
     }
@@ -201,9 +205,12 @@ fn calculate(input: &TradeReportInput, e: &Value) -> Result<Value, &'static str>
     let values: Vec<f64> = sequence.iter().map(|x| x.4).collect();
     let aggregates = summarize(&values);
     let samples:Vec<_>=sequence.iter().take(20).map(|x|json!({"cycle_id":x.1,"exit_time_ns":x.0.to_string(),"opening_notional_atoms":x.2.to_string(),"net_realized_atoms":x.3.to_string(),"net_return_fraction":x.4})).collect();
-    Ok(
-        json!({"available":true,"reason":null,"definition":"cycle_net_including_fees_funding_over_opening_notional.v1","source_hashes":e["source_hashes"],"cycle_row_count":cycles.len(),"fill_row_count":fills.len(),"completed_count":values.len(),"mean_net_fraction":aggregates["mean_net_fraction"],"mean_net_fraction_reason":aggregates["mean_net_fraction_reason"],"mean_winning_fraction":aggregates["mean_winning_fraction"],"mean_losing_fraction":aggregates["mean_losing_fraction"],"histogram":aggregates["histogram"],"acf":aggregates["acf"],"audit_samples":samples}),
-    )
+    let mut result=json!({"available":true,"reason":null,"definition":"cycle_net_including_fees_funding_over_opening_notional.v1","source_hashes":e["source_hashes"],"cycle_row_count":cycles.len(),"fill_row_count":fills.len(),"completed_count":values.len(),"mean_net_fraction":aggregates["mean_net_fraction"],"mean_net_fraction_reason":aggregates["mean_net_fraction_reason"],"mean_winning_fraction":aggregates["mean_winning_fraction"],"mean_losing_fraction":aggregates["mean_losing_fraction"],"histogram":aggregates["histogram"],"acf":aggregates["acf"],"audit_samples":samples});
+    if include_all {
+        result["verified_cycles"]=json!(sequence.iter().map(|x|json!({"cycle_id":x.1,"exit_time_ns":x.0.to_string(),"opening_notional_atoms":x.2.to_string(),"net_realized_atoms":x.3.to_string(),"net_return_fraction":x.4})).collect::<Vec<_>>());
+        result["verified_cycle_openings"]=json!(cycles.iter().enumerate().map(|(i,c)|json!({"cycle_id":c["cycle_id"],"opening_notional_atoms":notional[i].to_string()})).collect::<Vec<_>>());
+    }
+    Ok(result)
 }
 
 /// Pure numeric aggregation shared by separately verified account-specific evidence.

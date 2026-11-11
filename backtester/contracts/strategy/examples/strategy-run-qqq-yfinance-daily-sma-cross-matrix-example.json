@@ -11,7 +11,9 @@
     "display_label": "QQQ | Daily SMA Cross | yfinance"
   },
   "data": {
-    "tradable_benchmark": {"kind": "buy_and_hold"},
+    "tradable_benchmark": {
+      "kind": "buy_and_hold"
+    },
     "provider": "yfinance",
     "bar_time": {
       "schema_version": "bar_time_contract.v1",
@@ -153,14 +155,14 @@
     "short_ma": {
       "type": "range",
       "start": 20,
-      "end": 100,
+      "end": 50,
       "step": 10
     },
     "long_ma": {
       "type": "range",
       "start": 120,
-      "end": 300,
-      "step": 10
+      "end": 240,
+      "step": 30
     }
   },
   "combo_limits": {
@@ -180,6 +182,14 @@
         "long_ma": 180
       },
       {
+        "short_ma": 20,
+        "long_ma": 210
+      },
+      {
+        "short_ma": 20,
+        "long_ma": 240
+      },
+      {
         "short_ma": 30,
         "long_ma": 120
       },
@@ -192,6 +202,14 @@
         "long_ma": 180
       },
       {
+        "short_ma": 30,
+        "long_ma": 210
+      },
+      {
+        "short_ma": 30,
+        "long_ma": 240
+      },
+      {
         "short_ma": 40,
         "long_ma": 120
       },
@@ -202,6 +220,34 @@
       {
         "short_ma": 40,
         "long_ma": 180
+      },
+      {
+        "short_ma": 40,
+        "long_ma": 210
+      },
+      {
+        "short_ma": 40,
+        "long_ma": 240
+      },
+      {
+        "short_ma": 50,
+        "long_ma": 120
+      },
+      {
+        "short_ma": 50,
+        "long_ma": 150
+      },
+      {
+        "short_ma": 50,
+        "long_ma": 180
+      },
+      {
+        "short_ma": 50,
+        "long_ma": 210
+      },
+      {
+        "short_ma": 50,
+        "long_ma": 240
       }
     ]
   },
@@ -225,7 +271,7 @@
     "notes": [
       "Reference parameter matrix for a daily QQQ SMA cross strategy.",
       "This example uses the single_asset_signal authoring preset, which compiles into the shared selection_timing_portfolio runtime path.",
-      "short_ma spans 20 to 100 by 10; long_ma spans 120 to 300 by 10.",
+      "short_ma spans 20 to 50 by 10; long_ma spans 120 to 240 by 30 (20 combinations).",
       "This public example is for local research and contract testing only.",
       "It is not a profitability claim, WFA pass, live-trading signal, broker instruction, or investment advice."
     ]

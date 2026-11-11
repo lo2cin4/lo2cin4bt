@@ -12,7 +12,7 @@ use crate::{EngineRequestV2, MarketDataBundleV3};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -70,6 +70,65 @@ struct Tables {
     trade_summary: Value,
     first_order_ns: Option<i64>,
     first_fill_ns: Option<i64>,
+    wfa_viability: Option<Value>,
+    projection: ProjectionMode,
+}
+
+const VALUATION_BOUNDARY_V1: &str = "source_cut_before_later_open.v1";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectionMode { Legacy, SourceCut }
+
+fn result_projection(summary: &Value) -> Result<ProjectionMode, EngineRuntimeError> {
+    match summary.get("valuation_boundary_contract") {
+        None if summary.get("wfa_viability").is_none() => Ok(ProjectionMode::Legacy),
+        Some(Value::String(value)) if value == VALUATION_BOUNDARY_V1 => Ok(ProjectionMode::SourceCut),
+        _ => Err(invalid("valuation boundary contract invalid")),
+    }
+}
+
+fn cut_before_row(mode: ProjectionMode, cut_time: i64, row_time: i64, cut_seq: u64, event: &str, seal: &str) -> bool {
+    if cut_time < row_time { return true; }
+    if mode != ProjectionMode::SourceCut || cut_time != row_time { return false; }
+    let prefix = format!("activate:{seal}::open::");
+    let Some(suffix) = event.strip_prefix(&prefix) else { return false; };
+    let parts: Vec<&str> = suffix.split("::").collect();
+    if !(parts.len() == 1 || (parts.len() == 3 && parts[1] == "parent" && parts[2].parse::<u64>().is_ok())) { return false; }
+    parts[0].parse::<u64>().is_ok_and(|sequence| sequence > cut_seq)
+}
+
+struct WfaViability {
+    anchor: f64,
+    days: BTreeMap<String, (f64, bool)>,
+    fills: BTreeSet<String>,
+}
+impl WfaViability {
+    fn new(anchor: f64) -> Self { Self { anchor, days: BTreeMap::new(), fills: BTreeSet::new() } }
+    fn observe(&mut self, label: &str, nav: f64, held: bool) -> Result<(), EngineRuntimeError> {
+        if label.is_empty() || !nav.is_finite() || nav <= 0.0 { return Err(invalid("WFA viability valuation invalid")); }
+        self.days.insert(label.to_owned(), (nav, held));
+        Ok(())
+    }
+    fn fill(&mut self, label: &str) { self.fills.insert(label.to_owned()); }
+    fn finish(&self) -> Result<Value, EngineRuntimeError> {
+        if self.days.is_empty() || self.fills.iter().any(|label| !self.days.contains_key(label)) { return Err(invalid("WFA viability session coverage invalid")); }
+        let mut nav = vec![self.anchor];
+        nav.extend(self.days.values().map(|(value, _)| *value));
+        let returns = crate::metrics::nav_performance(&nav, self.days.len() as f64, 1.0, 0.0)
+            .map_err(|error| invalid(error.to_string()))?.returns;
+        if returns.iter().any(|r| !r.is_finite()) { return Err(invalid("WFA viability return invalid")); }
+        let exposed = self.days.iter().filter(|(label, (_, held))| *held || self.fills.contains(*label)).count();
+        Ok(json!({"schema_version":"perpetual_wfa_viability.v1",
+            "active_executed_session_count":self.fills.len(), "exposed_session_count":exposed,
+            "scored_session_count":self.days.len(), "exposure_ratio":exposed as f64 / self.days.len() as f64,
+            "nonzero_return_days":returns.iter().filter(|r| r.abs() > 1e-12).count(),
+            "activity_semantics":"distinct_scored_sessions_with_executed_fills",
+            "exposure_semantics":"session_close_position_or_executed_fill",
+            "returns_semantics":"native_session_close_returns_excluding_first_anchor"}))
+    }
+}
+
+fn summary_matches(actual: &Value, expected: &Value) -> bool {
+    actual == expected
 }
 impl std::ops::Index<&str> for Tables {
     type Output = crate::result_validator::JsonLinesResultRows;
@@ -321,6 +380,8 @@ fn observed_recovery_factor(opening: i64, terminal: i64, deepest: f64)
 
 fn derive_tables(
     request: &EngineRequestV2,
+    manifest: &MarketDataBundleV3,
+    projection: ProjectionMode,
     source: &PerpetualSourceValidation,
     journal: &Path,
     receipt: &PerpetualExecutionReceipt,
@@ -381,6 +442,23 @@ fn derive_tables(
     let mut equity = create("equity")?;
     let mut previous_equity = initial.account.equity;
     let observed_opening = initial.account.equity;
+    let is_wfa = projection == ProjectionMode::SourceCut && matches!(request.workflow.run_scope, RunScopeId::ValidationTrainWindow | RunScopeId::ValidationTestWindow);
+    let mut viability = WfaViability::new(observed_opening as f64 / money_divisor);
+    let mut filled_labels = BTreeSet::new();
+    let mut cut_sequences = BTreeMap::new();
+    if is_wfa {
+        let prefix = format!("{}::execution::", manifest.tables.execution_rows.logical_rows_hash);
+        let mut previous_cut = start;
+        for cut in cuts {
+            let sequence = cut.source_row_id.strip_prefix(&prefix)
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| invalid("WFA viability cut source identity"))?;
+            if cut_sequences.insert(sequence, (cut.session_label.clone(), previous_cut, cut.available_ns)).is_some() {
+                return Err(invalid("WFA viability duplicate execution sequence"));
+            }
+            previous_cut = cut.available_ns;
+        }
+    }
     let mut observed_peak = observed_opening;
     let mut observed_terminal = initial.account.equity;
     let mut observed_deepest = 0.0f64;
@@ -416,6 +494,7 @@ fn derive_tables(
             .append(&values)
             .map_err(|e| invalid(e.to_string()))?;
         let nav = snapshot.account.equity as f64 / money_divisor;
+        if is_wfa && !anchor { viability.observe(&label, nav, snapshot.account.quantity != 0)?; }
         final_equity = nav;
         let period_return = crate::computed_fields::returns::simple_return(
             snapshot.account.equity as f64,
@@ -475,8 +554,11 @@ fn derive_tables(
         if row.key.effective_time > end {
             return Err(invalid("valuation omits terminal journal operations"));
         }
-        while cut_index < cuts.len() && cuts[cut_index].available_ns < row.key.effective_time {
+        while cut_index < cuts.len() {
             let cut = &cuts[cut_index];
+            let cut_seq = cut.source_row_id.rsplit_once("::").and_then(|(_, value)| value.parse::<u64>().ok())
+                .ok_or_else(|| invalid("valuation cut sequence invalid"))?;
+            if !cut_before_row(projection, cut.available_ns, row.key.effective_time, cut_seq, &row.operation_key, &manifest.seal.content_hash) { break; }
             observe(
                 cut.available_ns,
                 cut.session_label.clone(),
@@ -488,6 +570,24 @@ fn derive_tables(
         }
         if row.snapshot.account.liquidation_required {
             return Err(invalid("unsupported historical liquidation"));
+        }
+        if is_wfa && !row.fills.is_empty() && row.key.effective_time >= start {
+            let prefix = format!("activate:{}::", manifest.seal.content_hash);
+            let event = row.operation_key.strip_prefix(&prefix)
+                .ok_or_else(|| invalid("WFA viability fill source identity"))?;
+            let parts: Vec<&str> = event.split("::").collect();
+            if !(parts.len() == 2 || (parts.len() == 4 && parts[2] == "parent" && parts[3].parse::<u64>().is_ok()))
+                || !matches!(parts[0], "open" | "close") {
+                return Err(invalid("WFA viability fill event identity"));
+            }
+            let sequence = parts[1].parse::<u64>().map_err(|_| invalid("WFA viability fill sequence"))?;
+            let (label, previous_cut, cut_time) = cut_sequences.get(&sequence)
+                .ok_or_else(|| invalid("WFA viability fill has no scored execution row"))?;
+            if row.key.effective_time < *previous_cut || row.key.effective_time > *cut_time
+                || (parts[0] == "close" && row.key.effective_time != *cut_time) {
+                return Err(invalid("WFA viability fill outside execution row"));
+            }
+            filled_labels.insert(label.clone());
         }
         let mut financial = financial_row(&row.snapshot, candidate);
         financial.extend(BTreeMap::from([
@@ -644,6 +744,9 @@ fn derive_tables(
         )?;
         cut_index += 1;
     }
+    drop(observe);
+    for label in filled_labels { viability.fill(&label); }
+    let wfa_viability = if is_wfa { Some(viability.finish()?) } else { None };
     if cursor != receipt.account_receipt.journal_head.count {
         return Err(invalid("valuation omits terminal journal operations"));
     }
@@ -735,6 +838,8 @@ fn derive_tables(
             trade_summary,
             first_order_ns,
             first_fill_ns,
+            wfa_viability,
+            projection,
         },
         performance,
     ))
@@ -746,6 +851,8 @@ fn summary(receipt: &PerpetualExecutionReceipt, tables: &Tables, performance: Va
         "terminal_decisions":receipt.terminal_decisions,"delayed_open_decisions":receipt.delayed_open_decisions,
         "valuation_count":tables["perpetual_valuation_series"].row_count(),"journal_count":tables["perpetual_account_history"].row_count(),
         "performance":performance,"final_equity":tables.final_equity,"closed_trade_statistics_available":tables.trade_summary["available"],"trade_summary":tables.trade_summary});
+    if tables.projection == ProjectionMode::SourceCut { value["valuation_boundary_contract"] = json!(VALUATION_BOUNDARY_V1); }
+    if let Some(viability) = &tables.wfa_viability { value["wfa_viability"] = viability.clone(); }
     if let Some(timing) = &receipt.display_timing {
         value["display_timing"] = timing.clone();
         value["display_timing"]["first_order_timestamp"] = tables.first_order_ns.map(timestamp).map(Value::String).unwrap_or(Value::Null);
@@ -860,7 +967,7 @@ fn produce_retained_with_observer(
         return Err(EngineRuntimeError::Canceled);
     }
     let (tables, performance) = observer.run("producer_derive_and_journal_verify", None, || {
-        derive_tables(request, &expected, &journal, &receipt, canceled, progress)
+        derive_tables(request, manifest, ProjectionMode::SourceCut, &expected, &journal, &receipt, canceled, progress)
     })?;
     if tables["perpetual_fills"].row_count() != receipt.actual_fills {
         return Err(invalid("fill count differs from source execution"));
@@ -1057,10 +1164,11 @@ fn validate_retained_with_observer(
         observer.prepare(request,manifest,bundle_root,"source_validation_prepare",canceled,progress)?
             .prepare_source_validation()
     })?;
+    let projection = result_projection(&result["summary"])?;
     let (tables, performance) = observer.run("formal_derive_and_journal_verify", None, || {
-        derive_tables(request, &expected, &journal, &receipt, canceled, progress)
+        derive_tables(request, manifest, projection, &expected, &journal, &receipt, canceled, progress)
     })?;
-    if result["summary"] != summary(&receipt, &tables, performance) {
+    if !summary_matches(&result["summary"], &summary(&receipt, &tables, performance)) {
         return Err(invalid("result summary differs"));
     }
     if let Some((_, original)) = temporary {
@@ -1417,6 +1525,40 @@ pub(crate) fn execute_normal_with_observer(
 mod phase_observer_tests {
     use super::*;
     use std::cell::RefCell;
+    #[test]
+    fn wfa_viability_scored_sessions_and_legacy_validation() {
+        let mut v = WfaViability::new(100.0);
+        v.observe("2024-01-01", 100.0, false).unwrap();
+        v.fill("2024-01-01"); v.fill("2024-01-01");
+        v.observe("2024-01-02", 110.0, true).unwrap();
+        v.observe("2024-01-03", 110.0, false).unwrap();
+        let result = v.finish().unwrap();
+        assert_eq!(result["active_executed_session_count"], 1);
+        assert_eq!(result["exposed_session_count"], 2);
+        assert_eq!(result["scored_session_count"], 3);
+        assert_eq!(result["nonzero_return_days"], 1);
+        let mut flat = WfaViability::new(100.0);
+        flat.observe("2024-01-01", 100.0, false).unwrap();
+        assert_eq!(flat.finish().unwrap()["active_executed_session_count"], 0);
+        let expected = json!({"other": 1, "valuation_boundary_contract": VALUATION_BOUNDARY_V1, "wfa_viability": result});
+        assert_eq!(result_projection(&json!({"other": 1})).unwrap(), ProjectionMode::Legacy);
+        assert!(result_projection(&json!({"other": 1, "wfa_viability": {}})).is_err());
+        assert!(result_projection(&json!({"valuation_boundary_contract": "unknown"})).is_err());
+        assert!(summary_matches(&expected, &expected));
+        assert!(!summary_matches(&json!({"other": 2}), &expected));
+        let mut tampered = expected.clone(); tampered["wfa_viability"]["exposed_session_count"] = json!(3);
+        assert!(!summary_matches(&tampered, &expected));
+    }
+    #[test]
+    fn wfa_boundary_respects_close_next_open_and_no_open() {
+        let seal = "abc";
+        assert!(!cut_before_row(ProjectionMode::SourceCut, 10, 10, 102, "activate:abc::close::102::parent::7", seal));
+        assert!(cut_before_row(ProjectionMode::SourceCut, 10, 10, 102, "activate:abc::open::103", seal));
+        assert!(!cut_before_row(ProjectionMode::SourceCut, 10, 10, 102, "funding:source", seal));
+        assert!(cut_before_row(ProjectionMode::SourceCut, 10, 11, 102, "mark:source", seal));
+        assert!(!cut_before_row(ProjectionMode::Legacy, 10, 10, 102, "activate:abc::open::103", seal));
+        assert!(!cut_before_row(ProjectionMode::SourceCut, 10, 10, 102, "activate:other::open::103", seal));
+    }
     #[test]
     fn observation_preserves_values_errors_and_order() {
         let events = RefCell::new(Vec::new());

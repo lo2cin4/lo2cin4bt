@@ -817,3 +817,77 @@ def test_verified_json_bytes_reuses_only_successful_proof_within_read_scope(tmp_
     with store.read_scope():
         store.read_verified_json_bytes("run-1", path)
         assert len(checks) == 3
+
+
+def test_selector_manifest_filters_only_after_validating_whole_commit(tmp_path):
+    from app.runtime.registry import AppRegistry
+    registry = AppRegistry(tmp_path)
+    root = registry.app_paths["root"]
+    first = _artifact(root / "managed", "one.json", candidate_id="c-1")
+    excluded = _artifact(root / "managed", "excluded.json", candidate_id="c-1")
+    last = _artifact(root / "managed", "two.json", candidate_id="c-1")
+    first["artifact_type"] = "metricstracker_parquet"
+    last["artifact_type"] = "portfolio_equity_curve_parquet"
+    excluded["artifact_type"] = "other"
+    registry.result_packages.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id":"c-1"}], artifacts=[first, excluded, last])
+    full = registry.load_artifact_manifest("run-1")
+    selected = registry.load_artifact_manifest("run-1", artifact_types=frozenset({"metricstracker_parquet", "portfolio_equity_curve_parquet"}))
+    assert len(full["artifacts"]) == 3
+    assert selected["artifacts"] == [full["artifacts"][0], full["artifacts"][2]]
+    assert [Path(row["path"]).name for row in selected["artifacts"]] == ["one.json", "two.json"]
+    commit = registry.result_packages.commit_path("run-1")
+    changed = json.loads(commit.read_text(encoding="utf8"))
+    changed["artifacts"][1]["relative_path"] = "../escape.json"
+    commit.write_text(json.dumps(changed), encoding="utf8")
+    with pytest.raises(ResultPackageError, match="artifact_path"):
+        registry.load_artifact_manifest("run-1", artifact_types=frozenset({"metricstracker_parquet", "portfolio_equity_curve_parquet"}))
+
+
+def test_selector_manifest_header_filename_or_type_and_corrupt_header(tmp_path):
+    from app.runtime.registry import AppRegistry
+    registry = AppRegistry(tmp_path)
+    root = registry.app_paths["root"]
+    preferred = _artifact(root / "managed", "preferred.json", candidate_id="c-1")
+    excluded = _artifact(root / "managed", "excluded.json", candidate_id="c-1")
+    header = _artifact(root / "managed", "metrics_overview_payload.json", candidate_id="c-1")
+    preferred["artifact_type"] = "metricstracker_parquet"
+    excluded["artifact_type"] = "other"
+    header["artifact_type"] = "header"
+    registry.result_packages.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id":"c-1"}], artifacts=[preferred, excluded, header])
+    chosen = registry.load_artifact_manifest("run-1", artifact_types=frozenset({"metricstracker_parquet"}), artifact_filenames=frozenset({"metrics_overview_payload.json"}))
+    assert [Path(a["path"]).name for a in chosen["artifacts"]] == ["preferred.json", "metrics_overview_payload.json"]
+    assert len(registry.load_artifact_manifest("run-1")["artifacts"]) == 3
+    assert [Path(a["path"]).name for a in registry.load_artifact_manifest("run-1", artifact_filenames=frozenset({"metrics_overview_payload.json"}))["artifacts"]] == ["metrics_overview_payload.json"]
+    registry.verified_artifact_path("run-1", chosen["artifacts"][1])
+    header["path"].write_text("tampered", encoding="utf8")
+    with pytest.raises(ResultPackageError, match="artifact_size|artifact_hash"):
+        registry.verified_artifact_path("run-1", chosen["artifacts"][1])
+
+
+def test_selector_filename_identity_ignores_undeclared_symlink_target(tmp_path, monkeypatch):
+    from app.runtime.registry import AppRegistry
+    registry = AppRegistry(tmp_path)
+    root = registry.app_paths["root"]
+    target = _artifact(root / "managed", "metrics_overview_payload.json", candidate_id="c-1")
+    target["artifact_type"] = "header"
+    registry.result_packages.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id":"c-1"}], artifacts=[target])
+    alias = root / "managed" / "not_a_header.json"
+    # Model resolved alias behavior independently of Windows symlink privileges.
+    # A separate package-root junction test exercises real reparse handling.
+    original_resolve = Path.resolve
+    def resolve_with_alias(path, *args, **kwargs):
+        if path == alias:
+            return original_resolve(target["path"], *args, **kwargs)
+        return original_resolve(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "resolve", resolve_with_alias)
+    commit = registry.result_packages.commit_path("run-1")
+    payload = json.loads(commit.read_text(encoding="utf8"))
+    record = dict(payload["artifacts"][0], relative_path=alias.relative_to(root).as_posix(), artifact_type="alias")
+    payload["artifacts"].insert(0, record)
+    commit.write_text(json.dumps(payload), encoding="utf8")
+    full = registry.load_artifact_manifest("run-1")
+    assert Path(full["artifacts"][0]["path"]).name == "metrics_overview_payload.json"
+    chosen = registry.load_artifact_manifest("run-1", artifact_filenames=frozenset({"metrics_overview_payload.json"}))
+    assert len(chosen["artifacts"]) == 1
+    assert chosen["artifacts"][0]["relative_path"] == payload["artifacts"][1]["relative_path"]
+    registry.verified_artifact_path("run-1", chosen["artifacts"][0])

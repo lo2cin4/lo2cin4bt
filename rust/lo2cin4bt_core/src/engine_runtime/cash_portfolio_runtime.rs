@@ -477,32 +477,7 @@ pub(super) fn execute_with_callbacks(
                 "cash fixed portfolio requires one execution bar per instrument/session",
             );
         }
-        let bar_map = bars
-            .iter()
-            .map(|bar| {
-                (
-                    (bar.session_label.as_str(), bar.external_execution_sequence),
-                    bar,
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        for row in &collector.rows {
-            let Some(bar) = bar_map.get(&(row.session_label.as_str(), row.sequence)) else {
-                if request
-                    .workflow
-                    .window
-                    .as_ref()
-                    .is_some_and(|window| row.session_label < window.start)
-                {
-                    continue;
-                }
-                return Err(error("portfolio financial evidence parent missing"));
-            };
-            if !cash_row_matches_source_bar(row, bar) {
-                return Err(error("portfolio sealed raw parent differs"));
-            }
-            sources.insert(row.source_row_id.clone(), (*bar).clone());
-        }
+        bind_financial_parents(&collector.rows, &bars, request.workflow.window.is_some(), &mut sources)?;
         let enabled =
             crate::cash_quantity_contract::corporate_actions_enabled(&policy).map_err(error)?;
         if enabled {
@@ -975,7 +950,7 @@ pub(super) fn execute_with_callbacks(
         &run_root,
         &validation,
         &series.artifact_file_sha256,
-        lineage.len(),
+        &lineage,
         Some(
             stock
                 .values()
@@ -1167,6 +1142,29 @@ mod tests {
 
 
 
+// Validate the entire sealed evidence before calling this function. Only rows outside
+// a windowed runtime's actual retained history span are excluded from binding.
+fn bind_financial_parents(
+    rows: &[CashEvidenceRow], bars: &[SourceBar], windowed: bool,
+    sources: &mut BTreeMap<String, SourceBar>,
+) -> Result<(), EngineRuntimeError> {
+    let first = bars.first().ok_or_else(|| error("portfolio execution bars missing"))?;
+    let last = bars.last().ok_or_else(|| error("portfolio execution bars missing"))?;
+    let bar_map = bars.iter().map(|bar| ((bar.session_label.as_str(), bar.external_execution_sequence), bar)).collect::<BTreeMap<_, _>>();
+    if bar_map.len() != bars.len() { return Err(error("portfolio duplicate execution parent")); }
+    let mut matched = std::collections::BTreeSet::new();
+    for row in rows {
+        if windowed && (row.session_label < first.session_label || row.session_label > last.session_label) { continue; }
+        let key = (row.session_label.as_str(), row.sequence);
+        let bar = bar_map.get(&key).ok_or_else(|| error("portfolio financial evidence parent missing"))?;
+        if !matched.insert(key) { return Err(error("portfolio duplicate financial evidence parent")); }
+        if !cash_row_matches_source_bar(row, bar) { return Err(error("portfolio sealed raw parent differs")); }
+        sources.insert(row.source_row_id.clone(), (*bar).clone());
+    }
+    if matched.len() != bars.len() { return Err(error("portfolio execution source parent missing")); }
+    Ok(())
+}
+
 fn initialize_open_reference_marks(
     request_id: &str, reference_session: &str, first_open_ns: i64, symbols: &std::collections::BTreeSet<String>,
     rows: &BTreeMap<String, Vec<CashEvidenceRow>>, matchers: &mut BTreeMap<String, ExecutionMatcher>,
@@ -1338,6 +1336,27 @@ mod target_phase_tests {
     }
     fn target(phase:target_intents::Phase,previous:bool,symbol:&str) -> target_intents::TargetIntent {
         target_intents::TargetIntent {phase,previous_reference:previous,weights:BTreeMap::from([(symbol.into(),json!(1))]),reason:"numeric-target".into(),selection:json!({})}
+    }
+
+    #[test]
+    fn windowed_source_binding_rejects_missing_or_tampered_in_span() {
+        let (_, _, _, _, rows, original) = fixtures(1200, 1500, 2000, 1800);
+        let mut evidence = rows["A"].clone();
+        let bars = evidence.iter().map(|row| original[&row.source_row_id].clone()).collect::<Vec<_>>();
+        let mut future = evidence[1].clone();
+        future.session_label = "2024-07-04".into(); future.sequence += 1; future.source_row_id = "future-row".into();
+        evidence.push(future.clone());
+        let mut bound = BTreeMap::new();
+        bind_financial_parents(&evidence, &bars, true, &mut bound).unwrap();
+        assert_eq!(bound.len(), bars.len());
+        assert!(!bound.contains_key(&future.source_row_id));
+        assert!(bind_financial_parents(&evidence, &bars, false, &mut BTreeMap::new()).is_err());
+        let mut missing = evidence.clone(); missing.remove(0);
+        assert!(bind_financial_parents(&missing, &bars, true, &mut BTreeMap::new()).is_err());
+        let mut tampered = evidence.clone(); tampered[0].available_ns += 1;
+        assert!(bind_financial_parents(&tampered, &bars, true, &mut BTreeMap::new()).is_err());
+        let mut wrong_seq = evidence.clone(); wrong_seq[0].sequence += 99;
+        assert!(bind_financial_parents(&wrong_seq, &bars, true, &mut BTreeMap::new()).is_err());
     }
 
     #[test]

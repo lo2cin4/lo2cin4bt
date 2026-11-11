@@ -20,6 +20,86 @@ from .payload_support import (
 
 
 class _WfaPayloadMixin:
+    def project_wfa_summary(self, run_id: str, summary: Dict[str, Any]) -> Dict[str, Any]:
+        store = self.registry.result_packages
+        package = store.load_committed(run_id)
+        sidecars = [a for a in package['artifacts'] if a.get('artifact_type') == 'audit_sidecar']
+        if not sidecars:
+            return summary
+        parquet = self._wfa_dashboard_artifact_path(run_id)
+        if parquet is None:
+            raise ValueError('WFA summary: missing WFA artifact')
+        path = self._select_wfa_sidecar_path(
+            [self.registry.app_paths['root'] / a['relative_path'] for a in sidecars],
+            parquet,
+        )
+        if path is None:
+            raise ValueError('WFA summary: invalid committed sidecar')
+        store.verify_artifact_path(run_id, path)
+        with open(io_path(path), encoding='utf-8') as handle:
+            metadata = json.load(handle)
+        if not isinstance(metadata, dict) or metadata.get('row_contract') != 'selected_optimum_per_window':
+            raise ValueError('WFA summary: invalid sidecar')
+        workflow = metadata.get('workflow')
+        if workflow not in ('walk_forward_analysis', 'rolling_validation'):
+            raise ValueError('WFA summary: invalid workflow')
+        if 'source_context' not in metadata:
+            return summary
+        context = metadata['source_context']
+        if not isinstance(context, dict) or not isinstance(context.get('normalized_strategy_run'), dict):
+            raise ValueError('WFA summary: invalid source context')
+        source = context['normalized_strategy_run']
+        if 'allocation_search' in context:
+            search = context['allocation_search']
+            template = context.get('allocation_search_template')
+            if not isinstance(search, dict) or search.get('target') not in ('allocation', 'action') or not isinstance(template, dict):
+                raise ValueError('WFA summary: invalid allocation search')
+            index = search.get('action_index')
+            if (search['target'] == 'action' and (isinstance(index, bool) or not isinstance(index, int) or index < 0)) or (search['target'] == 'allocation' and 'action_index' in search):
+                raise ValueError('WFA summary: invalid action index')
+            candidates = search.get('candidates')
+            domains = template.get('parameter_domains')
+            profile = domains.get('allocation_profile') if isinstance(domains, dict) else None
+            if not isinstance(candidates, list) or not candidates or any(not isinstance(c, dict) or not isinstance(c.get('id'), str) or not c['id'] for c in candidates):
+                raise ValueError('WFA summary: invalid candidates')
+            ids = [c['id'] for c in candidates]
+            if not isinstance(profile, dict) or profile.get('type') != 'set' or not isinstance(profile.get('values'), list) or len(set(ids)) != len(ids) or profile['values'] != ids:
+                raise ValueError('WFA summary: allocation profile IDs differ')
+        else:
+            domains = source.get('parameter_domains')
+        if not isinstance(domains, dict):
+            raise ValueError('WFA summary: invalid parameter domains')
+        projected = dict(summary)
+        projected.update(workflow_id=workflow, workflow_label=self._workflow_label(workflow),
+                         parameter_domains=copy.deepcopy(domains), parameter_domain_label=self._render_parameter_domains(domains))
+        return projected
+
+    @staticmethod
+    def _unique_wfa_child_rows(rows):
+        unique = {}
+        for row in rows:
+            ref = row.get("linked_backtest") or {}
+            key = (row.get("window_id"), ref.get("run_id"), ref.get("backtest_id"))
+            if key in unique and unique[key].get("oos_closed_trade_count") != row.get("oos_closed_trade_count"):
+                raise ValueError("WFA duplicate child trade counts differ")
+            unique.setdefault(key, row)
+        return list(unique.values())
+
+    @staticmethod
+    def _saved_window_group_summary(rows):
+        unique = _WfaPayloadMixin._unique_wfa_child_rows(rows)
+        counts = [row.get("oos_closed_trade_count") for row in unique]
+        trade_count = sum(int(value) for value in counts) if counts and all(not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 and float(value).is_integer() for value in counts) else None
+        statuses = [str(row.get("review_status") or "").strip().lower() for row in rows]
+        review = any(row.get("accepted") is False or status == "review" for row, status in zip(rows, statuses))
+        passed = bool(rows) and all(row.get("accepted") is True or status == "pass" for row, status in zip(rows, statuses)) and not review
+        return {"selected_window_count": len({row.get("window_id") for row in rows}),
+                "trade_count": trade_count, "profit_factor": None, "win_rate": None,
+                "robust_score": None, "accepted": True if passed else False if review else None,
+                "review_status": "Pass" if passed else "Review" if review else "Unknown",
+                "selected_window_review_count": len({row.get("window_id") for row, status in zip(rows, statuses) if row.get("accepted") is False or status == "review"}),
+                "acceptance_reasons": sorted({str(row.get("acceptance_reasons")) for row in rows if row.get("acceptance_reasons")})}
+
     def ensure_wfa_dashboard_payload(
         self,
         run_id: str,
@@ -32,6 +112,7 @@ class _WfaPayloadMixin:
             if (
                 isinstance(cached_payload, dict)
                 and cached_payload.get("schema_version") == WFA_DASHBOARD_SCHEMA_VERSION
+                and cached_payload.get("projection_revision") == "saved_window_verdict.v2"
                 and self._payload_source_refs_exist(cached_payload)
                 and all(str(source) in cached_payload.get('artifact_source_refs', [])
                     for source in self._artifact_paths(run_id, 'wfa_candidate_diagnostics_parquet'))
@@ -44,8 +125,6 @@ class _WfaPayloadMixin:
             )
         wfa_metadata = self._wfa_sidecar_metadata(run_id, wfa_path)
         df = pd.read_parquet(io_path(wfa_path))
-        if df.empty:
-            raise FileNotFoundError("wfa parquet is empty")
         source_row_count = int(len(df))
         diagnostic_rows: List[Dict[str, Any]] = []
         if "wfa_row_type" not in df.columns:
@@ -55,8 +134,6 @@ class _WfaPayloadMixin:
         if not diagnostic_df.empty:
             diagnostic_rows = self._records_from_frame(diagnostic_df)
         df = df[row_type == "selected_optimum"].copy()
-        if df.empty:
-            raise ValueError("WFA artifact contains no selected_optimum rows")
         diagnostic_artifacts = [
             str(path)
             for path in self._artifact_paths(
@@ -74,6 +151,10 @@ class _WfaPayloadMixin:
                     diagnostic_rows.extend(self._records_from_frame(batch.slice(0, remaining).to_pandas()))
                     if len(diagnostic_rows) >= 500:
                         break
+        if df.empty:
+            outcomes = wfa_metadata.get("selection_outcomes") or []
+            if not diagnostic_rows or not outcomes or not all(isinstance(item, dict) and item.get("status") == "not_selected" and item.get("reason") in ("no_eligible_candidates", "no_rankable_candidates") for item in outcomes):
+                raise ValueError("WFA diagnostic-only evidence is incomplete")
         for diagnostic in diagnostic_rows:
             diagnostic['semantic_combo'] = self._parse_semantic_combo(diagnostic.get('semantic_combo'))
         metric_priority = [
@@ -102,8 +183,13 @@ class _WfaPayloadMixin:
         for record in self._records_from_frame(df):
             combo = self._parse_semantic_combo(record.get("semantic_combo"))
             row_objective = str(record.get("objective") or objective)
-            row_selection_metric = record.get("selection_metric") or row_objective
+            row_selection_metric = record.get("selection_metric") if record.get("selection_source") == "fixed_policy" else record.get("selection_metric") or row_objective
             oos_portfolio = self._parse_json_object(record.get("oos_portfolio_json"))
+            native_summary = oos_portfolio.get("native_summary") or {}
+            native_performance = native_summary.get("performance") or {}
+            native_trades = native_summary.get("trade_summary") or oos_portfolio.get("native_trade_summary") or {}
+            if native_trades.get("available") is not True:
+                native_trades = {}
             oos_risk_gate_summary = self._parse_json_object(
                 record.get("oos_risk_gate_summary_json")
             )
@@ -192,11 +278,11 @@ class _WfaPayloadMixin:
                     "acceptance_reasons": record.get("acceptance_reasons"),
                     "wfa_row_type": record.get("wfa_row_type", "selected_optimum"),
                     "workflow": record.get("workflow"),
-                    "oos_profit_factor": self._as_float(
-                        record.get("oos_profit_factor")
-                    ),
-                    "oos_win_rate": self._as_float(record.get("oos_win_rate")),
-                    "oos_max_drawdown": self._as_float(record.get("oos_max_drawdown")),
+                    "oos_profit_factor": self._finite_or_none(record.get("oos_profit_factor") if record.get("oos_profit_factor") is not None else native_trades.get("profit_factor")),
+                    "oos_win_rate": self._finite_or_none(record.get("oos_win_rate") if record.get("oos_win_rate") is not None else native_trades.get("completed_cycle_win_rate")),
+                    "oos_max_drawdown": self._finite_or_none(record.get("oos_max_drawdown") if record.get("oos_max_drawdown") is not None else native_performance.get("Max_drawdown")),
+                    "oos_closed_trade_count": self._finite_or_none(record.get("oos_closed_trade_count") if record.get("oos_closed_trade_count") is not None else native_trades.get("completed_count")),
+                    "oos_winning_trade_count": self._finite_or_none(record.get("oos_winning_trade_count") if record.get("oos_winning_trade_count") is not None else native_trades.get("winning_count")),
                     "oos_portfolio": oos_portfolio,
                     "oos_rebalance_count": self._finite_or_none(
                         oos_portfolio.get("active_rebalance_count")
@@ -230,67 +316,31 @@ class _WfaPayloadMixin:
         for row in rows:
             combo_key = json.dumps(row.get("semantic_combo", {}), sort_keys=True)
             combo_groups.setdefault(combo_key, []).append(row)
-        from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import (
-            WFAAcceptanceEvaluator,
-        )
-
-        acceptance = WFAAcceptanceEvaluator()
         grouped_rows: List[Dict[str, Any]] = []
         clustering_input: List[Dict[str, Any]] = []
         for combo_key, combo_rows in combo_groups.items():
+            unique_rows = self._unique_wfa_child_rows(combo_rows)
             summary = {
                 "combo_key": combo_key,
-                "label": self._semantic_combo_label(
-                    combo_rows[0].get("semantic_combo", {})
-                ),
+                "label": self._semantic_combo_label(combo_rows[0].get("semantic_combo", {})),
                 "params": combo_rows[0].get("semantic_combo", {}),
-                "mean_is_sharpe": self._mean(combo_rows, "is_sharpe"),
-                "mean_is_calmar": self._mean(combo_rows, "is_calmar"),
-                "mean_oos_sharpe": self._mean(combo_rows, "oos_sharpe"),
-                "mean_oos_calmar": self._mean(combo_rows, "oos_calmar"),
-                "profit_factor": self._mean(combo_rows, "oos_profit_factor"),
-                "win_rate": self._mean(combo_rows, "oos_win_rate"),
-                "trade_count": len(combo_rows),
-                "oos_std": self._std(combo_rows, "oos_sharpe"),
-                "max_drawdown": self._mean(combo_rows, "oos_max_drawdown"),
+                "mean_is_sharpe": self._mean(unique_rows, "is_sharpe"),
+                "mean_is_calmar": self._mean(unique_rows, "is_calmar"),
+                "mean_oos_sharpe": self._mean(unique_rows, "oos_sharpe"),
+                "mean_oos_calmar": self._mean(unique_rows, "oos_calmar"),
+                "oos_std": self._std(unique_rows, "oos_sharpe"),
+                "max_drawdown": self._mean(unique_rows, "oos_max_drawdown"),
+                "diagnostic_scope": "mean_of_distinct_window_accounts",
+                "oos_is_ratio": None,
                 "selection_evidence": combo_rows[0].get("selection_evidence"),
-                "selected_window_count": len(combo_rows),
+                **self._saved_window_group_summary(combo_rows),
             }
-            acceptance_result = acceptance.evaluate(summary)
-            selected_row_reasons = [
-                str(row.get("acceptance_reasons"))
-                for row in combo_rows
-                if str(row.get("acceptance_reasons") or "").strip()
-            ]
-            selected_row_review_gate = any(
-                self._optional_bool(row.get("accepted")) is False
-                or str(row.get("review_status") or "").strip().lower() == "review"
-                for row in combo_rows
-            )
-            summary["oos_is_ratio"] = acceptance_result.metrics.get("oos_is_ratio")
-            summary["robust_score"] = acceptance_result.robust_score
-            summary["accepted"] = bool(
-                acceptance_result.accepted and not selected_row_review_gate
-            )
-            summary["review_status"] = "Pass" if summary["accepted"] else "Review"
-            summary["acceptance_reasons"] = sorted(
-                {
-                    *acceptance_result.reasons,
-                    *selected_row_reasons,
-                    *(
-                        ["selected_window_review_gate"]
-                        if selected_row_review_gate
-                        else []
-                    ),
-                }
-            )
-            selected_window_review_count = 0
-            for row in combo_rows:
-                if self._optional_bool(row.get("accepted")) is False or (
-                    str(row.get("review_status") or "").strip().lower() == "review"
-                ):
-                    selected_window_review_count += 1
-            summary["selected_window_review_count"] = selected_window_review_count
+            saved_config = wfa_metadata.get("acceptance_config")
+            if isinstance(saved_config, dict):
+                from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import WFAAcceptanceEvaluator
+                diagnostic = WFAAcceptanceEvaluator(saved_config).evaluate(summary)
+                summary["robust_score"] = diagnostic.robust_score
+                summary["oos_is_ratio"] = diagnostic.metrics.get("oos_is_ratio")
             grouped_rows.append({**summary, "rows": combo_rows})
             clustering_input.append(summary)
         cluster_summary = self.robust_selector.cluster_candidates(
@@ -327,8 +377,8 @@ class _WfaPayloadMixin:
             enriched_grouped_rows.append(
                 {
                     **group,
-                    "representative_type": "IS Window Optimum",
-                    "source": "Walk-Forward IS optimization",
+                    "representative_type": "Fixed policy" if wfa_metadata.get("workflow") == "rolling_validation" else "IS Window Optimum",
+                    "source": "Configured policy" if wfa_metadata.get("workflow") == "rolling_validation" else "Walk-Forward IS optimization",
                     "cluster_id": cluster.get("cluster_id") if cluster else None,
                     "cluster_size": cluster.get("unique_set_count")
                     if cluster
@@ -373,6 +423,9 @@ class _WfaPayloadMixin:
             "diagnostic_artifacts": diagnostic_artifacts,
             "legacy_grid_detected": False,
             "windowing": windowing_metadata,
+            "selection_outcomes": copy.deepcopy(wfa_metadata.get("selection_outcomes") or []),
+            "acceptance_config": copy.deepcopy(wfa_metadata.get("acceptance_config")),
+            "actual_window_count": wfa_metadata.get("window_count"),
             "selection_constraints": selection_constraints_metadata,
             "candidate_budget": candidate_budget_metadata,
         }
@@ -455,6 +508,7 @@ class _WfaPayloadMixin:
             }
         payload = {
             "schema_version": WFA_DASHBOARD_SCHEMA_VERSION,
+            "projection_revision": "saved_window_verdict.v2",
             "contract_id": "lo2cin4bt-app-wfa-dashboard-payload-v1",
             "run_id": run_id,
             "objective": objective,
@@ -653,16 +707,13 @@ class _WfaPayloadMixin:
             "asset_summary": summary_rows,
         }
 
-    def _wfa_sidecar_metadata(
-        self, run_id: str, wfa_path: Path
-    ) -> Dict[str, Any]:
+    def _select_wfa_sidecar_path(self, candidates: List[Path], wfa_path: Path) -> Optional[Path]:
         stem = wfa_path.stem
         preferred_names = {f"{stem}_metadata.json"}
         if stem.endswith("_selected_optimum"):
             preferred_names.add(
                 f"{stem[: -len('_selected_optimum')]}_metadata.json"
             )
-        candidates = list(self._artifact_paths(run_id, "audit_sidecar"))
         candidates.sort(key=lambda path: (path.name not in preferred_names, path.name))
         for candidate in candidates:
             loaded = self._load_json(candidate, {})
@@ -675,7 +726,15 @@ class _WfaPayloadMixin:
                     or "selection_constraints" in loaded
                 )
             ):
-                return loaded
+                return candidate
+        return None
+
+    def _wfa_sidecar_metadata(
+        self, run_id: str, wfa_path: Path
+    ) -> Dict[str, Any]:
+        candidate = self._select_wfa_sidecar_path(list(self._artifact_paths(run_id, "audit_sidecar")), wfa_path)
+        if candidate is not None:
+            return self._load_json(candidate, {})
         return {}
 
     def _wfa_windowing_metadata(
@@ -729,7 +788,7 @@ class _WfaPayloadMixin:
             or inferred_train,
             "effective_test_size": first_number("effective_test_size") or inferred_test,
             "effective_step_size": first_number("effective_step_size"),
-            "actual_window_count": len(rows),
+            "actual_window_count": len({row.get("window_id") for row in rows}),
             "auto_indicators": {},
         }
 
@@ -860,6 +919,12 @@ class _WfaPayloadMixin:
             except Exception as exc:
                 raise ValueError(f"WFA artifact cannot be read: {path}") from exc
             if df.empty:
+                meta = self._wfa_sidecar_metadata(run_id, path)
+                outcomes = meta.get("selection_outcomes") or []
+                if (outcomes and any(item.get("objective") == primary_objective for item in outcomes if isinstance(item, dict))
+                    and self._artifact_paths(run_id, "wfa_candidate_diagnostics_parquet")
+                    and all(isinstance(item, dict) and item.get("status") == "not_selected" and item.get("reason") in ("no_eligible_candidates", "no_rankable_candidates") for item in outcomes)):
+                    return path
                 continue
             if "wfa_row_type" in df.columns:
                 row_type = df["wfa_row_type"].fillna("").astype(str)

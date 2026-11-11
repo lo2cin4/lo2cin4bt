@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def _source_continuation_fixture(tmp_path, monkeypatch):
     from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config, plan_strategy_execution
     runtime = AppRuntimeService(tmp_path)
-    config = REPO_ROOT / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    config = REPO_ROOT / "tests/fixtures/retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     raw = runtime._load_json_config(config)
     normalized = normalize_strategy_run_config(raw, source_path=config, repo_root=runtime.repo_root)
     root = runtime.registry.build_run_paths("source-failed")["snapshot_dir"]
@@ -217,11 +217,7 @@ def test_run_center_publishes_market_data_preflight_before_connector_io(
     emitted: list[tuple[str, str]] = []
     config_path = (
         REPO_ROOT
-        / "backtester"
-        / "contracts"
-        / "strategy"
-        / "examples"
-        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
 
@@ -275,11 +271,7 @@ def test_run_center_unknown_preflight_has_no_unpaired_page_progress(
     events: list[dict[str, object]] = []
     config_path = (
         REPO_ROOT
-        / "backtester"
-        / "contracts"
-        / "strategy"
-        / "examples"
-        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
 
@@ -334,11 +326,7 @@ def test_run_center_config_progress_wraps_actual_operations_without_gaps(
     trace: list[tuple[str, str, object]] = []
     config_path = (
         REPO_ROOT
-        / "backtester"
-        / "contracts"
-        / "strategy"
-        / "examples"
-        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
 
@@ -475,11 +463,7 @@ def test_reference_evidence_failure_keeps_exact_substep_and_last_completed(
     events: list[dict[str, object]] = []
     config_path = (
         REPO_ROOT
-        / "backtester"
-        / "contracts"
-        / "strategy"
-        / "examples"
-        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
 
@@ -555,7 +539,7 @@ def test_native_backtest_progress_survives_failure(tmp_path, monkeypatch, send_e
     runtime = AppRuntimeService(tmp_path)
     run_id = "native-progress-failure"
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
-    config_path = REPO_ROOT / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    config_path = REPO_ROOT / "tests/fixtures/retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
 
     class ProbeBundle:
         content_hash = "source-hash"
@@ -620,11 +604,7 @@ def test_data_progress_success_path_is_consecutive_and_finishes_at_total(
     trace: list[tuple[str, object]] = []
     config_path = (
         REPO_ROOT
-        / "backtester"
-        / "contracts"
-        / "strategy"
-        / "examples"
-        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
 
@@ -2613,7 +2593,6 @@ def test_app_runtime_materializes_included_examples_into_empty_workspace(
     expected_runs = [
         "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
         "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
-        "strategy-run-btcusdt-binance-1m-sma-10-20-example.json",
         "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
         "strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
         "strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json",
@@ -2627,13 +2606,13 @@ def test_app_runtime_materializes_included_examples_into_empty_workspace(
     from app.runtime.runtime import INCLUDED_STRATEGY_EXAMPLE_FILENAMES
 
     assert set(expected_runs) == set(INCLUDED_STRATEGY_EXAMPLE_FILENAMES)
-    assert len(INCLUDED_STRATEGY_EXAMPLE_FILENAMES) == 12
+    assert len(INCLUDED_STRATEGY_EXAMPLE_FILENAMES) == 11
     public_examples = REPO_ROOT / "backtester" / "contracts" / "strategy" / "examples"
-    assert len(list(public_examples.glob("strategy-run-*.json"))) == 12
-    assert "12 個公開內建回測範例" in (REPO_ROOT / "README.md").read_text(
+    assert len(list(public_examples.glob("strategy-run-*.json"))) == 11
+    assert "11 個公開內建回測範例" in (REPO_ROOT / "README.md").read_text(
         encoding="utf-8"
     )
-    assert "twelve backtest examples" in (REPO_ROOT / "README.en.md").read_text(
+    assert "eleven backtest examples" in (REPO_ROOT / "README.en.md").read_text(
         encoding="utf-8"
     )
     expected_wfas = [
@@ -3546,6 +3525,34 @@ def test_data_lineage_manifest_wfa_uses_referenced_strategy_universe(
     )
 
 
+@pytest.mark.parametrize("verified", [True, False])
+def test_failed_committed_run_preserves_lineage_bytes(tmp_path, monkeypatch, verified):
+    runtime = AppRuntimeService(tmp_path)
+    run_id = "committed_failure"
+    paths = runtime.registry.build_run_paths(run_id)
+    paths["snapshot_dir"].mkdir(parents=True, exist_ok=True)
+    lineage = paths["data_lineage_manifest"]
+    lineage.write_text('{"lineage_status":"complete"}', encoding="utf-8")
+    before = lineage.read_bytes()
+    commit = runtime.registry.result_packages.commit_path(run_id)
+    commit.parent.mkdir(parents=True, exist_ok=True)
+    commit.write_text('{}', encoding="utf-8")
+    def verify(*_):
+        if not verified:
+            raise ValueError("committed lineage mismatch")
+    monkeypatch.setattr(runtime.registry.result_packages, "verify_artifact_path", verify)
+    registry = runtime._base_registry(run_id=run_id, module="autorunner", entrypoint="test", status="running")
+    registry["lineage_status"] = "complete"
+    stages = runtime._new_stage_status(run_id, "autorunner")
+    runtime._fail_run(run_id=run_id, registry_payload=registry, stage_status=stages, stage_name="app_export", message="export failed")
+    saved = runtime.registry.load_registry_entry(run_id)
+    assert lineage.read_bytes() == before
+    assert saved["lineage_status"] == ("complete" if verified else "unknown")
+    assert saved["failure"]["message"] == "export failed"
+    if not verified:
+        assert any("lineage" in warning.lower() for warning in saved["warnings"])
+
+
 def test_failed_run_writes_unknown_data_lineage_manifest(tmp_path: Path) -> None:
     runtime = AppRuntimeService(tmp_path)
     run_id = "failed_lineage"
@@ -3626,11 +3633,7 @@ def test_run_orchestration_keeps_typed_artifact_handoff_failure(
     run_id = "typed-artifact-handoff"
     config_path = (
         REPO_ROOT
-        / "backtester"
-        / "contracts"
-        / "strategy"
-        / "examples"
-        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
 
@@ -4134,12 +4137,13 @@ def test_saved_reporting_context_rejects_changed_formal_validation(saved_reporti
         runtime._load_saved_autorunner_reporting_context(run_id, financial_integrity_receipt=receipt)
 
 
-@pytest.mark.parametrize("case", ["success", "tamper", "post_tamper", "partial"])
+@pytest.mark.parametrize("case", ["success", "tamper", "post_tamper", "partial", "single"])
 def test_committed_cash_report_resume_preserves_primary(tmp_path, monkeypatch, case):
     import hashlib
     from types import SimpleNamespace
     import backtester.StrategyRunConfig_backtester as config_module
     import backtester.SavedBenchmark_backtester as benchmarks
+    import backtester.EngineRequest_backtester as engine_request_module
     __import__("backtester.UnifiedBacktestRunner_backtester")
     from app.runtime import run_orchestration as orchestration
 
@@ -4189,6 +4193,19 @@ def test_committed_cash_report_resume_preserves_primary(tmp_path, monkeypatch, c
         artifact(f"{c}_metrics.parquet", "metricstracker_parquet", {})
         artifact(f"{c}_metadata.json", "metricstracker_metadata", [{"Backtest_id": c, "Native_result_hash": f"result-{c}"}])
     package = {"workflow": "parameter_matrix", "artifacts": records, "candidates": [{"candidate_id": c} for c in ("a", "b")]}
+    if case == "single":
+        package["workflow"] = "single_backtest"
+        package["candidates"] = package["candidates"][:1]
+        canonical["candidates"] = canonical["candidates"][:1]
+        canonical["result_hashes"] = canonical["result_hashes"][:1]
+        canonical["validation"]["validated_candidates"] = 1
+        canonical.pop("execution_counts")
+        write(root / "canonical.json", canonical)
+        for record in records:
+            if record["artifact_type"] == "canonical_result_bundle_json":
+                record["content_hash"] = digest(root / "canonical.json")
+        records[:] = [r for r in records if r["artifact_type"] != "engine_request_collection.v2" and not Path(r["relative_path"]).name.startswith("b_") and r.get("candidate_id") != "b"]
+        write(root / "bound_engine_request.json", requests[0])
     package_path = root / "commit.json"
     write(package_path, package)
     registry = {"run_id": "recover", "status": "failed", "module": "autorunner"}
@@ -4212,6 +4229,7 @@ def test_committed_cash_report_resume_preserves_primary(tmp_path, monkeypatch, c
     monkeypatch.setattr(runtime.registry, "load_artifact_manifest", lambda _: manifest)
     monkeypatch.setattr(config_module, "normalize_strategy_run_config", lambda *a, **k: normalized)
     monkeypatch.setattr(config_module, "plan_strategy_execution", lambda _: {"plan_hash": "plan"})
+    monkeypatch.setattr(engine_request_module, "validate_engine_request", lambda _: None)
     monkeypatch.setattr(orchestration, "_autorunner_config_loader_cls", lambda: lambda: SimpleNamespace(load_config=lambda _: SimpleNamespace(statanalyser_config={"enabled": False})))
     monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda _: SimpleNamespace(bundle_id="bundle", content_hash="source", validate_against_engine_request=lambda request: None))
     monkeypatch.setattr(runtime, "_load_app_config_metadata", lambda _: {})
@@ -4229,7 +4247,7 @@ def test_committed_cash_report_resume_preserves_primary(tmp_path, monkeypatch, c
             raise ValueError("partial benchmark failure")
         if case == "post_tamper":
             (root / "canonical.json").write_text("{}")
-        return [{"relation": {"primary": {"candidate_id": c}}} for c in ("a", "b")]
+        return [{"relation": {"primary": {"candidate_id": c}}} for c in (("a",) if case == "single" else ("a", "b"))]
     monkeypatch.setattr(benchmarks, "produce_config_benchmarks", produce)
     original = package_path.read_bytes()
     if case == "tamper":
@@ -4478,3 +4496,343 @@ def test_sealed_bundle_reuse_io_guards(tmp_path, monkeypatch, defect, error):
             reference=dict(source_run_id="source", bundle_id=bundle_id, content_hash="a" * 64),
             engine_request={}, destination_root=destination)
     assert not destination.exists()
+
+
+def test_config_catalog_uses_included_authority_and_visibility(tmp_path: Path, monkeypatch) -> None:
+    from app.runtime.runtime_support import INCLUDED_STRATEGY_EXAMPLE_FILENAMES
+
+    runtime = AppRuntimeService(tmp_path)
+    folder = runtime.workspace["runs"]
+    folder.mkdir(parents=True, exist_ok=True)
+    official = next(iter(INCLUDED_STRATEGY_EXAMPLE_FILENAMES))
+    payload = {"platform": {"is_default": True}}
+    for name in (official, "user-copy.json", "hidden.json"):
+        content = {"platform": {"visibility": "internal"}} if name == "hidden.json" else payload
+        (folder / name).write_text(json.dumps(content), encoding="utf-8")
+    rows = {Path(row["value"]).name: row for row in runtime.list_run_configs()}
+    assert set(rows) == {official, "user-copy.json"}
+    assert rows[official]["catalog_kind"] == "builtin"
+    assert rows[official]["is_default"] is True
+    assert rows["user-copy.json"]["catalog_kind"] == "custom"
+    assert rows["user-copy.json"]["is_default"] is False
+    assert "Default" not in rows["user-copy.json"]["badges"]
+    monkeypatch.setenv("LO2CIN4BT_SHOW_HIDDEN_CONFIGS", "1")
+    assert any(Path(row["value"]).name == "hidden.json" for row in runtime.list_run_configs())
+
+
+def test_visibility_sidecar_exact_hash_and_safe_fallback(tmp_path: Path, monkeypatch, caplog) -> None:
+    import hashlib
+    from app.runtime.runtime_support import INCLUDED_STRATEGY_EXAMPLE_FILENAMES
+
+    runtime = AppRuntimeService(tmp_path)
+    folder = runtime.workspace["runs"]
+    folder.mkdir(parents=True, exist_ok=True)
+    official = next(iter(INCLUDED_STRATEGY_EXAMPLE_FILENAMES))
+    raw = b'{"platform":{"is_default":true}}'
+    for name in (official, "case.json", "other.json"):
+        (folder / name).write_bytes(raw)
+    sidecar = tmp_path / "workspace" / "config-visibility.json"
+    def record(name, digest):
+        return {"path": "runs/" + name, "sha256": digest, "visibility": "internal", "evidence": ["task"]}
+    digest = hashlib.sha256(raw).hexdigest()
+    sidecar.write_text(json.dumps({"schema_version": 1, "internal_configs": [record("case.json", digest), record(official, digest)]}), encoding="utf-8")
+    def names():
+        return {Path(row["value"]).name for row in runtime.list_run_configs()}
+    assert names() == {official, "other.json"}
+    monkeypatch.setenv("LO2CIN4BT_SHOW_HIDDEN_CONFIGS", "1")
+    assert names() == {official, "case.json", "other.json"}
+    monkeypatch.delenv("LO2CIN4BT_SHOW_HIDDEN_CONFIGS")
+    (folder / "case.json").write_bytes(raw + b' ')
+    assert names() == {official, "case.json", "other.json"}
+    assert "stale" in caplog.text.lower()
+    sidecar.write_text(json.dumps({"schema_version": 1, "internal_configs": [record("case.json", digest), record("../other.json", digest)]}), encoding="utf-8")
+    assert names() == {official, "case.json", "other.json"}
+    sidecar.unlink()
+    assert names() == {official, "case.json", "other.json"}
+
+@pytest.mark.parametrize("case", ["warmup", "financial_gap", "missing_prior", "extra_end", "legacy"])
+def test_sealed_reuse_v5_financial_window_retains_raw_coverage(tmp_path, monkeypatch, case):
+    runtime = AppRuntimeService(tmp_path)
+    bundle_id = "mdbv3-sha256-" + "a" * 64
+    root = runtime.registry.resolve_run_paths("source")["snapshot_dir"] / "market_data_bundle" / bundle_id
+    root.mkdir(parents=True)
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text("sealed fixture")
+    (root / "raw.txt").write_text("retain full raw")
+    entry = dict(run_id="source", status="completed", market_data_bundle_id=bundle_id,
+                 market_data_bundle_hash="a" * 64, market_data_bundle_manifest=str(manifest_path))
+    monkeypatch.setattr(runtime.registry, "load_registry_entry", lambda _: entry)
+    manifest = {"bundle_id": bundle_id, "execution_stream": {"symbols": ["A", "B"],
+        "bar_spec": {"unit": "day", "step": 1}, "calendar_id": "XNYS"},
+        "calendars": {"XNYS": {"calendar_id": "XNYS"}}}
+    rows = [("2020-01-01", "A"), ("2020-01-02", "A"), ("2020-01-02", "B"),
+            ("2020-01-03", "A"), ("2020-01-03", "B")]
+    if case == "financial_gap": rows.remove(("2020-01-03", "B"))
+    if case == "missing_prior": rows = rows[1:]
+    if case == "extra_end": rows += [("2020-01-04", "A"), ("2020-01-04", "B")]
+    table = pd.DataFrame(rows, columns=["session_label", "symbol"])
+    for field in ("open", "high", "low", "close", "volume"): table[field] = 1.0
+    bundle = orchestration.MarketDataBundleV3(manifest_path)
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "read_manifest", lambda self: manifest)
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "validate_against_engine_request", lambda self, request: None)
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "_table", lambda self, name, columns=None: (table[columns] if columns else table).copy() if name == "execution_rows" else pd.DataFrame({"session_label": ["2020-01-02", "2020-01-03"]}))
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "content_hash", property(lambda self: "a" * 64))
+    replay_calls = []
+    def replay(*args):
+        replay_calls.append(True)
+        return {"status": "pass", "bundle_id": bundle_id, "content_hash": "a" * 64}
+    monkeypatch.setattr(orchestration, "validate_market_data_bundle_v3_replay", replay)
+    request = {"data_requirements": {"start_date": "2020-01-02", "end_date": "2020-01-04"},
+        "simulation": {"cash_quantity_capability": {"schema_version": "cash_quantity_execution.v4" if case == "legacy" else "cash_quantity_execution.v5", "execution_timing": {"reference_policy": "previous_completed_close"}}}}
+    reference = {"source_run_id": "source", "bundle_id": bundle_id, "content_hash": "a" * 64}
+    destination = tmp_path / "destination"
+    if case == "warmup":
+        runtime._reuse_sealed_market_data_bundle(reference=reference, engine_request=request, destination_root=destination)
+        assert (destination / "raw.txt").read_text() == "retain full raw"
+        assert replay_calls == [True]
+    else:
+        with pytest.raises(ValueError, match="incomplete across symbols" if case in {"financial_gap", "legacy"} else "cash session coverage/reference differs"):
+            runtime._reuse_sealed_market_data_bundle(reference=reference, engine_request=request, destination_root=destination)
+        assert not destination.exists()
+        assert not replay_calls
+
+@pytest.mark.parametrize("missing_session", [False, True])
+def test_sealed_reuse_v3_stock_sessions_exclude_weekends_and_reject_gaps(tmp_path, monkeypatch, missing_session):
+    runtime = AppRuntimeService(tmp_path)
+    bundle_id = "mdbv3-sha256-" + "a" * 64
+    root = runtime.registry.resolve_run_paths("source")["snapshot_dir"] / "market_data_bundle" / bundle_id
+    root.mkdir(parents=True)
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text("sealed fixture")
+    entry = dict(run_id="source", status="completed", market_data_bundle_id=bundle_id,
+                 market_data_bundle_hash="a" * 64, market_data_bundle_manifest=str(manifest_path))
+    monkeypatch.setattr(runtime.registry, "load_registry_entry", lambda _: entry)
+    manifest = {"bundle_id": bundle_id, "execution_stream": {"bar_spec": {"unit": "day", "step": 1}, "calendar_id": "XNYS"},
+                "calendars": {"XNYS": {"calendar_id": "XNYS"}}}
+    dates = ["2024-07-05", "2024-07-08"]
+    frame = pd.DataFrame({"QQQ": [1.] * (1 if missing_session else 2)}, index=pd.to_datetime(dates[:1] if missing_session else dates))
+    bundle = SimpleNamespace(manifest_path=manifest_path, content_hash="a" * 64, read_manifest=lambda: manifest,
+        validate_against_engine_request=lambda request: None, primary_frame=lambda **kwargs: frame,
+        _table=lambda name: pd.DataFrame({"session_label": dates}))
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
+    monkeypatch.setattr(orchestration, "validate_market_data_bundle_v3_replay", lambda *args: {"status": "pass", "bundle_id": bundle_id, "content_hash": "a" * 64})
+    request = {"data_requirements": {"start_date": "2024-07-05", "end_date": "2024-07-09"},
+        "workflow": {"run_scope": "validation_train_window"}, "simulation": {"cash_quantity_capability": {"schema_version": "cash_quantity_execution.v3", "execution_timing": {"mode": "next_bar_open_proxy"}}}}
+    reference = {"source_run_id": "source", "bundle_id": bundle_id, "content_hash": "a" * 64}
+    destination = tmp_path / "destination"
+    if missing_session:
+        with pytest.raises(ValueError, match="cash session coverage/reference differs"):
+            runtime._reuse_sealed_market_data_bundle(reference=reference, engine_request=request, destination_root=destination)
+        assert not destination.exists()
+    else:
+        runtime._reuse_sealed_market_data_bundle(reference=reference, engine_request=request, destination_root=destination)
+        assert (destination / "manifest.json").exists()
+
+@pytest.mark.parametrize("defect", ["candidate_hash", "policy_ambiguity"])
+def test_committed_stock_source_policy_rejects_mismatch_or_ambiguity(tmp_path, monkeypatch, defect):
+    import backtester.EngineRequest_backtester as engine_request
+    import app.runtime.result_package as packages
+    runtime = AppRuntimeService(tmp_path)
+    requests = [{"strategy": {"strategy_id": name}, "request_id": name, "request_hash": name + "hash",
+                 "simulation": {"cash_quantity_capability": {"stock_price_basis_policy": {"schema_version": "stock_price_basis_policy.v2", "value": 1}}}}
+                for name in ("one", "two")]
+    candidates = [{"strategy_id": q["strategy"]["strategy_id"], "request_id": q["request_id"], "request_hash": q["request_hash"],
+                   "source_bundle_id": "bundle", "source_content_hash": "hash", "run_validation": {"result_validation": {"status": "valid"}}} for q in requests]
+    if defect == "candidate_hash": candidates[0]["request_hash"] = "wrong"
+    else: requests[1]["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"]["value"] = 2
+    class Store:
+        def __init__(self, root): self.app_root = Path(root)
+        def load_committed(self, run_id): return {"artifacts": [{"artifact_type": kind, "relative_path": kind} for kind in ("engine_request_collection.v2", "canonical_result_bundle_json")]}
+        def read_verified_json_bytes(self, run_id, path):
+            obj = requests if path.name == "engine_request_collection.v2" else {"validation": {"status": "valid"}, "candidates": candidates}
+            return {}, json.dumps(obj).encode()
+    monkeypatch.setattr(packages, "ResultPackageStore", Store)
+    monkeypatch.setattr(engine_request, "validate_engine_request", lambda request: None)
+    with pytest.raises(ValueError, match="differs|ambiguous"):
+        runtime._committed_stock_source_policy("source", "bundle", "hash")
+
+@pytest.mark.parametrize("case", ["v2", "v1", "missing_receipt", "binder_reject"])
+def test_sealed_reuse_stock_authoring_binds_existing_receipt(tmp_path, monkeypatch, case):
+    from backtester import StockPriceBasisConfig_backtester as basis
+    runtime = AppRuntimeService(tmp_path)
+    bundle_id = "mdbv3-sha256-" + "a" * 64
+    parent = runtime.registry.resolve_run_paths("source")["snapshot_dir"] / "market_data_bundle"
+    root = parent / bundle_id
+    root.mkdir(parents=True)
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text("sealed")
+    if case != "missing_receipt":
+        (parent / "stock_source_binding.json").write_text(json.dumps({"stock_price_basis_policy": {"schema_version": "stock_price_basis_policy.v3"}}))
+    entry = dict(run_id="source", status="completed", market_data_bundle_id=bundle_id, market_data_bundle_hash="a" * 64, market_data_bundle_manifest=str(manifest_path))
+    monkeypatch.setattr(runtime.registry, "load_registry_entry", lambda _: entry)
+    manifest = {"bundle_id": bundle_id, "execution_stream": {"bar_spec": {"unit": "day", "step": 1}}}
+    frame = pd.DataFrame({"A": [1., 2.]}, index=pd.date_range("2020-01-02", periods=2))
+    bundle = SimpleNamespace(manifest_path=manifest_path, content_hash="a" * 64,
+        read_manifest=lambda: manifest, validate_against_engine_request=lambda req: None,
+        primary_frame=lambda **kwargs: frame, _execution_projection=lambda **kwargs: (None, None, frame.index))
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
+    monkeypatch.setattr(orchestration, "validate_market_data_bundle_v3_replay", lambda *args: {"status": "pass", "bundle_id": bundle_id, "content_hash": "a" * 64})
+    calls = []
+    def binder(req, binding, path):
+        calls.append(binding)
+        if case == "binder_reject": raise ValueError("receipt mismatch")
+        req["request_hash"] = "bound-hash"
+        req["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"] = binding
+        return True
+    monkeypatch.setattr(basis, "bind_request_source", binder)
+    version = "v1" if case == "v1" else "v2"
+    req = {"request_hash": "unbound", "data_requirements": {"start_date": "2020-01-02", "end_date": "2020-01-04"}, "simulation": {"cash_quantity_capability": {"stock_price_basis_policy": {"schema_version": "stock_price_basis_authoring." + version}}}}
+    ref = {"source_run_id": "source", "bundle_id": bundle_id, "content_hash": "a" * 64}
+    dest = tmp_path / "out" / bundle_id
+    if case in {"v1", "v2"}:
+        runtime._reuse_sealed_market_data_bundle(reference=ref, engine_request=req, destination_root=dest)
+        assert len(calls) == 1 and req["request_hash"] == "bound-hash"
+        receipt = json.loads((dest.parent / "stock_source_binding.json").read_text())
+        assert receipt["request_hash"] == "bound-hash"
+    else:
+        with pytest.raises(ValueError, match="binding receipt missing" if case == "missing_receipt" else "receipt mismatch"):
+            runtime._reuse_sealed_market_data_bundle(reference=ref, engine_request=req, destination_root=dest)
+        assert len(calls) == (case == "binder_reject")
+        assert not (dest.parent / "stock_source_binding.json").exists()
+
+@pytest.mark.parametrize('case', ['loader_none', 'validator_exception', 'admission_reject'])
+def test_wfa_config_failure_closes_registry_with_identity(tmp_path, monkeypatch, case):
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+    runtime = AppRuntimeService(tmp_path)
+    path = tmp_path / 'input-wfa.json'
+    path.write_text(json.dumps({'schema_version': 'wfa_run'}))
+    monkeypatch.setattr(runtime, '_new_run_id', lambda: 'wfa-fail')
+    class Validator:
+        def validate_config(self, _):
+            if case == 'validator_exception': raise ValueError('validator original failure')
+            return True
+    class Loader:
+        last_error = 'loader original failure'
+        def load_config(self, _):
+            return None if case == 'loader_none' else SimpleNamespace(backtester_config={'strategy_run_config': {}}, wfa_config={})
+    class Engine:
+        @staticmethod
+        def admission_request(*args, **kwargs):
+            raise ExecutionCapabilityPreflightError('cash_output_not_admitted', 'admission original failure', details={})
+    monkeypatch.setattr(runtime, '_wfa_dependencies', lambda: (Loader, Validator, object, Engine))
+    result = runtime.run_wfa_config(str(path), lambda *_: None)
+    assert result['status'] == 'failed'
+    registry = runtime.registry.load_registry_entry('wfa-fail')
+    stage = runtime.registry.load_stage_status('wfa-fail')
+    assert registry['status'] == 'failed' and registry['config_filename'] == path.name
+    assert next(x for x in stage['stages'] if x['stage'] == 'config_validation')['status'] == 'failed'
+    expected = {'loader_none':'loader original failure','validator_exception':'validator original failure','admission_reject':'admission original failure'}[case]
+    assert expected in json.dumps(result)
+    if case == 'admission_reject': assert result['failure']['error_code'] == 'cash_output_not_admitted'
+
+
+def test_wfa_loader_resets_last_error_per_call(tmp_path, monkeypatch):
+    from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
+    path = tmp_path / 'wfa.json'; path.write_text(json.dumps({'schema_version':'wfa_run'}))
+    loader = ConfigLoader()
+    def fail(*_): raise ValueError('specific source failure')
+    monkeypatch.setattr(loader, '_runtime_shell_from_wfa_run', fail)
+    assert loader.load_config(str(path)) is None and 'specific source failure' in loader.last_error
+    monkeypatch.setattr(loader, '_runtime_shell_from_wfa_run', lambda *_: {})
+    assert loader.load_config(str(path)) is not None and loader.last_error is None
+
+@pytest.mark.parametrize("case", ["extended", "escape", "symlink"])
+def test_wfa_publisher_checks_extended_source_ownership(tmp_path, monkeypatch, case):
+    runtime = AppRuntimeService(tmp_path)
+    parent = runtime.registry.resolve_run_paths("parent")["snapshot_dir"]
+    parent.mkdir(parents=True, exist_ok=True)
+    manifest = (parent if case != "escape" else tmp_path) / "manifest.json"
+    manifest.write_text("{}")
+    from runtime_contracts.windows_path_io import io_path
+    bundle = SimpleNamespace(bundle_id="bundle", content_hash="hash")
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
+    calls = []
+    monkeypatch.setattr(runtime, "_publish_cash_wfa_child", lambda *args: calls.append(args))
+    if case == "symlink":
+        original = Path.is_symlink
+        monkeypatch.setattr(Path, "is_symlink", lambda path: path.name == "manifest.json" or original(path))
+    payload = {"metadata": {"cash_train_batches": [{"owner": {}, "children": []}],
+        "market_data_bundle_manifest": io_path(manifest), "market_data_bundle_id": "bundle", "market_data_bundle_hash": "hash"}}
+    if case == "extended":
+        runtime._publish_wfa_native_children("parent", payload)
+        assert calls and calls[0][-1]["manifest_relative_path"] == "manifest.json"
+    else:
+        with pytest.raises(ValueError): runtime._publish_wfa_native_children("parent", payload)
+        assert not calls
+
+def test_wfa_post_native_publication_failure_closes_parent(tmp_path, monkeypatch):
+    runtime = AppRuntimeService(tmp_path)
+    config = tmp_path / "wfa.json"; config.write_text('{"schema_version":"wfa_run"}')
+    monkeypatch.setattr(runtime, "_new_run_id", lambda: "wfa-publish-failure")
+    class Validator:
+        def validate_config(self, _): return True
+    class Loader:
+        def load_config(self, _): return SimpleNamespace(backtester_config={"strategy_run_config": {}}, wfa_config={})
+    class Engine:
+        def __init__(self, *args, **kwargs): pass
+        @staticmethod
+        def admission_request(*args, **kwargs): return {}
+        def run(self): return {"market_data_bundle": {"manifest_path": "fixture"}}
+    bundle = SimpleNamespace(manifest_path=Path("fixture"), content_hash="hash", read_manifest=lambda: {"schema_version":"v3", "bundle_id":"bundle"}, primary_frame=lambda: pd.DataFrame())
+    monkeypatch.setattr(runtime, "_wfa_dependencies", lambda: (Loader, Validator, object, Engine))
+    monkeypatch.setattr(runtime, "_write_run_snapshot", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "_wfa_results_have_successful_windows", lambda results: True)
+    monkeypatch.setattr(runtime, "_is_unified_wfa_payload", lambda results: True)
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
+    monkeypatch.setattr(runtime, "_publish_wfa_native_children", lambda *args: (_ for _ in ()).throw(ValueError("publication source mismatch")))
+    result = runtime.run_wfa_config(str(config), lambda *_: None)
+    assert result["status"] == "failed" and "publication source mismatch" in json.dumps(result)
+    assert runtime.registry.load_registry_entry("wfa-publish-failure")["status"] == "failed"
+    stage = runtime.registry.load_stage_status("wfa-publish-failure")
+    assert next(item for item in stage["stages"] if item["stage"] == "app_export")["status"] == "failed"
+
+@pytest.mark.parametrize("workflow", ["walk_forward_analysis", "rolling_validation"])
+def test_wfa_display_count_uses_full_domain_not_legacy_caps(workflow):
+    from app.runtime.run_orchestration import _RunOrchestrationMixin
+    strategy={"platform":{"workflow_id":"parameter_matrix"},"parameter_domains":{"a":[1,2,3],"b":[4,5]},"combo_limits":{"execution_selection":[{"a":1,"b":4}]}}
+    config={"platform":{"workflow_id":workflow},"backtester":{"strategy_run_config":strategy},"optimizer":{"candidate_limit":2,"n_trials":1},"max_candidates":1}
+    assert _RunOrchestrationMixin._display_parameter_candidate_count(config)==6
+    assert _RunOrchestrationMixin._display_parameter_candidate_count(strategy)==1
+
+
+@pytest.mark.parametrize("case", ["close", "open", "gap", "extra", "cadence", "convention", "timezone"])
+def test_sealed_reuse_continuous_minute_coverage(tmp_path, monkeypatch, case):
+    runtime = AppRuntimeService(tmp_path)
+    bundle_id = "mdbv3-sha256-" + "a" * 64
+    root = runtime.registry.resolve_run_paths("source")["snapshot_dir"] / "market_data_bundle" / bundle_id
+    root.mkdir(parents=True)
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text("sealed fixture")
+    entry = dict(run_id="source", status="completed", market_data_bundle_id=bundle_id,
+                 market_data_bundle_hash="a" * 64, market_data_bundle_manifest=str(manifest_path))
+    monkeypatch.setattr(runtime.registry, "load_registry_entry", lambda _: entry)
+    convention = "bar_open" if case == "open" else "unknown" if case == "convention" else "bar_close"
+    manifest = {"bundle_id": bundle_id, "execution_stream": {"symbols": ["BTCUSDT"],
+        "bar_spec": {"unit": "minute", "step": 2 if case == "cadence" else 1},
+        "calendar_id": "CRYPTO_24_7", "timezone": "Europe/London" if case == "timezone" else "UTC",
+        "timestamp_semantics": {"timestamp_convention": convention}},
+        "calendars": {"CRYPTO_24_7": {"calendar_id": "CRYPTO_24_7", "timezone": "UTC"}}}
+    start = pd.Timestamp("2026-09-15T00:00:00Z")
+    index = pd.date_range(start, periods=3, freq="min") if case == "open" else pd.date_range(start + pd.Timedelta(minutes=1), periods=3, freq="min")
+    if case == "gap": index = index.delete(1)
+    if case == "extra": index = index.insert(0, start)
+    frame = pd.DataFrame({"BTCUSDT": [1.] * len(index)}, index=index)
+    calls = []
+    bundle = SimpleNamespace(manifest_path=manifest_path, content_hash="a" * 64,
+        read_manifest=lambda: manifest, validate_against_engine_request=lambda request: calls.append("validate"),
+        primary_frame=lambda: frame)
+    monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
+    monkeypatch.setattr(orchestration, "validate_market_data_bundle_v3_replay", lambda *args: (calls.append("replay") or {"status": "pass", "bundle_id": bundle_id, "content_hash": "a" * 64}))
+    monkeypatch.setattr(orchestration, "_autorunner_data_loader_cls", lambda: pytest.fail("provider must not be used"))
+    request = {"data_requirements": {"start_date": "2026-09-15T00:00:00Z", "end_date": "2026-09-15T00:03:00Z"}, "simulation": {}}
+    ref = {"source_run_id": "source", "bundle_id": bundle_id, "content_hash": "a" * 64}
+    destination = tmp_path / "out" / bundle_id
+    if case in {"open", "close"}:
+        runtime._reuse_sealed_market_data_bundle(reference=ref, engine_request=request, destination_root=destination)
+        assert calls == ["validate", "validate", "replay"]
+        assert (destination / "manifest.json").exists()
+    else:
+        with pytest.raises(ValueError, match="sealed_bundle_reuse"):
+            runtime._reuse_sealed_market_data_bundle(reference=ref, engine_request=request, destination_root=destination)
+        assert not destination.exists()

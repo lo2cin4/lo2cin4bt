@@ -2105,7 +2105,104 @@ def _finalize_wfa(config: Dict[str, Any]) -> Dict[str, Any]:
     out.pop("strategy_config_path", None)
     if not out.get("strategy_run_path"):
         raise StrategyRunConfigError("wfa_run requires strategy_run_path")
+    if "allocation_search" in out:
+        _validate_allocation_search_shape(out["allocation_search"])
+        if workflow_id != "walk_forward_analysis":
+            raise StrategyRunConfigError("allocation_search requires walk_forward_analysis")
     return out
+
+
+def _validate_allocation_search_shape(search: Any) -> None:
+    if not isinstance(search, dict) or set(search) - {"target", "action_index", "candidates"}:
+        raise StrategyRunConfigError("allocation_search has invalid fields")
+    target, candidates = search.get("target"), search.get("candidates")
+    if target not in {"allocation", "action"} or not isinstance(candidates, list) or not candidates:
+        raise StrategyRunConfigError("allocation_search requires target and candidates")
+    index = search.get("action_index")
+    if (target == "action" and (isinstance(index, bool) or not isinstance(index, int) or index < 0)) or (target == "allocation" and "action_index" in search):
+        raise StrategyRunConfigError("allocation_search action_index is invalid")
+    for row in candidates:
+        if not isinstance(row, dict) or set(row) != {"id", "weights"} or not isinstance(row.get("id"), str) or not row["id"].strip() or not isinstance(row.get("weights"), dict) or not row["weights"]:
+            raise StrategyRunConfigError("allocation_search candidate is invalid")
+
+
+def prepare_wfa_allocation_search(base: Mapping[str, Any], search: Mapping[str, Any]):
+    """Validate complete named vectors and return a separate WFA execution template."""
+    from decimal import Decimal, InvalidOperation
+    from backtester.EngineRequest_backtester import canonical_parameter_suffix
+    import re
+
+    _validate_allocation_search_shape(search)
+    normalized = normalize_strategy_run_config(base)
+    if normalized.get("parameter_domains"):
+        raise StrategyRunConfigError("allocation_search cannot combine existing parameter domains")
+    symbols = normalized.get("universe", {}).get("symbols") or []
+    if not symbols or len(set(symbols)) != len(symbols):
+        raise StrategyRunConfigError("allocation_search requires unique universe symbols")
+    if search["target"] == "allocation":
+        weights = normalized.get("allocation", {}).get("weights")
+    else:
+        actions = normalized.get("fill_model", {}).get("actions") or []
+        index = search["action_index"]
+        if index >= len(actions) or not isinstance(actions[index], dict) or actions[index].get("action") != "set_target_weights":
+            raise StrategyRunConfigError("allocation_search action target is invalid")
+        weights = actions[index].get("weights")
+    if not isinstance(weights, dict) or set(weights) != set(symbols):
+        raise StrategyRunConfigError("allocation_search target weights must cover the universe")
+    risk = normalized.get("risk", {})
+    try:
+        max_gross = Decimal(str(risk.get("max_gross_exposure", 1)))
+        leverage = Decimal(str(normalized.get("simulation", {}).get("account", {}).get("leverage_limit", 1)))
+        net_target = risk.get("target_net_exposure")
+        net_target = Decimal(str(net_target)) if net_target is not None else None
+    except InvalidOperation as exc:
+        raise StrategyRunConfigError("allocation_search risk limits are invalid") from exc
+    if not max_gross.is_finite() or not leverage.is_finite() or (net_target is not None and not net_target.is_finite()):
+        raise StrategyRunConfigError("allocation_search risk limits are invalid")
+    mode = str(risk.get("long_short") or "long_only").lower()
+    ids, suffixes, vectors, checked = set(), set(), set(), []
+    for item in search["candidates"]:
+        ident, raw = item["id"], item["weights"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", ident):
+            raise StrategyRunConfigError("allocation_search profile id is invalid")
+        suffix = canonical_parameter_suffix({"allocation_profile": ident})
+        if ident in ids or suffix in suffixes:
+            raise StrategyRunConfigError("allocation_search profile id collision")
+        ids.add(ident); suffixes.add(suffix)
+        if set(raw) != set(symbols):
+            raise StrategyRunConfigError("allocation_search vector symbols differ")
+        try:
+            if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in raw.values()):
+                raise ValueError("numeric weights required")
+            values = tuple(Decimal(str(raw[symbol])) for symbol in symbols)
+        except (InvalidOperation, ValueError) as exc:
+            raise StrategyRunConfigError("allocation_search weights must be finite numbers") from exc
+        if any(not value.is_finite() for value in values) or values in vectors:
+            raise StrategyRunConfigError("allocation_search vector is nonfinite or duplicate")
+        vectors.add(values)
+        gross, net = sum(abs(value) for value in values), sum(values)
+        max_positions = risk.get("max_positions")
+        if (gross > max_gross or gross > leverage or (any(value < 0 for value in values) and (mode == "long_only" or not risk.get("allow_short", False)))
+            or (max_positions is not None and sum(value != 0 for value in values) > int(max_positions))):
+            raise StrategyRunConfigError("allocation_search vector exceeds exposure or short policy")
+        if (mode == "market_neutral" and net != 0) or (net_target is not None and net != net_target):
+            raise StrategyRunConfigError("allocation_search vector violates net exposure")
+        checked.append({"id": ident, "weights": {symbol: raw[symbol] for symbol in symbols}})
+    template = deepcopy(normalized)
+    template["parameter_domains"] = {"allocation_profile": {"type": "set", "values": [item["id"] for item in checked]}}
+    return template, {**deepcopy(dict(search)), "candidates": checked}
+
+
+def materialize_wfa_allocation_candidate(template: Mapping[str, Any], search: Mapping[str, Any], profile_id: str) -> Dict[str, Any]:
+    matches = [row for row in search["candidates"] if row["id"] == profile_id]
+    if len(matches) != 1:
+        raise StrategyRunConfigError("allocation_search profile is unavailable")
+    config = deepcopy(dict(template))
+    if search["target"] == "allocation":
+        config["allocation"]["weights"] = deepcopy(matches[0]["weights"])
+    else:
+        config["fill_model"]["actions"][search["action_index"]]["weights"] = deepcopy(matches[0]["weights"])
+    return normalize_strategy_run_config(config)
 
 
 def _resolved_strategy_snapshot(config: Mapping[str, Any]) -> Dict[str, Any]:

@@ -1450,3 +1450,20 @@ def test_engine_service_client_batches_small_json_tokens_without_changing_wire(
     assert rolled == [len(expected.encode("utf-8")) - 1 > 8 * 1024 * 1024]
     # A bounded number of spool writes must replace one write per JSON token.
     assert len(spool_writes) < row_count // 10
+
+
+def test_default_cargo_target_matches_app_and_bridge_without_build(monkeypatch):
+    import tomllib
+    from app.runtime_environment import configure_app_cargo_target
+    bridge = importlib.import_module('runtime_transport.rust_core_bridge')
+    monkeypatch.delenv('CARGO_TARGET_DIR', raising=False)
+    expected = (_REPO_ROOT.parent / '.cache' / 'rust-target').resolve()
+    assert bridge._rust_target_root() == expected
+    config = tomllib.loads((_REPO_ROOT / '.cargo/config.toml').read_text(encoding='utf8'))
+    assert (_REPO_ROOT / config['build']['target-dir']).resolve() == expected
+    configure_app_cargo_target(_REPO_ROOT)
+    assert Path(os.environ['CARGO_TARGET_DIR']).resolve() == expected
+    monkeypatch.setenv('CARGO_TARGET_DIR', 'custom-target')
+    assert bridge._rust_target_root() == (bridge.rust_core_crate_dir() / 'custom-target').resolve()
+    configure_app_cargo_target(_REPO_ROOT)
+    assert os.environ['CARGO_TARGET_DIR'] == 'custom-target'

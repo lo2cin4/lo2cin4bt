@@ -1,3 +1,4 @@
+import copy
 import importlib
 import json
 import atexit
@@ -1094,27 +1095,28 @@ def test_unified_portfolio_wfa_has_no_constraint_fallback_opt_in():
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    with pytest.raises(ValueError, match="No WFA candidate passed"):
-        _wfa_runner(
-            runner_mod,
-            market_data=_market_data(),
-            strategy_config=_canonical_strategy_config(strategy_config),
-            wfa_config={
-                "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
-                "optimizer": {
-                    "objectives": ["sharpe"],
-                    "selection_constraints": {
-                        "enabled": True,
-                        "max_lookback_fraction_of_train": 0.5,
-                    },
-                },
-                "acceptance": {
-                    "min_oos_sharpe": -1.0,
-                    "min_oos_is_ratio": 0.0,
-                    "allow_selection_constraints_fallback_acceptance": True,
+    result = _wfa_runner(
+        runner_mod,
+        market_data=_market_data(),
+        strategy_config=_canonical_strategy_config(strategy_config),
+        wfa_config={
+            "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
+            "optimizer": {
+                "objectives": ["sharpe"],
+                "selection_constraints": {
+                    "enabled": True,
+                    "max_lookback_fraction_of_train": 0.5,
                 },
             },
-        ).run()
+            "acceptance": {
+                "min_oos_sharpe": -1.0,
+                "min_oos_is_ratio": 0.0,
+                "allow_selection_constraints_fallback_acceptance": True,
+            },
+        },
+    ).run()
+    assert result.selected_optimum.empty and not result.window_backtests
+    assert all(x["reason"] == "no_eligible_candidates" for x in result.metadata["selection_outcomes"])
 
 
 def test_unified_portfolio_wfa_rejects_missing_viability_evidence() -> None:
@@ -1203,23 +1205,24 @@ def test_unified_portfolio_wfa_fails_when_no_candidate_passes_constraints():
         "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
     }
 
-    with pytest.raises(ValueError, match="No WFA candidate passed"):
-        _wfa_runner(
-            runner_mod,
-            market_data=_market_data(),
-            strategy_config=_canonical_strategy_config(strategy_config),
-            wfa_config={
-                "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
-                "optimizer": {
-                    "objectives": ["sharpe"],
-                    "selection_constraints": {
-                        "enabled": True,
-                        "max_lookback_fraction_of_train": 0.5,
-                    },
+    result = _wfa_runner(
+        runner_mod,
+        market_data=_market_data(),
+        strategy_config=_canonical_strategy_config(strategy_config),
+        wfa_config={
+            "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
+            "optimizer": {
+                "objectives": ["sharpe"],
+                "selection_constraints": {
+                    "enabled": True,
+                    "max_lookback_fraction_of_train": 0.5,
                 },
-                "acceptance": {"min_oos_sharpe": -1.0, "min_oos_is_ratio": 0.0},
             },
-        ).run()
+            "acceptance": {"min_oos_sharpe": -1.0, "min_oos_is_ratio": 0.0},
+        },
+    ).run()
+    assert result.selected_optimum.empty and not result.window_backtests
+    assert all(x["reason"] == "no_eligible_candidates" for x in result.metadata["selection_outcomes"])
 
 
 def test_unified_portfolio_wfa_filters_low_viability_is_candidates_before_ranking():
@@ -1424,56 +1427,7 @@ def test_unified_portfolio_wfa_manual_ratio_windowing_is_reported():
     assert result.metadata["windowing"]["effective_step_size"] == 7
 
 
-def test_unified_portfolio_wfa_sampled_single_candidate_remains_wfa_and_preserves_zero_seed():
-    runner_mod = importlib.import_module(
-        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
-    )
-    strategy_config = {
-        "metadata": {"strategy_id": "ratio_window_probe"},
-        "universe": {"symbols": ["AAA", "BBB"]},
-        "parameter_domains": {"lookback": [2, 4, 6]},
-        "computed_fields": [
-            {
-                "name": "momentum",
-                "op": "indicator.momentum",
-                "source": "close",
-                "period": {"param_ref": "lookback"},
-            }
-        ],
-        "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "selection": {
-            "eligible": {"field": "close", "op": "gt", "value": 0},
-            "rank_by": "momentum",
-            "rank_order": "desc",
-            "top_n": 1,
-        },
-        "allocation": {"method": "equal_weight", "position_limit": 1.0},
-        "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
-    }
 
-    result = _wfa_runner(
-        runner_mod,
-        market_data=_market_data(),
-        strategy_config=_canonical_strategy_config(strategy_config),
-        wfa_config={
-            "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
-            "optimizer": {
-                "objectives": ["sharpe"],
-                "max_candidates": 1,
-                "random_seed": 0,
-            },
-        },
-    ).run()
-
-    assert result.metadata["workflow"] == "walk_forward_analysis"
-    assert result.metadata["candidate_count"] == 1
-    assert result.metadata["total_candidate_count"] == 3
-    assert result.metadata["candidate_budget_policy"] == "seeded_random_sample"
-    assert result.metadata["candidate_budget_seed"] == 0
-    assert result.selected_optimum["workflow"].unique().tolist() == [
-        "walk_forward_analysis"
-    ]
-    assert result.selected_optimum["candidate_budget_seed"].unique().tolist() == [0]
 
 
 def _intraday_market_data():
@@ -1654,70 +1608,40 @@ def test_unified_portfolio_wfa_exports_selected_optimum_per_window():
     assert len(first_window_backtest["oos_result"].config["engine_request_hash"]) == 64
 
 
-def test_unified_portfolio_wfa_candidate_budget_is_reported():
-    runner_mod = importlib.import_module(
-        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
-    )
-    strategy_config = {
-        "metadata": {"strategy_id": "budget_probe"},
-        "universe": {"symbols": ["AAA", "BBB"]},
-        "parameter_domains": {"lookback": [2, 4, 6, 8, 10]},
-        "computed_fields": [
-            {
-                "name": "momentum",
-                "op": "indicator.momentum",
-                "source": "close",
-                "period": {"param_ref": "lookback"},
-            }
-        ],
-        "rebalance": {"trigger": {"op": "calendar.every_session"}},
-        "selection": {
-            "eligible": {"field": "close", "op": "gt", "value": 0},
-            "rank_by": "momentum",
-            "rank_order": "desc",
-            "top_n": 1,
-        },
-        "allocation": {"method": "equal_weight", "position_limit": 1.0},
-        "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
-    }
+@pytest.mark.parametrize("alias,top_level", [("max_candidates",False),("candidate_limit",False),("n_trials",False),("max_candidates",True),("candidate_limit",True),("n_trials",True)])
+def test_unified_portfolio_wfa_legacy_budget_aliases_keep_full_grid(alias, top_level, monkeypatch):
+    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner = runner_mod.UnifiedPortfolioWFARunner.__new__(runner_mod.UnifiedPortfolioWFARunner)
+    runner.strategy_config = {"metadata": {"strategy_id": "budget_probe"}, "parameter_domains": {"lookback": [2, 4, 6, 8, 10]}}
+    runner.wfa_config = {"optimizer": {"random_seed": 7, **({} if top_level else {alias: 2})}, **({alias: 2} if top_level else {})}
+    runner.workflow_id = "walk_forward_analysis"
+    runner.objectives = ["sharpe"]
+    runner._warmup_projection_evidence = []
+    window = {"train_start": 1, "train_end": 2, "test_start": 3, "test_end": 4}
+    monkeypatch.setattr(runner, "_windows", lambda: [window])
+    monkeypatch.setattr(runner, "_required_warmup_sessions", lambda _: {"required_execution_sessions": 0})
+    monkeypatch.setattr(runner, "_slice_market_data", lambda *a, **k: {"close": pd.DataFrame({"x": [1]})})
+    monkeypatch.setattr(runner, "_evaluation_session_count", lambda *a: 1)
+    seen, diagnostics = [], []
+    def train(**kwargs):
+        seen.extend(c["params"]["lookback"] for c in kwargs["candidates"])
+        return ([{"candidate": c, "metrics": {}, "viability": {}} for c in kwargs["candidates"]], "mock")
+    monkeypatch.setattr(runner, "_run_train_candidates", train)
+    monkeypatch.setattr(runner, "_candidate_row", lambda **kw: diagnostics.append(kw["candidate"]["params"]["lookback"]) or {})
+    def stop(*args):
+        raise RuntimeError("mock-stop-before-selection")
+    monkeypatch.setattr(runner, "_select_candidate", stop)
+    with pytest.raises(RuntimeError, match="mock-stop-before-selection"):
+        runner.run()
+    assert seen == [2, 4, 6, 8, 10]
+    assert diagnostics == seen
+    candidates = runner._candidate_configs()
+    metadata = runner._candidate_budget_metadata(candidates, candidates)
+    assert metadata["candidate_budget"] is None
+    assert metadata["candidate_budget_applied"] is False
+    assert metadata["candidate_budget_policy"] == metadata["candidate_budget_method"] == "full_grid"
+    assert metadata["candidate_budget_seed"] is None
 
-    result = _wfa_runner(
-        runner_mod,
-        market_data=_market_data(),
-        strategy_config=_canonical_strategy_config(strategy_config),
-        wfa_config={
-            "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
-            "optimizer": {"objectives": ["sharpe"], "n_trials": 2, "random_seed": 7},
-        },
-    ).run()
-
-    assert result.metadata["candidate_count"] == 2
-    assert result.metadata["total_candidate_count"] == 5
-    assert result.metadata["candidate_budget"] == 2
-    assert result.metadata["candidate_budget_applied"] is True
-    assert result.metadata["candidate_budget_policy"] == "seeded_random_sample"
-    assert result.metadata["candidate_budget_method"] == "seeded_random_sample"
-    assert result.metadata["candidate_budget_seed"] == 7
-    assert set(result.selected_optimum["candidate_count"].unique().tolist()) == {2}
-    assert set(result.selected_optimum["total_candidate_count"].unique().tolist()) == {
-        5
-    }
-    assert result.selected_optimum["candidate_budget_applied"].unique().tolist() == [
-        True
-    ]
-    assert set(
-        result.selected_optimum["candidate_budget_policy"].unique().tolist()
-    ) == {"seeded_random_sample"}
-    assert set(
-        result.selected_optimum["candidate_budget_method"].unique().tolist()
-    ) == {"seeded_random_sample"}
-    assert set(result.selected_optimum["candidate_budget_seed"].unique().tolist()) == {
-        7
-    }
-    assert (
-        "sampled 2/5 candidates"
-        in result.selected_optimum["selection_evidence"].iloc[0]
-    )
 
 
 def _canonical_strategy_config(body: dict) -> dict:
@@ -2109,6 +2033,65 @@ def test_subdaily_wfa_windows_use_sessions_and_slice_preserves_warmup_events():
     assert test_slice["close"].index[-1] == pd.Timestamp("2024-01-08T14:36:00Z")
 
 
+@pytest.mark.parametrize('source_kind,step', [('external', 1), ('derived', 1), ('derived', 2)])
+def test_minute_wfa_counts_decision_bars_not_sessions(source_kind, step):
+    mod = importlib.import_module('validation_workflow.UnifiedPortfolioWFARunner_validation_workflow')
+    runner = mod.UnifiedPortfolioWFARunner.__new__(mod.UnifiedPortfolioWFARunner)
+    labels = pd.date_range('2024-01-01', periods=30, freq='D').strftime('%Y-%m-%d').tolist()
+    execution = {'stream_id': 'execution_1m', 'role': 'execution', 'source': {'kind': 'external'}, 'bar_spec': {'unit': 'minute', 'step': 1}}
+    decision = copy.deepcopy(execution)
+    if source_kind == 'derived':
+        decision.update(stream_id='decision', role='decision', source={'kind': 'derived', 'parent_stream_id': 'execution_1m', 'partial_final_bar_policy': 'omit'})
+        decision['bar_spec']['step'] = step
+    runner.strategy_config = {'data': {'bar_time': {'streams': [execution, decision]}, 'stream_binding': {'execution_stream_id': 'execution_1m', 'decision_stream_id': decision['stream_id']}}, 'computed_fields': [{'period': 200}]}
+    runner.execution_timeline = pd.DataFrame({'session_label': [label for label in labels for _ in range(20)]})
+    runner._ordered_session_labels = labels
+    runner._evaluation_session_labels = labels
+    runner.market_data_bundle = SimpleNamespace(read_manifest=lambda: {'execution_stream': execution})
+    runner.wfa_config = {'windowing': {'size_mode': 'auto', 'target_window_count': 2}}
+    start, end = pd.Timestamp(labels[2]), pd.Timestamp(labels[19])
+    assert runner._evaluation_decision_bar_count(start, end) == 18 * (20 // step)
+    warmup = runner._required_warmup_sessions(start)
+    assert warmup['required_execution_sessions'] == 2
+    assert warmup['available_decision_bars_or_periods'] == 40 // step
+    assert warmup['complete'] is False
+    runner._windows()
+    assert runner._last_windowing_metadata['auto_indicators']['min_train_size'] == (20 if step == 1 else None)
+    runner.wfa_config = {'windowing': {'size_mode': 'manual_size', 'train_size': 18, 'test_size': 2}}
+    windows = runner._windows()
+    assert windows[0]['train_start'] == pd.Timestamp(labels[0])
+    assert windows[0]['train_end'] == pd.Timestamp(labels[17])
+    # A shorter session changes only its actual contribution; pre-window rows stay excluded.
+    runner.execution_timeline = runner.execution_timeline.drop(runner.execution_timeline.index[40:50])
+    assert runner._evaluation_decision_bar_count(start, end) == (350 // step)
+
+
+def test_daily_wfa_retains_session_count_and_auto_lookback():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    daily = {'stream_id': 'daily', 'source': {'kind': 'external'}, 'bar_spec': {'unit': 'day', 'step': 1}}
+    runner.strategy_config = {'data': {'bar_time': {'streams': [daily]}, 'stream_binding': {'decision_stream_id': 'daily'}}}
+    runner._evaluation_session_labels = pd.date_range('2024-01-01', periods=18).strftime('%Y-%m-%d').tolist()
+    assert runner._evaluation_decision_bar_count(pd.Timestamp('2024-01-01'), pd.Timestamp('2024-01-18')) == 18
+    assert runner._lookback_train_sessions(400) == 400
+
+
+def test_minute_lookback_filter_uses_training_bars_for_full_and_compact(monkeypatch):
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    runner.selection_constraints = {'enabled': True, 'max_lookback_fraction_of_train': .6}
+    monkeypatch.setattr(runner, '_strategy_max_lookback_days', lambda *args: 200)
+    monkeypatch.setattr(runner, '_portfolio_snapshot', lambda _: {'active_rebalance_count': 0})
+    monkeypatch.setattr(runner, '_exposure_ratio', lambda _: 0.0)
+    monkeypatch.setattr(runner, '_nonzero_return_days', lambda _: 0)
+    candidate = {'candidate_id': 'probe:walk_forward_analysis:fixed', 'config': {}, 'params': {}}
+    full = runner._candidate_viability(candidate=candidate, train_result=SimpleNamespace(equity_curve=pd.DataFrame()), train_size=360)
+    row = {'strategy_id': candidate['candidate_id'], 'cagr': .1, 'max_drawdown': -.1, 'total_return': .1, 'sharpe': 1.0, 'exposure_ratio': 0.0}
+    compact = runner._compact_train_item(candidate=candidate, row=row, train_size=360)['viability']
+    assert full['passed'] and compact['passed']
+    assert not runner._candidate_viability(candidate=candidate, train_result=SimpleNamespace(equity_curve=pd.DataFrame()), train_size=18)['passed']
+
+
 def test_unified_portfolio_wfa_rejects_subdaily_market_data_index_spacing():
     runner_mod = importlib.import_module(
         "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
@@ -2203,3 +2186,320 @@ def test_wfa_equity_contract_rejects_nan_instead_of_treating_it_as_zero():
 
     with pytest.raises(ValueError, match="invalid numeric values in Turnover"):
         runner_mod.UnifiedPortfolioWFARunner._validated_equity_contract(equity)
+
+
+def test_cash_wfa_native_train_item_uses_verified_metrics_and_constraints():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner=object.__new__(UnifiedPortfolioWFARunner)
+    runner.selection_constraints={"enabled":True,"min_is_active_rebalances":2,"min_is_exposure_ratio":0.5,"min_is_nonzero_return_days":2,"max_lookback_fraction_of_train":0.9}
+    candidate={"candidate_id":"cash:walk_forward_analysis:base","config":{},"params":{}}
+    perf={"candidate_id":candidate["candidate_id"],"time_unit":252,"risk_free_rate":0.04,"metrics":{"Annualization":{"schema_version":"metrics_annualization.v1","periods_per_year":252,"risk_free_rate_annual":0.04},"Total_return":0.2,"Sharpe":1.1,"Calmar":0.7,"Max_drawdown":-0.1},"wfa_viability":{"schema_version":"cash_wfa_viability.v1","active_executed_session_count":2,"exposure_ratio":0.75,"nonzero_return_days":2,"scored_session_count":4,"exposed_session_count":3,"activity_semantics":"distinct_scored_sessions_with_executed_fills","exposure_semantics":"session_close_position_or_executed_fill","returns_semantics":"native_session_close_returns_excluding_first_anchor"}}
+    child={"Backtest_id":candidate["candidate_id"],"cash_performance":perf}
+    item=runner._cash_train_item(candidate,child,10)
+    assert item["metrics"]=={"total_return":0.2,"sharpe":1.1,"calmar":0.7,"max_drawdown":-0.1}
+    assert item["viability"]["passed"] and item["cash_child"] is child
+    bad=copy.deepcopy(child);bad["cash_performance"]["wfa_viability"].pop("nonzero_return_days")
+    with pytest.raises(ValueError,match="viability"):
+        runner._cash_train_item(candidate,bad,10)
+    bad=copy.deepcopy(child);bad["cash_performance"]["wfa_viability"]["active_executed_session_count"]=1
+    assert not runner._cash_train_item(candidate,bad,10)["viability"]["passed"]
+    flat=copy.deepcopy(child);flat["cash_performance"]["metrics"].update(Total_return=0.0,Sharpe=None,Calmar=None,Max_drawdown=0.0)
+    flat_item=runner._cash_train_item(candidate,flat,10)
+    assert flat_item["metrics"]["sharpe"] is None and flat_item["metrics"]["calmar"] is None
+    candidate['config'] = {'computed_fields': [{'period': 200}]}
+    runner.selection_constraints['max_lookback_fraction_of_train'] = .6
+    assert runner._cash_train_item(candidate, child, 360)['viability']['passed']
+    assert not runner._cash_train_item(candidate, child, 18)['viability']['passed']
+    bad=copy.deepcopy(child);bad["cash_performance"]["wfa_viability"]["nonzero_return_days"]=5
+    with pytest.raises(ValueError,match="viability"):
+        runner._cash_train_item(candidate,bad,10)
+
+
+def test_perpetual_native_wfa_selection_projection_and_gates(monkeypatch):
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    runner.selection_constraints = {'enabled': True, 'min_is_active_rebalances': 2, 'min_is_exposure_ratio': .5, 'min_is_nonzero_return_days': 2, 'max_lookback_fraction_of_train': 0}
+    native = {'schema_version': 'perpetual_wfa_viability.v1', 'active_executed_session_count': 5, 'exposed_session_count': 7, 'scored_session_count': 9, 'exposure_ratio': 7 / 9, 'nonzero_return_days': 7, 'activity_semantics': 'distinct_scored_sessions_with_executed_fills', 'exposure_semantics': 'session_close_position_or_executed_fill', 'returns_semantics': 'native_session_close_returns_excluding_first_anchor'}
+    summary = {'actual_fills': 5, 'valuation_boundary_contract': 'source_cut_before_later_open.v1', 'wfa_viability': native}
+    full = SimpleNamespace(account_model='usdt_perpetual', native_result={'summary': summary}, artifact_paths={}, fills=[1]*5)
+    compact = SimpleNamespace(account_model='usdt_perpetual', result_materialization='summary_only', native_summary=summary)
+    candidate = {'candidate_id': 'probe:walk_forward_analysis:fixed', 'config': {}, 'params': {}}
+    first = runner._candidate_viability(candidate=candidate, train_result=full, train_size=9)
+    second = runner._candidate_viability(candidate=candidate, train_result=compact, train_size=9)
+    assert first == second and first['passed']
+    assert (first['active_rebalance_count'], first['exposure_ratio'], first['nonzero_return_days']) == (5, 7/9, 7)
+    assert runner._portfolio_snapshot(full)['active_rebalance_count'] == 5
+    runner._metrics_annualization = {}
+    performance = {'periods_per_year': 365, 'risk_free_rate_annual': .04, 'valuation_projection': 'last_account_equity_per_source_session_with_opening_cash_anchor.v1'}
+    row = {'strategy_id': candidate['candidate_id'], 'result_type': 'usdt_perpetual', '_native_summary': summary, '_native_performance': performance, 'total_return': .1, 'sharpe': 1.0, 'calmar': .5, 'max_drawdown': -.2}
+    assert runner._compact_train_item(candidate=candidate, row=row, train_size=9)['viability'] == first
+    monkeypatch.setattr(runner, '_metrics', lambda *args, **kwargs: {})
+    full.equity_curve = pd.DataFrame()
+    assert runner._train_item(candidate=candidate, train_result=full, train_size=9, evaluation_start=None, evaluation_end=None)['viability'] == first
+    for key, threshold, reason in [('min_is_active_rebalances', 6, 'is_active_rebalances_below_6'), ('min_is_exposure_ratio', .9, 'is_exposure_ratio_below_0.9'), ('min_is_nonzero_return_days', 8, 'is_nonzero_return_days_below_8')]:
+        runner.selection_constraints.update(min_is_active_rebalances=0, min_is_exposure_ratio=0, min_is_nonzero_return_days=0)
+        runner.selection_constraints[key] = threshold
+        assert reason in runner._candidate_viability(candidate=candidate, train_result=full, train_size=9)['reasons']
+    legacy = SimpleNamespace(account_model='usdt_perpetual', result_materialization='summary_only', native_summary={'actual_fills': 0})
+    with pytest.raises(ValueError, match='native.*evidence'):
+        runner._candidate_viability(candidate=candidate, train_result=legacy, train_size=9)
+    runner.selection_constraints['enabled'] = False
+    assert runner._candidate_viability(candidate=candidate, train_result=legacy, train_size=9)['active_rebalance_count'] is None
+    zero = copy.deepcopy(summary); zero['actual_fills'] = 0; zero['wfa_viability'].update(active_executed_session_count=0, exposed_session_count=0, exposure_ratio=0.0, nonzero_return_days=0)
+    compact.native_summary = zero
+    assert runner._candidate_viability(candidate=candidate, train_result=compact, train_size=9)['active_rebalance_count'] == 0
+    for mutate in ('marker', 'schema', 'semantics', 'count', 'ratio', 'ratio_type', 'missing'):
+        bad = copy.deepcopy(summary)
+        if mutate == 'marker': bad.pop('valuation_boundary_contract')
+        if mutate == 'schema': bad['wfa_viability']['schema_version'] = 'wrong'
+        if mutate == 'semantics': bad['wfa_viability']['exposure_semantics'] = 'wrong'
+        if mutate == 'count': bad['wfa_viability']['active_executed_session_count'] = True
+        if mutate == 'ratio': bad['wfa_viability']['exposure_ratio'] = .1
+        if mutate == 'ratio_type': bad['wfa_viability']['exposure_ratio'] = str(7 / 9)
+        if mutate == 'missing': bad.pop('wfa_viability')
+        compact.native_summary = bad
+        with pytest.raises(ValueError): runner._portfolio_snapshot(compact)
+    runner._validate_perpetual_selection_requirements({'enabled': True, 'min_is_active_rebalances': 1}, False)
+    with pytest.raises(ValueError, match='as-of'):
+        runner._validate_perpetual_selection_requirements({}, True)
+
+
+
+def test_cash_wfa_training_processes_all_chunks_without_replaying_selected(monkeypatch,tmp_path):
+    import validation_workflow.UnifiedPortfolioWFARunner_validation_workflow as mod
+    from types import SimpleNamespace
+    runner=object.__new__(mod.UnifiedPortfolioWFARunner);runner.artifact_output_dir=tmp_path;runner.market_data_bundle=object();runner.selection_constraints={"enabled":False};runner._cash_train_batches=[]
+    candidates=[{"candidate_id":f"cash:walk_forward_analysis:a_{v}","config":{},"params":{"a":v}} for v in range(5)]
+    monkeypatch.setattr(runner,"_rust_batch_chunk_size",lambda **_:2)
+    monkeypatch.setattr(runner,"_candidate_engine_config",lambda c,**_: {"strategy_id":c["candidate_id"]})
+    monkeypatch.setattr(runner,"_candidate_engine_request",lambda c,**_: {"id":c["candidate_id"],"request_hash":c["candidate_id"]})
+    checked=[];monkeypatch.setattr(mod,"preflight_execution_capability",lambda request,**kw:checked.append(kw["candidate_count"]))
+    batches=[]
+    from dataclasses import dataclass
+    @dataclass
+    class Record:
+        value: int = 1
+    class Bridge:
+        def try_run_rust_matrix_batch(self,**kw):
+            batches.append(kw);return ([{"Backtest_id":v["candidate_id"],"engine_request_hash":v["candidate_id"],"cash_performance":{},"cash_native_validation":{},"cash_ledger_result":Record(),"cash_valuation_result":Record()} for v in kw["variants"]],[{} for _ in kw["variants"]],[])
+    monkeypatch.setattr(mod,"UnifiedBacktestRunnerBacktester",Bridge)
+    monkeypatch.setattr(runner,"_cash_train_item",lambda c,child,size:{"candidate":c,"cash_child":child,"train_result":None})
+    items,backend=runner._run_cash_train_candidates(candidates,{},10,1,None,None)
+    assert checked==[2,2,1] and [len(b["variants"]) for b in batches]==[2,2,1]
+    assert [i["candidate"]["candidate_id"] for i in items]==[c["candidate_id"] for c in candidates]
+    assert all(runner._train_retention(item)=="full" for item in items)
+    assert runner._train_retention({"native_summary_only":True})=="summary_only"
+    assert len({b["export_config"]["output_dir"] for b in batches})==3 and backend=="rust_cash_account"
+    monkeypatch.setattr(runner,"_cash_result_adapter",lambda child:SimpleNamespace(cash_child=child))
+    selected=runner._materialize_selected_train_result(selected=items[0],train_data={},train_size=10,window_id=1,evaluation_start=None,evaluation_end=None)
+    assert selected["train_result"].cash_child==items[0]["cash_child"] and len(batches)==3
+def test_allocation_search_batch_uses_exact_candidate_requests():
+    import copy
+    import json
+    from pathlib import Path
+    import pytest
+    from backtester.PerpetualBenchmark_backtester import primary_config
+    from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search, materialize_wfa_allocation_candidate
+    from backtester.EngineRequest_backtester import build_engine_request, strategy_run_from_engine_request, engine_request_hash
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+
+    root = Path(__file__).resolve().parents[1]
+    base = primary_config(json.loads((root / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8")))
+    search = {"target": "allocation", "candidates": [
+        {"id": "baseline", "weights": {"VTI": .3, "AVUV": .1, "VXUS": .2, "SGOL": .2, "DBMF": .2}},
+        {"id": "equal", "weights": {"VTI": .2, "AVUV": .2, "VXUS": .2, "SGOL": .2, "DBMF": .2}}]}
+    template, checked = prepare_wfa_allocation_search(base, search)
+    template["platform"]["workflow_id"] = "walk_forward_analysis"
+    requests, variants = [], []
+    for name in ("baseline", "equal"):
+        config = materialize_wfa_allocation_candidate(template, checked, name)
+        params = {"allocation_profile": name}
+        request = build_engine_request(config, run_scope="validation_train_window", resolved_parameters=params,
+            window={"history_start": "2020-01-01", "start": "2021-01-01", "end": "2021-12-31"})
+        candidate_id = request["strategy"]["strategy_id"]
+        portfolio = UnifiedBacktestRunnerBacktester._portfolio_config_from_normalized(strategy_run_from_engine_request(request))
+        portfolio.update(strategy_id=candidate_id, resolved_params=params, engine_request_id=request["request_id"],
+                         engine_request_hash=request["request_hash"], _allocation_search_request=request,
+                         _allocation_search_target={"target": "allocation"})
+        requests.append(request); variants.append({"candidate_id": candidate_id, "config": portfolio})
+    runner = UnifiedBacktestRunnerBacktester()
+    actual = runner._resolved_engine_requests_for_variants(engine_request=requests[0], variants=variants)
+    assert actual == requests and actual[0]["request_hash"] != actual[1]["request_hash"]
+    assert actual[0]["strategy"]["decision_plan"]["allocation"]["weights"] != actual[1]["strategy"]["decision_plan"]["allocation"]["weights"]
+    changed = copy.deepcopy(variants)
+    changed[1]["config"]["allocation"]["weights"]["VTI"] = .9
+    with pytest.raises(ValueError, match="differs beyond weights"):
+        runner._resolved_engine_requests_for_variants(engine_request=requests[0], variants=changed)
+    changed = copy.deepcopy(variants)
+    altered = changed[1]["config"]["_allocation_search_request"]
+    altered["data_requirements"]["start_date"] = "2010-01-01"
+    altered["request_hash"] = engine_request_hash(altered)
+    changed[1]["config"]["engine_request_hash"] = altered["request_hash"]
+    with pytest.raises(ValueError):
+        runner._resolved_engine_requests_for_variants(engine_request=requests[0], variants=changed)
+    changed = copy.deepcopy(variants)
+    for item in changed:
+        item["config"]["_allocation_search_request"] = None
+    with pytest.raises(ValueError, match="exact request or target is invalid"):
+        runner._resolved_engine_requests_for_variants(engine_request=requests[0], variants=changed)
+
+
+def test_allocation_search_pair_materialization_and_exact_action_requests():
+    import copy
+    import json
+    from pathlib import Path
+    import pytest
+    from backtester.PerpetualBenchmark_backtester import primary_config
+    from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search
+    from backtester.EngineRequest_backtester import build_engine_request, strategy_run_from_engine_request
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+
+    root = Path(__file__).resolve().parents[1]
+    base = primary_config(json.loads((root / "workspace/runs/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8")))
+    search = {"target": "action", "action_index": 0, "candidates": [
+        {"id": "full", "weights": {"SPY": 1, "QQQ": -1}}, {"id": "half", "weights": {"SPY": .5, "QQQ": -.5}}]}
+    template, checked = prepare_wfa_allocation_search(base, search)
+    template["platform"]["workflow_id"] = "walk_forward_analysis"
+    wfa = UnifiedPortfolioWFARunner.__new__(UnifiedPortfolioWFARunner)
+    wfa.strategy_config = template; wfa.workflow_id = "walk_forward_analysis"; wfa.source_context = {"allocation_search": checked}
+    candidates = wfa._candidate_configs()
+    assert [item["config"]["fill_model"]["actions"][0]["weights"]["SPY"] for item in candidates] == [1, .5]
+    requests, variants = [], []
+    for candidate in candidates:
+        request = build_engine_request(candidate["config"], run_scope="validation_train_window", resolved_parameters=candidate["params"],
+            window={"history_start": "2020-01-01", "start": "2021-01-01", "end": "2021-12-31"})
+        portfolio = UnifiedBacktestRunnerBacktester._portfolio_config_from_normalized(strategy_run_from_engine_request(request))
+        portfolio.update(strategy_id=candidate["candidate_id"], resolved_params=candidate["params"], engine_request_id=request["request_id"],
+                         engine_request_hash=request["request_hash"], _allocation_search_request=request,
+                         _allocation_search_target={"target": "action", "action_index": 0})
+        requests.append(request); variants.append({"candidate_id": candidate["candidate_id"], "config": portfolio})
+    runner = UnifiedBacktestRunnerBacktester()
+    assert runner._resolved_engine_requests_for_variants(engine_request=requests[0], variants=variants) == requests
+    altered = copy.deepcopy(variants); altered[1]["config"]["execution"]["actions"][0]["weights"]["SPY"] = .8
+    with pytest.raises(ValueError, match="differs beyond weights"):
+        runner._resolved_engine_requests_for_variants(engine_request=requests[0], variants=altered)
+
+
+def test_allocation_search_does_not_change_fixed_or_scalar_candidate_ids():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    wfa = UnifiedPortfolioWFARunner.__new__(UnifiedPortfolioWFARunner)
+    wfa.workflow_id = "walk_forward_analysis"; wfa.source_context = {}
+    wfa.strategy_config = {"metadata": {"strategy_id": "example"}, "parameter_domains": {}}
+    assert wfa._candidate_configs()[0]["candidate_id"] == "example:walk_forward_analysis:fixed"
+    wfa.strategy_config["parameter_domains"] = {"length": {"type": "set", "values": [10, 20]}}
+    assert [item["candidate_id"] for item in wfa._candidate_configs()] == [
+        "example:walk_forward_analysis:length_10", "example:walk_forward_analysis:length_20"]
+
+
+def test_saved_bound_cash_wfa_keeps_prestart_history_out_of_scoring():
+    """Focused saved-bundle regression; does not run financial execution."""
+    from dataloader.market_data_bundle import MarketDataBundleV3
+    from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    rid = "20261103_90ad8ecd0649"
+    root = _REPO_ROOT / "outputs/app"
+    registry_path = root / "run_registry" / f"{rid}.json"
+    if not registry_path.exists():
+        pytest.skip("saved acceptance bundle unavailable")
+    registry = json.loads(registry_path.read_text(encoding="utf8"))
+    snapshot = root / "run_snapshots" / rid
+    manifest = snapshot / "market_data_bundle" / registry["market_data_bundle_id"] / "manifest.json"
+    bundle = MarketDataBundleV3.open(manifest)
+    request = json.loads((snapshot / "bound_engine_request.json").read_text(encoding="utf8"))
+    config = ConfigLoader().load_config(str(_REPO_ROOT / "workspace/wfa/wfa-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"))
+    workflow = copy.deepcopy(config.wfa_config)
+    workflow["windowing"] = {"mode":"rolling", "size_mode":"auto", "target_window_count":2, "train_ratio":.5, "test_ratio":.25}
+    runner = UnifiedPortfolioWFARunner(market_data_bundle=bundle, strategy_config=config.backtester_config["strategy_run_config"], wfa_config=workflow,
+        bound_source_context={"engine_request":request, "bundle_id":bundle.bundle_id, "content_hash":bundle.content_hash})
+    windows = runner._windows()
+    assert runner._ordered_session_labels[0] == "2020-12-24"
+    assert runner._evaluation_session_labels[0] == "2021-01-04"
+    assert runner._evaluation_interval_metadata["warmup_excluded_from_scoring"] is True
+    assert len(windows) == 2 and windows[0]["test_end"] < windows[1]["test_start"]
+    sliced = runner._slice_market_data(windows[0]["train_start"], windows[0]["train_end"], warmup_sessions=1)
+    assert str(runner.execution_timeline.loc[sliced["close"].index, "session_label"].iloc[0]) == "2020-12-31"
+
+
+def test_c1_native_null_and_selection_outcomes(monkeypatch):
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    runner.selection_constraints = {'enabled':False}; runner._metrics_annualization = {}
+    monkeypatch.setattr(runner, '_candidate_viability', lambda **_: {'passed':True})
+    candidate = {'candidate_id':'probe:walk_forward_analysis:fixed','params':{},'config':{}}
+    row = {'strategy_id':candidate['candidate_id'],'result_type':'usdt_perpetual','_native_summary':{},
+        '_native_performance':{'periods_per_year':365,'risk_free_rate_annual':.04,'valuation_projection':'native'},
+        'total_return':0.0,'sharpe':None,'calmar':None,'max_drawdown':0.0}
+    item = runner._compact_train_item(candidate=candidate,row=row,train_size=9)
+    assert item['metrics']['sharpe'] is None and item['metrics']['calmar'] is None
+    for value in ('bad',float('nan'),float('inf'),True):
+        with pytest.raises(ValueError):
+            runner._compact_train_item(candidate=candidate,row={**row,'sharpe':value},train_size=9)
+    good={'candidate':candidate,'metrics':{'sharpe':1.0},'viability':{'passed':True}}
+    assert runner._select_candidate([item,good],'sharpe')['metrics']['sharpe']==1.0
+    with pytest.raises(Exception, match='no_rankable_candidates') as exc:
+        runner._select_candidate([item], 'sharpe')
+    assert exc.type.__name__ == '_NoSelectionOutcome'
+    with pytest.raises(ValueError, match='missing sharpe'):
+        runner._native_perpetual_metrics({'Total_return':0.,'Calmar':None,'Max_drawdown':0.}, {'total_return':'Total_return','sharpe':'Sharpe','calmar':'Calmar','max_drawdown':'Max_drawdown'})
+
+
+def test_c1_skips_rejected_window_and_fixed_policy_runs_without_ranking(monkeypatch):
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner=object.__new__(UnifiedPortfolioWFARunner)
+    runner.workflow_id='walk_forward_analysis'; runner.objectives=['sharpe']; runner.selection_constraints={'enabled':True}; runner.wfa_config={}
+    for attr,value in {'_warmup_projection_evidence':[],'_derived_bar_cache_evidence':[],'_last_windowing_metadata':{},'_evaluation_interval_metadata':{},'_metrics_annualization':{},'_candidate_artifact_indexes':[],'_native_train_batches':[],'_cash_train_batches':[],'source_context':{}}.items(): setattr(runner,attr,value)
+    runner.market_data_bundle=SimpleNamespace(bundle_id='bundle',content_hash='seal',manifest_path='manifest')
+    windows=[{'train_start':n,'train_end':n,'test_start':n,'test_end':n} for n in (1,2)]
+    candidate={'candidate_id':'probe:walk_forward_analysis:fixed','params':{},'config':{}}
+    def viability(passed): return {'passed':passed,'reasons':['passed' if passed else 'is_exposure_ratio_below_0.05'],'active_rebalance_count':1,'exposure_ratio':.1 if passed else 61/1454,'nonzero_return_days':1,'max_lookback':1}
+    monkeypatch.setattr(runner,'_windows',lambda:windows);monkeypatch.setattr(runner,'_candidate_configs',lambda:[candidate]);monkeypatch.setattr(runner,'_candidate_budget_metadata',lambda *a:{})
+    monkeypatch.setattr(runner,'_required_warmup_sessions',lambda _: {'required_execution_sessions':0});monkeypatch.setattr(runner,'_slice_market_data',lambda *a,**k:{'close':pd.DataFrame({'x':[1]})});monkeypatch.setattr(runner,'_evaluation_decision_bar_count',lambda *a:1)
+    def train(**kw):
+        result=SimpleNamespace(equity_curve=pd.DataFrame({'v':[1]}),validation_report={})
+        return ([{'candidate':candidate,'metrics':{'sharpe':None if kw['window_id']==1 else 1.0},'viability':viability(kw['window_id']!=1),'train_result':result}], 'mock')
+    monkeypatch.setattr(runner,'_run_train_candidates',train);monkeypatch.setattr(runner,'_candidate_row',lambda **k:{'window_id':k['window_id'],'viability':k['viability']})
+    monkeypatch.setattr(runner,'_materialize_selected_train_result',lambda **k:k['selected']);calls=[]
+    def oos(**kw):
+        calls.append(kw['evaluation_start']);return {'result':SimpleNamespace(equity_curve=pd.DataFrame({'v':[1]})), 'metrics':{'sharpe':1.0}}
+    monkeypatch.setattr(runner,'_oos_result_for_candidate',oos);monkeypatch.setattr(runner,'_window_backtest_id',lambda **kw:'mock');monkeypatch.setattr(runner,'_tag_window_backtest_result',lambda *a,**k:None)
+    monkeypatch.setattr(runner,'_portfolio_snapshot',lambda _:{});monkeypatch.setattr(runner,'_selected_row',lambda **kw:{'window_id':kw['window_id'],'objective':kw['objective']})
+    output=runner.run();assert calls==[2] and list(output.selected_optimum.window_id)==[2]
+    assert output.metadata['selection_outcomes'][0]['reason']=='no_eligible_candidates'
+    windows[:]=[windows[0]];calls.clear(); rejected=runner.run()
+    assert rejected.selected_optimum.empty and not calls and not rejected.candidate_diagnostics.empty
+    assert {'window_id','objective','linked_backtest_run_id','linked_backtest_id'} <= set(rejected.selected_optimum.columns)
+    runner.workflow_id='rolling_validation';runner.selection_constraints={'enabled':True};calls.clear()
+    output=runner.run();assert calls==[1] and output.metadata['selection_outcomes'][0]['status']=='fixed_policy'
+    assert runner._acceptance(objective='sharpe',train_metrics={'sharpe':None},oos_metrics={'sharpe':1.0})['review_status']=='Review'
+    monkeypatch.setattr(runner,'_risk_gate_summary',lambda _: {'event_count':0})
+    selected={'candidate':candidate,'metrics':{'sharpe':None},'viability':viability(False),'train_result':None,'fixed_policy':True}
+    actual=UnifiedPortfolioWFARunner._selected_row(runner,window_id=1,window=windows[0],objective='sharpe',selected=selected,test_result=None,oos_metrics={'sharpe':1.0},candidate_count=1,total_candidate_count=1,candidate_budget_metadata={},workflow='rolling_validation')
+    assert actual['selection_rank'] is None and actual['selection_metric'] is None and actual['selection_source']=='fixed_policy' and actual['review_status']=='Review'
+
+
+def test_cash_native_summary_is_preserved_and_bound_to_projection(monkeypatch,tmp_path):
+    import hashlib
+    from tests.test_zero_fill_portfolio_contract import zero_portfolio
+    from backtester.BacktestResult_backtester import CashLedgerOnlyResult
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    payload=zero_portfolio();summary={'available':True,'completed_count':0,'winning_count':0,'open_count':0,'completed_net_realized_atoms':'0','net_source':'original_cash_reducer_realized_delta_including_allocated_entry_and_exit_fees.v1'}
+    payload['trade_summary']=summary;events=tmp_path/'events.bin';events.write_bytes(b'events');financial_hash=hashlib.sha256(events.read_bytes()).hexdigest()
+    artifacts={'financial_events':{'schema_version':'cash_financial_events.v1','path':str(events),'sha256':financial_hash}}
+    for key in ('fill_lineage','execution_projection'):
+        path=tmp_path/f'{key}.parquet';pd.DataFrame({'record_kind':pd.Series([],dtype='str')}).to_parquet(path)
+        manifest=tmp_path/f'{key}.json';value={'schema_version':f'cash_{key}.v1','run_id':'run','candidate_id':'candidate','input_key':'seal','financial_artifact_sha256':financial_hash}
+        if key=='execution_projection':value['trade_summary']=summary
+        manifest.write_text(json.dumps(value));artifacts[key]={'schema_version':f'cash_{key}.v1','path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'row_count':0,'manifest_path':str(manifest),'manifest_sha256':hashlib.sha256(manifest.read_bytes()).hexdigest()}
+    payload['artifacts']=artifacts;ledger=CashLedgerOnlyResult.from_rust_result(payload,expected_candidate_id='candidate')
+    assert ledger.trade_summary==summary
+    UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=ledger,output_root=tmp_path,expected_run_id='run')
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner=object.__new__(UnifiedPortfolioWFARunner)
+    snapshot=runner._portfolio_snapshot(SimpleNamespace(account_model='cash_spot',cash_child={'cash_ledger_result':ledger,'cash_performance':{}}))
+    assert snapshot['native_trade_summary']['completed_count']==0 and snapshot['native_trade_summary']['winning_count']==0
+    assert CashLedgerOnlyResult.from_rust_result({k:v for k,v in payload.items() if k != 'trade_summary'},expected_candidate_id='candidate').trade_summary is None
+    bad=copy.deepcopy(payload);bad['trade_summary']['completed_count']=1
+    ledger=CashLedgerOnlyResult.from_rust_result(bad,expected_candidate_id='candidate')
+    with pytest.raises(RuntimeError,match='trade summary'):
+        UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=ledger,output_root=tmp_path,expected_run_id='run')

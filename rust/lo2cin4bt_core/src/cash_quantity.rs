@@ -16,6 +16,52 @@ use cash_event_sink::{
     CanonicalContext, CashEventSink, CashFinancialEventV1, SinkError, SinkOutcome,
 };
 
+/// Original reducer split quantity and cash-in-lieu accounting, shared with
+/// saved-evidence readers so a partial share is never treated as pure profit.
+pub(crate) fn verified_split_resolution(
+    position_quantity: Atom, gross_basis: Atom, entry_fee_pool: Atom,
+    action: &cash_event_sink::CorporateActionPayloadV1, scales: &ScaleSpec,
+    margin_policy: impl Fn() -> Result<bool, ReducerError>,
+) -> Result<(Atom,Atom,Atom,Atom), ReducerError> {
+    if action.split_numerator <= 0 || action.split_denominator <= 0 {
+        return Err(ReducerError::InvalidValue("split_ratio"));
+    }
+    let numerator = (position_quantity as Wide).checked_mul(action.split_numerator as Wide)
+        .ok_or(ReducerError::Overflow)?;
+    let divisor=action.split_denominator as Wide;
+    let increment=scales.quantity_increment as Wide;
+    let opted=action.simulation_resolution.as_ref();
+    let quantity = if opted.is_some() {
+        if position_quantity<0 {return Err(ReducerError::InvalidValue("split_cash_in_lieu_requires_long_only"));}
+        narrow((numerator/divisor/increment).checked_mul(increment).ok_or(ReducerError::Overflow)?)?
+    } else {
+        if numerator % divisor!=0 {return Err(ReducerError::Precision("split_fraction_unresolved"));}
+        let quantity=narrow(numerator/divisor)?;
+        let grid_quantity=if margin_policy()? {quantity.checked_abs().ok_or(ReducerError::Overflow)?}else{quantity};
+        ScaleSpec::divisible(grid_quantity,scales.quantity_increment,"split_quantity_grid")?;
+        quantity
+    };
+    let remainder=numerator.checked_sub((quantity as Wide).checked_mul(divisor).ok_or(ReducerError::Overflow)?).ok_or(ReducerError::Overflow)?;
+    let (credit,allocated_basis,allocated_fee)=if let Some(resolution)=opted {
+        if resolution.policy!="simulated_cash_in_lieu_at_effective_open" || resolution.source_row_id!=action.source_row_id
+            || resolution.price_scale!=scales.price_scale {
+            return Err(ReducerError::InvalidValue("split_cash_in_lieu_resolution"));
+        }
+        validate_positive_increment(resolution.price_atoms,scales.price_increment,"split_cash_in_lieu_price")?;
+        let product=(resolution.price_atoms as Wide).checked_mul(remainder).ok_or(ReducerError::Overflow)?;
+        let source_scale=scales.price_scale.checked_add(scales.quantity_scale).ok_or(ReducerError::Overflow)?;
+        let money_product=product.checked_mul(power10(scales.money_scale.checked_sub(source_scale).ok_or(ReducerError::Precision("split_cash_in_lieu_money_scale"))?)?).ok_or(ReducerError::Overflow)?;
+        let money_divisor=divisor.checked_mul(scales.money_increment as Wide).ok_or(ReducerError::Overflow)?;
+        let ticks=money_product/money_divisor;
+        let half_up=(money_product%money_divisor).checked_mul(2).ok_or(ReducerError::Overflow)? >= money_divisor;
+        let credit=narrow(ticks.checked_add(i128::from(half_up)).and_then(|ticks|ticks.checked_mul(scales.money_increment as Wide)).ok_or(ReducerError::Overflow)?)?;
+        let basis=if numerator==0 {0} else {floor_mul_div(gross_basis,narrow(remainder)?,narrow(numerator)?)?};
+        let fee=if numerator==0 {0} else {floor_mul_div(entry_fee_pool,narrow(remainder)?,narrow(numerator)?)?};
+        (credit,basis,fee)
+    } else {(0,0,0)};
+    Ok((quantity,credit,allocated_basis,allocated_fee))
+}
+
 pub type Atom = i64;
 type Wide = i128;
 const MAX_SCALE: u32 = 9;
@@ -943,39 +989,9 @@ impl CashQuantityReducer {
                         if self.orders.values().any(|order| order.remaining().unwrap_or(0) > 0) {
                             return Err(ReducerError::InvalidTransition("split_pending_order_unresolved"));
                         }
-                        let numerator = (self.position.quantity as Wide).checked_mul(action.split_numerator as Wide)
-                            .ok_or(ReducerError::Overflow)?;
-                        let divisor=action.split_denominator as Wide;
-                        let increment=self.config.scales.quantity_increment as Wide;
-                        let opted=action.simulation_resolution.as_ref();
-                        let quantity = if opted.is_some() {
-                            if self.position.quantity<0 {return Err(ReducerError::InvalidValue("split_cash_in_lieu_requires_long_only"));}
-                            narrow((numerator/divisor/increment).checked_mul(increment).ok_or(ReducerError::Overflow)?)?
-                        } else {
-                            if numerator % divisor!=0 {return Err(ReducerError::Precision("split_fraction_unresolved"));}
-                            let quantity=narrow(numerator/divisor)?;
-                            let grid_quantity=if self.wallet.stock_policy()?.is_some() {quantity.checked_abs().ok_or(ReducerError::Overflow)?}else{quantity};
-                            ScaleSpec::divisible(grid_quantity,self.config.scales.quantity_increment,"split_quantity_grid")?;
-                            quantity
-                        };
-                        let remainder=numerator.checked_sub((quantity as Wide).checked_mul(divisor).ok_or(ReducerError::Overflow)?).ok_or(ReducerError::Overflow)?;
-                        let (credit,allocated_basis,allocated_fee)=if let Some(resolution)=opted {
-                            if resolution.policy!="simulated_cash_in_lieu_at_effective_open" || resolution.source_row_id!=action.source_row_id
-                                || resolution.price_scale!=self.config.scales.price_scale {
-                                return Err(ReducerError::InvalidValue("split_cash_in_lieu_resolution"));
-                            }
-                            validate_positive_increment(resolution.price_atoms,self.config.scales.price_increment,"split_cash_in_lieu_price")?;
-                            let product=(resolution.price_atoms as Wide).checked_mul(remainder).ok_or(ReducerError::Overflow)?;
-                            let source_scale=self.config.scales.price_scale.checked_add(self.config.scales.quantity_scale).ok_or(ReducerError::Overflow)?;
-                            let money_product=product.checked_mul(power10(self.config.scales.money_scale.checked_sub(source_scale).ok_or(ReducerError::Precision("split_cash_in_lieu_money_scale"))?)?).ok_or(ReducerError::Overflow)?;
-                            let money_divisor=divisor.checked_mul(self.config.scales.money_increment as Wide).ok_or(ReducerError::Overflow)?;
-                            let ticks=money_product/money_divisor;
-                            let half_up=(money_product%money_divisor).checked_mul(2).ok_or(ReducerError::Overflow)? >= money_divisor;
-                            let credit=narrow(ticks.checked_add(i128::from(half_up)).and_then(|ticks|ticks.checked_mul(self.config.scales.money_increment as Wide)).ok_or(ReducerError::Overflow)?)?;
-                            let basis=if numerator==0 {0} else {floor_mul_div(self.position.gross_basis,narrow(remainder)?,narrow(numerator)?)?};
-                            let fee=if numerator==0 {0} else {floor_mul_div(self.position.entry_fee_pool,narrow(remainder)?,narrow(numerator)?)?};
-                            (credit,basis,fee)
-                        } else {(0,0,0)};
+                        let (quantity,credit,allocated_basis,allocated_fee)=verified_split_resolution(
+                            self.position.quantity,self.position.gross_basis,self.position.entry_fee_pool,
+                            action,&self.config.scales,|| Ok(self.wallet.stock_policy()?.is_some()))?;
                         let mark = if let Some(mark) = self.position.mark {
                             let value = (mark as Wide).checked_mul(action.split_denominator as Wide)
                                 .ok_or(ReducerError::Overflow)?;
@@ -1760,4 +1776,22 @@ fn floor_mul_div(left: Atom, numerator: Atom, denominator: Atom) -> Result<Atom,
         .checked_mul(numerator as Wide)
         .ok_or(ReducerError::Overflow)?;
     narrow(product / denominator as Wide)
+}
+
+#[cfg(test)]
+mod composition_split_resolution_tests {
+    use super::*;
+    #[test]
+    fn original_whole_share_cash_in_lieu_preserves_basis_fee_and_realized() {
+        let action:cash_event_sink::CorporateActionPayloadV1=serde_json::from_value(serde_json::json!({
+            "kind":"split","source_action_id":"split","source_row_id":"raw",
+            "per_share_money_atoms":null,"split_numerator":1,"split_denominator":2,
+            "eligible_quantity_atoms":"15379000000",
+            "simulation_resolution":{"policy":"simulated_cash_in_lieu_at_effective_open","price_atoms":160220,"price_scale":3,"source_row_id":"raw"}
+        })).unwrap();
+        let spec=ScaleSpec{money_scale:9,price_scale:3,quantity_scale:6,money_increment:1,price_increment:1,quantity_increment:1_000_000};
+        let (qty,credit,basis,fee)=verified_split_resolution(15_379_000_000,1_030_090_270_000_000,1_030_090_270_000,&action,&spec,||Ok(false)).unwrap();
+        assert_eq!((qty,credit,basis,fee),(7_689_000_000,80_110_000_000,66_980_315_365,66_980_315));
+        assert_eq!(credit-basis-fee,13_062_704_320);
+    }
 }

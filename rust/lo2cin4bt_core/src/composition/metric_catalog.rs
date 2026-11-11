@@ -758,7 +758,7 @@ pub(super) const JSON: &str = r#"{
     "formula_id": "cash_attribution.reconciled_net_pnl.v1",
     "unit": "index_units",
     "basis": "attributed_pnl",
-    "definition": "Closed + boundary + open-cycle attributed net P&L minus outer fees = E_last-E_first.",
+    "definition": "Closed + boundary + open-cycle net P&L (including source funding and cash-in-lieu where present) + net account dividend income - outer fees = E_last-E_first.",
     "cost_scope": "source_costs_in_attributed_pnl_outer_fees_separate",
     "sample_basis": "attributed_all_cycles",
     "producer": "composition/cash_attribution.rs",
@@ -857,6 +857,26 @@ pub(super) const JSON: &str = r#"{
       "composition_trade_attribution",
       "composition_equity"
     ]
+  },
+  "cash_attribution.source_funding_pnl_total": {
+    "formula_id": "cash_attribution.source_funding_pnl_total.v1",
+    "unit": "index_units",
+    "basis": "source_funding",
+    "definition": "Signed native funding credited or charged to source cycles, scaled by held sleeve units.",
+    "cost_scope": "source_native_funding",
+    "sample_basis": "attributed_all_cycles",
+    "producer": "composition/cash_attribution.rs",
+    "source_roles": ["composition_trade_attribution"]
+  },
+  "cash_attribution.account_dividend_net_income_total": {
+    "formula_id": "cash_attribution.account_dividend_net_income_total.v1",
+    "unit": "index_units",
+    "basis": "account_income",
+    "definition": "Signed attributed dividend entitlements less withholding only when modeled, separate from closed-trade P&L; settlement transfers are not income.",
+    "cost_scope": "source_modeled_tax_only_outer_fees_separate",
+    "sample_basis": "return_intervals",
+    "producer": "composition/cash_attribution.rs",
+    "source_roles": ["composition_equity"]
   },
   "trade_statistics.win_rate": {
     "formula_id": "trade_statistics.win_rate.v1",

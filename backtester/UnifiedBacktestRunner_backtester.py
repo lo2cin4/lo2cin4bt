@@ -14,6 +14,7 @@ import logging
 import math
 import shutil
 import tempfile
+from dataclasses import asdict, is_dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -265,7 +266,7 @@ class UnifiedBacktestRunnerBacktester:
         )
 
     @staticmethod
-    def _persist_replay_inputs(requests, market_data_bundle, result_root):
+    def _persist_replay_inputs(requests, market_data_bundle, result_root, *, allow_existing=False):
         """Persist actual canonical requests once per native batch, with owned sealed bytes."""
         from backtester.EngineRequest_backtester import validate_engine_request
         from runtime_transport import rust_core_bridge as bridge
@@ -280,8 +281,15 @@ class UnifiedBacktestRunnerBacktester:
                 raise ValueError("replay request collection has duplicate candidate")
             seen.add(candidate)
         request_path = Path(result_root) / "resolved_engine_requests.json"
-        with open(io_path(request_path), "x", encoding="utf-8") as stream:
-            json.dump(requests, stream, ensure_ascii=False, sort_keys=True)
+        serialized_requests = json.dumps(requests, ensure_ascii=False, sort_keys=True)
+        if is_symlink(request_path):
+            raise ValueError("replay request collection is a symlink")
+        if allow_existing and io_is_file(request_path):
+            if read_bytes(request_path) != serialized_requests.encode("utf-8"):
+                raise ValueError("replay request collection differs")
+        else:
+            with open(io_path(request_path), "x", encoding="utf-8") as stream:
+                stream.write(serialized_requests)
         manifest_path = Path(market_data_bundle.manifest_path)
         source_root = manifest_path.parent.resolve()
         inputs = [request_path, manifest_path]
@@ -454,31 +462,17 @@ class UnifiedBacktestRunnerBacktester:
         }
         output_root = Path(output).resolve()
         output_root.mkdir(parents=True, exist_ok=True)
-        replay = self._persist_replay_inputs(requests, market_data_bundle, output_root)
+        replay = self._persist_replay_inputs(requests, market_data_bundle, output_root, allow_existing=True)
         timeout = self._positive_int(
             engine_request["simulation"]["fill_model"].get("rust_timeout_seconds")
         )
-        batch = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
-            requests,
-            market_data_bundle.read_manifest(),
-            market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
-            artifact_output_dir=str(Path(output).resolve()),
-            candidate_artifact_run_ids=storage,
-            result_materialization="full",
-            timeout=timeout,
-            idle_heartbeat_timeout=max(
-                STALL_HEARTBEAT_TIMEOUT_SECONDS, timeout or STALL_HEARTBEAT_TIMEOUT_SECONDS
-            ),
-            progress_callback=progress_callback,
+        expected_count = engine_request["workflow"]["combo_guard"].get("selected_count")
+        if expected_count is not None and expected_count != len(requests):
+            raise ValueError("cash checkpoint candidate count differs from selected set")
+        summaries = self._execute_cash_matrix_checkpointed(
+            requests=requests, market_data_bundle=market_data_bundle, output_root=output_root,
+            storage=storage, timeout=timeout, replay=replay, progress_callback=progress_callback,
         )
-        summaries = batch.get("cash_results")
-        if (
-            batch.get("schema_version") != "cash_engine_batch.v1"
-            or not isinstance(summaries, list)
-            or len(summaries) != len(requests)
-            or batch.get("executed_count") != len(requests)
-        ):
-            raise ValueError("cash matrix native candidate count differs")
         return self._cash_matrix_result_projection(
             market_data_bundle=market_data_bundle,
             engine_request=engine_request,
@@ -488,6 +482,154 @@ class UnifiedBacktestRunnerBacktester:
             export_config=export_config,
             replay=replay,
         )
+
+    def _cash_checkpoint_validate_summary(self, *, summary, request, market_data_bundle, output_root, storage_id):
+        """Use the original typed and artifact guards without running financial execution."""
+        candidate = request["strategy"]["strategy_id"]
+        ledger = CashLedgerOnlyResult.from_rust_result(summary.get("cash_ledger_result") or {}, expected_candidate_id=candidate)
+        self._verify_cash_ledger_artifacts(result=ledger, output_root=output_root, expected_run_id=storage_id)
+        valuation = CashValuationResult.from_rust_result(
+            summary.get("cash_valuation_result") or {}, expected_candidate_id=candidate,
+            expected_request_id=str(request.get("request_id") or ""), expected_request_hash=request["request_hash"],
+            expected_source_bundle_id=market_data_bundle.bundle_id, expected_source_content_hash=market_data_bundle.content_hash,
+        )
+        self._verify_cash_valuation_artifacts(result=valuation, output_root=output_root, expected_run_id=storage_id)
+        if (ledger.request_id != valuation.request_id or ledger.request_hash != valuation.request_hash
+                or ledger.source_bundle_id != valuation.source_bundle_id or ledger.source_content_hash != valuation.source_content_hash):
+            raise ValueError("cash checkpoint typed ledger/valuation identity differs")
+
+    def _execute_cash_matrix_checkpointed(self, *, requests, market_data_bundle, output_root, storage, timeout, replay, progress_callback):
+        """Persist each original native response before validation, projection or the next candidate."""
+        import os
+        import uuid
+        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+        from runtime_contracts.windows_path_io import is_symlink
+
+        manifest = market_data_bundle.read_manifest()
+        source_id, source_hash = market_data_bundle.bundle_id, market_data_bundle.content_hash
+        ids = [request["strategy"]["strategy_id"] for request in requests]
+        if not ids or len(ids) != len(set(ids)) or set(storage) != set(ids) or len(set(storage.values())) != len(ids):
+            raise ValueError("cash checkpoint candidate/storage exact set differs")
+        first = requests[0]
+        for request in requests:
+            validate_engine_request(request)
+            if request["workflow"]["run_scope"] != "single":
+                raise ValueError("cash checkpoint requires resolved single requests")
+            if (request.get("data_requirements") != first.get("data_requirements")
+                    or request["workflow"].get("window") != first["workflow"].get("window")
+                    or request["strategy"].get("stream_binding") != first["strategy"].get("stream_binding")):
+                raise ValueError("cash checkpoint requests do not share source/window binding")
+        replay_hash = hashlib.sha256(json.dumps(replay["immutable_inputs"], sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        checkpoint_root = output_root / "cash_matrix_checkpoints"
+        if is_symlink(checkpoint_root): raise ValueError("cash checkpoint root is a symlink")
+        checkpoint_root.mkdir(parents=True, exist_ok=True)
+
+        def atomic_create(path, value):
+            temporary = checkpoint_root / (path.name + "." + uuid.uuid4().hex + ".tmp")
+            payload = json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            with open(io_path(temporary), "xb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Windows rename fails if the destination exists. On other systems a hard link
+            # creates the final name exclusively; the temporary name remains recoverable.
+            if os.name == "nt": os.rename(io_path(temporary), io_path(path))
+            else: os.link(io_path(temporary), io_path(path))
+            return hashlib.sha256(payload).hexdigest()
+
+        def file_hash(path):
+            raw_path = Path(str(path)).absolute()
+            raw_path.relative_to(output_root)
+            current = raw_path
+            while current != output_root:
+                if is_symlink(current): raise ValueError("cash checkpoint artifact symlink")
+                current = current.parent
+            managed_io_root = Path(io_path(output_root)).resolve(strict=True)
+            target = Path(io_path(raw_path)).resolve(strict=True)
+            target.relative_to(managed_io_root)
+            return hashlib.sha256(io_read_bytes(target)).hexdigest()
+
+        def artifact_hashes(value):
+            found = {}
+            def visit(node):
+                if isinstance(node, list):
+                    for item in node: visit(item)
+                elif isinstance(node, dict):
+                    for path_key, digest_key in (("path", "sha256"), ("manifest_path", "manifest_sha256")):
+                        path = node.get(path_key)
+                        if isinstance(path, str) and path:
+                            digest = file_hash(path)
+                            expected = node.get(digest_key)
+                            if expected and digest != str(expected).removeprefix("sha256:"):
+                                raise ValueError("cash checkpoint native artifact hash differs")
+                            found[str(Path(path).absolute())] = digest
+                    for item in node.values(): visit(item)
+            visit(value.get("cash_ledger_result", {}).get("artifacts", {}))
+            visit(value.get("cash_valuation_result", {}).get("artifacts", {}))
+            visit(value.get("cash_performance", {}).get("equity_curve", {}))
+            native_path = value.get("cash_performance", {}).get("metrics", {}).get("Native_result_path")
+            if native_path: found[str(Path(native_path).absolute())] = file_hash(native_path)
+            return found
+
+        results = []
+        for index, request in enumerate(requests):
+            cid = ids[index]
+            raw_path = checkpoint_root / (storage[cid] + ".raw.json")
+            receipt_path = checkpoint_root / (storage[cid] + ".verified.json")
+            identity = {"schema_version": "cash_matrix_raw_checkpoint.v1", "candidate_id": cid,
+                        "request_hash": request["request_hash"], "source_bundle_id": source_id,
+                        "source_content_hash": source_hash, "native_sha256": replay["native_sha256"],
+                        "replay_inputs_sha256": replay_hash}
+            if is_symlink(raw_path) or is_symlink(receipt_path): raise ValueError("cash checkpoint is a symlink")
+            if raw_path.exists():
+                raw_bytes = io_read_bytes(raw_path)
+                raw = json.loads(raw_bytes)
+                if any(raw.get(k) != v for k, v in identity.items()): raise ValueError("cash checkpoint identity differs")
+                batch = raw.get("native_batch")
+                raw_hash = hashlib.sha256(raw_bytes).hexdigest()
+            else:
+                if receipt_path.exists() or (output_root / "cash-runtime-v230" / storage[cid]).exists():
+                    raise ValueError("cash checkpoint missing for existing candidate artifacts")
+                def mapped_progress(event):
+                    if progress_callback:
+                        progress_callback({**event, "candidate_completed": index, "candidate_total": len(ids), "candidate_id": cid})
+                batch = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
+                    [request], manifest, market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+                    artifact_output_dir=str(output_root), candidate_artifact_run_ids={cid: storage[cid]},
+                    result_materialization="full", timeout=timeout,
+                    idle_heartbeat_timeout=max(STALL_HEARTBEAT_TIMEOUT_SECONDS, timeout or STALL_HEARTBEAT_TIMEOUT_SECONDS),
+                    progress_callback=mapped_progress,
+                )
+                # Preserve the untouched original response before any artifact, typing or report work.
+                raw_hash = atomic_create(raw_path, {**identity, "native_batch": batch})
+            if not isinstance(batch, dict): raise ValueError("cash checkpoint native response missing")
+            summaries = batch.get("cash_results")
+            if (batch.get("schema_version") != "cash_engine_batch.v1" or batch.get("executed_count") != 1
+                    or batch.get("source_content_hash") != source_hash or not isinstance(summaries, list) or len(summaries) != 1):
+                raise ValueError("cash checkpoint native response differs")
+            summary = summaries[0]
+            if not isinstance(summary, dict): raise ValueError("cash checkpoint native summary missing")
+            native_validation, performance = summary.get("cash_native_validation"), summary.get("cash_performance")
+            if (not isinstance(native_validation, dict) or native_validation.get("status") != "valid"
+                    or not isinstance(performance, dict) or performance.get("candidate_id") != cid
+                    or performance.get("request_hash") != request["request_hash"]
+                    or performance.get("source_bundle_id") != source_id or performance.get("source_content_hash") != source_hash
+                    or performance.get("result_hash") != native_validation.get("result_hash")):
+                raise ValueError("cash checkpoint native validation identity differs")
+            hashes = artifact_hashes(summary)
+            if receipt_path.exists():
+                receipt = json.loads(io_read_bytes(receipt_path))
+                if receipt != {**identity, "raw_sha256": raw_hash, "artifact_hashes": hashes}:
+                    raise ValueError("cash checkpoint verification receipt differs")
+            else:
+                self._cash_checkpoint_validate_summary(summary=summary, request=request, market_data_bundle=market_data_bundle,
+                                                       output_root=output_root, storage_id=storage[cid])
+                atomic_create(receipt_path, {**identity, "raw_sha256": raw_hash, "artifact_hashes": hashes})
+            results.append(summary)
+            if progress_callback:
+                progress_callback({"phase": "cash_candidate_completed", "candidate_completed": index + 1,
+                                   "candidate_total": len(ids), "candidate_id": cid})
+        return results
 
     def _cash_matrix_result_projection(
         self,
@@ -838,6 +980,8 @@ class UnifiedBacktestRunnerBacktester:
                 ):
                     raise RuntimeError("cash_ledger_artifact_invalid: lineage manifest hash differs")
                 manifest = json.loads(manifest_bytes)
+                if key == "execution_projection" and getattr(result, "trade_summary", None) is not None and manifest.get("trade_summary") != result.trade_summary:
+                    raise RuntimeError("cash_ledger_artifact_invalid: trade summary differs from projection manifest")
                 if (
                     manifest.get("schema_version") != schema
                     or manifest.get("run_id") != expected_run_id
@@ -1391,6 +1535,13 @@ class UnifiedBacktestRunnerBacktester:
                 variants=variants, market_data_bundle=market_data_bundle,
                 engine_request=engine_request, export_config=export_config,
                 run_id_base=run_id_base, result_materialization=result_materialization)
+        if (engine_request is not None
+                and "cash_quantity_capability" in engine_request.get("simulation", {})
+                and engine_request.get("workflow", {}).get("workflow_id") in {"walk_forward_analysis", "rolling_validation"}):
+            return self._try_run_cash_validation_batch(
+                variants=variants, market_data_bundle=market_data_bundle,
+                engine_request=engine_request, export_config=export_config,
+                result_materialization=result_materialization)
         batch = self._try_run_portfolio_rust_batch(
             variants=variants,
             market_data=market_data,
@@ -1405,6 +1556,102 @@ class UnifiedBacktestRunnerBacktester:
         if batch is None:
             return None
         return self._normalize_rust_batch_result(batch)
+
+    def _try_run_cash_validation_batch(
+        self, *, variants, market_data_bundle, engine_request, export_config,
+        result_materialization,
+    ):
+        """Persist and verify full native cash results for one validation chunk."""
+        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+        from metricstracker.MetricConfig_metricstracker import resolve_metric_config
+        from metricstracker.MetricsArtifactWriter_metricstracker import export_cash_metrics_artifacts
+
+        workflow = engine_request.get("workflow", {})
+        enabled, output = self._direct_artifacts_request(export_config)
+        if (not variants or market_data_bundle is None or not enabled
+                or workflow.get("workflow_id") not in {"walk_forward_analysis", "rolling_validation"}
+                or workflow.get("run_scope") not in {"validation_train_window", "validation_test_window"}
+                or result_materialization not in {"full", "summary_only"}):
+            raise ValueError("cash validation requires canonical scope and managed artifacts")
+        requests = self._resolved_engine_requests_for_variants(engine_request=engine_request, variants=variants)
+        ids = [request["strategy"]["strategy_id"] for request in requests]
+        if len(requests) != len(variants) or len(set(ids)) != len(ids):
+            raise ValueError("cash validation candidate identity differs")
+        root = Path(str(output)).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        replay = self._persist_replay_inputs(requests, market_data_bundle, root)
+        storage = {candidate: artifact_run_id_from_canonical_id(candidate) for candidate in ids}
+        batch = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
+            requests, market_data_bundle.read_manifest(),
+            market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+            artifact_output_dir=str(root), candidate_artifact_run_ids=storage,
+            result_materialization="full", timeout=None,
+            idle_heartbeat_timeout=STALL_HEARTBEAT_TIMEOUT_SECONDS,
+        )
+        summaries = batch.get("cash_results")
+        if (batch.get("schema_version") != "cash_engine_batch.v1"
+                or not isinstance(summaries, list) or len(summaries) != len(requests)
+                or batch.get("executed_count") != len(requests)
+                or batch.get("source_content_hash") != market_data_bundle.content_hash):
+            raise ValueError("cash validation native candidate count or source differs")
+        strategy_config = strategy_run_from_engine_request(engine_request)
+        projected = self._cash_matrix_result_projection(
+            market_data_bundle=market_data_bundle, engine_request=engine_request,
+            strategy_config=strategy_config, requests=requests, summaries=summaries,
+            export_config=export_config, replay=replay,
+        )
+        children = projected["cash_matrix_results"]
+        rows = projected["portfolio_matrix_summary"]["rows"]
+        if len(children) != len(requests) or len(rows) != len(requests):
+            raise ValueError("cash validation projection count differs")
+        metric_config = resolve_metric_config(strategy_config.get("metricstracker"), source_config=strategy_config)
+        exported = list(projected.get("exported_files") or [])
+        for request, child, row in zip(requests, children, rows, strict=True):
+            performance = child["cash_performance"]
+            report = child["cash_native_validation"]
+            if (child.get("Backtest_id") != request["strategy"]["strategy_id"]
+                    or performance.get("candidate_id") != child["Backtest_id"]
+                    or performance.get("request_hash") != request["request_hash"]
+                    or performance.get("source_bundle_id") != market_data_bundle.bundle_id
+                    or performance.get("source_content_hash") != market_data_bundle.content_hash
+                    or report.get("status") != "valid" or report.get("errors")):
+                raise ValueError("cash validation native performance identity differs")
+            paths = export_cash_metrics_artifacts(
+                performance, report, child["cash_valuation_result"],
+                time_unit=metric_config["time_unit"], risk_free_rate=metric_config["risk_free_rate"],
+            )
+            child["metrics_artifacts"] = [paths["parquet_path"], paths["metadata_path"]]
+            child["replay_inputs"] = copy.deepcopy(replay)
+            candidate_root = Path(io_path(performance["equity_curve"]["path"])).resolve(strict=True).parent
+            managed_io_root = Path(io_path(root)).resolve(strict=True)
+            if not candidate_root.is_relative_to(managed_io_root):
+                raise ValueError("cash WFA context candidate root escaped managed owner")
+            ledger = child["cash_ledger_result"]
+            valuation = child["cash_valuation_result"]
+            context = {
+                "schema_version": "cash_wfa_result_context.v1",
+                "native_request": request,
+                "cash_native_validation": report,
+                "cash_ledger_result": asdict(ledger) if is_dataclass(ledger) else ledger,
+                "cash_valuation_result": asdict(valuation) if is_dataclass(valuation) else valuation,
+                "cash_performance": performance,
+                "exported_files": list(child.get("exported_files") or []),
+                "metrics_artifacts": child["metrics_artifacts"],
+                "replay_inputs": child["replay_inputs"],
+                "cash_runtime_reason": child.get("_cash_runtime_reason"),
+                "market_data_bundle_hash": child.get("_market_data_bundle_hash"),
+            }
+            context_path = root / candidate_root.relative_to(managed_io_root) / "cash_wfa_result_context.v1.json"
+            with open(io_path(context_path), "x", encoding="utf-8") as stream:
+                json.dump(context, stream, ensure_ascii=False, indent=2)
+            child["exported_files"] = list(child.get("exported_files") or []) + [str(context_path)]
+            exported.append(str(context_path))
+            exported.extend(child["metrics_artifacts"])
+            row["result_materialization"] = "full"
+            row["_cash_native_performance"] = copy.deepcopy(performance)
+            row["_cash_native_validation"] = copy.deepcopy(report)
+            row["_cash_metrics_artifacts"] = list(child["metrics_artifacts"])
+        return children, rows, list(dict.fromkeys(exported))
 
     def _try_run_perpetual_validation_batch(
         self, *, variants, market_data_bundle, engine_request, export_config,
@@ -2461,14 +2708,90 @@ class UnifiedBacktestRunnerBacktester:
         base_workflow = _dict_or_empty(engine_request.get("workflow"))
         base_strategy_id = str(base_strategy.get("base_strategy_id") or "").strip()
         workflow_id = str(base_workflow.get("workflow_id") or "").strip()
+        exact_flags = ["_allocation_search_request" in _dict_or_empty(v.get("config")) for v in variants]
+        if any(exact_flags) and not all(exact_flags):
+            raise ValueError("allocation search variants require exact requests")
+        search_target = None
         for variant in variants:
             variant_config = _dict_or_empty(variant.get("config"))
             resolved = _dict_or_empty(variant_config.get("resolved_params"))
+            exact = variant_config.get("_allocation_search_request")
+            if "_allocation_search_request" in variant_config:
+                target = variant_config.get("_allocation_search_target")
+                if (not isinstance(exact, dict) or not isinstance(target, dict)
+                    or (target.get("target") == "allocation" and set(target) != {"target"})
+                    or (target.get("target") == "action" and set(target) != {"target", "action_index"})
+                    or target.get("target") not in {"allocation", "action"}):
+                    raise ValueError("allocation search exact request or target is invalid")
+                if search_target is None:
+                    search_target = copy.deepcopy(target)
+                if target != search_target:
+                    raise ValueError("allocation search target differs across variants")
+                validate_engine_request(exact)
+                suffix = canonical_parameter_suffix(resolved)
+                candidate_id = validate_canonical_candidate_id(
+                    variant.get("candidate_id"), base_strategy_id=base_strategy_id,
+                    workflow_id=workflow_id, parameter_suffix=suffix,
+                )
+                if (exact.get("strategy", {}).get("strategy_id") != candidate_id
+                    or exact.get("workflow", {}).get("resolved_parameters") != resolved
+                    or exact.get("request_id") != variant_config.get("engine_request_id")
+                    or exact.get("request_hash") != variant_config.get("engine_request_hash")):
+                    raise ValueError("allocation search candidate request identity differs")
+                expected_config = self._portfolio_config_from_normalized(strategy_run_from_engine_request(exact))
+                if any(variant_config.get(key) != value for key, value in expected_config.items()
+                       if key not in {"strategy_id", "resolved_params"}):
+                    raise ValueError("allocation search candidate request differs beyond weights")
+                before, after = copy.deepcopy(engine_request), copy.deepcopy(exact)
+                for item in (before, after):
+                    item.pop("request_id", None); item.pop("request_hash", None)
+                    item["strategy"].pop("strategy_id", None)
+                    item["lineage"].pop("source_config_hash", None)
+                    item["workflow"].pop("resolved_parameters", None)
+                if target["target"] == "allocation":
+                    expected = exact["strategy"]["decision_plan"]["allocation"]["weights"]
+                    actual = variant_config.get("allocation", {}).get("weights")
+                    before["strategy"]["decision_plan"]["allocation"]["weights"] = None
+                    after["strategy"]["decision_plan"]["allocation"]["weights"] = None
+                else:
+                    index = target.get("action_index")
+                    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                        raise ValueError("allocation search action index is invalid")
+                    try:
+                        expected = exact["simulation"]["fill_model"]["actions"][index]["weights"]
+                        actual = variant_config["execution"]["actions"][index]["weights"]
+                        before["simulation"]["fill_model"]["actions"][index]["weights"] = None
+                        after["simulation"]["fill_model"]["actions"][index]["weights"] = None
+                        actions = exact["simulation"]["fill_model"]["actions"]
+                        first_rebalance = next((i for i, action in enumerate(actions) if str(action.get("signal") or "").lower() == "rebalance"), None)
+                        if first_rebalance == index:
+                            if exact["simulation"]["fill_model"].get("baseline_weights") != expected:
+                                raise ValueError("allocation search baseline weights differ")
+                            before["simulation"]["fill_model"]["baseline_weights"] = None
+                            after["simulation"]["fill_model"]["baseline_weights"] = None
+                    except (KeyError, IndexError, TypeError) as exc:
+                        raise ValueError("allocation search action target differs") from exc
+                if expected != actual or before != after:
+                    raise ValueError("allocation search candidate request differs beyond weights")
+                requests.append(copy.deepcopy(exact))
+                continue
+            if search_target is not None:
+                raise ValueError("allocation search variants require exact requests")
             request = copy.deepcopy(engine_request)
             workflow = _dict_or_empty(request.get("workflow"))
             workflow["resolved_parameters"] = copy.deepcopy(resolved)
             if _dict_or_empty(request.get("simulation")).get("cash_quantity_capability") is not None:
-                workflow["run_scope"] = "single"
+                scope = str(workflow.get("run_scope") or "")
+                if workflow_id == "single_backtest" and scope == "single":
+                    workflow["run_scope"] = "single"
+                elif workflow_id == "parameter_matrix" and scope in {"single", "matrix_batch"}:
+                    workflow["run_scope"] = "single"
+                elif workflow_id in {"walk_forward_analysis", "rolling_validation"} and scope in {
+                    "validation_train_window", "validation_test_window"
+                }:
+                    pass
+                else:
+                    raise ValueError("cash variant workflow and run_scope are incompatible")
             request["workflow"] = workflow
             suffix = canonical_parameter_suffix(resolved)
             candidate_id = str(variant.get("candidate_id") or "").strip()

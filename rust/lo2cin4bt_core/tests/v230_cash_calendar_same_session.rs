@@ -142,6 +142,76 @@ fn scheduled_bootstrap_has_no_fill_but_later_session_trades() {
 }
 
 #[test]
+fn scheduled_validation_window_excludes_outside_sessions() {
+    let output = TempDir::new().unwrap();
+    let mut raw = serde_json::to_value(scheduled_request()).unwrap();
+    raw["strategy"]["decision_plan"]["signals"]["entry"]["ordinal"] = json!(1);
+    raw["strategy"]["decision_plan"]["signals"]["entry"]["weekday"] = json!("friday");
+    raw["strategy"]["decision_plan"]["signals"]["entry"]["months"] = json!([3, 7]);
+    raw["data_requirements"]["start_date"] = json!("2024-03-01");
+    raw["workflow"]["workflow_id"] = json!("walk_forward_analysis");
+    raw["workflow"]["run_scope"] = json!("validation_test_window");
+    raw["workflow"]["window"] = json!({"history_start":"2024-03-01", "start":"2024-07-03", "end":"2024-07-05"});
+    let candidate = raw["strategy"]["strategy_id"].as_str().unwrap().replace(":single_backtest:", ":walk_forward_analysis:");
+    raw["strategy"]["strategy_id"] = json!(candidate);
+    let mut request: EngineRequestV2 = serde_json::from_value(raw).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    let result = execute_v3(request, seal_scheduled_bootstrap_fixture(), &output, "window").unwrap();
+    assert_eq!(result["cash_ledger_result"]["artifacts"]["fill_lineage"]["row_count"], 2);
+    assert_eq!(result["cash_valuation_result"]["observed_mark_count"], "2");
+}
+
+#[test]
+fn cash_validation_batch_rejects_mixed_scopes_and_windows() {
+    use lo2cin4bt_core::engine_runtime::{execute_engine_request_batch_v3, EngineRequestBatchExecutionV3Input, ResultMaterializationV1};
+    let mut raw = serde_json::to_value(scheduled_request()).unwrap();
+    raw["workflow"]["workflow_id"] = json!("walk_forward_analysis");
+    raw["workflow"]["run_scope"] = json!("validation_train_window");
+    let candidate = raw["strategy"]["strategy_id"].as_str().unwrap().replace(":single_backtest:", ":walk_forward_analysis:");
+    raw["strategy"]["strategy_id"] = json!(candidate);
+    let mut other = raw.clone();
+    let base = format!("{}_other", raw["strategy"]["base_strategy_id"].as_str().unwrap());
+    other["strategy"]["strategy_id"] = json!(candidate.replacen(raw["strategy"]["base_strategy_id"].as_str().unwrap(), &base, 1));
+    other["strategy"]["base_strategy_id"] = json!(base);
+    let fixture = seal_scheduled_fixture_with_role(BASE_DESTINATION, false, true, None, None);
+    for mismatch in ["scope", "window"] {
+        let mut second = other.clone();
+        if mismatch == "scope" { second["workflow"]["run_scope"] = json!("validation_test_window"); }
+        else { second["workflow"]["window"]["start"] = json!("2024-03-12"); }
+        let mut first: EngineRequestV2 = serde_json::from_value(raw.clone()).unwrap();
+        let mut second: EngineRequestV2 = serde_json::from_value(second).unwrap();
+        first.request_hash = first.computed_hash().unwrap();
+        second.request_hash = second.computed_hash().unwrap();
+        first.validate().unwrap(); second.validate().unwrap();
+        let storage = [(first.strategy.strategy_id.clone(), "first".into()), (second.strategy.strategy_id.clone(), "second".into())].into_iter().collect();
+        let result = execute_engine_request_batch_v3(EngineRequestBatchExecutionV3Input {
+            engine_requests: vec![first, second], market_data_bundle: fixture.bundle.clone(), market_data_bundle_root: fixture.root.clone(),
+            artifact_output_dir: None, artifact_run_id: None, result_materialization: ResultMaterializationV1::Full,
+            workload_plan: None, candidate_artifact_run_ids: Some(storage),
+        });
+        assert!(format!("{result:?}").contains("compatible validation-window"), "{result:?}");
+    }
+}
+
+#[test]
+fn cash_v3_validation_window_maps_scoped_bars_against_full_sealed_source() {
+    let mut raw = serde_json::to_value(v3_request()).unwrap();
+    raw["data_requirements"]["benchmark"] = json!({});
+    raw["workflow"]["workflow_id"] = json!("walk_forward_analysis");
+    raw["workflow"]["run_scope"] = json!("validation_train_window");
+    raw["workflow"]["window"]["end"] = json!("2024-07-03");
+    let candidate = raw["strategy"]["strategy_id"].as_str().unwrap().replace(":single_backtest:", ":walk_forward_analysis:");
+    raw["strategy"]["strategy_id"] = json!(candidate);
+    let mut request: EngineRequestV2 = serde_json::from_value(raw).unwrap();
+    request.request_hash = request.computed_hash().unwrap();
+    request.validate().unwrap();
+    let output = TempDir::new().unwrap();
+    let result = execute_v3(request, seal_v3_fixture(BASE_DESTINATION, false), &output, "v3-window").unwrap();
+    assert_eq!(result["cash_ledger_result"]["status"], "filled");
+    assert_eq!(result["cash_valuation_result"]["observed_mark_count"], "2");
+}
+
+#[test]
 fn scheduled_rejects_positive_self_capacity_even_at_first_bar() {
     let error = match seal_scheduled_fixture_inner(BASE_DESTINATION, false, true, None, None, true, true) {
         Ok(_) => panic!("positive self-capacity must not seal"),

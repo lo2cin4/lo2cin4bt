@@ -12,13 +12,13 @@ type CandidateIssue = { summary: string; detail: string }
 function compatibilityIssue(error: unknown, zh: boolean): CandidateIssue {
   const detail = error instanceof AppApiError ? error.detail : String(error instanceof Error ? error.message : error)
   const code = error instanceof AppApiError ? error.code : 'request_failed'
-  const stale = new Set(['source_ledger_missing', 'source_actual_holdings_missing', 'source_provenance_missing', 'source_not_validated'])
-  if (stale.has(code)) return {
-    summary: zh
-      ? '不可加入：這份舊回測缺少新版策略組合所需的完整帳本或核對證據，請在執行中心用目前版本重新回測。'
-      : 'Unavailable: this older result lacks the complete ledgers or validation evidence required by strategy composition. Rerun it with the current version.',
-    detail,
+  const messages: Record<string, [string,string]> = {
+    source_ledger_missing: ['目前來源帳本格式尚未支援策略組合。','This source ledger format is not supported by strategy composition.'],
+    source_actual_holdings_missing: ['來源缺少已核對的實際持倉證據。','Verified actual-holdings evidence is unavailable.'],
+    source_provenance_missing: ['來源的策略或市場資料身分無法完整核對。','The strategy or market-data provenance could not be verified.'],
+    source_not_validated: ['來源的結果驗證格式或狀態未通過核對。','The source result validation format or status did not pass verification.'],
   }
+  if (messages[code]) return {summary: messages[code][zh ? 0 : 1], detail}
   return {
     summary: zh ? '暫時無法核對這個來源，尚未加入清單。' : 'This source could not be verified and was not added.',
     detail,
@@ -175,6 +175,7 @@ export function CompositionSourcePicker({ allocations, onAdd, onClose }: {
               <label className="composition-picker-choice"><input type="checkbox" checked={exists || selected.has(key) || checking.has(key)} disabled={busy || exists || (full && !selected.has(key))} onChange={() => void toggle(candidate)} />
                 <strong>{candidateParameterLabel(candidate, zh)}</strong>{checking.has(key) && <span>{text('正在檢查…', 'Checking…')}</span>}{exists && <span className="composition-valid">{text('已加入', 'Added')}</span>}</label>
               {candidate.parameter_status === 'fixed' && <small className="composition-fixed-note">{text('這次回測只有一組已保存配置，沒有參數矩陣可選。', 'This run has one saved configuration and no parameter matrix.')}</small>}
+              {candidate.strategy_logic?.map((step, index) => <small className="composition-fixed-note" key={`${step.label}-${index}`}>{step.label}: {step.detail}</small>)}
               {issue && <div role="alert" className="composition-candidate-issue"><strong>{issue.summary}</strong>
                 <details><summary>{text('技術詳情', 'Technical details')}</summary><small>{issue.detail}</small></details></div>}
               <details className="composition-source-identity"><summary>{text('來源識別資料', 'Source identity')}</summary><small>{run.run_id}<br />{candidate.candidate_id}</small></details>

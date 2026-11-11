@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -13,11 +14,13 @@ from typing import Any, Callable, Dict, List, Optional
 
 from app.api.labels import (
     decorate_config_item,
+    DEFAULT_STRATEGY_BADGE,
 )
 
 from .module_identity import VALIDATION_WORKFLOW_CANONICAL
 from .runtime_support import (
     _STAGE_ORDER,
+    INCLUDED_STRATEGY_EXAMPLE_FILENAMES,
 )
 
 # Mixin attributes are supplied by AppRuntimeService composition.
@@ -119,20 +122,56 @@ class _RegistryStateMixin:
             "true",
             "yes",
         }
+        visibility_entries = {}
+        sidecar = self.workspace["runs"].parent / "config-visibility.json"
+        if sidecar.exists():
+            try:
+                catalog = json.loads(sidecar.read_text(encoding="utf-8-sig"))
+                entries = catalog["internal_configs"]
+                if catalog.get("schema_version") != 1 or not isinstance(entries, list):
+                    raise ValueError("invalid schema")
+                for entry in entries:
+                    relative = entry["path"]
+                    digest = entry["sha256"]
+                    parts = relative.split("/") if isinstance(relative, str) else []
+                    if (len(parts) != 2 or parts[0] not in {"runs", "wfa"}
+                        or parts[1] in {"", ".", ".."} or "\\" in parts[1]
+                        or not parts[1].endswith(".json") or relative in visibility_entries
+                        or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                        or entry.get("visibility") != "internal"
+                        or not isinstance(entry.get("evidence"), list) or not entry["evidence"]
+                        or not all(isinstance(value, str) and value for value in entry["evidence"])):
+                        raise ValueError("invalid entry")
+                    visibility_entries[relative] = digest
+            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                logging.getLogger(__name__).warning("Invalid config visibility catalog; entries ignored")
+                visibility_entries = {}
         for path in directory.glob("*.json"):
             if "template" in path.stem.lower():
                 continue
             try:
-                raw_text = path.read_text(encoding="utf-8-sig")
+                raw_bytes = path.read_bytes()
+                raw_text = raw_bytes.decode("utf-8-sig")
                 payload = json.loads(raw_text)
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(f"Unable to read config {path}: {exc}") from exc
             if not isinstance(payload, dict):
                 raise ValueError(f"Config must contain a JSON object: {path}")
-            if not show_hidden and self._is_hidden_config_item(path, payload):
+            relative = f"{directory.name}/{path.name}"
+            expected_hash = visibility_entries.get(relative)
+            builtin = (module == "autorunner" and directory.resolve() == self.workspace["runs"].resolve()
+                       and path.name in INCLUDED_STRATEGY_EXAMPLE_FILENAMES) or (
+                module == "wfa" and directory.resolve() == self.workspace["wfa"].resolve()
+                and path.name.startswith("wfa-run-")
+                and (self.repo_root / "backtester" / "contracts" / "strategy" / "examples" / path.name).is_file())
+            sidecar_hidden = False
+            if expected_hash and not builtin:
+                sidecar_hidden = hashlib.sha256(raw_bytes).hexdigest() == expected_hash
+                if not sidecar_hidden:
+                    logging.getLogger(__name__).warning("Stale config visibility entry: %s", relative)
+            if not show_hidden and (sidecar_hidden or self._is_hidden_config_item(path, payload)):
                 continue
-            rows.append(
-                decorate_config_item(
+            item = decorate_config_item(
                     {
                         "label": path.name,
                         "value": str(path.resolve()),
@@ -160,7 +199,12 @@ class _RegistryStateMixin:
                     },
                     module,
                 )
-            )
+            item["catalog_kind"] = "builtin" if builtin else "custom"
+            item["is_default"] = builtin
+            item["badges"] = [badge for badge in item.get("badges", []) if badge != DEFAULT_STRATEGY_BADGE]
+            if builtin:
+                item["badges"].insert(0, DEFAULT_STRATEGY_BADGE)
+            rows.append(item)
         rows.sort(
             key=lambda item: (
                 self._config_sort_date(item),
@@ -353,19 +397,22 @@ class _RegistryStateMixin:
         registry_payload["failure"] = effective_failure
         registry_payload["lineage_status"] = "unknown"
         try:
-            self._write_unknown_data_lineage_manifest(
-                run_id=run_id,
-                module=str(registry_payload.get("module") or "unknown"),
-                message=message,
-            )
-            registry_payload["data_lineage_manifest_path"] = str(
-                self.registry.build_run_paths(run_id)["data_lineage_manifest"]
-            )
+            lineage_path = self.registry.build_run_paths(run_id)["data_lineage_manifest"]
+            if self.registry.result_packages.commit_path(run_id).is_file():
+                self.registry.result_packages.verify_artifact_path(run_id, lineage_path)
+                registry_payload["lineage_status"] = self._read_json_artifact(lineage_path).get("lineage_status", "unknown")
+            else:
+                self._write_unknown_data_lineage_manifest(
+                    run_id=run_id,
+                    module=str(registry_payload.get("module") or "unknown"),
+                    message=message,
+                )
+            registry_payload["data_lineage_manifest_path"] = str(lineage_path)
         except Exception as exc:  # pragma: no cover - defensive closeout path
             registry_payload.setdefault("warnings", [])
             if isinstance(registry_payload["warnings"], list):
                 registry_payload["warnings"].append(
-                    f"Unable to write failed-run lineage manifest: {exc}"
+                    f"Unable to verify or write failed-run lineage manifest: {exc}"
                 )
         self.registry.write_stage_status(run_id, stage_status)
         self.registry.write_registry_entry(registry_payload)

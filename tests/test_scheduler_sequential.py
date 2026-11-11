@@ -167,3 +167,80 @@ def test_scheduler_does_not_retain_runtime_result_objects(
         time.sleep(0.02)
 
     assert observed[0]() is None
+
+
+def test_scheduler_receipt_keeps_primary_and_job_timing_boundaries(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+    repo=tmp_path/'repo'; config=repo/'workspace/runs/case.json'; config.parent.mkdir(parents=True); config.write_text('{}')
+    monkeypatch.setattr(AppAPIService, '_prewarm_rust_batch_services', lambda self: {})
+    service=AppAPIService(repo); started=threading.Event(); release=threading.Event()
+    now=[datetime(2026,1,1,tzinfo=timezone.utc)]
+    monkeypatch.setattr(service.scheduler,'_now_iso',lambda: now[0].isoformat())
+    primary={'status':'completed','created_at':'2026-01-01T00:00:01+00:00','completed_at':'2026-01-01T00:00:11+00:00'}
+    monkeypatch.setattr(service.registry,'load_registry_entry',lambda _: primary)
+    def run(_path,emit):
+        now[0]+=timedelta(seconds=1); emit('dataloader','loading')
+        now[0]+=timedelta(seconds=10); return {'run_id':'fake-run','status':'completed'}
+    def payload(_run,**kwargs):
+        kwargs['on_step']({'message':'building payload'}); started.set(); assert release.wait(5)
+    monkeypatch.setattr(service.runtime,'run_autorunner_config',run)
+    monkeypatch.setattr(service.payloads,'ensure_run_payloads',payload)
+    batch=service.scheduler.submit_batch('autorunner',[str(config)])
+    assert started.wait(5)
+    running=service.scheduler.get_batch(batch['batch_id'])['jobs'][0]
+    assert running['status']=='running' and running['stage']=='postprocessing'
+    now[0]+=timedelta(minutes=9); release.set(); terminal=_wait_for_terminal(service,batch['batch_id'])
+    path=service.registry.build_run_paths('fake-run')['snapshot_dir']/'run_stage_timing.json'; deadline=time.monotonic()+5
+    while not path.exists() and time.monotonic()<deadline: time.sleep(.01)
+    receipt=json.loads(path.read_text(encoding='utf-8'))
+    assert receipt['run_id']=='fake-run' and receipt['batch_id']==batch['batch_id']
+    assert receipt['job_id']==terminal['jobs'][0]['job_id'] and receipt['status']=='completed'
+    assert receipt['primary_created_at']==primary['created_at'] and receipt['primary_completed_at']==primary['completed_at']
+    assert receipt['stage_durations']['dataloader']==10 and receipt['stage_durations']['postprocessing']==540
+    assert receipt['completed_at']!=receipt['primary_completed_at']
+
+
+def test_scheduler_receipt_write_failure_does_not_change_job_status(tmp_path, monkeypatch):
+    repo=tmp_path/'repo'; config=repo/'workspace/runs/case.json'; config.parent.mkdir(parents=True); config.write_text('{}')
+    monkeypatch.setattr(AppAPIService, '_prewarm_rust_batch_services', lambda self: {})
+    service=AppAPIService(repo)
+    monkeypatch.setattr(service.runtime,'run_autorunner_config',lambda *_: {'run_id':'fake-run','status':'failed'})
+    monkeypatch.setattr(service.registry,'load_registry_entry',lambda _: {'status':'failed'})
+    monkeypatch.setattr(service.registry,'write_snapshot_file',lambda *_: (_ for _ in ()).throw(OSError('receipt denied')))
+    batch=service.scheduler.submit_batch('autorunner',[str(config)]); terminal=_wait_for_terminal(service,batch['batch_id'])
+    deadline=time.monotonic()+5
+    while time.monotonic()<deadline:
+        terminal=service.scheduler.get_batch(batch['batch_id'])
+        if any('receipt' in line.lower() for line in terminal['jobs'][0]['logs']): break
+        time.sleep(.01)
+    assert terminal['jobs'][0]['status']=='failed'
+    assert any('receipt' in line.lower() for line in terminal['jobs'][0]['logs'])
+
+
+def test_scheduler_postprocessing_failure_retains_primary_run_receipt(tmp_path, monkeypatch):
+    import json
+    repo=tmp_path/'repo'; config=repo/'workspace/runs/case.json'; config.parent.mkdir(parents=True); config.write_text('{}')
+    monkeypatch.setattr(AppAPIService,'_prewarm_rust_batch_services',lambda self: {})
+    service=AppAPIService(repo)
+    monkeypatch.setattr(service.runtime,'run_autorunner_config',lambda *_: {'run_id':'fake-run','status':'completed'})
+    monkeypatch.setattr(service.registry,'load_registry_entry',lambda _: {'status':'completed','created_at':'start','completed_at':'primary-end'})
+    def broken(_run, **kwargs):
+        kwargs['on_step']({'message':'payload'}); raise ValueError('payload failure')
+    monkeypatch.setattr(service.payloads,'ensure_run_payloads',broken)
+    batch=service.scheduler.submit_batch('autorunner',[str(config)]); terminal=_wait_for_terminal(service,batch['batch_id'])
+    path=service.registry.build_run_paths('fake-run')['snapshot_dir']/'run_stage_timing.json'; deadline=time.monotonic()+5
+    while not path.exists() and time.monotonic()<deadline: time.sleep(.01)
+    data=json.loads(path.read_text(encoding='utf-8'))
+    assert terminal['jobs'][0]['status']=='failed' and terminal['jobs'][0]['run_id']=='fake-run'
+    assert data['status']=='failed' and data['primary_completed_at']=='primary-end' and 'postprocessing' in data['stage_durations']
+
+
+def test_scheduler_no_run_id_creates_no_timing_receipt(tmp_path, monkeypatch):
+    repo=tmp_path/'repo'; config=repo/'workspace/runs/case.json'; config.parent.mkdir(parents=True); config.write_text('{}')
+    monkeypatch.setattr(AppAPIService,'_prewarm_rust_batch_services',lambda self: {})
+    service=AppAPIService(repo)
+    monkeypatch.setattr(service.runtime,'run_autorunner_config',lambda *_: {'run_id':None,'status':'failed'})
+    monkeypatch.setattr(service.registry,'write_snapshot_file',lambda *_: (_ for _ in ()).throw(AssertionError('must not write')))
+    batch=service.scheduler.submit_batch('autorunner',[str(config)]); terminal=_wait_for_terminal(service,batch['batch_id'])
+    assert terminal['jobs'][0]['run_id'] is None and terminal['jobs'][0]['status']=='failed'

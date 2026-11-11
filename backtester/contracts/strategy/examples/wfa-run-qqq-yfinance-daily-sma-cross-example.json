@@ -21,8 +21,8 @@
     "type": "grid",
     "objectives": ["sharpe", "calmar"],
     "primary_objective": "sharpe",
-    "candidate_limit": 60,
-    "random_seed": 42,
+
+
     "selection_constraints": {
       "enabled": true,
       "min_is_active_rebalances": 2,
@@ -49,7 +49,7 @@
     "notes": [
       "Workflow example that references the reusable QQQ daily SMA cross strategy_run in workspace/runs.",
       "This file defines validation workflow settings only; the strategy structure stays in the referenced strategy_run config.",
-      "Uses the unified portfolio WFA runtime and samples up to 60 parameter candidates deterministically.",
+      "Uses the unified portfolio WFA runtime and searches the full parameter domain deterministically.",
       "Acceptance gates and selected optimum outputs are research diagnostics only.",
       "This example does not certify profitability, live trading, full WFA pass, broker readiness, tradability, or investment advice."
     ]

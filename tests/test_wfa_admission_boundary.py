@@ -4,6 +4,48 @@ import shutil
 
 import pytest
 
+
+def test_perpetual_result_summary_schema_preserves_legacy_and_native_viability():
+    from jsonschema import Draft202012Validator
+    from backtester.PerpetualResult_backtester import VALIDATOR
+    schema = VALIDATOR.schema['properties']['summary']
+    terminal = {key: '0' for key in schema['properties']['terminal']['required']}
+    terminal.update(mark=None, liquidation_required=False)
+    legacy = {'terminal': terminal, 'actual_fills': 0, 'account_inputs': 0, 'execution_frames': 0, 'terminal_decisions': 0, 'delayed_open_decisions': 0, 'valuation_count': 0, 'journal_count': 0, 'performance': None, 'closed_trade_statistics_available': False}
+    viability = {'schema_version': 'perpetual_wfa_viability.v1', 'active_executed_session_count': 0, 'exposed_session_count': 0, 'scored_session_count': 1, 'exposure_ratio': 0.0, 'nonzero_return_days': 0, 'activity_semantics': 'distinct_scored_sessions_with_executed_fills', 'exposure_semantics': 'session_close_position_or_executed_fill', 'returns_semantics': 'native_session_close_returns_excluding_first_anchor'}
+    validator = Draft202012Validator(schema)
+    assert validator.is_valid(legacy)
+    marker = 'source_cut_before_later_open.v1'
+    assert validator.is_valid({**legacy, 'valuation_boundary_contract': marker})
+    assert validator.is_valid({**legacy, 'valuation_boundary_contract': marker, 'wfa_viability': viability})
+    assert not validator.is_valid({**legacy, 'wfa_viability': viability})
+    assert not validator.is_valid({**legacy, 'valuation_boundary_contract': 'other', 'wfa_viability': viability})
+    assert not validator.is_valid({**legacy, 'valuation_boundary_contract': marker, 'wfa_viability': {**viability, 'unexpected': 1}})
+
+
+@pytest.mark.parametrize('name,window,params,count', [
+    ('wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json', {'history_start':'2026-06-01','start':'2026-06-01','end':'2026-06-18'}, {'short_ma':10,'long_ma':200}, 110),
+    ('wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json', {'history_start':'2026-09-15','start':'2026-09-15','end':'2026-10-02'}, {'entry_drop_pct':1.0,'hold_bars':1}, 2),
+])
+def test_perpetual_v2_wfa_native_output_admission(name, window, params, count):
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+    config = ConfigLoader().load_config(str(ROOT / 'workspace/wfa' / name))
+    strategy = config.backtester_config['strategy_run_config']
+    request = build_engine_request(strategy, run_scope='validation_train_window', window=window, resolved_parameters=params)
+    for mode in ('full', 'summary_only'):
+        result = preflight_execution_capability(request, candidate_count=count, direct_artifacts_enabled=True, requested_materialization=mode)
+        assert result.result_materialization == mode
+    assert preflight_execution_capability(request, candidate_count=count, direct_artifacts_enabled=True).result_materialization == 'summary_only'
+    test_request = build_engine_request(strategy, run_scope='validation_test_window', window=window, resolved_parameters=params)
+    with pytest.raises(ExecutionCapabilityPreflightError):
+        preflight_execution_capability(test_request, candidate_count=1, direct_artifacts_enabled=True, requested_materialization='summary_only')
+    with pytest.raises(ExecutionCapabilityPreflightError):
+        preflight_execution_capability(request, candidate_count=count, direct_artifacts_enabled=False, requested_materialization='summary_only')
+    matrix = json.loads(json.dumps(strategy)); matrix['platform']['workflow_id'] = 'parameter_matrix'
+    matrix_request = build_engine_request(matrix, run_scope='matrix_batch', resolved_parameters=params)
+    with pytest.raises(ExecutionCapabilityPreflightError):
+        preflight_execution_capability(matrix_request, candidate_count=count, direct_artifacts_enabled=True, requested_materialization='summary_only')
+
 from app.runtime import AppRuntimeService
 from backtester.EngineRequest_backtester import build_engine_request
 from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
@@ -15,6 +57,89 @@ EXAMPLES = ROOT / "backtester/contracts/strategy/examples"
 CONFIGS = sorted(EXAMPLES.glob("wfa-run-*.json"))
 CONFIGS += [path for path in sorted((ROOT / "workspace/wfa").glob("*.json"))
             if path.name not in {item.name for item in CONFIGS}]
+
+
+def test_allocation_search_validates_complete_vectors_and_preserves_base():
+    from copy import deepcopy
+    from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search, materialize_wfa_allocation_candidate
+    path = ROOT / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
+    base = json.loads(path.read_text(encoding="utf-8"))
+    before = deepcopy(base)
+    search = {"target": "allocation", "candidates": [
+        {"id": "baseline", "weights": {"VTI": .3, "AVUV": .1, "VXUS": .2, "SGOL": .2, "DBMF": .2}},
+        {"id": "equal", "weights": {"VTI": .2, "AVUV": .2, "VXUS": .2, "SGOL": .2, "DBMF": .2}},
+    ]}
+    template, checked = prepare_wfa_allocation_search(base, search)
+    result = materialize_wfa_allocation_candidate(template, checked, "equal")
+    assert result["allocation"]["weights"]["VTI"] == .2
+    assert template["parameter_domains"]["allocation_profile"]["values"] == ["baseline", "equal"]
+    assert base == before
+    invalid = deepcopy(search)
+    invalid["candidates"][1]["weights"]["VTI"] = float("nan")
+    with pytest.raises(ValueError):
+        prepare_wfa_allocation_search(base, invalid)
+
+
+def test_allocation_search_allows_eighty_percent_with_unallocated_cash():
+    from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search, materialize_wfa_allocation_candidate
+    base = json.loads((ROOT / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8"))
+    weights = {"VTI": .2, "AVUV": .1, "VXUS": .2, "SGOL": .1, "DBMF": .2}
+    template, checked = prepare_wfa_allocation_search(base, {"target": "allocation", "candidates": [{"id": "keep_cash", "weights": weights}]})
+    result = materialize_wfa_allocation_candidate(template, checked, "keep_cash")
+    assert result["allocation"]["weights"] == weights
+    assert result["allocation"]["cash_policy"] == "keep_unallocated_cash"
+    base = json.loads((ROOT / "workspace/runs/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8"))
+    base["risk"]["long_short"] = "long_only"
+    with pytest.raises(ValueError, match="short policy"):
+        prepare_wfa_allocation_search(base, {"target": "action", "action_index": 0, "candidates": [{"id": "negative", "weights": {"SPY": 1, "QQQ": -1}}]})
+
+
+def test_pair_allocation_search_risk_and_identity_rejections():
+    from copy import deepcopy
+    from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search, materialize_wfa_allocation_candidate
+    base = json.loads((ROOT / "workspace/runs/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8"))
+    search = {"target": "action", "action_index": 0, "candidates": [
+        {"id": "full", "weights": {"SPY": 1, "QQQ": -1}},
+        {"id": "half", "weights": {"SPY": .5, "QQQ": -.5}},
+    ]}
+    template, checked = prepare_wfa_allocation_search(base, search)
+    assert materialize_wfa_allocation_candidate(template, checked, "half")["fill_model"]["actions"][0]["weights"] == {"SPY": .5, "QQQ": -.5}
+    invalids = []
+    for weights in ({"SPY": .5}, {"SPY": 1.5, "QQQ": -1.5}, {"SPY": .5, "QQQ": -.4}, {"SPY": True, "QQQ": -1}, {"SPY": 1, "QQQ": -1}):
+        item = deepcopy(search); item["candidates"][1]["weights"] = weights; invalids.append(item)
+    for ident in ("full", "FULL", "bad id"):
+        item = deepcopy(search); item["candidates"][1]["id"] = ident; invalids.append(item)
+    for bad in invalids:
+        with pytest.raises(ValueError):
+            prepare_wfa_allocation_search(base, bad)
+    no_short = deepcopy(base); no_short["risk"]["allow_short"] = False
+    with pytest.raises(ValueError):
+        prepare_wfa_allocation_search(no_short, search)
+
+
+def test_allocation_search_loader_validator_share_predata_admission(tmp_path, monkeypatch):
+    source = ROOT / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
+    destination = tmp_path / "workspace/runs/base.json"; destination.parent.mkdir(parents=True)
+    shutil.copy2(source, destination)
+    wrapper = json.loads((ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json").read_text(encoding="utf-8"))
+    wrapper["strategy_run_path"] = "workspace/runs/base.json"
+    wrapper["allocation_search"] = {"target": "allocation", "candidates": [
+        {"id": "baseline", "weights": {"VTI": .3, "AVUV": .1, "VXUS": .2, "SGOL": .2, "DBMF": .2}},
+        {"id": "equal", "weights": {"VTI": .2, "AVUV": .2, "VXUS": .2, "SGOL": .2, "DBMF": .2}}]}
+    from jsonschema import Draft202012Validator
+    schema = json.loads((ROOT / "backtester/contracts/strategy/wfa-run.schema.json").read_text(encoding="utf-8"))
+    assert not list(Draft202012Validator(schema).iter_errors(wrapper))
+    file = tmp_path / "workspace/wfa/wfa.json"; file.parent.mkdir(parents=True); file.write_text(json.dumps(wrapper))
+    monkeypatch.setattr(ConfigValidator, "_resolve_strategy_run_path", lambda *_args: destination)
+    assert ConfigValidator().validate_config(str(file))
+    packet = ConfigLoader().load_config(str(file))
+    assert packet is not None
+    assert packet.source_context["allocation_search"]["candidates"][1]["id"] == "equal"
+    assert packet.backtester_config["strategy_run_config"]["parameter_domains"]["allocation_profile"]["values"] == ["baseline", "equal"]
+    wrapper["allocation_search"]["candidates"][1]["weights"]["VTI"] = .8
+    file.write_text(json.dumps(wrapper))
+    assert not ConfigValidator().validate_config(str(file))
+    assert ConfigLoader().load_config(str(file)) is None
 
 
 @pytest.mark.parametrize("path", CONFIGS, ids=lambda path: path.stem)
@@ -75,3 +200,27 @@ def test_wfa_engine_preserves_failure_reason(monkeypatch):
     monkeypatch.setattr(engine, "_run_canonical_workflow", fail)
     assert engine.run() is None
     assert engine.failure_message == "Validation workflow failed: source table is missing: example"
+
+
+def test_validation_input_is_not_execution_and_preserves_fold_guards():
+    from copy import deepcopy
+    from backtester.ExecutionCapabilityPreflight_backtester import validate_validation_input_capability, ExecutionCapabilityPreflightError
+    from validation_workflow.WalkForwardEngine_validation_workflow import WalkForwardEngine
+    names = ["wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json", "wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json", "wfa-run-btcusdt-binance-monthly-nth-weekday-same-session-example.json", "wfa-run-qqq-yfinance-daily-sma-cross-example.json"]
+    for name in names:
+        config = ConfigLoader().load_config(str(ROOT / "workspace/wfa" / name))
+        strategy = config.backtester_config["strategy_run_config"]
+        request = build_engine_request(strategy, run_scope="single")
+        assert request["workflow"]["window"] is None
+        assert validate_validation_input_capability(request) is None
+        with pytest.raises(ExecutionCapabilityPreflightError):
+            preflight_execution_capability(request)
+        bad = deepcopy(request); bad["strategy"]["strategy_profile_id"] = "missing_profile"
+        with pytest.raises(ExecutionCapabilityPreflightError):
+            validate_validation_input_capability(bad)
+        with pytest.raises(ValueError):
+            build_engine_request(strategy, run_scope="validation_train_window", window={"history_start": "2021-01-01", "start": "2022-01-01", "end": "2021-01-01"})
+    # The owner admits the input; native evidence remains required at selection.
+    for name in names[:2]:
+        config = ConfigLoader().load_config(str(ROOT / "workspace/wfa" / name))
+        assert WalkForwardEngine.admission_request(config.backtester_config["strategy_run_config"], config.wfa_config)

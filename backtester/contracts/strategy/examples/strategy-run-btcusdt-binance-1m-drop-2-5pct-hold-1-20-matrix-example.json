@@ -7,7 +7,7 @@
     "created_at": "2026-08-01",
     "run_type": "example",
     "is_default": false,
-    "display_label": "BTCUSDT | 1m Drop >2% Hold 1 or 20 Bars | Binance"
+    "display_label": "BTCUSDT | 1m Drop >1% Hold 1 or 20 Bars | Binance"
   },
   "data": {
     "provider": "binance",
@@ -182,7 +182,7 @@
     "entry_drop_pct": {
       "type": "set",
       "values": [
-        2.0
+        1.0
       ]
     },
     "hold_bars": {
@@ -217,10 +217,10 @@
     "strategy_id": "btcusdt_binance_1m_drop_hold",
     "notes": [
       "Public non-default template for the bounded BTCUSDT one-minute drop/hold Parameter Matrix and WFA route.",
-      "The matrix fixes the one-minute drop threshold at 2.0% and uses holding lengths 1 and 20 bars, producing 2 independent candidates (user-reduced default on 2026-10-09).",
+      "The matrix fixes the one-minute drop threshold at 1.0% and uses holding lengths 1 and 20 bars, producing 2 independent candidates (user-reduced default on 2026-10-09).",
       "Signals use completed one-minute bars, enter at the next one-minute open and restore cash after the selected holding window.",
       "This example is for local research and contract testing only, not investment advice or a live-trading instruction.",
-      "Native USDT-linear perpetual simulation: 1000 USDT, fee10bps/slippage5bps, initial margin1000bps/maintenance500bps; explicit source-gate assumptions, hourly marks, no tick/exchange-filter claim."
+      "Native USDT-linear perpetual simulation: 1000000 USDT, fee10bps/slippage5bps, initial margin1000bps/maintenance500bps; explicit source-gate assumptions, hourly marks, no tick/exchange-filter claim."
     ]
   },
   "simulation": {

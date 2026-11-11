@@ -47,18 +47,25 @@ repo-local `.tools/`, and `PATH`. Do not commit `rust/**/target/`, host tool
 directories, or Cargo registry caches into this repository; they are local
 machine tools or rebuildable caches.
 
-Polars release and debug artifacts can grow to tens of GiB. To keep a working
-copy small, point Cargo and the Python bridge to the same cache outside the
-clone before building or launching the app:
+Polars release and debug artifacts can grow to tens of GiB. The repository
+Cargo configuration, app launcher, and Python bridge use the same default
+`../.cache/rust-target` relative to the repository root. Cargo discovers this
+configuration when launched from the repository or crate directory. Cargo
+launched from another working directory does not discover this repository's
+configuration merely because `--manifest-path` points into it; set
+`CARGO_TARGET_DIR` explicitly in that case.
+
+An explicit `CARGO_TARGET_DIR` overrides the default. Cargo resolves a relative
+environment value from its working directory; the Python bridge invokes Cargo
+from `rust/lo2cin4bt_core`, so relative overrides there use that directory.
+For example, to select a different absolute cache:
 
 ```powershell
 $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\lo2cin4bt\rust-target"
 cargo build --locked --release --manifest-path rust/lo2cin4bt_core/Cargo.toml --bin engine_service_cli
 ```
 
-The value may also be a relative path; both Cargo and the bridge resolve it
-from `rust/lo2cin4bt_core`. Removing this rebuildable cache is equivalent to
-`cargo clean` and does not remove source code or saved backtest results.
+The cache is rebuildable and is separate from saved market data and results.
 
 ## Why Not Rust 1.82
 
@@ -83,7 +90,7 @@ registry, payload, and export layer.
 
 The active integration boundary is subprocess-based:
 
-- Python launches Rust binaries from `rust/lo2cin4bt_core/target/...` or falls
+- Python launches Rust binaries from the configured Cargo target or falls
   back to `cargo run --bin ...` during local development.
 - Long-running kernels can stay alive as `--server` subprocesses managed by
   `runtime_transport/rust_core_bridge.py`.

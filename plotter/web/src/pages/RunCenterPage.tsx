@@ -17,6 +17,7 @@ type ConfigItem = {
   display_label?: string
   filename?: string
   badges?: string[]
+  catalog_kind?: string
   value: string
   config_mtime?: number
   summary: Record<string, unknown>
@@ -104,10 +105,12 @@ function readableStageName(stage: string, language: Language) {
     config_validation: '設定驗證',
     dataloader: '資料載入',
     backtester: '回測',
+    valid: '結果核對',
     metricstracker: '績效指標',
     statanalyser: '統計分析',
     validation_workflow: 'WFA',
     app_export: '應用匯出',
+    postprocessing: '結果整理',
     completed: '完成',
     failed: '失敗',
   }
@@ -151,6 +154,18 @@ function jobStatusClass(status: unknown) {
 
 function isTerminalBatchStatus(status: unknown) {
   return ['completed', 'partial', 'failed', 'canceled'].includes(String(status || '').toLowerCase())
+}
+
+function mergeBatch(previous: any, incoming: any) {
+  if (!previous) return incoming
+  if (!incoming) return previous
+  const oldTerminal = isTerminalBatchStatus(previous.status)
+  const newTerminal = isTerminalBatchStatus(incoming.status)
+  if (oldTerminal !== newTerminal) return newTerminal ? incoming : previous
+  const oldTime = Date.parse(String(previous.updated_at || ''))
+  const newTime = Date.parse(String(incoming.updated_at || ''))
+  if (Number.isFinite(oldTime) && (!Number.isFinite(newTime) || newTime < oldTime)) return previous
+  return JSON.stringify(previous) === JSON.stringify(incoming) ? previous : incoming
 }
 
 function isActiveBatchStatus(status: unknown) {
@@ -229,7 +244,7 @@ function formatAge(timeMs: number | null, nowMs: number, language: Language) {
 function stageOrderForModule(module: unknown) {
   const normalized = String(module || '').toLowerCase()
   if (normalized === 'wfa' || normalized === 'validation_workflow') {
-    return ['queued', 'starting', 'config_validation', 'validation_workflow', 'app_export', 'completed']
+    return ['queued', 'starting', 'config_validation', 'validation_workflow', 'app_export', 'postprocessing', 'completed']
   }
   return [
     'queued',
@@ -237,9 +252,11 @@ function stageOrderForModule(module: unknown) {
     'config_validation',
     'dataloader',
     'backtester',
+    'valid',
     'metricstracker',
     'statanalyser',
     'app_export',
+    'postprocessing',
     'completed',
   ]
 }
@@ -381,6 +398,11 @@ function batchDebugPayload(batch: Record<string, any>) {
   }
 }
 
+function configLabelParts(label: string) {
+  const match = label.match(/^(\d{4}-\d{2}-\d{2})\s*[|｜]\s*(.+?)\s*[|｜]\s*(#[a-fA-F0-9]+)$/)
+  return match ? { main: match[2], detail: `${match[1]} · ${match[3]}` } : { main: label, detail: '' }
+}
+
 function ConfigSelector({
   title,
   items,
@@ -397,6 +419,11 @@ function ConfigSelector({
   outputTarget,
   folderBusy = false,
   onOpenFolder,
+  onSubmit,
+  submitLabel,
+  selectedLabel,
+  language,
+  submitting = false,
 }: {
   title: string
   items: ConfigItem[]
@@ -413,25 +440,30 @@ function ConfigSelector({
   outputTarget?: string
   folderBusy?: boolean
   onOpenFolder?: (target: string) => void
+  onSubmit?: () => void
+  submitLabel?: string
+  selectedLabel?: string
+  language: Language
+  submitting?: boolean
 }) {
   const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState<'all' | 'builtin' | 'custom' | 'selected'>(() => items.some((item) => item.catalog_kind === 'builtin') ? 'builtin' : 'all')
   const safeItems = useMemo(
     () => (Array.isArray(items) ? [...items].sort(compareConfigNewestFirst) : []),
     [items],
   )
   const filtered = useMemo(
-    () =>
-      safeItems.filter((item) =>
-        String(item?.display_label || item?.filename || item?.label || '')
-          .toLowerCase()
-          .includes(search.trim().toLowerCase()),
-      ),
-    [safeItems, search],
+    () => safeItems.filter((item) => {
+      if (filter === 'selected') return selected.includes(item.value)
+      const kind = item.catalog_kind === 'builtin' ? 'builtin' : 'custom'
+      return (filter === 'all' || filter === kind) && String(item.display_label || item.filename || item.label || '').toLowerCase().includes(search.trim().toLowerCase())
+    }),
+    [safeItems, search, filter, selected],
   )
   return (
     <div className={`selector-card${disabled ? ' selector-card-disabled' : ''}`}>
-      <div className="selector-header">
-        <div className="selector-title">{title}</div>
+      <div className="selector-header" style={{ flexWrap: 'wrap' }}>
+        <div className="selector-title" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{title}</div>
         {onOpenFolder && (workspaceTarget || outputTarget) ? (
           <div className="selector-header-actions">
             {workspaceTarget ? (
@@ -458,24 +490,35 @@ function ConfigSelector({
         ) : null}
       </div>
       {disabledMessage ? <div className="selector-disabled-note">{disabledMessage}</div> : null}
-      <input
-        className="text-input"
-        placeholder={t('runCenter.searchConfig')}
-        value={search}
-        disabled={disabled}
-        onChange={(event) => setSearch(event.target.value)}
-      />
-      <div className="selector-actions">
-        <button
-          className="ghost-button"
+      <div className="selector-actions" role="group" aria-label={language === 'zh-Hant' ? '設定分類' : 'Config category'}>
+        {(['all', 'builtin', 'custom', 'selected'] as const).map((kind) => {
+          if (kind === 'selected' && !onSubmit) return null
+          const active = filter === kind
+          const label = kind === 'selected' ? `${selectedLabel} ${selected.length}` : language === 'zh-Hant'
+            ? ({all: '全部設定', builtin: '內置', custom: '自訂'}[kind])
+            : ({all: 'All configs', builtin: 'Built-in', custom: 'Custom'}[kind])
+          return <button type="button" key={kind} aria-pressed={active} onClick={() => setFilter(kind)}
+            style={{ border: 0, borderBottom: active ? '2px solid var(--accent-gold)' : '2px solid transparent', background: 'transparent', color: active ? 'var(--accent-gold)' : 'var(--text-dim)', padding: '8px 2px', cursor: 'pointer', font: 'inherit', fontWeight: active ? 700 : 400 }}>{label}</button>
+        })}
+      </div>
+      <div className="selector-toolbar selector-actions">
+        <input
+          className="text-input"
+          placeholder={t('runCenter.searchConfig')}
+          value={search}
           disabled={disabled}
-          onClick={() => onChange(filtered.map((item) => item.value))}
-        >
-          {t('common.selectAll')}
-        </button>
-        <button className="ghost-button" disabled={disabled} onClick={() => onChange([])}>
-          {t('common.clear')}
-        </button>
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <div className="selector-actions" role="group" aria-label={language === 'zh-Hant' ? '選取操作' : 'Selection actions'}>
+          <button type="button" className="ghost-button" style={{ borderRadius: 6, background: 'rgba(var(--brand-champagne-rgb), .18)' }}
+            disabled={disabled} onClick={() => onChange(Array.from(new Set([...selected, ...filtered.map((item) => item.value)])))}>
+            {language === 'zh-Hant' ? '全選目前清單' : 'Select visible'}
+          </button>
+          <button type="button" disabled={disabled} aria-label={language === 'zh-Hant' ? '清除此模組全部已選' : 'Clear all selections in this module'} onClick={() => onChange([])}
+            style={{ border: 0, background: 'transparent', color: 'var(--text-dim)', padding: '10px 4px', cursor: 'pointer', font: 'inherit' }}>
+            {language === 'zh-Hant' ? '清除選取' : 'Clear selection'}
+          </button>
+        </div>
       </div>
       <div className="checkbox-list">
         {filtered.length === 0 ? (
@@ -485,33 +528,45 @@ function ConfigSelector({
               : emptyMessage || 'No configs found.'}
           </div>
         ) : null}
-        {filtered.map((item) => (
-          <label key={item.value} className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={selected.includes(item.value)}
-              disabled={disabled}
-              onChange={(event) =>
-                onChange(
-                  event.target.checked
-                    ? [...selected, item.value]
-                    : selected.filter((value) => value !== item.value),
-                )
-              }
-            />
+        {filtered.map((item) => {
+          const original = String(item.display_label || item.filename || item.label || '')
+          const parts = configLabelParts(original)
+          return (
+            <label key={item.value} className="checkbox-row" title={`${original} · ${item.value}`}>
+              <input
+                type="checkbox"
+                aria-label={original}
+                checked={selected.includes(item.value)}
+                disabled={disabled}
+                onChange={(event) =>
+                  onChange(event.target.checked ? [...selected, item.value] : selected.filter((value) => value !== item.value))
+                }
+              />
               <span className="checkbox-label-block">
                 <span className="checkbox-label-main">
-                {formatLabel(String(item.display_label || item.filename || item.label || ''))}
-                {(item.badges || []).map((badge) => (
-                  <span key={`${item.value}-${badge}`} className="mini-badge">
-                    {formatBadge(badge)}
-                  </span>
-                ))}
+                  {formatLabel(parts.main)}
+                  {(item.badges || []).map((badge) => (
+                    <span key={`${item.value}-${badge}`} className="mini-badge">{formatBadge(badge)}</span>
+                  ))}
+                </span>
+                {parts.detail ? <span className="checkbox-label-subtle">{parts.detail}</span> : null}
               </span>
-            </span>
-          </label>
-        ))}
+            </label>
+          )
+        })}
       </div>
+      {onSubmit ? (
+        <div className="selector-footer selector-header run-module-tabs">
+          <button
+            type="button"
+            className="run-submit-button"
+            disabled={submitting || selected.length === 0}
+            onClick={onSubmit}
+          >
+            {submitLabel}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -530,7 +585,21 @@ export function RunCenterPage() {
   const t = useCopy(language)
   const [selectedAutorunner, setSelectedAutorunner] = useState<string[]>([])
   const [selectedWfa, setSelectedWfa] = useState<string[]>([])
+  const [activeModule, setActiveModule] = useState<'autorunner' | 'wfa'>('autorunner')
   const [liveBatches, setLiveBatches] = useState<Record<string, any>>({})
+  const liveBatchesRef = useRef(liveBatches)
+  liveBatchesRef.current = liveBatches
+  const [staleBatchIds, setStaleBatchIds] = useState<string[]>([])
+  const pendingBatchReads = useRef<Partial<Record<string, Promise<void>>>>({})
+  const sessionGeneration = useRef(0)
+  const mergeLiveBatch = useCallback((batch: any) => {
+    const id = String(batch?.batch_id || '')
+    if (!id) return
+    setLiveBatches(current => {
+      const merged = mergeBatch(current[id], batch)
+      return merged === current[id] ? current : { ...current, [id]: merged }
+    })
+  }, [])
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [runCenterFeedback, setRunCenterFeedback] = useState('')
   const [lastDebugError, setLastDebugError] = useState<Record<string, unknown> | null>(null)
@@ -554,7 +623,7 @@ export function RunCenterPage() {
       api.createBatch(payload),
     onSuccess: (data) => {
       addBatchId(data.batch_id)
-      setLiveBatches((current) => ({ ...current, [data.batch_id]: data }))
+      mergeLiveBatch(data)
       setRunCenterFeedback('')
       setLastDebugError(null)
       queryClient.invalidateQueries({ queryKey: ['command-center'] })
@@ -573,7 +642,7 @@ export function RunCenterPage() {
     mutationFn: (batchId: string) => api.cancelBatch(batchId),
     onSuccess: (data) => {
       setPendingStopBatchId(null)
-      setLiveBatches((current) => ({ ...current, [data.batch_id]: data }))
+      mergeLiveBatch(data)
       if (isTerminalBatchStatus(data?.status)) {
         removeBatchId(String(data.batch_id))
       }
@@ -679,171 +748,94 @@ export function RunCenterPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [cancelBatchMutation.isPending, pendingStopBatchId])
 
+  const refreshBatch = useCallback((batchId: string) => {
+    if (pendingBatchReads.current[batchId]) return pendingBatchReads.current[batchId]
+    const generation = sessionGeneration.current
+    const request: Promise<void> = api.getBatch(batchId).then((batch) => {
+      if (generation !== sessionGeneration.current) return
+      mergeLiveBatch(batch)
+      setStaleBatchIds(current => current.filter(id => id !== batchId))
+      syncCompletedBatchResults(batch)
+    }).catch((error) => {
+      if (generation !== sessionGeneration.current) return
+      if (error instanceof AppApiError && error.status === 404) {
+        removeBatchId(batchId)
+        setLiveBatches(current => {
+          if (!current[batchId]) return current
+          const next = { ...current }; delete next[batchId]; return next
+        })
+        setStaleBatchIds(current => current.filter(id => id !== batchId))
+      } else {
+        setStaleBatchIds(current => current.includes(batchId) ? current : [...current, batchId])
+      }
+    }).finally(() => { if (pendingBatchReads.current[batchId] === request) delete pendingBatchReads.current[batchId] })
+    pendingBatchReads.current[batchId] = request
+    return request
+  }, [mergeLiveBatch, removeBatchId, syncCompletedBatchResults])
+
   useEffect(() => {
-    if (!commandCenterQuery.data) {
-      return
-    }
-    const activeBatches = Array.isArray(commandCenterQuery.data.active_batches)
-      ? commandCenterQuery.data.active_batches
-      : []
-    const activeIds = activeBatches
-      .map((batch: any) => String(batch?.batch_id || ''))
-      .filter(Boolean)
-    const nextServerSessionId = String(commandCenterQuery.data.server_session_id || '')
-    if (nextServerSessionId && serverSessionId && nextServerSessionId !== serverSessionId) {
-      setServerSessionId(nextServerSessionId)
-      setLiveBatches(
-        Object.fromEntries(
-          activeBatches
-            .map((batch: any) => [String(batch?.batch_id || ''), batch] as const)
-            .filter((entry: readonly [string, any]) => Boolean(entry[0])),
-        ),
-      )
+    if (!commandCenterQuery.data) return
+    const active = Array.isArray(commandCenterQuery.data.active_batches) ? commandCenterQuery.data.active_batches : []
+    const activeIds = active.map((batch: any) => String(batch?.batch_id || '')).filter(Boolean)
+    const nextSession = String(commandCenterQuery.data.server_session_id || '')
+    if (nextSession && serverSessionId && nextSession !== serverSessionId) {
+      sessionGeneration.current += 1
+      pendingBatchReads.current = {}
+      setStaleBatchIds([])
+      setServerSessionId(nextSession)
+      setLiveBatches(Object.fromEntries(active.map((batch: any) => [String(batch?.batch_id || ''), batch]).filter((entry: any) => entry[0])))
       replaceBatchIds(activeIds)
-      Object.values(socketsRef.current).forEach((socket) => {
-        try {
-          socket.close()
-        } catch {
-          // Ignore cleanup close failures.
-        }
-      })
+      Object.values(socketsRef.current).forEach(socket => socket.close())
       socketsRef.current = {}
       return
     }
-    if (nextServerSessionId && !serverSessionId) setServerSessionId(nextServerSessionId)
-    if (activeBatches.length > 0) {
-      setLiveBatches((current) => {
-        const next = { ...current }
-        activeBatches.forEach((batch: any) => {
-          const batchId = String(batch?.batch_id || '')
-          if (batchId) {
-            next[batchId] = batch
-          }
-        })
-        return next
-      })
-      activeBatches.forEach((batch: any) => syncCompletedBatchResults(batch))
-    }
-    const liveIds = trackedBatchIds.filter((batchId) => {
-      const batch = liveBatches[batchId]
-      return !batch || isTrackedBatchStatus(batch.status)
-    })
-    const nextBatchIds = Array.from(new Set([...activeIds, ...liveIds])).slice(0, 8)
-    if (!sameIds(trackedBatchIds, nextBatchIds)) {
-      replaceBatchIds(nextBatchIds)
-    }
-  }, [commandCenterQuery.data, liveBatches, replaceBatchIds, serverSessionId, setServerSessionId, syncCompletedBatchResults, trackedBatchIds])
+    if (nextSession && !serverSessionId) setServerSessionId(nextSession)
+    active.forEach((batch: any) => mergeLiveBatch(batch))
+    const nextIds = Array.from(new Set<string>([...activeIds, ...trackedBatchIds])).slice(0, 8)
+    if (!sameIds(trackedBatchIds, nextIds)) replaceBatchIds(nextIds)
+  }, [commandCenterQuery.data, mergeLiveBatch, replaceBatchIds, serverSessionId, setServerSessionId, trackedBatchIds])
 
   useEffect(() => {
-    const activeIds = new Set(
-      (Array.isArray(commandCenterQuery.data?.active_batches) ? commandCenterQuery.data?.active_batches : [])
-        .map((batch: any) => String(batch?.batch_id || ''))
-        .filter(Boolean),
-    )
     let disposed = false
-    let retryTimer: number | undefined
-    const refreshMissingBatches = async () => {
-      await Promise.all(trackedBatchIds.filter((batchId) => !activeIds.has(batchId)).map(async (batchId) => {
-        try {
-          const batch = await api.getBatch(batchId)
-          if (disposed) return
-          setLiveBatches((current) => ({ ...current, [batchId]: batch }))
-          syncCompletedBatchResults(batch)
-          if (!isTrackedBatchStatus(batch?.status)) removeBatchId(batchId)
-        } catch (error) {
-          if (disposed || !(error instanceof AppApiError) || error.status !== 404) return
-          removeBatchId(batchId)
-          setLiveBatches((current) => {
-            const next = { ...current }
-            delete next[batchId]
-            return next
-          })
-        }
-      }))
-      if (!disposed && trackedBatchIds.some((batchId) => !activeIds.has(batchId))) {
-        retryTimer = window.setTimeout(refreshMissingBatches, 1500)
-      }
+    const refresh = () => {
+      if (disposed) return
+      trackedBatchIds.forEach(id => {
+        if (!isTerminalBatchStatus(liveBatchesRef.current[id]?.status)) void refreshBatch(id)
+      })
     }
-    void refreshMissingBatches()
-    return () => {
-      disposed = true
-      window.clearTimeout(retryTimer)
-    }
-  }, [commandCenterQuery.data?.active_batches, removeBatchId, syncCompletedBatchResults, trackedBatchIds])
+    refresh()
+    const timer = window.setInterval(refresh, 1500)
+    return () => { disposed = true; window.clearInterval(timer) }
+  }, [trackedBatchIds, refreshBatch])
 
   useEffect(() => {
     const trackedSet = new Set(trackedBatchIds)
+    Object.entries(socketsRef.current).forEach(([id, socket]) => {
+      if (!trackedSet.has(id)) { socket.close(); delete socketsRef.current[id] }
+    })
+    trackedBatchIds.forEach(id => {
+      if (socketsRef.current[id] || isTerminalBatchStatus(liveBatchesRef.current[id]?.status)) return
+      const socket = createBatchSocket(id)
+      socketsRef.current[id] = socket
+      socket.onmessage = () => { void refreshBatch(id) }
+      socket.onclose = () => { delete socketsRef.current[id] }
+    })
+  }, [trackedBatchIds, refreshBatch])
 
-    Object.entries(socketsRef.current).forEach(([batchId, socket]) => {
-      if (trackedSet.has(batchId)) {
-        return
-      }
-      try {
+  useEffect(() => {
+    Object.entries(socketsRef.current).forEach(([id, socket]) => {
+      if (isTerminalBatchStatus(liveBatches[id]?.status)) {
         socket.close()
-      } catch {
-        // Ignore cleanup close failures.
-      }
-      delete socketsRef.current[batchId]
-    })
-
-    trackedBatchIds.forEach((batchId) => {
-      if (socketsRef.current[batchId]) {
-        return
-      }
-      const socket = createBatchSocket(batchId)
-      socketsRef.current[batchId] = socket
-
-      api.getBatch(batchId)
-        .then((batch) => {
-          setLiveBatches((current) => ({ ...current, [batchId]: batch }))
-          syncCompletedBatchResults(batch)
-        })
-        .catch((error) => {
-          if (!(error instanceof AppApiError) || error.status !== 404) return
-          removeBatchId(batchId)
-          setLiveBatches((current) => {
-            const next = { ...current }
-            delete next[batchId]
-            return next
-          })
-        })
-
-      socket.onmessage = async () => {
-        try {
-          const batch = await api.getBatch(batchId)
-          setLiveBatches((current) => ({ ...current, [batchId]: batch }))
-          syncCompletedBatchResults(batch)
-        } catch (error) {
-          if (!(error instanceof AppApiError) || error.status !== 404) return
-          removeBatchId(batchId)
-          setLiveBatches((current) => {
-            const next = { ...current }
-            delete next[batchId]
-            return next
-          })
-        }
-      }
-
-      socket.onclose = () => {
-        delete socketsRef.current[batchId]
+        delete socketsRef.current[id]
       }
     })
+  }, [liveBatches])
 
-  }, [trackedBatchIds, removeBatchId, syncCompletedBatchResults])
-
-  useEffect(
-    () => () => {
-      Object.values(socketsRef.current).forEach((socket) => {
-        try {
-          socket.close()
-        } catch {
-          // Ignore cleanup close failures.
-        }
-      })
-      socketsRef.current = {}
-    },
-    [],
-  )
+  useEffect(() => () => {
+    sessionGeneration.current += 1
+    Object.values(socketsRef.current).forEach(socket => socket.close())
+    socketsRef.current = {}
+  }, [])
 
   if (configsQuery.isLoading) {
     return <div className="page-loading">{t('common.loading.runCenter')}</div>
@@ -853,7 +845,6 @@ export function RunCenterPage() {
   }
   const autorunnerItems = Array.isArray(configsQuery.data.autorunner) ? configsQuery.data.autorunner : []
   const wfaItems = Array.isArray(configsQuery.data.wfa) ? configsQuery.data.wfa : []
-  const statanalyserItems = Array.isArray(configsQuery.data.statanalyser) ? configsQuery.data.statanalyser : []
   const formatDisplayLabel = (value: string) => formatRunCenterLabel(value, language)
 
   const submitBatch = (module: string, configPaths: string[]) => {
@@ -881,13 +872,16 @@ export function RunCenterPage() {
   const activeBatches = Array.isArray(commandCenterQuery.data?.active_batches)
     ? commandCenterQuery.data.active_batches
     : []
-  const renderedBatches = [
-    ...activeBatches,
-    ...trackedBatchIds
-      .map((batchId) => liveBatches[batchId])
-      .filter((batch): batch is Record<string, any> => Boolean(batch) && typeof batch === 'object')
-      .filter((batch) => !activeBatches.some((active: any) => active?.batch_id === batch?.batch_id)),
-  ]
+  const mergedBatches: Record<string, any> = { ...liveBatches }
+  activeBatches.forEach((batch: any) => {
+    const id = String(batch?.batch_id || '')
+    if (id) mergedBatches[id] = mergeBatch(mergedBatches[id], batch)
+  })
+  const renderedIds = Array.from(new Set<string>([
+    ...activeBatches.map((batch: any) => String(batch?.batch_id || '')).filter(Boolean),
+    ...trackedBatchIds.slice(0, 8),
+  ]))
+  const renderedBatches = renderedIds.map(id => mergedBatches[id]).filter(Boolean)
   const safeBatches = renderedBatches
     .filter((batch): batch is Record<string, any> => Boolean(batch) && typeof batch === 'object')
     .map((batch) => ({
@@ -904,38 +898,43 @@ export function RunCenterPage() {
   )
 
   return (
-    <div className="page-stack">
+    <div className="page-stack run-center-page">
       <SectionCard
         title={t('runCenter.title')}
         subtitle={t('runCenter.subtitle')}
       >
-        <div className="run-center-grid">
-          <ConfigSelector
-            title={t('workflow.factorAnalysis')}
-            items={statanalyserItems}
-            selected={[]}
-            onChange={() => undefined}
-            t={t}
-            formatLabel={formatDisplayLabel}
-            formatBadge={(value) => formatBadge(value, language)}
-            disabled
-            disabledMessage={
-              language === 'zh-Hant'
-                ? '因子分析之後仍會在執行中心啟動；目前因下一階段才開發執行代碼，暫時未開放。'
-                : 'Factor Analysis will still launch from Run Center; it is temporarily unavailable until its execution code is built in the next phase.'
-            }
-            emptyMessage={
-              language === 'zh-Hant'
-                ? '沒有可用的 Factor Analysis config。'
-                : 'No Factor Analysis configs were found.'
-            }
-            noMatchingMessage={language === 'zh-Hant' ? '沒有符合搜尋的 config。' : 'No matching configs.'}
-          />
+        <div className="run-module-bar selector-header">
+          <div className="run-module-tabs selector-actions" aria-label={language === 'zh-Hant' ? '執行模組' : 'Run module'}>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-pressed={activeModule === 'autorunner'}
+              onClick={() => setActiveModule('autorunner')}
+            >
+              {t('workflow.backtests')} · {selectedAutorunner.length}
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-pressed={activeModule === 'wfa'}
+              onClick={() => setActiveModule('wfa')}
+            >
+              {t('workflow.walkForward')} · {selectedWfa.length}
+            </button>
+          </div>
+          <span className="run-module-unavailable">{t('workflow.factorAnalysis')} · {language === 'zh-Hant' ? '暫未開放' : 'Unavailable'}</span>
+        </div>
+        <div hidden={activeModule !== 'autorunner'}>
           <ConfigSelector
             title={t('workflow.backtests')}
             items={autorunnerItems}
             selected={selectedAutorunner}
             onChange={setSelectedAutorunner}
+            onSubmit={() => submitBatch('autorunner', selectedAutorunner)}
+            submitLabel={t('runCenter.runBacktestBatch')}
+            language={language}
+            selectedLabel={language === 'zh-Hant' ? '已選' : 'Selected'}
+            submitting={batchMutation.isPending}
             t={t}
             formatLabel={formatDisplayLabel}
             formatBadge={(value) => formatBadge(value, language)}
@@ -946,11 +945,18 @@ export function RunCenterPage() {
             emptyMessage={backtestConfigEmptyMessage(language)}
             noMatchingMessage={language === 'zh-Hant' ? '沒有符合搜尋的回測 config。' : 'No matching backtest configs.'}
           />
+        </div>
+        <div hidden={activeModule !== 'wfa'}>
           <ConfigSelector
             title={t('workflow.walkForward')}
             items={wfaItems}
             selected={selectedWfa}
             onChange={setSelectedWfa}
+            onSubmit={() => submitBatch('wfa', selectedWfa)}
+            submitLabel={t('runCenter.runWfaBatch')}
+            language={language}
+            selectedLabel={language === 'zh-Hant' ? '已選' : 'Selected'}
+            submitting={batchMutation.isPending}
             t={t}
             formatLabel={formatDisplayLabel}
             formatBadge={(value) => formatBadge(value, language)}
@@ -961,28 +967,6 @@ export function RunCenterPage() {
             emptyMessage={wfaConfigEmptyMessage(language)}
             noMatchingMessage={language === 'zh-Hant' ? '沒有符合搜尋的 WFA config。' : 'No matching WFA configs.'}
           />
-        </div>
-        <div className="run-submit-row">
-          <button
-            className="run-submit-button"
-            disabled
-          >
-            {t('runCenter.runFactorBatch')}
-          </button>
-          <button
-            className="run-submit-button"
-            onClick={() => submitBatch('autorunner', selectedAutorunner)}
-            disabled={batchMutation.isPending || selectedAutorunner.length === 0}
-          >
-            {t('runCenter.runBacktestBatch')}
-          </button>
-          <button
-            className="run-submit-button"
-            onClick={() => submitBatch('wfa', selectedWfa)}
-            disabled={batchMutation.isPending || selectedWfa.length === 0}
-          >
-            {t('runCenter.runWfaBatch')}
-          </button>
         </div>
         {runCenterFeedback ? (
           <div className="research-feedback-banner" style={{ marginTop: '1rem' }}>
@@ -1051,6 +1035,7 @@ export function RunCenterPage() {
                   </div>
                   <div className="batch-card-status-actions">
                     <StatusBadge status={displayStatus} />
+                    {staleBatchIds.includes(batch.batch_id) ? <span>{language === 'zh-Hant' ? '暫時未能更新進度，正在重試' : 'Unable to refresh progress; retrying'}</span> : null}
                     {cancelable ? (
                       <button
                         type="button"

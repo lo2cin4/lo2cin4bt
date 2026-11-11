@@ -95,3 +95,25 @@ def test_wfa_export_propagates_objective_export_failure(
 
     with pytest.raises(RuntimeError, match="WFA result export failed"):
         exporter.export()
+
+
+def test_wfa_diagnostic_only_export_and_dashboard(tmp_path, monkeypatch):
+    from app.api.service import AppAPIService
+    from app.runtime.run_orchestration import _RunOrchestrationMixin
+    from app.runtime.runtime_support import VALIDATION_WORKFLOW_CANONICAL
+    from tests.test_app_api_payloads import publish_test_result_package
+    from types import SimpleNamespace
+    import json
+    monkeypatch.setattr(AppAPIService, '_prewarm_rust_batch_services', lambda self: {'status':'mocked'})
+    service=AppAPIService(tmp_path);run_id='c2_diagnostic_only';root=service.registry.build_run_paths(run_id)['snapshot_dir'];out=root/'managed_artifacts'/VALIDATION_WORKFLOW_CANONICAL
+    metadata={'workflow':'walk_forward_analysis','row_contract':'selected_optimum_per_window','window_count':1,'selection_outcomes':[{'window_id':1,'objective':'sharpe','status':'not_selected','reason':'no_eligible_candidates'}],'selection_constraints':{'enabled':True,'min_is_exposure_ratio':.05}}
+    results={'selected_optimum':pd.DataFrame(columns=['window_id','objective','wfa_row_type']),'candidate_diagnostics':pd.DataFrame([{'window_id':1,'wfa_row_type':'candidate_diagnostic','semantic_combo':'{"lookback":20}','candidate_viability_reasons':'is_exposure_ratio_below_0.05'}]),'metadata':metadata,'window_backtests':[],'wfa_config':{'optimizer':{'primary_objective':'sharpe'}}}
+    assert _RunOrchestrationMixin._wfa_results_have_successful_windows(results)
+    _RunOrchestrationMixin._export_unified_wfa_payload(results,out)
+    selected=out/'wfa_unified_selected_optimum_sharpe.parquet';diag=out/'wfa_unified_candidate_diagnostics.parquet';sidecar=out/'wfa_unified_metadata.json'
+    assert selected.exists() and diag.exists() and sidecar.exists()
+    root.joinpath('wfa_run.json').write_text(json.dumps({'optimizer':{'primary_objective':'sharpe'}}))
+    service.registry.write_registry_entry({'run_id':run_id,'module':VALIDATION_WORKFLOW_CANONICAL,'status':'completed'})
+    publish_test_result_package(service.registry,run_id,[{'artifact_type':'wfa_parquet','path':str(selected)},{'artifact_type':'wfa_candidate_diagnostics_parquet','path':str(diag)},{'artifact_type':'audit_sidecar','path':str(sidecar)}],workflow=VALIDATION_WORKFLOW_CANONICAL)
+    payload=service.wfa_dashboard(run_id)
+    assert payload['rows']==[] and payload['diagnostic_rows'] and payload['batch_metadata']['selection_outcomes']==metadata['selection_outcomes']

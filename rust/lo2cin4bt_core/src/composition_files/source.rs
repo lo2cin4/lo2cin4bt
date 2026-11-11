@@ -18,20 +18,20 @@ pub(super) const ROLES: [&str; 7] = [
 ];
 
 #[derive(Clone)]
-struct Bar {
-    event: i64,
-    available: i64,
-    open: i64,
-    session: String,
+pub(super) struct Bar {
+    pub(super) event: i64,
+    pub(super) available: i64,
+    pub(super) open: i64,
+    pub(super) session: String,
 }
 
-fn utc(text: &str) -> Result<i64, String> {
+pub(super) fn utc(text: &str) -> Result<i64, String> {
     chrono::DateTime::parse_from_rfc3339(text)
         .map(|v| v.timestamp_millis())
         .map_err(|_| "source time must have an explicit UTC offset".into())
 }
 
-fn market_clock(
+pub(super) fn market_clock(
     d: &SavedSource,
     rows: &Rows,
     sessions: &Rows,
@@ -184,6 +184,9 @@ pub(super) fn load(
     budget: &mut io::ReadBudget,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<StrategySource, String> {
+    if d.cash.is_some() && d.perpetual.is_some() {return Err("source cannot have multiple native formats".into());}
+    if d.cash.is_some() {return super::cash::load(root,d,budget,cancelled);}
+    if d.perpetual.is_some() {return super::perpetual::load(root,d,budget,cancelled);}
     if d.tables.keys().map(String::as_str).collect::<BTreeSet<_>>() != BTreeSet::from(ROLES) {
         return Err("composition requires complete NAV, market time and asset ledger roles".into());
     }
@@ -271,6 +274,8 @@ pub(super) fn load(
             long_exposure: Some(long),
             short_exposure: Some(short),
             cash_weight: Some(io::number(row, "Actual_cash_weight")?),
+            receivable_weight: None,
+                position_value_weight: None, valuation_basis: crate::composition::PositionValuationBasis::MarketValue,
             asset_weights: Some(asset_weights),
         });
     }
@@ -330,6 +335,7 @@ pub(super) fn load(
                 gross_pnl: io::number(row, "Gross_pnl")?,
                 trade_cost: io::number(row, "Trade_cost")?,
                 borrow_cost: io::number(row, "Borrow_cost")?,
+                funding_pnl: 0.0,
                 entry_notional: io::number(row, "Entry_notional")?,
             })
         })
@@ -353,6 +359,7 @@ pub(super) fn load(
             starting_nav: io::number(summary, "Start_equity")?,
             cycles,
             flows,
+            account_income: Vec::new(),
         }),
     })
 }

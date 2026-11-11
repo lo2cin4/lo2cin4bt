@@ -151,7 +151,7 @@ pub(super) fn execute(
         capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(), &BTreeMap::new(),false,None,None,Some(request),None)
         .map_err(|e| fail(format!("{e:?}")))?;
     let performance = write_performance(request, manifest, &identity, &scales, initial_cash, &sources, &valuation_rows,
-        &run_root, &validation, &series.artifact_file_sha256, lineage.len(),None,None,None)?;
+        &run_root, &validation, &series.artifact_file_sha256, &lineage,None,None,None)?;
     let initial = first_row.or_else(|| rows.first()).ok_or_else(|| fail("no cash source rows".into()))?;
     let status = if first_row.is_some() { "filled" } else { "no_trade" };
     Ok(json!({"cash_performance":performance,"cash_native_validation":validation,"cash_runtime":{"status":status,"reason":if first_row.is_none(){Some("no_entry_signal")}else{None},
@@ -186,7 +186,7 @@ fn append_lineage(rows: &mut Vec<CashFillLineageRow>, outcome: &crate::cash_exec
 pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketDataBundleV3, identity: &ReducerIdentity,
     scales: &ScaleSpec, opening_cash: i64, sources: &BTreeMap<String, super::super::SourceBar>,
     rows: &[CashValuationSeriesRow], root: &Path, validation: &crate::result_validator::ResultValidationReport,
-    nav_sha256: &str, fill_count: usize, source_event_count: Option<usize>, portfolio_metadata: Option<&Value>, benchmark_bundle_root: Option<&str>,
+    nav_sha256: &str, lineage: &[crate::cash_financial_artifact_writer::CashFillLineageRow], source_event_count: Option<usize>, portfolio_metadata: Option<&Value>, benchmark_bundle_root: Option<&str>,
 ) -> Result<Value, EngineRuntimeError> {
     use arrow_array::{ArrayRef, Float64Array};
     use arrow_schema::{DataType, Field, Schema};
@@ -209,6 +209,21 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
         labels.push(sources[&row.source_row_id].session_label.clone());
         times.push(sources[&row.source_row_id].available_timestamp.clone());
     }
+    let is_validation = matches!(request.workflow.workflow_id,
+        crate::config::WorkflowId::WalkForwardAnalysis | crate::config::WorkflowId::RollingValidation)
+        && matches!(request.workflow.run_scope,
+            crate::engine_request::RunScopeId::ValidationTrainWindow | crate::engine_request::RunScopeId::ValidationTestWindow);
+    let viability = if is_validation {
+        let mut positions = vec![false];
+        for row in rows {
+            positions.push(cash_wfa_has_holdings(row.positions.as_ref(), &row.position_quantity_atoms)?);
+        }
+        let fill_sessions = lineage.iter().map(|fill| {
+            sources.get(&fill.execution_source_row_id).map(|bar| bar.session_label.clone())
+                .ok_or_else(|| fail("cash WFA fill source row missing".into()))
+        }).collect::<Result<Vec<_>, _>>()?;
+        Some(cash_wfa_viability(&labels, &equity, &positions, &fill_sessions)?)
+    } else { None };
     let config = &request.outputs.metricstracker;
     let time_unit = config.get("time_unit").and_then(Value::as_u64).unwrap_or(365) as usize;
     let risk_free_rate = config.get("risk_free_rate").and_then(Value::as_f64).unwrap_or(0.04);
@@ -244,7 +259,7 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
     if benchmark_equity.is_none() { metric.as_object_mut().unwrap().retain(|key,_| !key.starts_with("BAH_") && !matches!(key.as_str(),"Information_ratio"|"Alpha"|"Beta"|"Excess_return")); }
     metric["Annualization"] = serde_json::to_value(&metrics.annualization).map_err(|e|fail(e.to_string()))?;
     metric["Benchmark_available"] = json!(benchmark_equity.is_some());
-    metric["Fill_count"] = json!(fill_count);
+    metric["Fill_count"] = json!(lineage.len());
     metric["Native_result_hash"] = json!(validation.result_hash);
     metric["Native_result_path"] = json!(root.join("cash_performance.v1.json"));
     metric["Metrics_kernel"] = json!("rust_cash_nav_performance.v1");
@@ -277,6 +292,7 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
     let basis=request.simulation.cash_quantity_capability.as_ref().and_then(|cap|cap.get("stock_price_basis_policy"));
     result["decision_price_basis"]=basis.map(|p|p["decision_basis"].clone()).unwrap_or(json!("raw"));
     result["execution_price_basis"]=json!("raw_tradable");
+    if let Some(viability) = viability { result["wfa_viability"] = viability; }
     result["dividends"]=json!({"mode":if enabled{"source_required"}else{"not_modeled"},"coverage":if enabled{"sealed_source_required"}else{"not_requested"},"source_event_count":source_event_count});
     result["splits"]=json!({"mode":if policy.splits==crate::cash_quantity_contract::SplitMode::SourceRequired{"source_required"}else{"verified_none"},"coverage":if basis.is_some(){"sealed_source_required"}else{"not_applicable"}});
     result["settlement_policy"]=request.simulation.account.dividend_settlement_policy.clone().unwrap_or(Value::Null);
@@ -289,4 +305,66 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
     }
     std::fs::write(root.join("cash_performance.v1.json"),serde_json::to_vec_pretty(&result).map_err(|e|fail(e.to_string()))?).map_err(|e|fail(e.to_string()))?;
     Ok(result)
+}
+
+fn cash_wfa_has_holdings(positions: Option<&Value>, single_quantity: &str) -> Result<bool, EngineRuntimeError> {
+    let invalid = || EngineRuntimeError::Accounting("cash WFA invalid position quantity".into());
+    if let Some(value) = positions {
+        let map = value.as_object().ok_or_else(invalid)?;
+        if map.is_empty() { return Err(invalid()); }
+        let mut any = false;
+        for position in map.values() {
+            let raw = position.get("quantity_atoms").and_then(Value::as_str).ok_or_else(invalid)?;
+            any |= raw.parse::<i128>().map_err(|_| invalid())? != 0;
+        }
+        Ok(any)
+    } else {
+        Ok(single_quantity.parse::<i128>().map_err(|_| invalid())? != 0)
+    }
+}
+
+fn cash_wfa_viability(labels: &[String], equity: &[f64], holdings: &[bool], fill_sessions: &[String]) -> Result<Value, EngineRuntimeError> {
+    let invalid = || EngineRuntimeError::Accounting("cash WFA viability source invalid".into());
+    if labels.len() != equity.len() || labels.len() != holdings.len() || labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
+        return Err(invalid());
+    }
+    let indices = crate::metrics::session_close_indices(labels, 0, labels.len());
+    let scored: Vec<usize> = indices.iter().copied().filter(|index| *index > 0).collect();
+    if scored.is_empty() { return Err(invalid()); }
+    let score_labels: std::collections::BTreeSet<&str> = scored.iter().map(|index| labels[*index].as_str()).collect();
+    let filled: std::collections::BTreeSet<&str> = fill_sessions.iter().map(String::as_str).filter(|session| score_labels.contains(session)).collect();
+    let exposed = scored.iter().filter(|index| holdings[**index] || filled.contains(labels[**index].as_str())).count();
+    let nav: Vec<f64> = indices.iter().map(|index| equity[*index]).collect();
+    let returns = crate::metrics::nav_performance(&nav, nav.len().saturating_sub(1) as f64, 1.0, 0.0)
+        .map_err(|_| invalid())?.returns;
+    if returns.iter().any(|value| !value.is_finite()) { return Err(invalid()); }
+    Ok(json!({"schema_version":"cash_wfa_viability.v1",
+        "active_executed_session_count":filled.len(), "exposed_session_count":exposed,
+        "scored_session_count":scored.len(), "exposure_ratio":exposed as f64 / scored.len() as f64,
+        "nonzero_return_days":returns.iter().filter(|value| value.abs() > 1e-12).count(),
+        "activity_semantics":"distinct_scored_sessions_with_executed_fills",
+        "exposure_semantics":"session_close_position_or_executed_fill",
+        "returns_semantics":"native_session_close_returns_excluding_first_anchor"}))
+}
+
+#[cfg(test)]
+mod cash_wfa_viability_tests {
+    use super::*;
+    #[test]
+    fn cash_wfa_viability_session_projection_and_fail_closed() {
+        let labels = ["2024-01-01","2024-01-02","2024-01-02","2024-01-03","2024-01-04"].map(String::from);
+        let equity = [100.0,100.0,110.0,110.0,99.0];
+        let holdings = [false,false,true,true,false];
+        let fills = ["2024-01-02","2024-01-02","2024-01-04"].map(String::from);
+        let v = cash_wfa_viability(&labels,&equity,&holdings,&fills).unwrap();
+        assert_eq!(v["active_executed_session_count"],2);
+        // January 4 closes flat but had an actual execution in that session.
+        assert_eq!(v["exposed_session_count"],3);
+        assert_eq!(v["scored_session_count"],3);
+        assert_eq!(v["nonzero_return_days"],2);
+        assert!(cash_wfa_has_holdings(Some(&json!({"long":{"quantity_atoms":"10"},"short":{"quantity_atoms":"-10"}})),"0").unwrap());
+        assert!(!cash_wfa_has_holdings(None,"0").unwrap());
+        assert!(cash_wfa_has_holdings(Some(&json!({"bad":{}})),"0").is_err());
+        assert!(cash_wfa_viability(&labels,&equity,&holdings[..4],&fills).is_err());
+    }
 }

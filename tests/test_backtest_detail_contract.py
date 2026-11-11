@@ -579,10 +579,22 @@ def test_cash_detail_validates_only_selected_candidate_and_shared_authority(tmp_
     assert set(service.metrics_overview(run_id)["candidate_metadata"]) == {"chosen", "other"}
     assert calls == ["chosen", "other"]
     calls.clear()
+    assert set(service._cash_scoped_metrics_overview(run_id, candidate_ids=["other", "chosen"])["candidate_metadata"]) == {"chosen", "other"}
+    assert calls == ["chosen", "other"]
+    calls.clear()
+    for invalid in (["chosen", "chosen"], ["missing"]):
+        with pytest.raises(ValueError, match="candidate identity"):
+            service._cash_scoped_metrics_overview(run_id, candidate_ids=invalid)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        service._cash_scoped_metrics_overview(run_id, candidate_id="chosen", candidate_ids=["chosen"])
+    assert calls == []
 
     # A different candidate's corrupt bytes no longer block this selected detail.
     other_curve = tmp_path / "other" / "equity.parquet"
     other_curve.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="tampered artifact"):
+        service._cash_scoped_metrics_overview(run_id, candidate_ids=["other"])
+    calls.clear()
     _, link = service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])
     assert link["status"] == "verified"
     assert calls == []  # the selected cash projection was already supplied
@@ -598,8 +610,40 @@ def test_cash_detail_validates_only_selected_candidate_and_shared_authority(tmp_
     assert service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])[1]["status"] == "error"
     cash_by_id["chosen"]["candidate"]["cash_valuation"]["request_hash"] = request_hash
     cash_by_id["chosen"]["validation"]["source_content_hash"] = "e" * 64
+    with pytest.raises(ValueError, match="native/source/result identity"):
+        service._cash_scoped_metrics_overview(run_id, candidate_ids=["chosen"])
     assert service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])[1]["status"] == "error"
     cash_by_id["chosen"]["validation"]["source_content_hash"] = source_hash
     canonical["result_hashes"] = ["f" * 64]
     canonical_path.write_text(json.dumps(canonical), encoding="utf-8")
     assert service._cash_verified_performance_link(run_id, "chosen", cash_by_id["chosen"])[1]["status"] == "error"
+
+
+def test_wfa_perpetual_parent_source_requires_exact_child_request(monkeypatch,tmp_path):
+    import json
+    import copy
+    from types import SimpleNamespace
+    import backtester.EngineRequest_backtester as requests
+    import backtester.SavedBenchmark_backtester as saved
+    from dataloader.market_data_bundle import MarketDataBundleV3
+    from app.api.perpetual_detail_contract import PerpetualDetailContractService
+    snapshot=tmp_path/'child';snapshot.mkdir();collection=snapshot/'requests.json';source=tmp_path/'manifest.json';source.write_text('{}')
+    req={'strategy':{'strategy_id':'candidate'},'request_hash':'hash','simulation':{'perpetual_execution_spec':{'account':'same'}},'workflow':{'run_scope':'validation_test_window','window':{'history_start':'a','start':'b','end':'c'}}}
+    collection.write_text(json.dumps([req])); native={'candidate_id':'candidate','request_hash':'hash','execution_spec':{'account':'same'},'source_bundle_id':'bundle','source_content_hash':'seal','summary':{'display_timing':{'history_start':'a','effective_score_start':'b','effective_score_end':'c'}}}
+    class Store:
+        def load_committed(self,run):return {'artifacts':[{'artifact_type':'engine_request_collection.v2','relative_path':'child/requests.json'}]}
+        def verify_artifact_path(self,*args):return {}
+    class Registry:
+        result_packages=Store();app_paths={'root':tmp_path}
+        def resolve_run_paths(self,run):return {'snapshot_dir':snapshot}
+        def load_registry_entry(self,run):return {'parent_run_id':'parent'}
+    monkeypatch.setattr(saved,'_cash_wfa_parent_manifest',lambda *args:source)
+    monkeypatch.setattr(requests,'validate_engine_request',lambda _:None)
+    import utils.filename_utils as filenames
+    monkeypatch.setattr(filenames,'artifact_run_id_from_canonical_id',lambda _: 'child')
+    monkeypatch.setattr(MarketDataBundleV3,'open',lambda _:SimpleNamespace(bundle_id='bundle',content_hash='seal',validate_against_engine_request=lambda _:None))
+    contract=PerpetualDetailContractService(Registry());bound=contract._verified_wfa_parent_source('child','candidate',native)
+    assert bound['manifest_path']==source and bound['parent_run_id']=='parent'
+    bad=copy.deepcopy(req);bad['request_hash']='wrong';collection.write_text(json.dumps([bad]))
+    with pytest.raises(ValueError,match='request identity'):
+        contract._verified_wfa_parent_source('child','candidate',native)

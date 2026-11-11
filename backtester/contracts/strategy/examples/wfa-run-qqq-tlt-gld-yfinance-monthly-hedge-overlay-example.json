@@ -1,0 +1,55 @@
+{
+  "schema_version": "wfa_run",
+  "strategy_run_path": "workspace/runs/strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json",
+  "engine": "unified_portfolio_wfa",
+  "platform": {
+    "workflow_id": "rolling_validation",
+    "created_at": "2026-06-17",
+    "run_type": "example",
+    "is_default": true,
+    "display_label": "QQQ TLT GLD | Monthly Hedge Overlay | yfinance"
+  },
+  "windowing": {
+    "mode": "rolling",
+    "size_mode": "ratio",
+    "target_window_count": 6,
+    "train_ratio": 0.6,
+    "test_ratio": 0.2,
+    "step_size": 126
+  },
+  "optimizer": {
+    "type": "grid",
+    "objectives": [
+      "sharpe",
+      "calmar"
+    ],
+    "primary_objective": "sharpe",
+    "selection_constraints": {
+      "enabled": true,
+      "min_is_active_rebalances": 2,
+      "min_is_exposure_ratio": 0.05,
+      "min_is_nonzero_return_days": 5,
+      "max_lookback_fraction_of_train": 0.45
+    }
+  },
+  "acceptance": {
+    "require_positive_oos": true,
+    "min_oos_sharpe": 0.0,
+    "min_oos_calmar": 0.0,
+    "min_oos_is_ratio": 0.7
+  },
+  "outputs": {
+    "selected_optimum": true,
+    "candidate_diagnostics": true,
+    "window_backtests": true
+  },
+  "metadata": {
+    "example": true,
+    "local_research_only": true,
+    "strategy_id": "qqq_tlt_gld_yfinance_monthly_hedge_overlay_wfa_example",
+    "notes": [
+      "Workflow settings reference the original strategy configuration.",
+      "Research validation only; results do not certify profitability or live trading readiness."
+    ]
+  }
+}

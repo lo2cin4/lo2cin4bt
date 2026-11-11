@@ -465,7 +465,7 @@ fn valid_session_label(label: &str) -> bool {
     (1..=max_day).contains(&day)
 }
 
-fn session_close_indices(labels: &[String], start: usize, end: usize) -> Vec<usize> {
+pub(crate) fn session_close_indices(labels: &[String], start: usize, end: usize) -> Vec<usize> {
     let mut indices = Vec::new();
     for index in start..end {
         if index + 1 == end || labels[index + 1] != labels[index] {

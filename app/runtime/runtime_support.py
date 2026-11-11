@@ -54,7 +54,6 @@ INCLUDED_STRATEGY_EXAMPLE_FILENAMES = frozenset(
     {
         "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
         "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
-        "strategy-run-btcusdt-binance-1m-sma-10-20-example.json",
         "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
         "strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
         "strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json",

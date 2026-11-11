@@ -39,6 +39,7 @@ fn validate(
     }
     let mut equity = ledger.starting_nav;
     let mut cursor = 0;
+    let mut income_cursor = 0;
     for (index, observation) in source.observations.iter().enumerate() {
         if cancelled() {
             return Err(CompositionError::Cancelled);
@@ -46,19 +47,29 @@ fn validate(
         while cursor < ledger.flows.len() && ledger.flows[cursor].observation_index == index {
             let f = &ledger.flows[cursor];
             if f.cycle_index >= ledger.cycles.len()
-                || !f.gross_pnl.is_finite()
+                || !f.gross_pnl.is_finite() || !f.funding_pnl.is_finite()
                 || [f.trade_cost, f.borrow_cost, f.entry_notional]
                     .iter()
                     .any(|n| !n.is_finite() || *n < 0.0)
             {
                 return Err(fail());
             }
-            equity += f.gross_pnl - f.trade_cost - f.borrow_cost;
+            equity += f.gross_pnl - f.trade_cost - f.borrow_cost + f.funding_pnl;
             cursor += 1;
+        }
+        while income_cursor < ledger.account_income.len() && ledger.account_income[income_cursor].observation_index == index {
+            let item = &ledger.account_income[income_cursor];
+            if !item.dividend_income.is_finite() || !matches!(item.tax_policy.as_str(), "not_modeled" | "modeled")
+                || (item.tax_policy == "not_modeled" && item.withholding_tax.is_some())
+                || (item.tax_policy == "modeled" && item.withholding_tax.is_none_or(|tax| !tax.is_finite() || tax < 0.0)) {
+                return Err(fail());
+            }
+            equity += item.dividend_income - item.withholding_tax.unwrap_or(0.0);
+            income_cursor += 1;
         }
         check(equity, observation.nav, "source valuation ledger/NAV")?;
     }
-    if cursor != ledger.flows.len() {
+    if cursor != ledger.flows.len() || income_cursor != ledger.account_income.len() {
         return Err(fail());
     }
     Ok(())
@@ -104,6 +115,7 @@ fn attribute_with_boundary(
     let end = *aligned.times.last().unwrap();
     let mut missing = Vec::new();
     let mut trades = Vec::new();
+    let mut account_income_total = 0.0;
     for (s, source) in input.sources.iter().enumerate() {
         let Some(ledger) = &source.attribution else {
             missing.push(s);
@@ -114,7 +126,8 @@ fn attribute_with_boundary(
         let mut cursor = ledger
             .flows
             .partition_point(|f| f.observation_index <= first);
-        let mut amounts = vec![[0.0; 4]; ledger.cycles.len()];
+        let mut income_cursor = ledger.account_income.partition_point(|f| f.observation_index <= first);
+        let mut amounts = vec![[0.0; 5]; ledger.cycles.len()];
         let mut seen = BTreeSet::new();
         for i in 1..rows.len() {
             if cancelled() {
@@ -134,6 +147,7 @@ fn attribute_with_boundary(
                     f.trade_cost * units,
                     f.borrow_cost * units,
                     f.entry_notional * units,
+                    f.funding_pnl * units,
                 ];
                 if cash.iter().any(|v| !v.is_finite()) {
                     return Err(CompositionError::Reconciliation(
@@ -141,14 +155,22 @@ fn attribute_with_boundary(
                     ));
                 }
                 seen.insert(f.cycle_index);
-                for k in 0..4 {
+                for k in 0..5 {
                     amounts[f.cycle_index][k] += cash[k];
                 }
-                interval += cash[0] - cash[1] - cash[2];
+                interval += cash[0] - cash[1] - cash[2] + cash[4];
                 cursor += 1;
                 if cursor % 1024 == 0 && cancelled() {
                     return Err(CompositionError::Cancelled);
                 }
+            }
+            while income_cursor < ledger.account_income.len()
+                && ledger.account_income[income_cursor].observation_index <= aligned.indices[s][i] {
+                let item = &ledger.account_income[income_cursor];
+                let income = (item.dividend_income - item.withholding_tax.unwrap_or(0.0)) * units;
+                interval += income;
+                account_income_total += income;
+                income_cursor += 1;
             }
             check(
                 interval,
@@ -186,7 +208,8 @@ fn attribute_with_boundary(
                 gross_pnl: a[0],
                 source_trade_cost: a[1],
                 source_borrow_cost: a[2],
-                net_pnl: a[0] - a[1] - a[2],
+                source_funding_pnl: a[4],
+                net_pnl: a[0] - a[1] - a[2] + a[4],
                 scaled_new_entry_notional: a[3],
             });
         }
@@ -197,7 +220,7 @@ fn attribute_with_boundary(
     let profit: f64 = wins.iter().map(|t| t.net_pnl).sum();
     let loss: f64 = -losses.iter().map(|t| t.net_pnl).sum::<f64>();
     let fees: f64 = rows.iter().map(|r| r.rebalance_fee).sum();
-    let total: f64 = trades.iter().map(|t| t.net_pnl).sum::<f64>() - fees;
+    let total: f64 = trades.iter().map(|t| t.net_pnl).sum::<f64>() + account_income_total - fees;
     if missing.is_empty() {
         check(
             total,
@@ -235,6 +258,14 @@ fn attribute_with_boundary(
             trades.iter().map(|t| t.source_borrow_cost).sum(),
             "nonfinite_trade_cash",
         ),
+        source_funding_pnl_total: metric(trades.iter().map(|t| t.source_funding_pnl).sum(), "nonfinite_trade_cash"),
+        account_dividend_net_income_total: metric(account_income_total, "nonfinite_account_income"),
+        account_dividend_tax_policy: {
+            let policies: BTreeSet<_> = input.sources.iter().filter_map(|s| s.attribution.as_ref())
+                .flat_map(|a| a.account_income.iter().map(|f| f.tax_policy.as_str())).collect();
+            if policies.is_empty() { "not_applicable" } else if policies.len() > 1 { "mixed" }
+            else if policies.contains("not_modeled") { "not_modeled" } else { "modeled" }
+        },
         basis: if exclude_entry_at_start {
             "analysis_scaled_source_cash_pnl_entry_at_or_before_first_is_boundary.v1"
         } else {
@@ -299,6 +330,7 @@ pub(super) fn period_rows(
         let mut cursor = ledger
             .flows
             .partition_point(|flow| flow.observation_index <= first);
+        let mut income_cursor = ledger.account_income.partition_point(|flow| flow.observation_index <= first);
         for interval in 1..rows.len() {
             let units = rows[interval - 1].sleeve_values[source_index]
                 / source.observations[aligned.indices[source_index][interval - 1]].nav;
@@ -314,8 +346,9 @@ pub(super) fn period_rows(
                 let gross = flow.gross_pnl * units;
                 let trade_cost = flow.trade_cost * units;
                 let borrow_cost = flow.borrow_cost * units;
-                let net = gross - trade_cost - borrow_cost;
-                if [gross, trade_cost, borrow_cost, net]
+                let funding = flow.funding_pnl * units;
+                let net = gross - trade_cost - borrow_cost + funding;
+                if [gross, trade_cost, borrow_cost, funding, net]
                     .iter()
                     .any(|value| !value.is_finite())
                 {
@@ -327,7 +360,7 @@ pub(super) fn period_rows(
                 output.push(PeriodCashAttributionRow {
                     time_ms: rows[interval].time_ms,
                     source_index,
-                    trade_id: cycle.trade_id.clone(),
+                    trade_id: Some(cycle.trade_id.clone()),
                     scope: if cycle.entry_time_ms <= start {
                         "boundary"
                     } else if cycle.exit_time_ms.is_none_or(|time| time > end) {
@@ -338,9 +371,27 @@ pub(super) fn period_rows(
                     gross_pnl: gross,
                     source_trade_cost: trade_cost,
                     source_borrow_cost: borrow_cost,
+                    source_funding_pnl: funding,
                     net_pnl: net,
+                    account_income: None,
+                    withholding_tax: None,
+                    tax_policy: None,
                 });
                 cursor += 1;
+            }
+            while income_cursor < ledger.account_income.len()
+                && ledger.account_income[income_cursor].observation_index <= aligned.indices[source_index][interval] {
+                let item = &ledger.account_income[income_cursor];
+                let income = item.dividend_income * units;
+                let tax = item.withholding_tax.map(|value| value * units);
+                let net = income - tax.unwrap_or(0.0);
+                if !net.is_finite() { return Err(CompositionError::Reconciliation("account income overflow".into())); }
+                reconciled += net;
+                output.push(PeriodCashAttributionRow {time_ms:rows[interval].time_ms, source_index,
+                    trade_id:None, scope:"account_income", gross_pnl:0.0, source_trade_cost:0.0,
+                    source_borrow_cost:0.0, source_funding_pnl:0.0, net_pnl:net, account_income:Some(income), withholding_tax:tax,
+                    tax_policy:Some(item.tax_policy.clone())});
+                income_cursor += 1;
             }
             check(
                 reconciled,

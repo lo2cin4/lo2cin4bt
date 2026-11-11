@@ -4,6 +4,16 @@
 > Use that skill first, then load only the required files under
 > `skills/lo2cin4bt/references/`.
 
+For a task, follow the named entrypoints and load relevant references rather
+than scanning generated outputs, caches or unrelated private workspace data.
+The current 2.3.0 repository version is a draft, not a release claim.
+
+Saved strategy composition is a separate research-index workflow: select
+compatible committed candidates, allocate, confirm, run and reopen the saved
+result. Initial-only weights drift. The index starts at 100 and does not model
+a shared cash account or joint fills; underlying backtest account policies are
+unchanged. A checked example does not certify every default config.
+
 ## Current Public Contracts
 
 User-facing runnable configs use:

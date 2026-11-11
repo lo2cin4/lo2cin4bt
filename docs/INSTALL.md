@@ -43,8 +43,12 @@ An AI CLI/IDE assistant can install or update Node/Rust for the user, but it
 should install them outside this repo and rerun
 `uv run --locked --exact python scripts/doctor.py` after
 setup. Local caches such as `.venv/`, `plotter/web/node_modules/`, and
-`rust/**/target/` are disposable build/runtime artifacts and are intentionally
-ignored by Git.
+`rust/**/target/` are rebuildable artifacts and are intentionally ignored by
+Git. The default Rust target is the sibling `../.cache/rust-target`, unless
+`CARGO_TARGET_DIR` overrides it; see [Rust toolchain](RUST_TOOLCHAIN.md).
+Building the Rust core may require tens of GiB in addition to Python and frontend
+dependencies. Keep the active executable, market data and saved results in mind
+before removing any cache.
 
 ## Windows Quick Start
 

@@ -1,4 +1,4 @@
-import type {ReactNode} from 'react'
+import type {CSSProperties, ReactNode} from 'react'
 
 /** Display order and copy only; callers own verified values, formatting and help. */
 export const STRATEGY_PERFORMANCE_METRICS = [
@@ -22,12 +22,13 @@ export function StrategyPerformanceMetrics({metrics,testId,privateStrategy=false
   metrics:StrategyPerformanceMetric[]; testId?:string; privateStrategy?:boolean
 }) {
   const primary=['total_return','cagr','max_drawdown','sharpe']
+  const secondary=metrics.filter(item=>!primary.includes(item.key))
   const render=(item:StrategyPerformanceMetric)=><div className={`strategy-performance-metric${item.key==='total_return'?' strategy-performance-lead':''}`} key={item.key} data-metric-key={item.key}>
     <div className="strategy-performance-label">{item.label}</div>
     <strong className={`strategy-performance-value ${item.tone||''}`} title={item.title} data-testid={item.testId}>{item.value}</strong>
   </div>
-  return <div className="strategy-performance" data-testid={testId} data-private-strategy={privateStrategy||undefined}>
+  return <div className="strategy-performance" style={{'--cols':secondary.length||5} as CSSProperties} data-testid={testId} data-private-strategy={privateStrategy||undefined}>
     <div className="strategy-performance-primary">{metrics.filter(item=>primary.includes(item.key)).map(render)}</div>
-    <div className="strategy-performance-secondary">{metrics.filter(item=>!primary.includes(item.key)).map(render)}</div>
+    <div className="strategy-performance-secondary">{secondary.map(render)}</div>
   </div>
 }

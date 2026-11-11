@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass
 import copy
 import json
 import math
+import numbers
 from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
@@ -63,6 +64,12 @@ class UnifiedPortfolioWFAResult:
     metadata: Dict[str, Any]
 
 
+class _NoSelectionOutcome(Exception):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
 class UnifiedPortfolioWFARunner:
     """Run walk-forward optimization using the unified portfolio engine."""
 
@@ -74,6 +81,8 @@ class UnifiedPortfolioWFARunner:
         wfa_config: Optional[Dict[str, Any]] = None,
         artifact_output_dir: Optional[Path] = None,
         oos_artifact_owner_resolver=None,
+        bound_source_context: Optional[Dict[str, Any]] = None,
+        source_context: Optional[Dict[str, Any]] = None,
     ) -> None:
         if not isinstance(market_data_bundle, MarketDataBundleV3):
             raise TypeError(
@@ -88,7 +97,13 @@ class UnifiedPortfolioWFARunner:
             request_id="validation_workflow:market_data",
             run_scope="single",
         )
-        market_data_bundle.validate_against_engine_request(data_request)
+        self.bound_source_context = self._validated_bound_source_context(
+            market_data_bundle, bound_source_context, data_request
+        )
+        if self.bound_source_context is not None:
+            data_request = copy.deepcopy(self.bound_source_context["engine_request"])
+        else:
+            market_data_bundle.validate_against_engine_request(data_request)
         self.market_data_bundle = market_data_bundle
         self.market_data = market_data_bundle.load_frames()
         self.execution_timeline = market_data_bundle.load_execution_timeline()
@@ -122,6 +137,7 @@ class UnifiedPortfolioWFARunner:
             isinstance(request_requirements, dict)
             and "perpetual_execution_spec" not in data_request.get("simulation", {})
             and not request_requirements.get("request_coverage")
+            and self.bound_source_context is None
             and not request_window.get("start")
             and not request_window.get("end")
         ):
@@ -151,6 +167,8 @@ class UnifiedPortfolioWFARunner:
             self.artifact_output_dir.mkdir(parents=True, exist_ok=True)
         self._candidate_artifact_indexes: List[str] = []
         self._native_train_batches: List[Dict[str, Any]] = []
+        self._cash_train_batches: List[Dict[str, Any]] = []
+        self.source_context = copy.deepcopy(source_context or {})
         self.metric_config = resolve_metric_config(
             self.strategy_config.get("metricstracker")
             if isinstance(self.strategy_config.get("metricstracker"), dict)
@@ -178,16 +196,46 @@ class UnifiedPortfolioWFARunner:
         self._warmup_projection_evidence: List[Dict[str, Any]] = []
         self._derived_bar_cache_evidence: List[Dict[str, Any]] = []
 
+    @staticmethod
+    def _validated_bound_source_context(bundle, context, expected_request):
+        from backtester.StockPriceBasisConfig_backtester import (
+            AUTHORING_VERSIONS, BOUND_VERSIONS, bind_request_source,
+        )
+        from backtester.EngineRequest_backtester import validate_engine_request
+        expected_capability = (expected_request.get("simulation") or {}).get("cash_quantity_capability") or {}
+        expected_policy = expected_capability.get("stock_price_basis_policy") or {}
+        if expected_policy.get("schema_version") not in AUTHORING_VERSIONS | BOUND_VERSIONS:
+            return None
+        if not isinstance(context, dict) or not isinstance(context.get("engine_request"), dict):
+            raise ValueError("stock source context missing")
+        if context.get("bundle_id") != bundle.bundle_id or context.get("content_hash") != bundle.content_hash:
+            raise ValueError("stock source bundle identity differs")
+        verified = copy.deepcopy(context)
+        request = verified["engine_request"]
+        if request.get("data_requirements") != expected_request.get("data_requirements"):
+            raise ValueError("stock source requirements differ")
+        policy = ((request.get("simulation") or {}).get("cash_quantity_capability") or {}).get("stock_price_basis_policy") or {}
+        if policy.get("schema_version") not in BOUND_VERSIONS:
+            raise ValueError("stock source binding missing")
+        validate_engine_request(request)
+        bundle.validate_against_engine_request(request)
+        bind_request_source(request, None, bundle.manifest_path)
+        bind_request_source(copy.deepcopy(expected_request), copy.deepcopy(policy), bundle.manifest_path)
+        return verified
+
     def run(self) -> UnifiedPortfolioWFAResult:
         windows = self._windows()
         all_candidates = self._candidate_configs()
-        candidates = self._apply_candidate_budget(all_candidates)
+        candidates = all_candidates
         budget_metadata = self._candidate_budget_metadata(all_candidates, candidates)
         workflow = self.workflow_id
         selected_rows: List[Dict[str, Any]] = []
         diagnostic_rows: List[Dict[str, Any]] = []
         window_backtests: List[Dict[str, Any]] = []
         train_backend_counts: Dict[str, int] = {}
+        selection_outcomes: List[Dict[str, Any]] = []
+        if workflow == "rolling_validation" and len(candidates) != 1:
+            raise ValueError("rolling validation requires exactly one configured policy")
 
         for window_id, window in enumerate(windows, start=1):
             train_warmup = self._required_warmup_sessions(window["train_start"])
@@ -223,7 +271,7 @@ class UnifiedPortfolioWFARunner:
             train_results, train_backend = self._run_train_candidates(
                 candidates=candidates,
                 train_data=train_data,
-                train_size=self._evaluation_session_count(
+                train_size=self._evaluation_decision_bar_count(
                     window["train_start"], window["train_end"]
                 ),
                 window_id=window_id,
@@ -249,12 +297,25 @@ class UnifiedPortfolioWFARunner:
                 for diagnostic, train in zip(diagnostic_rows[-len(train_results):], train_results, strict=True):
                     if train.get('linked_backtest_run_id'):
                         diagnostic.update(linked_backtest_run_id=train['linked_backtest_run_id'],
-                            linked_backtest_id=train['candidate']['candidate_id'], result_materialization='summary_only')
-                selected = self._select_candidate(train_results, objective)
+                            linked_backtest_id=train['candidate']['candidate_id'], result_materialization=self._train_retention(train))
+                if workflow == "rolling_validation":
+                    if len(train_results) != 1:
+                        raise ValueError("rolling validation requires exactly one training result")
+                    selected = dict(train_results[0])
+                    selected["fixed_policy"] = True
+                    status = "fixed_policy"
+                else:
+                    try:
+                        selected = self._select_candidate(train_results, objective)
+                    except _NoSelectionOutcome as outcome:
+                        selection_outcomes.append({"window_id":window_id, "objective":objective, "status":"not_selected", "reason":outcome.reason})
+                        continue
+                    status = "selected"
+                selection_outcomes.append({"window_id":window_id, "objective":objective, "status":status, "reason":None})
                 selected = self._materialize_selected_train_result(
                     selected=selected,
                     train_data=train_data,
-                    train_size=self._evaluation_session_count(
+                    train_size=self._evaluation_decision_bar_count(
                         window["train_start"], window["train_end"]
                     ),
                     window_id=window_id,
@@ -329,7 +390,7 @@ class UnifiedPortfolioWFARunner:
                     }
                 )
 
-        selected_frame = pd.DataFrame(selected_rows)
+        selected_frame = pd.DataFrame(selected_rows) if selected_rows else pd.DataFrame(columns=["window_id", "objective", "linked_backtest_run_id", "linked_backtest_id"])
         diagnostic_frame = pd.DataFrame(diagnostic_rows)
         return UnifiedPortfolioWFAResult(
             selected_optimum=selected_frame,
@@ -353,6 +414,8 @@ class UnifiedPortfolioWFARunner:
                     self._derived_bar_cache_evidence
                 ),
                 "selection_constraints": self.selection_constraints,
+                "acceptance_config": self._effective_acceptance_config(),
+                "selection_outcomes": selection_outcomes,
                 "window_count": len(windows),
                 "train_backend_counts": train_backend_counts,
                 "market_data_bundle_id": self.market_data_bundle.bundle_id,
@@ -363,6 +426,8 @@ class UnifiedPortfolioWFARunner:
                 "diagnostic_artifacts": ["candidate_diagnostics"],
                 "candidate_artifact_indexes": list(self._candidate_artifact_indexes),
                 "native_train_batches": list(self._native_train_batches),
+                "cash_train_batches": list(self._cash_train_batches),
+                "source_context": copy.deepcopy(self.source_context),
                 "legacy_grid_detected": False,
             },
         )
@@ -508,6 +573,10 @@ class UnifiedPortfolioWFARunner:
         )
         if "perpetual_execution_spec" in requests[0].get("simulation", {}):
             self._validate_perpetual_consumer_requirements(supported_effective_context=supported)
+        if "cash_quantity_capability" in requests[0].get("simulation", {}):
+            if supported:
+                raise ValueError("cash WFA as-of effective context is not yet supported")
+            return self._run_cash_train_candidates(candidates, train_data, train_size, window_id, evaluation_start, evaluation_end)
         capability = preflight_execution_capability(
             requests[0],
             candidate_count=len(candidates),
@@ -596,6 +665,111 @@ class UnifiedPortfolioWFARunner:
             "train-window artifacts; WFA has no Python engine fallback"
         )
 
+    def _cash_train_item(self, candidate, child, train_size):
+        performance = child.get("cash_performance") or {}
+        if child.get("Backtest_id") != candidate.get("candidate_id") or performance.get("candidate_id") != candidate.get("candidate_id"):
+            raise ValueError("cash WFA native candidate identity differs")
+        native = performance.get("metrics") or {}
+        annualization = native.get("Annualization")
+        if (not isinstance(annualization, dict) or annualization.get("schema_version") != "metrics_annualization.v1"
+                or annualization.get("periods_per_year") != performance.get("time_unit")
+                or annualization.get("risk_free_rate_annual") != performance.get("risk_free_rate")):
+            raise ValueError("cash WFA native annualization differs")
+        if getattr(self, "_metrics_annualization", {}) and self._metrics_annualization != annualization:
+            raise ValueError("cash WFA native annualization changed within run")
+        self._metrics_annualization = copy.deepcopy(annualization)
+        mapping = (("total_return", "Total_return"), ("sharpe", "Sharpe"), ("calmar", "Calmar"), ("max_drawdown", "Max_drawdown"))
+        if any(key not in native or isinstance(native[key], bool) for _, key in mapping):
+            raise ValueError("cash WFA native metrics missing")
+        metrics = {name: self._finite_float(native[key]) for name, key in mapping}
+        if (metrics["total_return"] is None or metrics["max_drawdown"] is None
+                or any(native[key] is not None and metrics[name] is None for name, key in mapping)):
+            raise ValueError("cash WFA native metrics invalid")
+        evidence = performance.get("wfa_viability") or {}
+        if (evidence.get("schema_version") != "cash_wfa_viability.v1"
+                or evidence.get("activity_semantics") != "distinct_scored_sessions_with_executed_fills"
+                or evidence.get("exposure_semantics") != "session_close_position_or_executed_fill"
+                or evidence.get("returns_semantics") != "native_session_close_returns_excluding_first_anchor"):
+            raise ValueError("cash WFA native viability evidence missing")
+        active, exposed, sessions, nonzero = (evidence.get(key) for key in
+            ("active_executed_session_count", "exposed_session_count", "scored_session_count", "nonzero_return_days"))
+        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (active, exposed, sessions, nonzero)) or sessions == 0 or exposed > sessions or active > sessions or nonzero > sessions:
+            raise ValueError("cash WFA native viability counts invalid")
+        exposure = None if isinstance(evidence.get("exposure_ratio"), bool) else self._finite_float(evidence.get("exposure_ratio"))
+        if exposure is None or abs(exposure - exposed / sessions) > 1e-12:
+            raise ValueError("cash WFA native viability exposure invalid")
+        if train_size <= 0:
+            raise ValueError("cash WFA train size invalid")
+        max_lookback = self._strategy_max_lookback_days(candidate.get("config", {}), candidate.get("params", {}))
+        constraints = self.selection_constraints
+        reasons = []
+        if constraints.get("enabled"):
+            min_active = int(constraints.get("min_is_active_rebalances") or 0)
+            min_exposure = float(constraints.get("min_is_exposure_ratio") or 0)
+            min_nonzero = int(constraints.get("min_is_nonzero_return_days") or 0)
+            max_fraction = float(constraints.get("max_lookback_fraction_of_train") or 0)
+            if active < min_active: reasons.append(f"is_active_rebalances_below_{min_active}")
+            if exposure < min_exposure: reasons.append(f"is_exposure_ratio_below_{min_exposure:g}")
+            if nonzero < min_nonzero: reasons.append(f"is_nonzero_return_days_below_{min_nonzero}")
+            if max_fraction > 0 and max_lookback / train_size > max_fraction: reasons.append(f"lookback_fraction_above_{max_fraction:g}")
+        viability = {"passed": not reasons, "reasons": reasons or (["meets_selection_constraints"] if constraints.get("enabled") else ["selection_constraints_disabled"]),
+                     "active_rebalance_count": active, "exposure_ratio": exposure, "nonzero_return_days": nonzero, "max_lookback": max_lookback,
+                     "activity_semantics": evidence["activity_semantics"]}
+        return {"candidate": candidate, "train_result": None, "cash_child": child, "metrics": metrics, "viability": viability}
+
+    def _run_cash_train_candidates(self, candidates, train_data, train_size, window_id, evaluation_start, evaluation_end):
+        if self.artifact_output_dir is None:
+            raise RuntimeError("cash WFA requires managed artifact output")
+        first = self._candidate_engine_config(candidates[0], run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+        size = self._rust_batch_chunk_size(candidate_count=len(candidates), portfolio_config=first)
+        bridge = UnifiedBacktestRunnerBacktester()
+        items = []
+        for index, start in enumerate(range(0, len(candidates), size)):
+            chunk = candidates[start:start + size]
+            request = self._candidate_engine_request(chunk[0], run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+            preflight_execution_capability(request, candidate_count=len(chunk), direct_artifacts_enabled=True, requested_materialization="full")
+            variants = [{"config": self._candidate_engine_config(c, run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end), "candidate_id":c["candidate_id"]} for c in chunk]
+            owner = self.oos_artifact_owner_resolver(request) if getattr(self, "oos_artifact_owner_resolver", None) else None
+            root = Path(owner["managed_root"]) if owner else self.artifact_output_dir / f"wfa_train_window_{window_id:03d}" / f"chunk_{index + 1:03d}"
+            batch = bridge.try_run_rust_matrix_batch(variants=variants, market_data=train_data, market_data_bundle=self.market_data_bundle, engine_request=request,
+                portfolio_config=variants[0]["config"], cache_dir=None, export_config={"output_dir":str(root), "rust_direct_artifacts":True}, result_materialization="full")
+            if batch is None or len(batch[0]) != len(chunk) or len(batch[1]) != len(chunk):
+                raise RuntimeError("cash WFA full train candidate execution incomplete")
+            saved_children = []
+            for candidate, child in zip(chunk, batch[0], strict=True):
+                request = self._candidate_engine_request(candidate, run_scope="validation_train_window", market_data=train_data,
+                    evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+                if child.get("engine_request_hash") != request.get("request_hash"):
+                    raise ValueError("cash WFA train request identity differs")
+                child["native_request"] = request
+                item = self._cash_train_item(candidate, child, train_size)
+                if owner: item["linked_backtest_run_id"] = owner["run_id"]
+                items.append(item)
+                saved_children.append({"request":request, "cash_performance":child["cash_performance"],
+                    "cash_native_validation":child["cash_native_validation"],
+                    "cash_ledger_result":asdict(child["cash_ledger_result"]),
+                    "cash_valuation_result":asdict(child["cash_valuation_result"]),
+                    "exported_files":list(child.get("exported_files") or []),
+                    "metrics_artifacts":list(child.get("metrics_artifacts") or []), "replay_inputs":copy.deepcopy(child.get("replay_inputs")),
+                    "cash_runtime_reason":child.get("_cash_runtime_reason"), "market_data_bundle_hash":child.get("_market_data_bundle_hash")})
+            self._cash_train_batches.append({"owner":owner, "managed_root":str(root), "children":saved_children, "exported_files":list(batch[2])})
+        return items, "rust_cash_account"
+
+    @staticmethod
+    def _train_retention(train):
+        return "full" if train.get("cash_child") is not None else "summary_only"
+
+    @staticmethod
+    def _cash_result_adapter(child):
+        from types import SimpleNamespace
+        from runtime_contracts.windows_path_io import io_path
+        performance = child["cash_performance"]
+        config = copy.deepcopy(child["config"])
+        config["strategy_id"] = child["Backtest_id"]
+        return SimpleNamespace(strategy_id=child["Backtest_id"], config=config, account_model="cash_spot",
+            equity_curve=pd.read_parquet(io_path(Path(performance["equity_curve"]["path"]))),
+            cash_child=child, native_request=child.get("native_request"), validation_report={"result_validation":child["cash_native_validation"]})
+
     def _materialize_selected_train_result(
         self,
         *,
@@ -608,6 +782,10 @@ class UnifiedPortfolioWFARunner:
     ) -> Dict[str, Any]:
         if selected.get("train_result") is not None:
             return selected
+        if selected.get("cash_child") is not None:
+            materialized = dict(selected)
+            materialized["train_result"] = self._cash_result_adapter(selected["cash_child"])
+            return materialized
         if selected.get('native_summary_only'):
             materialized = dict(selected)
             materialized['train_result'] = selected['summary_adapter']
@@ -825,6 +1003,11 @@ class UnifiedPortfolioWFARunner:
                 fold_id=f"oos-{validate_canonical_candidate_id(candidate.get('candidate_id'))}",
                 require_batch_plan=False,
             )
+        if getattr(result, "account_model", None) == "cash_spot":
+            item = self._cash_train_item(candidate, result.cash_child, max(1, len(test_data["close"])))
+            cached = {"result": result, "metrics": item["metrics"]}
+            cache[cache_key] = cached
+            return cached
         cached = {
             "result": result,
             "metrics": self._metrics(
@@ -847,11 +1030,6 @@ class UnifiedPortfolioWFARunner:
     def _validate_perpetual_selection_requirements(constraints, supported_effective_context):
         if supported_effective_context:
             raise ValueError("perpetual validation does not yet expose native as-of batch effective-context evidence")
-        if bool(constraints.get("enabled")):
-            unsupported = [name for name in ("min_is_active_rebalances", "min_is_exposure_ratio", "min_is_nonzero_return_days")
-                           if constraints.get(name, 0) > 0]
-            if unsupported:
-                raise ValueError("perpetual validation lacks native evidence for selection constraints: " + ", ".join(unsupported))
 
     @classmethod
     def validate_input_admission(cls, request, workflow_config):
@@ -896,6 +1074,7 @@ class UnifiedPortfolioWFARunner:
             evaluation_end=evaluation_end,
         )
         perpetual = "perpetual_execution_spec" in base_request.get("simulation", {})
+        cash = "cash_quantity_capability" in base_request.get("simulation", {})
         if perpetual:
             self._validate_perpetual_consumer_requirements(
                 supported_effective_context=self._effective_context_route_supported(base_request))
@@ -908,13 +1087,15 @@ class UnifiedPortfolioWFARunner:
             run_id_base = f"{run_id_base}:{base_request['request_hash']}"
         artifact_path_base = artifact_run_id_from_canonical_id(run_id_base) if perpetual else run_id_base
         owner = None
-        if perpetual and run_scope == "validation_test_window" and getattr(self, "oos_artifact_owner_resolver", None):
+        if (perpetual or cash) and run_scope == "validation_test_window" and getattr(self, "oos_artifact_owner_resolver", None):
             owner = self.oos_artifact_owner_resolver(base_request)
         output_root = Path(owner["managed_root"]) if owner else self.artifact_output_dir
         results: List[Any] = []
         for chunk_index, start in enumerate(range(0, len(variants), chunk_size)):
             chunk = variants[start : start + chunk_size]
-            chunk_output_dir = (output_root if owner else output_root / artifact_path_base / f"chunk_{chunk_index + 1:03d}") if perpetual else None
+            if cash and output_root is None:
+                raise RuntimeError("cash WFA requires managed artifact output")
+            chunk_output_dir = (output_root if owner else output_root / artifact_path_base / f"chunk_{chunk_index + 1:03d}") if (perpetual or cash) else None
             chunk_config = dict(cast(Dict[str, Any], chunk[0]["config"]))
             batch = bridge.try_run_rust_matrix_batch(
                 variants=chunk,
@@ -924,7 +1105,7 @@ class UnifiedPortfolioWFARunner:
                 portfolio_config=chunk_config,
                 cache_dir=None,
                 export_config=({"output_dir": str(chunk_output_dir)}
-                               if perpetual else {}),
+                               if (perpetual or cash) else {}),
                 run_id_base=f"{run_id_base}_chunk_{chunk_index + 1:03d}",
             )
             if batch is None:
@@ -938,6 +1119,19 @@ class UnifiedPortfolioWFARunner:
                         result.app_artifact_owner = dict(owner)
             if len(chunk_results) != len(chunk):
                 return None
+            if cash:
+                converted = []
+                for candidate, child in zip(candidates[start:start + len(chunk)], chunk_results, strict=True):
+                    request = self._candidate_engine_request(candidate, run_scope=run_scope, market_data=market_data,
+                        evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+                    if child.get("engine_request_hash") != request.get("request_hash"):
+                        raise ValueError("cash WFA OOS request identity differs")
+                    child["native_request"] = request
+                    child["exported_files"] = list(dict.fromkeys([*(child.get("exported_files") or []), *_exported]))
+                    result = self._cash_result_adapter(child)
+                    if owner: result.app_artifact_owner = dict(owner)
+                    converted.append(result)
+                chunk_results = converted
             results.extend(chunk_results)
         if len(results) != len(candidates):
             return None
@@ -992,6 +1186,10 @@ class UnifiedPortfolioWFARunner:
         portfolio_config["engine_request_id"] = str(request.get("request_id") or "")
         portfolio_config["engine_request_hash"] = str(request.get("request_hash") or "")
         portfolio_config["engine_run_scope"] = run_scope
+        search = getattr(self, "source_context", {}).get("allocation_search")
+        if isinstance(search, dict):
+            portfolio_config["_allocation_search_request"] = copy.deepcopy(request)
+            portfolio_config["_allocation_search_target"] = {key: search[key] for key in ("target", "action_index") if key in search}
         return portfolio_config
 
     def _candidate_engine_request(
@@ -1027,13 +1225,22 @@ class UnifiedPortfolioWFARunner:
         }
         candidate_id = validate_canonical_candidate_id(candidate.get("candidate_id"))
         request_id = f"{candidate_id}:{run_scope}:{window['start']}:{window['end']}"
-        return build_engine_request(
+        request = build_engine_request(
             config,
             request_id=request_id,
             run_scope=run_scope,
             resolved_parameters=params,
             window=window,
         )
+        policy = ((request.get("simulation") or {}).get("cash_quantity_capability") or {}).get("stock_price_basis_policy") or {}
+        from backtester.StockPriceBasisConfig_backtester import AUTHORING_VERSIONS, BOUND_VERSIONS, bind_request_source
+        if policy.get("schema_version") in AUTHORING_VERSIONS | BOUND_VERSIONS:
+            context = getattr(self, "bound_source_context", None)
+            if not context:
+                raise ValueError("stock source context missing")
+            bound = context["engine_request"]["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"]
+            bind_request_source(request, copy.deepcopy(bound), self.market_data_bundle.manifest_path)
+        return request
 
 
     def _train_item(
@@ -1064,6 +1271,21 @@ class UnifiedPortfolioWFARunner:
             "viability": viability,
         }
 
+    @staticmethod
+    def _native_perpetual_metrics(row, fields):
+        metrics = {}
+        for name, source in fields.items():
+            if source not in row:
+                raise ValueError(f"native perpetual performance missing {name}")
+            value = row[source]
+            if value is None and name in ("sharpe", "calmar"):
+                metrics[name] = None
+            elif isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
+                raise ValueError(f"native perpetual performance lacks finite {name}")
+            else:
+                metrics[name] = float(value)
+        return metrics
+
     def _compact_train_item(
         self,
         *,
@@ -1082,9 +1304,7 @@ class UnifiedPortfolioWFARunner:
             if self._metrics_annualization and self._metrics_annualization != annualization:
                 raise ValueError('native perpetual annualization changed within one run')
             self._metrics_annualization = annualization
-            metrics = {name:self._finite_float(row.get(name)) for name in ('total_return','sharpe','calmar','max_drawdown')}
-            if any(metrics[key] is None for key in ('total_return','sharpe','max_drawdown')):
-                raise ValueError('native perpetual Summary lacks finite required metrics')
+            metrics = self._native_perpetual_metrics(row, {name:name for name in ("total_return", "sharpe", "calmar", "max_drawdown")})
             adapter = SimpleNamespace(account_model='usdt_perpetual', equity_curve=pd.DataFrame(),
                 result_materialization='summary_only', native_summary=copy.deepcopy(row['_native_summary']))
             return {'candidate':candidate, 'train_result':None, 'native_summary_only':True, 'summary_adapter':adapter,
@@ -1190,77 +1410,33 @@ class UnifiedPortfolioWFARunner:
         for params in combinations:
             suffix = canonical_parameter_suffix(params)
             candidate_id = canonical_candidate_id(base_id, workflow_id, suffix)
+            search = getattr(self, "source_context", {}).get("allocation_search")
+            if isinstance(search, dict):
+                from backtester.StrategyRunConfig_backtester import materialize_wfa_allocation_candidate
+                config = materialize_wfa_allocation_candidate(self.strategy_config, search, params["allocation_profile"])
+            else:
+                config = copy.deepcopy(self.strategy_config)
             candidates.append(
                 {
-                    "config": copy.deepcopy(self.strategy_config),
+                    "config": config,
                     "params": params,
                     "candidate_id": candidate_id,
                 }
             )
         return candidates
 
-    def _apply_candidate_budget(
-        self, candidates: List[Dict[str, Any]]
-    ) -> List[Dict[str, Any]]:
-        optimizer = (
-            self.wfa_config.get("optimizer", {})
-            if isinstance(self.wfa_config.get("optimizer"), dict)
-            else {}
-        )
-        raw_budget = self._first_present(
-            optimizer.get("max_candidates"),
-            optimizer.get("candidate_limit"),
-            optimizer.get("n_trials"),
-            self.wfa_config.get("max_candidates"),
-            self.wfa_config.get("candidate_limit"),
-        )
-        budget = self._positive_int(raw_budget, default=0)
-        if budget <= 0 or budget >= len(candidates):
-            return candidates
-        seed = self._nonnegative_int(
-            self._first_present(
-                optimizer.get("random_seed"), self.wfa_config.get("random_seed")
-            ),
-            default=42,
-        )
-        rng = np.random.default_rng(seed)
-        selected_indices = sorted(
-            rng.choice(len(candidates), size=budget, replace=False).tolist()
-        )
-        return [candidates[index] for index in selected_indices]
-
     def _candidate_budget_metadata(
         self,
         all_candidates: List[Dict[str, Any]],
         candidates: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
-        optimizer = (
-            self.wfa_config.get("optimizer", {})
-            if isinstance(self.wfa_config.get("optimizer"), dict)
-            else {}
-        )
-        raw_budget = self._first_present(
-            optimizer.get("max_candidates"),
-            optimizer.get("candidate_limit"),
-            optimizer.get("n_trials"),
-            self.wfa_config.get("max_candidates"),
-            self.wfa_config.get("candidate_limit"),
-        )
-        budget = self._positive_int(raw_budget, default=0)
-        applied = bool(0 < budget < len(all_candidates))
-        seed = self._nonnegative_int(
-            self._first_present(
-                optimizer.get("random_seed"), self.wfa_config.get("random_seed")
-            ),
-            default=42,
-        )
-        method = "seeded_random_sample" if applied else "full_grid"
+        # Legacy cap fields are ignored: WFA evaluates the complete finite domain.
         return {
-            "candidate_budget": budget if budget > 0 else None,
-            "candidate_budget_applied": applied,
-            "candidate_budget_policy": method,
-            "candidate_budget_method": method,
-            "candidate_budget_seed": seed if applied else None,
+            "candidate_budget": None,
+            "candidate_budget_applied": False,
+            "candidate_budget_policy": "full_grid",
+            "candidate_budget_method": "full_grid",
+            "candidate_budget_seed": None,
         }
 
     def _resolve_selection_constraints(self) -> Dict[str, Any]:
@@ -1316,16 +1492,11 @@ class UnifiedPortfolioWFARunner:
         passing = [
             item for item in train_results if self._required_viability(item)["passed"]
         ]
-        if passing:
-            return passing, {
-                "constraints_applied": True,
-                "pool_count": len(passing),
-                "total_count": len(train_results),
-            }
-        raise ValueError(
-            "No WFA candidate passed the in-sample selection constraints; "
-            "refusing to rank rejected candidates"
-        )
+        return passing, {
+            "constraints_applied": True,
+            "pool_count": len(passing),
+            "total_count": len(train_results),
+        }
 
     @staticmethod
     def _required_viability(candidate_result: Dict[str, Any]) -> Dict[str, Any]:
@@ -1358,9 +1529,9 @@ class UnifiedPortfolioWFARunner:
         snapshot = self._portfolio_snapshot(train_result)
         equity_curve = getattr(train_result, "equity_curve", pd.DataFrame())
         perpetual = getattr(train_result, "account_model", None) == "usdt_perpetual"
-        active_rebalances = None if perpetual else int(snapshot["active_rebalance_count"])
-        exposure_ratio = None if perpetual else self._exposure_ratio(equity_curve)
-        nonzero_return_days = None if perpetual else self._nonzero_return_days(equity_curve)
+        active_rebalances = snapshot["active_rebalance_count"] if perpetual else int(snapshot["active_rebalance_count"])
+        exposure_ratio = snapshot["exposure_ratio"] if perpetual else self._exposure_ratio(equity_curve)
+        nonzero_return_days = snapshot["nonzero_return_days"] if perpetual else self._nonzero_return_days(equity_curve)
         max_lookback = self._strategy_max_lookback_days(
             candidate.get("config", {}), candidate.get("params", {})
         )
@@ -1384,6 +1555,8 @@ class UnifiedPortfolioWFARunner:
         min_nonzero = int(
             self.selection_constraints.get("min_is_nonzero_return_days") or 0
         )
+        if perpetual and ((min_active > 0 and active_rebalances is None) or (min_exposure > 0 and exposure_ratio is None) or (min_nonzero > 0 and nonzero_return_days is None)):
+            raise ValueError("perpetual validation lacks native viability evidence for selection constraints")
         max_fraction = float(
             self.selection_constraints.get("max_lookback_fraction_of_train") or 0.0
         )
@@ -1497,10 +1670,9 @@ class UnifiedPortfolioWFARunner:
             ratio_factor = max(ratio_train / max(ratio_test, 1e-9), 1.0)
             test_size = max(1, int(total // max(target_count + ratio_factor, 2.0)))
             train_size = max(test_size, int(round(test_size * ratio_factor)))
-            min_train_size = max(
-                test_size, strategy_lookback * 2 if strategy_lookback > 0 else test_size
-            )
-            if train_size < min_train_size and min_train_size + test_size <= total:
+            projected_min = self._lookback_train_sessions(strategy_lookback * 2)
+            min_train_size = max(test_size, projected_min) if projected_min is not None else None
+            if min_train_size is not None and train_size < min_train_size and min_train_size + test_size <= total:
                 train_size = min_train_size
             step_size = step_size_input or test_size
             auto_indicators["ratio_factor"] = ratio_factor
@@ -1616,6 +1788,37 @@ class UnifiedPortfolioWFARunner:
             for label in self._evaluation_session_labels
         )
 
+    def _decision_counts_for_sessions(self, labels: List[str]) -> List[int]:
+        decision = self._bound_decision_stream()
+        spec = decision.get('bar_spec') or {}
+        if spec.get('unit') not in {'minute', 'hour'}:
+            return [1] * len(labels)
+        source = decision.get('source') or {}
+        binding = self.strategy_config['data']['stream_binding']
+        if source.get('kind') == 'external' and decision.get('stream_id') != binding.get('execution_stream_id'):
+            raise ValueError('WFA external intraday decision stream lacks execution timeline')
+        counts = self.execution_timeline['session_label'].astype(str).value_counts(sort=False)
+        return [self._derived_intraday_bar_count(int(counts.get(label, 0)), decision_bar_spec=spec, decision_source=source) for label in labels]
+
+    def _evaluation_decision_bar_count(self, start: pd.Timestamp, end: pd.Timestamp) -> int:
+        start_label, end_label = start.strftime('%Y-%m-%d'), end.strftime('%Y-%m-%d')
+        labels = [label for label in self._evaluation_session_labels if start_label <= label <= end_label]
+        return sum(self._decision_counts_for_sessions(labels))
+
+    def _lookback_train_sessions(self, required_bars: int) -> Optional[int]:
+        if required_bars <= 0:
+            return 0
+        decision = self._bound_decision_stream()
+        spec = decision.get('bar_spec') or {}
+        if spec.get('unit') not in {'minute', 'hour'}:
+            return required_bars
+        total = 0
+        for index, count in enumerate(self._decision_counts_for_sessions(self._evaluation_session_labels), start=1):
+            total += count
+            if total >= required_bars:
+                return index
+        return None
+
     def _required_warmup_sessions(
         self, evaluation_start: pd.Timestamp
     ) -> Dict[str, Any]:
@@ -1640,7 +1843,7 @@ class UnifiedPortfolioWFARunner:
             required = 0
             available_units = 0
             method = "no_lookback"
-        elif str(source.get("kind") or "") == "external":
+        elif str(source.get("kind") or "") == "external" and unit not in {"minute", "hour"}:
             required = min(lookback, start_position)
             available_units = start_position
             method = "external_stream_rows"
@@ -1668,20 +1871,12 @@ class UnifiedPortfolioWFARunner:
             available_units = start_position
             method = "derived_session_bars"
         else:
-            counts = (
-                self.execution_timeline.iloc[:]["session_label"]
-                .astype(str)
-                .value_counts(sort=False)
-            )
             required = 0
             available_units = 0
-            for label in reversed(self._ordered_session_labels[:start_position]):
+            earlier = self._ordered_session_labels[:start_position]
+            for count in reversed(self._decision_counts_for_sessions(earlier)):
                 required += 1
-                available_units += self._derived_intraday_bar_count(
-                    int(counts.get(label, 0)),
-                    decision_bar_spec=bar_spec,
-                    decision_source=source,
-                )
+                available_units += count
                 if available_units >= lookback:
                     break
             method = "typed_intraday_bar_capacity"
@@ -1758,15 +1953,15 @@ class UnifiedPortfolioWFARunner:
     ) -> Dict[str, Any]:
         metric_key = self._objective_metric_key(objective)
         selection_pool, pool_metadata = self._candidate_selection_pool(train_results)
+        if not selection_pool:
+            raise _NoSelectionOutcome("no_eligible_candidates")
         selection_pool = [
             item
             for item in selection_pool
             if self._finite_float(item.get("metrics", {}).get(metric_key)) is not None
         ]
         if not selection_pool:
-            raise ValueError(
-                f"No WFA candidate has a finite in-sample objective metric: {metric_key}"
-            )
+            raise _NoSelectionOutcome("no_rankable_candidates")
         ranked = sorted(
             selection_pool,
             key=lambda item: float(item["metrics"][metric_key]),
@@ -1808,9 +2003,18 @@ class UnifiedPortfolioWFARunner:
             train_metrics=train_metrics,
             oos_metrics=oos_metrics,
         )
+        if selected.get("fixed_policy"):
+            missing_stats = any(viability.get(key) is None for key in ("active_rebalance_count", "exposure_ratio", "nonzero_return_days"))
+            if not viability["passed"] or missing_stats:
+                acceptance["accepted"] = False
+                acceptance["review_status"] = "Review"
+                acceptance["reasons"].append("fixed policy viability is unavailable" if missing_stats else "fixed policy did not meet selection constraints")
         train_risk_gate_summary = self._risk_gate_summary(selected.get("train_result"))
         oos_risk_gate_summary = self._risk_gate_summary(test_result)
         portfolio_snapshot = self._portfolio_snapshot(test_result)
+        native_summary = portfolio_snapshot.get("native_summary") or {}
+        trade_summary = native_summary.get("trade_summary") or portfolio_snapshot.get("native_trade_summary") or {}
+        native_trades = trade_summary if trade_summary.get("available") is True else {}
         return {
             "window_id": window_id,
             "objective": objective,
@@ -1826,11 +2030,16 @@ class UnifiedPortfolioWFARunner:
             "oos_sharpe": oos_metrics.get("sharpe"),
             "oos_calmar": oos_metrics.get("calmar"),
             "oos_total_return": oos_metrics.get("total_return"),
+            "oos_max_drawdown": oos_metrics.get("max_drawdown"),
+            "oos_closed_trade_count": native_trades.get("completed_count"),
+            "oos_winning_trade_count": native_trades.get("winning_count"),
+            "oos_win_rate": native_trades.get("completed_cycle_win_rate"),
+            "oos_profit_factor": native_trades.get("profit_factor"),
             "oos_is_ratio": acceptance["oos_is_ratio"],
-            "selection_source": "unified_portfolio_wfa",
-            "selection_rank": 1,
-            "selection_metric": objective,
-            "selection_evidence": self._selection_evidence(
+            "selection_source": "fixed_policy" if selected.get("fixed_policy") else "unified_portfolio_wfa",
+            "selection_rank": None if selected.get("fixed_policy") else 1,
+            "selection_metric": None if selected.get("fixed_policy") else objective,
+            "selection_evidence": "configured fixed policy; no ranking" if selected.get("fixed_policy") else self._selection_evidence(
                 objective_label=objective_label,
                 candidate_count=candidate_count,
                 total_candidate_count=total_candidate_count,
@@ -1908,21 +2117,59 @@ class UnifiedPortfolioWFARunner:
             )
         return f"rank=1 by IS {objective_label}"
 
+    @classmethod
+    def _native_perpetual_viability(cls, summary: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(summary, dict):
+            raise ValueError('native perpetual viability summary invalid')
+        marker_present = 'valuation_boundary_contract' in summary
+        value_present = 'wfa_viability' in summary
+        if not marker_present and not value_present:
+            return None
+        if summary.get('valuation_boundary_contract') != 'source_cut_before_later_open.v1' or not isinstance(summary.get('wfa_viability'), dict):
+            raise ValueError('native perpetual viability marker or evidence invalid')
+        value = summary['wfa_viability']
+        if (value.get('schema_version') != 'perpetual_wfa_viability.v1'
+            or value.get('activity_semantics') != 'distinct_scored_sessions_with_executed_fills'
+            or value.get('exposure_semantics') != 'session_close_position_or_executed_fill'
+            or value.get('returns_semantics') != 'native_session_close_returns_excluding_first_anchor'):
+            raise ValueError('native perpetual viability schema or semantics invalid')
+        keys = ('active_executed_session_count', 'exposed_session_count', 'scored_session_count', 'nonzero_return_days')
+        values = [value.get(key) for key in keys]
+        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in values):
+            raise ValueError('native perpetual viability counts invalid')
+        active, exposed, scored, nonzero = values
+        raw_ratio = value.get('exposure_ratio')
+        ratio = cls._finite_float(raw_ratio) if isinstance(raw_ratio, (int, float)) and not isinstance(raw_ratio, bool) else None
+        if not scored or active > exposed or exposed > scored or nonzero > scored or ratio is None or abs(ratio - exposed / scored) > 1e-12:
+            raise ValueError('native perpetual viability ratio or counts invalid')
+        return value
+
     def _portfolio_snapshot(self, result: Any) -> Dict[str, Any]:
+        if getattr(result, "account_model", None) == "cash_spot":
+            ledger = result.cash_child.get("cash_ledger_result")
+            trade_summary = ledger.get("trade_summary") if isinstance(ledger, dict) else getattr(ledger, "trade_summary", None)
+            return {"account_model":"cash_spot", "accounting_backend":"rust_cash_ledger_v230",
+                    "native_performance":copy.deepcopy(result.cash_child["cash_performance"]),
+                    "native_trade_summary":copy.deepcopy(trade_summary),
+                    "artifact_paths":list(result.cash_child.get("exported_files") or [])}
         if getattr(result, "account_model", None) == "usdt_perpetual":
+            summary = copy.deepcopy(result.native_summary if getattr(result, 'result_materialization', None) == 'summary_only' else result.native_result['summary'])
+            viability = self._native_perpetual_viability(summary)
+            active = viability['active_executed_session_count'] if viability is not None else None
+            exposure = viability['exposure_ratio'] if viability is not None else None
+            nonzero = viability['nonzero_return_days'] if viability is not None else None
             if getattr(result, 'result_materialization', None) == 'summary_only':
-                summary = copy.deepcopy(result.native_summary)
                 return {"account_model":"usdt_perpetual", "accounting_backend":"rust_perpetual_account",
                     "native_summary":summary, "fill_count":summary['actual_fills'], "artifact_paths":None,
-                    "allocation":None, "contribution":None, "active_rebalance_count":None,
-                    "exposure_ratio":None, "nonzero_return_days":None, "is_curve_available":False,
+                    "allocation":None, "contribution":None, "active_rebalance_count":active,
+                    "exposure_ratio":exposure, "nonzero_return_days":nonzero, "is_curve_available":False,
                     "unavailable_reason":"Summary retains native metrics and counts; IS curve and tables were not saved"}
             return {"account_model":"usdt_perpetual", "accounting_backend":"rust_perpetual_account",
-                    "native_summary":copy.deepcopy(result.native_result["summary"]),
+                    "native_summary":summary,
                     "artifact_paths":dict(result.artifact_paths), "fill_count":len(result.fills),
-                    "allocation":None, "contribution":None, "active_rebalance_count":None,
-                    "exposure_ratio":None, "nonzero_return_days":None,
-                    "unavailable_reason":"legacy portfolio allocation/rebalance statistics have no native perpetual contract"}
+                    "allocation":None, "contribution":None, "active_rebalance_count":active,
+                    "exposure_ratio":exposure, "nonzero_return_days":nonzero,
+                    "unavailable_reason":"allocation and contribution are not provided by the native perpetual contract"}
         equity_curve = getattr(result, "equity_curve", pd.DataFrame())
         rebalance_audit = getattr(result, "rebalance_audit", pd.DataFrame())
         risk_gate_summary = self._risk_gate_summary(result)
@@ -2097,6 +2344,10 @@ class UnifiedPortfolioWFARunner:
                 "event_count": 0,
                 "gates_triggered": [],
             }
+        if getattr(result, "account_model", None) == "cash_spot":
+            return {"schema_version":"risk_gate_summary.v1", "account_model":"cash_spot",
+                    "event_count":None, "gates_triggered":None,
+                    "unavailable_reason":"native cash output does not declare legacy risk-gate statistics"}
         if getattr(result, "account_model", None) == "usdt_perpetual":
             return {"schema_version":"risk_gate_summary.v1", "account_model":"usdt_perpetual",
                     "event_count":None, "gates_triggered":None,
@@ -2203,11 +2454,7 @@ class UnifiedPortfolioWFARunner:
             if self._metrics_annualization and self._metrics_annualization != annualization:
                 raise ValueError("native perpetual annualization changed within one run")
             self._metrics_annualization = annualization
-            metrics = {key:self._finite_float(row.get(native)) for key,native in
-                       (("total_return","Total_return"),("sharpe","Sharpe"),("calmar","Calmar"),("max_drawdown","Max_drawdown"))}
-            if metrics["total_return"] is None or metrics["max_drawdown"] is None:
-                raise ValueError("native perpetual performance lacks finite required metrics")
-            return metrics
+            return self._native_perpetual_metrics(row, {"total_return":"Total_return", "sharpe":"Sharpe", "calmar":"Calmar", "max_drawdown":"Max_drawdown"})
         if equity_curve.empty or "Equity_value" not in equity_curve.columns:
             raise ValueError("WFA metrics require a non-empty canonical equity curve")
         from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame
@@ -2263,6 +2510,12 @@ class UnifiedPortfolioWFARunner:
         out = [str(item).strip().lower() for item in objectives if str(item).strip()]
         return out or ["sharpe"]
 
+    def _effective_acceptance_config(self):
+        from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import WFAAcceptanceEvaluator
+        configured = self.wfa_config.get("acceptance")
+        return {**copy.deepcopy(WFAAcceptanceEvaluator.DEFAULTS), "require_positive_oos": True,
+                **copy.deepcopy(configured if isinstance(configured, dict) else {})}
+
     def _acceptance(
         self,
         *,
@@ -2276,18 +2529,19 @@ class UnifiedPortfolioWFARunner:
             else {}
         )
         metric_key = self._objective_metric_key(objective)
-        is_value = self._required_metric(
-            train_metrics,
-            metric_key,
-            context="in-sample",
-        )
+        is_value = (self._finite_float(train_metrics.get(metric_key))
+                    if self.workflow_id == "rolling_validation"
+                    else self._required_metric(train_metrics, metric_key, context="in-sample"))
         oos_value = self._finite_float(oos_metrics.get(metric_key))
         ratio = np.nan
-        if oos_value is not None and is_value > 0.0 and oos_value > 0.0:
+        if oos_value is not None and is_value is not None and is_value > 0.0 and oos_value > 0.0:
             ratio = oos_value / is_value
 
         reasons: List[str] = []
         accepted = True
+        if is_value is None:
+            accepted = False
+            reasons.append(f"IS {self._objective_label(objective)} is unavailable")
         if oos_value is None:
             accepted = False
             reasons.append(f"OOS {self._objective_label(objective)} is unavailable")
@@ -2315,13 +2569,14 @@ class UnifiedPortfolioWFARunner:
         min_ratio = float(acceptance_cfg.get("min_oos_is_ratio", 0.7))
         if (
             oos_value is not None
+            and is_value is not None
             and is_value > 0.0
             and oos_value > 0.0
             and ratio < min_ratio
         ):
             accepted = False
             reasons.append(f"OOS/IS ratio < {min_ratio:g}")
-        elif oos_value is None or not (is_value > 0.0 and oos_value > 0.0):
+        elif oos_value is None or is_value is None or not (is_value > 0.0 and oos_value > 0.0):
             reasons.append("OOS/IS ratio diagnostic only")
 
         return {

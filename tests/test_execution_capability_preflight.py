@@ -48,6 +48,30 @@ def _preflight(**kwargs: Any) -> Any:
     return preflight_execution_capability(**kwargs)
 
 
+def test_cash_wfa_admission_uses_bounded_full_and_rejects_unsupported():
+    from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
+    from validation_workflow.WalkForwardEngine_validation_workflow import WalkForwardEngine
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+
+    loaded = ConfigLoader().load_config(str(REPO_ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
+    assert loaded is not None
+    request = WalkForwardEngine.admission_request(loaded.backtester_config["strategy_run_config"], loaded.wfa_config)
+    assert request["workflow"]["run_scope"] == "validation_train_window"
+    assert request["workflow"]["window"]["start"]
+    assert _preflight(engine_request=request, requested_materialization="full").result_materialization == "full"
+    for change in ("summary", "schema", "scope", "asof", "profile", "timing"):
+        altered = deepcopy(request)
+        kwargs = {}
+        if change == "summary": kwargs["requested_materialization"] = "summary_only"
+        if change == "schema": altered["simulation"]["cash_quantity_capability"]["schema_version"] = "cash_quantity_execution.v99"
+        if change == "scope": altered["workflow"]["run_scope"] = "statistics"
+        if change == "asof": altered["data_requirements"]["external_features"] = [{"alignment": {"policy_version": "asof_available.v1"}}]
+        if change == "profile": altered["strategy"]["strategy_profile_id"] = "pair_spread_portfolio"
+        if change == "timing": altered["simulation"]["cash_quantity_capability"]["execution_timing"]["mode"] = "scheduled_bar_proxy"
+        with pytest.raises(ExecutionCapabilityPreflightError):
+            _preflight(engine_request=altered, **kwargs)
+
+
 def _registry_supported_operation_usage_pairs() -> set[tuple[str, str]]:
     from backtester.ops.registry import build_registry
 
@@ -687,11 +711,7 @@ def test_app_preflight_rejection_preserves_code_and_skips_dataloader(
     )
     config_path = (
         REPO_ROOT
-        / "backtester"
-        / "contracts"
-        / "strategy"
-        / "examples"
-        / "strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests" / "fixtures" / "retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
 
     result = runtime.run_autorunner_config(

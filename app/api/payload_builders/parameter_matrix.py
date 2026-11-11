@@ -187,6 +187,7 @@ class _ParameterMatrixMixin:
         ranking_config_override: Optional[Dict[str, Any]] = None,
         acceptance_config_override: Optional[Dict[str, Any]] = None,
         reuse_research: bool = False,
+        projection: str = "full",
     ) -> Dict[str, Any]:
         return self._build_parameter_matrix_payload(
             run_id,
@@ -194,6 +195,7 @@ class _ParameterMatrixMixin:
             ranking_config_override=ranking_config_override,
             acceptance_config_override=acceptance_config_override,
             reuse_research=reuse_research,
+            projection=projection,
         )
 
     def load_persisted_parameter_matrix_payload(self, run_id: str) -> Dict[str, Any]:
@@ -388,11 +390,12 @@ class _ParameterMatrixMixin:
         ranking_config_override: Optional[Dict[str, Any]] = None,
         acceptance_config_override: Optional[Dict[str, Any]] = None,
         reuse_research: bool = False,
+        projection: str = "full",
     ) -> Dict[str, Any]:
         path = self._chart_path(run_id, "parameter_heatmap_payload.json")
         if (
             path.exists()
-            and not force
+            and not force and projection == "full"
             and ranking_config_override is None
             and acceptance_config_override is None
         ):
@@ -455,6 +458,7 @@ class _ParameterMatrixMixin:
                 ranking_config_override=ranking_config_override,
                 acceptance_config_override=acceptance_config_override,
                 reuse_research=reuse_research,
+                projection=projection,
                 strategy_summary=strategy_summary,
             )
             payload["schema_version"] = PARAMETER_HEATMAP_SCHEMA_VERSION
@@ -621,6 +625,7 @@ class _ParameterMatrixMixin:
         acceptance_config_override: Optional[Dict[str, Any]],
         reuse_research: bool = False,
         strategy_summary: Optional[Dict[str, Any]] = None,
+        projection: str = "full",
     ) -> Dict[str, Any]:
         matrix_summary_path, matrix_summary = self._load_portfolio_matrix_summary(
             run_id
@@ -659,7 +664,8 @@ class _ParameterMatrixMixin:
 
         param_axes = self._infer_param_axes(matrix_rows)
         authority_identity = None
-        if reuse_research and overview.get("result_type") == "cash_spot" and matrix_summary_path is not None:
+        cash_reader = getattr(self, "cash_trade_summary_reader", None)
+        if (reuse_research or cash_reader is not None) and overview.get("result_type") == "cash_spot" and matrix_summary_path is not None:
             record = self.registry.result_packages.verify_artifact_path(run_id, matrix_summary_path)
             raw = io_read_bytes(matrix_summary_path)
             if "sha256:" + hashlib.sha256(raw).hexdigest() != record["content_hash"] or json.loads(raw) != matrix_summary:
@@ -668,6 +674,16 @@ class _ParameterMatrixMixin:
             canonical_path = self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "canonical_result_bundle.json"
             canonical_record = self.registry.result_packages.verify_artifact_path(run_id, canonical_path)
             authority_identity = {"summary": record["content_hash"], "canonical": canonical_record["content_hash"]}
+            if cash_reader is not None and projection != "basic":
+                canonical_raw = io_read_bytes(canonical_path)
+                if "sha256:" + hashlib.sha256(canonical_raw).hexdigest() != canonical_record["content_hash"]:
+                    raise ResultPackageError("artifact_hash", "cash canonical changed during read")
+                canonical = json.loads(canonical_raw)
+                natives = canonical.get("candidates", [])
+                by_id = {item["strategy_id"]: item for item in natives}
+                if len(by_id) != len(natives):
+                    raise ResultPackageError("artifact_identity_mismatch", "duplicate native candidate")
+                matrix_rows = self._join_verified_cash_trade_metrics(run_id, matrix_rows, by_id, cash_reader)
         if overview.get("result_type") in {"cash_spot", "usdt_perpetual"}:
             payload = self._build_native_parameter_matrix_payload(
                 run_id=run_id, rows=matrix_rows, param_axes=param_axes,
@@ -675,7 +691,13 @@ class _ParameterMatrixMixin:
                 artifact_type=str(overview.get("artifact_type") or "native_account_bundle"),
                 ranking_config=ranking_config_override, acceptance_config=acceptance_config_override,
                 reuse_research=reuse_research and overview.get("result_type") == "cash_spot" and matrix_summary_path is not None,
-                strategy_summary=strategy_summary, authority_identity=authority_identity)
+                strategy_summary=strategy_summary, authority_identity=authority_identity,
+                basic=projection == "basic" and overview.get("result_type") == "cash_spot")
+            if authority_identity is not None:
+                payload["projection_authority"] = authority_identity
+            if projection == "basic" and overview.get("result_type") == "cash_spot":
+                payload["pre_review_acceptance_config"] = copy.deepcopy(acceptance_config_override or {})
+                payload["ranking_config"] = copy.deepcopy(ranking_config_override or {})
             payload["study_summary"]["mode"] = "selected_native_summary"
             return with_shared_metadata(payload)
 
@@ -766,6 +788,53 @@ class _ParameterMatrixMixin:
             }
         return with_shared_metadata(payload)
 
+    def _join_verified_cash_trade_metrics(self, run_id, rows, natives, reader):
+        """Join already-verified native trade reports before research classification."""
+        joined = []
+        for row in rows:
+            candidate = row.get("backtest_id")
+            native = natives.get(candidate)
+            if not native or native.get("strategy_id") != candidate:
+                raise ResultPackageError("artifact_identity_mismatch", "cash trade candidate differs")
+            if row.get("detail_available") is False or row.get("result_materialization") == "summary_only":
+                joined.append(dict(row))
+                continue
+            report = reader(run_id, candidate)
+            expected = {"run_id": run_id, "candidate_id": candidate,
+                "native_result_hash": native.get("run_validation", {}).get("result_validation", {}).get("result_hash"),
+                **{key: native.get(key) for key in ("request_hash", "source_bundle_id", "source_content_hash")}}
+            if any(not value or report.get(key) != value for key, value in expected.items()):
+                raise ResultPackageError("artifact_identity_mismatch", "cash trade report identity differs")
+            if row.get("Native_result_hash") not in (None, expected["native_result_hash"]):
+                raise ResultPackageError("artifact_identity_mismatch", "cash matrix native result differs")
+            result = dict(row)
+            trade = report.get("trade") or {}
+            result["cash_trade_summary_context"] = {**expected, "available": trade.get("available") is True,
+                "source_hashes": (report.get("source_hashes") or {}).get("trade", [])}
+            if trade.get("available") is True:
+                stats, metrics = trade.get("statistics") or {}, trade.get("cycle_metrics") or {}
+                count, factor = stats.get("completed_count"), stats.get("profit_factor")
+                win = metrics.get("completed_cycle_win_fraction") or {}
+                fraction, winning = win.get("value"), win.get("winning_count")
+                if (type(count) is not int or count < 0 or metrics.get("sample_count") != count
+                    or metrics.get("population") != "all_completed_native_cycles_excluding_open_cycles"
+                    or win.get("unit") != "fraction" or win.get("denominator") != count
+                    or type(winning) is not int or not 0 <= winning <= count
+                    or (fraction is None and not isinstance(win.get("reason"), str))
+                    or (fraction is not None and (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 <= fraction <= 1 or win.get("reason") is not None))
+                    or (factor is None and not isinstance(stats.get("profit_factor_reason"), str))
+                    or (factor is not None and (type(factor) not in (int, float) or not math.isfinite(factor) or factor < 0))
+                    or (count == 0 and (fraction is not None or factor is not None))):
+                    raise ResultPackageError("artifact_identity_mismatch", "cash trade report population invalid")
+                for key, alias, value in (("trade_count", "Trade_count", count), ("win_rate", "Win_rate", fraction), ("profit_factor", "Profit_factor", factor)):
+                    for field in (key, alias):
+                        existing = result.get(field)
+                        if existing is not None and existing != value:
+                            raise ResultPackageError("artifact_identity_mismatch", "cash trade metric conflicts with saved row")
+                        result[field] = value
+            joined.append(result)
+        return joined
+
     def _parameter_strategy_summary(
         self, run_id: str, overview: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -852,6 +921,7 @@ class _ParameterMatrixMixin:
         reuse_research: bool = False,
         strategy_summary: Optional[Dict[str, Any]] = None,
         authority_identity: Optional[Dict[str, Any]] = None,
+        basic: bool = False,
     ) -> Dict[str, Any]:
         axis_values = {}
         for axis in param_axes:
@@ -913,6 +983,15 @@ class _ParameterMatrixMixin:
             "generated_at": self._now_iso(),
         }
 
+        if basic:
+            payload["projection_readiness"] = {"trade_summary": "pending", "research": "pending"}
+            payload["study_summary"]["accepted_candidate_count"] = None
+            payload["study_summary"]["cluster_count"] = None
+            payload["shortlist_rows"] = []
+            for row in payload["rows"]:
+                for key in ("profit_factor", "win_rate", "trade_count", "Profit_factor", "Win_rate", "Trade_count", "Avg_trade_return", "cash_trade_summary_context", "pre_review_status", "acceptance", "acceptance_basis", "acceptance_reason", "robust_score", "local_plateau_score"):
+                    row.pop(key, None)
+            return payload
         payload["research_projection_version"] = "saved_candidate_research.v1"
         if len(rows) > 1 and param_axes:
             builder = getattr(self, "heatmap_builder", None)
@@ -968,6 +1047,11 @@ class _ParameterMatrixMixin:
                         "research_basis", "ranking_config", "pre_review_acceptance_config",
                         "wfa_pack_previews", "wfa_pack_strategies", "default_wfa_pack_strategy"):
                 payload[key] = research[key]
+            source_rows = {str(row.get("backtest_id")): row for row in rows}
+            for item in payload["shortlist_rows"]:
+                source = source_rows.get(str(item.get("backtest_id")), {})
+                if "cash_trade_summary_context" in source:
+                    item["cash_trade_summary_context"] = copy.deepcopy(source["cash_trade_summary_context"])
             payload["search_source_options"].append({"id": "accepted_candidates", "label": "符合回測內條件"})
             payload["study_summary"].update(
                 best_robust_score=research["study_summary"]["best_robust_score"],

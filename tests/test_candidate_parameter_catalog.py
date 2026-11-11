@@ -212,3 +212,13 @@ def test_catalog_recovery_never_bypasses_full_source_admission(tmp_path):
     with pytest.raises(CompositionSourceError) as failure:
         views.selection(run, ids[0])
     assert failure.value.code == "source_provenance_missing"
+
+def test_legacy_empty_semantic_fields_preserves_declared_combo():
+    candidate = 'example:parameter_matrix:opaque'
+    package = {'run_id': 'r', 'candidates': [{'candidate_id': candidate}], 'artifacts': [{'schema_version': 'portfolio_matrix_summary.v1'}]}
+    summary = {'run_id': 'r', 'rows': [{'strategy_id': candidate, 'backtest_id': candidate, 'semantic_fields': [], 'semantic_combo': {'short': 10, 'long': 200}}]}
+    rows = candidate_parameter_rows(package, lambda _: summary, 'Example')
+    assert rows[0]['parameters'] == {'short': 10, 'long': 200}
+    summary['rows'][0]['semantic_fields'] = ['other']
+    with pytest.raises(ValueError, match='names and values disagree'):
+        candidate_parameter_rows(package, lambda _: summary, 'Example')

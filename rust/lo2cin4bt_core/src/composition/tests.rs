@@ -6,6 +6,40 @@ use chrono::{TimeZone, Utc};
 use super::*;
 use crate::statistics::{average_ranks, correlation, rolling_correlation};
 
+#[test]
+fn signed_receivable_is_separate_from_cash_and_must_reconcile() {
+    let mut v = input();
+    for source in &mut v.sources {
+        for row in &mut source.observations {
+            row.cash_weight = Some(0.35);
+            row.receivable_weight = Some(0.05);
+        }
+    }
+    let result = compose(v.clone(), &|| false, &|_, _, _| {}).unwrap();
+    assert_abs_diff_eq!(result.rows[0].cash_weight.unwrap(), 0.35, epsilon = 1e-10);
+    assert_abs_diff_eq!(result.rows[0].receivable_weight.unwrap(), 0.05, epsilon = 1e-10);
+    v.sources[0].observations[0].receivable_weight = Some(0.04);
+    assert!(compose(v, &|| false, &|_, _, _| {}).is_err());
+}
+
+#[test]
+fn dividend_income_reconciles_without_becoming_trade_pnl() {
+    let mut v = input();
+    let mut s = with_cash(source("a", &[100., 102., 102.], 3600, 10000), 0, None);
+    let ledger = s.attribution.as_mut().unwrap();
+    ledger.flows[1].gross_pnl = 0.0;
+    ledger.account_income.push(SourceAccountIncome {observation_index:1, dividend_income:2.0,
+        withholding_tax:None, tax_policy:"not_modeled".into()});
+    v.sources = vec![s];
+    v.config.mode = AllocationMode::InitialOnly;
+    v.config.rebalance_schedule = None;
+    let result = compose(v.clone(), &|| false, &|_, _, _| {}).unwrap();
+    assert_abs_diff_eq!(result.cash_attribution.account_dividend_net_income_total.value.unwrap(), 2.0, epsilon=1e-10);
+    assert_abs_diff_eq!(result.attributed_trades[0].net_pnl, 0.0, epsilon=1e-10);
+    v.sources[0].attribution.as_mut().unwrap().account_income[0].withholding_tax = Some(0.0);
+    assert!(compose(v, &|| false, &|_, _, _| {}).is_err());
+}
+
 fn with_cash(mut s: StrategySource, entry: i64, exit: Option<i64>) -> StrategySource {
     let flows = s
         .observations
@@ -21,12 +55,14 @@ fn with_cash(mut s: StrategySource, entry: i64, exit: Option<i64>) -> StrategySo
             },
             trade_cost: 0.0,
             borrow_cost: 0.0,
+            funding_pnl: 0.0,
             entry_notional: if i == 0 { 100.0 } else { 0.0 },
         })
         .collect();
     s.attribution = Some(SourceAttribution {
         starting_nav: s.observations[0].nav,
         flows,
+        account_income: Vec::new(),
         cycles: vec![AttributionCycle {
             trade_id: "position_1".into(),
             asset: "ASSET".into(),
@@ -212,6 +248,8 @@ fn source(id: &str, values: &[f64], seconds: u32, weight_bps: u32) -> StrategySo
                 long_exposure: Some(0.6),
                 short_exposure: Some(0.0),
                 cash_weight: Some(0.4),
+                receivable_weight: None,
+                position_value_weight: None, valuation_basis: crate::composition::PositionValuationBasis::MarketValue,
                 asset_weights: Some(BTreeMap::from([("ASSET".into(), 0.6)])),
             })
             .collect(),
@@ -621,3 +659,22 @@ fn shared_metrics_refactor_preserves_existing_batch_calculation() {
 
 #[path = "tests_metrics_v2.rs"]
 mod metrics_v2;
+
+#[test]
+fn derivative_position_value_is_not_notional_and_funding_stays_separate() {
+    let mut v=input();let mut source=with_cash(source("a",&[100.,102.,102.],3600,10000),0,None);
+    for row in &mut source.observations {
+        row.long_exposure=Some(1.2);row.short_exposure=Some(0.0);row.cash_weight=Some(0.99);
+        row.position_value_weight=Some(0.01);row.valuation_basis=PositionValuationBasis::SeparatePositionValue;
+        row.asset_weights=Some(BTreeMap::from([("ASSET".into(),1.2)]));
+    }
+    source.attribution.as_mut().unwrap().flows[1].gross_pnl=0.0;
+    source.attribution.as_mut().unwrap().flows[1].funding_pnl=2.0;
+    v.sources=vec![source];v.config.mode=AllocationMode::InitialOnly;v.config.rebalance_schedule=None;
+    let result=compose(v.clone(),&||false,&|_,_,_|{}).unwrap();
+    assert_abs_diff_eq!(result.rows[0].long_exposure.unwrap(),1.2,epsilon=1e-10);
+    assert_abs_diff_eq!(result.rows[0].position_value_weight.unwrap(),0.01,epsilon=1e-10);
+    assert_abs_diff_eq!(result.cash_attribution.source_funding_pnl_total.value.unwrap(),2.0,epsilon=1e-10);
+    v.sources[0].observations[0].position_value_weight=Some(0.02);
+    assert!(compose(v,&||false,&|_,_,_|{}).is_err());
+}

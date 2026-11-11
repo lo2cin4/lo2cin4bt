@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 #[path = "perpetual_trade_percentage.rs"]
 mod percentage;
 
+pub(crate) fn verified_percentage_cycles(input:&TradeReportInput,e:&serde_json::Value)->Result<serde_json::Value,String> {
+    percentage::verified_cycles(input,e).map_err(str::to_owned)
+}
+
 pub(crate) fn summarize_percentages(values: &[f64]) -> serde_json::Value {
     percentage::summarize(values)
 }

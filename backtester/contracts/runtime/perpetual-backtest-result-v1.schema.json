@@ -257,6 +257,7 @@
     "summary": {
       "type": "object",
       "additionalProperties": false,
+      "dependentRequired": {"wfa_viability": ["valuation_boundary_contract"]},
       "required": [
         "terminal",
         "actual_fills",
@@ -270,6 +271,23 @@
         "closed_trade_statistics_available"
       ],
       "properties": {
+        "valuation_boundary_contract": {"const": "source_cut_before_later_open.v1"},
+        "wfa_viability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema_version", "active_executed_session_count", "exposed_session_count", "scored_session_count", "exposure_ratio", "nonzero_return_days", "activity_semantics", "exposure_semantics", "returns_semantics"],
+          "properties": {
+            "schema_version": {"const": "perpetual_wfa_viability.v1"},
+            "active_executed_session_count": {"type": "integer", "minimum": 0},
+            "exposed_session_count": {"type": "integer", "minimum": 0},
+            "scored_session_count": {"type": "integer", "minimum": 1},
+            "exposure_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+            "nonzero_return_days": {"type": "integer", "minimum": 0},
+            "activity_semantics": {"const": "distinct_scored_sessions_with_executed_fills"},
+            "exposure_semantics": {"const": "session_close_position_or_executed_fill"},
+            "returns_semantics": {"const": "native_session_close_returns_excluding_first_anchor"}
+          }
+        },
         "display_timing": { "type": ["object", "null"] },
         "terminal": {
           "type": "object",

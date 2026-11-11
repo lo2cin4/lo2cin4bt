@@ -73,6 +73,28 @@ pub(super) fn digest(file: &mut File, cancelled: &dyn Fn() -> bool) -> Result<St
     Ok(format!("sha256:{:x}", hash.finalize()))
 }
 
+pub(super) fn read_control_json(root:&Path, reference:&FileRef, cancelled:&dyn Fn()->bool)->Result<Value,String> {
+    if reference.row_count!=1 || reference.selected_rows!=1 {
+        return Err("cash control file row count invalid".into());
+    }
+    read_control_collection(root,reference,cancelled)
+}
+
+pub(super) fn read_control_collection(root:&Path, reference:&FileRef, cancelled:&dyn Fn()->bool)->Result<Value,String> {
+    if reference.size_bytes>16*1024*1024 || reference.selected_rows!=reference.row_count || reference.row_count>50_000 {
+        return Err("cash control file budget or row count invalid".into());
+    }
+    let path=confined(root,&reference.relative_path)?;
+    let mut file=File::open(path).map_err(|e|e.to_string())?;
+    if file.metadata().map_err(|e|e.to_string())?.len()!=reference.size_bytes || digest(&mut file,cancelled)?!=reference.content_hash {
+        return Err("cash control file hash/size mismatch".into());
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    let mut bytes=Vec::new();file.read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if digest(&mut file,cancelled)?!=reference.content_hash {return Err("cash control file changed while reading".into());}
+    serde_json::from_slice(&bytes).map_err(|e|e.to_string())
+}
+
 fn cell(array: &dyn Array, row: usize) -> Result<Value, String> {
     if array.is_null(row) {
         return Ok(Value::Null);

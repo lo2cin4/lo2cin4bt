@@ -6,6 +6,106 @@ import pytest
 from app.api.cash_analysis_contract import CashAnalysisContract
 
 
+def test_request_scope_manifest_index_and_canonical_isolation(tmp_path, monkeypatch):
+    import os
+    from app.runtime.result_package import ResultPackageStore, ResultPackageError, _read_scope_state
+    from app.api.service import _matrix_executable_read_scope, _matrix_canonical_scope, _verified_matrix_canonical
+    store = ResultPackageStore(tmp_path)
+    paths = []
+    for cid in ('c-1', 'c-2'):
+        path = tmp_path / (cid + '.json')
+        path.write_text(json.dumps({'schema_version':'candidate_detail_artifact.v1',
+            'contract_id':'lo2cin4bt.candidate_detail_artifact.v1', 'run_id':'run-1',
+            'backtest_id':cid, 'rows':[{'value':1}]}), encoding='utf8')
+        paths.append({'path':path, 'artifact_type':'candidate_detail_json', 'schema_version':'candidate_detail_artifact.v1', 'row_count':1, 'candidate_id':cid})
+    store.publish(run_id='run-1', workflow='matrix', candidates=[{'candidate_id':'c-1'}, {'candidate_id':'c-2'}], artifacts=paths)
+    commit = store.commit_path('run-1'); original_commit = commit.read_bytes(); stamp = commit.stat().st_mtime_ns
+    calls = []; validate = store._validate_manifest
+    def counted(*args):
+        calls.append(1)
+        return validate(*args)
+    monkeypatch.setattr(store, '_validate_manifest', counted)
+    with store.read_scope(), _matrix_executable_read_scope():
+        first = store.require_candidate('run-1', 'c-1'); first['artifact_refs'].clear()
+        assert store.require_candidate('run-1', 'c-1')['artifact_refs']
+        assert store.require_candidate('run-1', 'c-2')['candidate_id'] == 'c-2'
+        record = store.require_artifact_path('run-1', paths[0]['path']); record['content_hash'] = 'corrupt'
+        assert store.verify_artifact_path('run-1', paths[0]['path'])['content_hash'] != 'corrupt'
+        _, parsed = _verified_matrix_canonical(store, 'run-1', paths[0]['path'])
+        assert parsed['backtest_id'] == 'c-1'
+        original = paths[0]['path'].read_bytes(); art_stamp = paths[0]['path'].stat().st_mtime_ns
+        paths[0]['path'].write_bytes(b'X' + original[1:]); os.utime(paths[0]['path'], ns=(art_stamp, art_stamp))
+        with pytest.raises(ResultPackageError, match='artifact_hash'):
+            _verified_matrix_canonical(store, 'run-1', paths[0]['path'])
+        paths[0]['path'].write_bytes(original)
+        commit.write_bytes(original_commit.replace(b'committed', b'corrupt!!', 1)); os.utime(commit, ns=(stamp, stamp))
+        with pytest.raises(ResultPackageError): store.require_candidate('run-1', 'c-1')
+        commit.write_bytes(original_commit)
+    assert _read_scope_state.get() is None and _matrix_canonical_scope.get() is None
+    paths[0]['path'].write_bytes(b'X' + original[1:]); os.utime(paths[0]['path'], ns=(art_stamp, art_stamp))
+    with store.read_scope(), _matrix_executable_read_scope():
+        with pytest.raises(ResultPackageError, match='artifact_hash'):
+            _verified_matrix_canonical(store, 'run-1', paths[0]['path'])
+    paths[0]['path'].write_bytes(original)
+    with pytest.raises(RuntimeError):
+        with store.read_scope(), _matrix_executable_read_scope():
+            raise RuntimeError('scope error')
+    assert _read_scope_state.get() is None and _matrix_canonical_scope.get() is None
+    before = len(calls)
+    with store.read_scope(): store.require_candidate('run-1', 'c-1')
+    assert len(calls) == before + 1
+
+
+def test_matrix_executable_scope_rechecks_new_request_and_resets(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from pathlib import Path
+    from app.api import service
+    from app.runtime.result_package import ResultPackageError
+
+    image = tmp_path / "engine.exe"
+    image.write_bytes(b"abcd")
+    proc = SimpleNamespace(pid=42, args=[str(image)], poll=lambda: None)
+    calls = []
+    original = Path.read_bytes
+    def counted(path):
+        calls.append(path)
+        return original(path)
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    with service._matrix_executable_read_scope():
+        first = service._matrix_executable_hash(proc, image)
+        assert service._matrix_executable_hash(proc, image) == first
+        assert len(calls) == 1
+        other = SimpleNamespace(pid=43, args=[str(image)], poll=lambda: None)
+        with pytest.raises(ResultPackageError, match="engine_identity_changed"):
+            service._matrix_executable_hash(other, image)
+    stamp = image.stat().st_mtime_ns
+    image.write_bytes(b"wxyz")
+    os.utime(image, ns=(stamp, stamp))
+    with service._matrix_executable_read_scope():
+        assert service._matrix_executable_hash(proc, image) != first
+    assert len(calls) == 2
+    with pytest.raises(RuntimeError):
+        with service._matrix_executable_read_scope():
+            raise RuntimeError("reset")
+    assert service._matrix_executable_scope.get() is None
+    from concurrent.futures import ThreadPoolExecutor
+    def one_request():
+        with service._matrix_executable_read_scope():
+            return service._matrix_executable_hash(proc, image)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        digests = list(executor.map(lambda _: one_request(), range(2)))
+    assert digests[0] == digests[1] != first
+    assert len(calls) == 4
+
+
+def test_cash_mark_is_strictly_bound_to_actual_request():
+    request = "candidate:validation_test_window:2019-07-19:2026-07-31"
+    assert CashAnalysisContract._mark_matches_request(request + "::valuation_mark:1:x", request)
+    assert not CashAnalysisContract._mark_matches_request("candidate::valuation_mark:1:x", request)
+    assert not CashAnalysisContract._mark_matches_request(request + "x::valuation_mark:1:x", request)
+
+
 def test_financial_evidence_binds_fill_and_split_order(tmp_path):
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -86,7 +186,10 @@ def test_summary_cache_parity_and_dependency_invalidation(tmp_path, monkeypatch)
             digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
             if digest != expected[path]: raise ResultPackageError("artifact_hash", str(path))
             return {"content_hash": digest}
-    process = SimpleNamespace(pid=123, poll=lambda: None)
+        def read_verified_json_bytes(self, run, path):
+            record = self.verify_artifact_path(run, path)
+            return record, Path(path).read_bytes()
+    process = SimpleNamespace(pid=123, args=[str(exe)], poll=lambda: None)
     monkeypatch.setattr(bridge, "_ENGINE_SERVICE_BIN", exe)
     monkeypatch.setattr(bridge, "_ENGINE_SERVICE_CLIENT", SimpleNamespace(process=process))
     service = AppAPIService.__new__(AppAPIService)
@@ -126,3 +229,24 @@ def test_summary_cache_parity_and_dependency_invalidation(tmp_path, monkeypatch)
     assert len(calls) == before + 2  # unavailable equity is not cached
     with pytest.raises(ValueError, match="view must"):
         service.cash_analysis(run, cid, view="invalid")
+
+    # Trade-only cache never supplies or consumes a full-equity report.
+    import copy
+    full["equity"] = {"schema_version": "cash_equity_report.v1", "available": True, "reason": None}
+    full["trade"]["available"] = True
+    modes = []
+    def load_mode(_self, _run, _candidate, *, trade_only=False):
+        modes.append(trade_only)
+        result = copy.deepcopy(full)
+        if trade_only:
+            result["equity"] = {"schema_version": "cash_equity_report.v1", "available": False, "reason": "trade_only_view"}
+        return result
+    monkeypatch.setattr(CashAnalysisContract, "load", load_mode)
+    commit.write_text('{"version":4}')
+    assert service._cash_analysis_summary(run, cid, trade_only=True)["equity"]["reason"] == "trade_only_view"
+    assert service._cash_analysis_summary(run, cid, trade_only=True)["equity"]["reason"] == "trade_only_view"
+    assert service.cash_analysis(run, cid, view="summary")["equity"]["available"] is True
+    assert modes == [True, False]
+    artifact.write_text('{"value":2}')
+    with pytest.raises(ResultPackageError, match="artifact_hash"):
+        service._cash_analysis_summary(run, cid, trade_only=True)

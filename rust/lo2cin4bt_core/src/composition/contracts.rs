@@ -83,6 +83,14 @@ pub enum ValuationMode {
     UnconvertedReturnIndex,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PositionValuationBasis {
+    #[default]
+    MarketValue,
+    SeparatePositionValue,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavObservation {
@@ -95,6 +103,14 @@ pub struct NavObservation {
     pub long_exposure: Option<f64>,
     pub short_exposure: Option<f64>,
     pub cash_weight: Option<f64>,
+    /// Signed accrued corporate-action claims, separate from spendable cash.
+    #[serde(default)]
+    pub receivable_weight: Option<f64>,
+    /// The position's actual contribution to NAV, not its notional exposure.
+    #[serde(default)]
+    pub position_value_weight: Option<f64>,
+    #[serde(default)]
+    pub valuation_basis: PositionValuationBasis,
     /// Signed, drifted holdings at this observation (not future targets).
     pub asset_weights: Option<BTreeMap<String, f64>>,
 }
@@ -144,8 +160,21 @@ pub struct SourcePnl {
     pub gross_pnl: f64,
     pub trade_cost: f64,
     pub borrow_cost: f64,
+    /// Signed source funding credit/charge, separate from trade and borrow costs.
+    #[serde(default)]
+    pub funding_pnl: f64,
     /// New opening/addition fills only, not current market value or cost basis.
     pub entry_notional: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAccountIncome {
+    pub observation_index: usize,
+    /// Signed dividend entitlement; payment itself is a balance transfer.
+    pub dividend_income: f64,
+    pub withholding_tax: Option<f64>,
+    pub tax_policy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +183,8 @@ pub struct SourceAttribution {
     pub starting_nav: f64,
     pub cycles: Vec<AttributionCycle>,
     pub flows: Vec<SourcePnl>,
+    #[serde(default)]
+    pub account_income: Vec<SourceAccountIncome>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -169,6 +200,7 @@ pub struct AttributedTrade {
     pub gross_pnl: f64,
     pub source_trade_cost: f64,
     pub source_borrow_cost: f64,
+    pub source_funding_pnl: f64,
     pub net_pnl: f64,
     pub scaled_new_entry_notional: f64,
 }
@@ -177,12 +209,16 @@ pub struct AttributedTrade {
 pub struct PeriodCashAttributionRow {
     pub time_ms: i64,
     pub source_index: usize,
-    pub trade_id: String,
+    pub trade_id: Option<String>,
     pub scope: &'static str,
     pub gross_pnl: f64,
     pub source_trade_cost: f64,
     pub source_borrow_cost: f64,
+    pub source_funding_pnl: f64,
     pub net_pnl: f64,
+    pub account_income: Option<f64>,
+    pub withholding_tax: Option<f64>,
+    pub tax_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,6 +230,9 @@ pub struct CashAttribution {
     pub payoff_ratio: MetricValue,
     pub source_trade_cost_total: MetricValue,
     pub source_borrow_cost_total: MetricValue,
+    pub source_funding_pnl_total: MetricValue,
+    pub account_dividend_net_income_total: MetricValue,
+    pub account_dividend_tax_policy: &'static str,
     pub basis: &'static str,
     pub missing_sources: Vec<usize>,
     pub closed_count: usize,
@@ -310,6 +349,9 @@ pub struct CompositionRow {
     pub long_exposure: Option<f64>,
     pub short_exposure: Option<f64>,
     pub cash_weight: Option<f64>,
+    pub receivable_weight: Option<f64>,
+    pub position_value_weight: Option<f64>,
+    pub valuation_basis: PositionValuationBasis,
     pub asset_weights: Option<BTreeMap<String, f64>>,
 }
 

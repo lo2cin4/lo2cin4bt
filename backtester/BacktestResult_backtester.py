@@ -36,6 +36,7 @@ class CashLedgerOnlyResult:
     nav_atoms: str | None = None
     receivable_atoms: str | None = None
     account_scope: str = "single_instrument"
+    trade_summary: Dict[str, Any] | None = None
 
     @classmethod
     def from_rust_result(
@@ -129,6 +130,16 @@ class CashLedgerOnlyResult:
             for name in lineage_fields
         ):
             raise ValueError("filled cash ledger is missing sealed execution lineage")
+        summary = payload.get("trade_summary")
+        if summary is not None:
+            if not isinstance(summary, dict) or not isinstance(summary.get("available"), bool):
+                raise ValueError("cash ledger trade summary invalid")
+            if summary["available"]:
+                counts = [summary.get(key) for key in ("completed_count", "winning_count", "open_count")]
+                if any(type(value) is not int or value < 0 for value in counts) or counts[1] > counts[0]:
+                    raise ValueError("cash ledger trade summary counts invalid")
+            if "execution_projection" not in artifacts:
+                summary = None  # Legacy responses without a bound projection cannot supply counts.
         return cls(
             schema_version=payload["schema_version"],
             result_type="cash_ledger_only",
@@ -148,6 +159,7 @@ class CashLedgerOnlyResult:
             nav_atoms=normalized_atoms.get("nav_atoms"),
             receivable_atoms=normalized_atoms.get("receivable_atoms"),
             account_scope=str(payload.get("account_scope") or "single_instrument"),
+            trade_summary=dict(summary) if summary is not None else None,
             performance_claims=False,
             artifacts={key: dict(value) for key, value in artifacts.items()},
             execution_source_row_id=str(payload.get("execution_source_row_id") or ""),

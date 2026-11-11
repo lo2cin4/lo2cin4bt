@@ -71,7 +71,7 @@ def candidate_parameter_rows(
                     or any(not isinstance(field, str) for field in fields)
                     or len(set(fields)) != len(fields)
                     or not isinstance(combo, dict)
-                    or set(fields) != set(combo)
+                    or (fields and set(fields) != set(combo))
                 ):
                     raise ValueError("Candidate parameter names and values disagree")
                 accept_params(key, combo)
@@ -95,21 +95,46 @@ def candidate_parameter_rows(
     result = []
     for key in sorted(identities):
         params = parameters.get(key, {})
+        config = configs.get(key, {})
+        platform = config.get("platform")
+        fixed_config = (
+            package.get("workflow") == "single_backtest"
+            and isinstance(platform, dict)
+            and platform.get("workflow_id") == "single_backtest"
+            and config.get("parameter_domains") == {}
+            and key.endswith(":single_backtest:fixed")
+        )
+        if fixed_config and params:
+            raise ValueError(f"Ambiguous candidate parameters: {key}")
         status = (
             "available"
             if params
             else (
                 "fixed"
-                if key in parameters and key.endswith(":fixed")
+                if fixed_config or (
+                    package.get("workflow") == "single_backtest"
+                    and not config
+                    and key in parameters
+                    and key.endswith(":single_backtest:fixed")
+                )
                 else "unavailable"
             )
         )
+        logic = []
+        if fixed_config:
+            from .metrics_contract_payload import MetricsContractPayloadService
+
+            logic = [
+                step for step in MetricsContractPayloadService._strategy_logic_steps(config)
+                if step["kind"] == "Indicator"
+            ]
         result.append(
             {
                 "candidate_id": key,
                 "label": labels.get(key) or run_label or key,
                 "parameters": params,
                 "parameter_status": status,
+                **({"strategy_logic": logic} if logic else {}),
             }
         )
     return result

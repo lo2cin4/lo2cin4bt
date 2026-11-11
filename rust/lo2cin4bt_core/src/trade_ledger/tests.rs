@@ -844,3 +844,23 @@ fn staged_ledger_finish_cancellation_returns_no_successful_sources() {
     ledger.checkpoint("1970-01-01T00:00:00Z",100.0).unwrap();
     assert!(ledger.finish_output(100.0,&||true,&|_|panic!("no progress after cancellation")).unwrap_err().0.contains("canceled"));
 }
+
+#[test]
+fn closed_million_capital_has_no_open_pnl_despite_cancellation() {
+    let start = 1_000_000.0;
+    let mut end = start;
+    let mut ledger = AssetTradeLedger::new(start).unwrap();
+    execute(&mut ledger, "t1", &w(&[]), &w(&[("A", 1.0)]), start, 0.0);
+    for _ in 0..100 {
+        end += 10.1;
+        ledger.accrue(&w(&[("A", 10.1)]), &w(&[]), None, end).unwrap();
+    }
+    execute(&mut ledger, "t2", &w(&[("A", 1.0)]), &w(&[]), end, 0.0);
+    let tables = ledger.finish(end).unwrap();
+    assert!((end - start - n(&tables.summary[0], "Closed_net_pnl")).abs() > 1e-9);
+    assert_eq!(n(&tables.summary[0], "Open_cycle_net_pnl"), 0.0);
+    validate_ledger_tables(view(&tables)).unwrap();
+    let mut bad = tables.summary.clone();
+    bad[0].insert("Open_cycle_net_pnl".into(), json!(1.0));
+    assert!(validate_ledger_tables(LedgerTableView { summary: &bad, ..view(&tables) }).is_err());
+}

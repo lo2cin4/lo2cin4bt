@@ -300,3 +300,81 @@ def test_cash_nonfinancial_opening_anchor_normalization_preserves_strict_nav():
     bad[1]["financial_valuation"] = True
     with pytest.raises(ValueError):
         _normalize_cash_opening_anchors(copy.deepcopy(original), bad, "2018-06-19")
+
+@pytest.mark.parametrize("policy_case", ["absent", "partial", "present", "invalid"])
+def test_prepare_initial_source_policies_are_authoritative(monkeypatch, policy_case):
+    from backtester import InitialHoldBenchmark_backtester as initial
+    from backtester import EngineRequest_backtester as engine
+
+    root = Path("backtester/contracts/strategy/examples")
+    read = lambda p: json.loads(p.read_text(encoding="utf-8-sig"))
+    primary_config = read(root / "strategy-run-us-etf-yfinance-daily-selection-timing-momentum-sma-example.json")
+    source_config = read(root / "strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json")
+    primary = engine.build_engine_request(primary_config)
+    primary["workflow"]["window"] = dict(history_start="2018-06-19", start="2018-06-19", end="2026-07-31")
+    source_request = engine.build_engine_request(source_config)
+    source_cap = source_request["simulation"]["cash_quantity_capability"]
+    symbol = source_config["universe"]["symbols"][0]
+    sample = dict(stock_price_basis_policy=copy.deepcopy(source_cap["stock_price_basis_policy"]), corporate_actions=copy.deepcopy(source_cap["corporate_actions"]))
+    primary["simulation"]["cash_quantity_capability"]["instrument_policies"] = {"VOO": sample}
+    if policy_case == "absent":
+        source_cap.pop("instrument_policies", None)
+    else:
+        source_cap["instrument_policies"] = ({s: sample for s in source_config["universe"]["symbols"]} if policy_case == "present" else {symbol: sample})
+        if policy_case == "invalid":
+            source_cap["instrument_policies"]["INVALID"] = sample
+    source = dict(config=source_config, request=source_request)
+    monkeypatch.setattr(initial, "resolve_source", lambda *args: source)
+    monkeypatch.setattr(initial, "registry_config", lambda *args: primary_config)
+    actual_build = engine.build_engine_request
+    class ReachedBuild(Exception):
+        pass
+    def checked_build(config, **kwargs):
+        cap = config["simulation"]["cash_quantity_capability"]
+        try:
+            actual_build(config, **kwargs)
+        except ValueError as exc:
+            if policy_case == "invalid" and "instrument_policies contains unknown symbol" in str(exc):
+                raise ReachedBuild()
+            raise
+        if policy_case == "invalid":
+            pytest.fail("invalid source policy was accepted")
+        if policy_case == "absent":
+            assert "instrument_policies" not in cap
+        else:
+            assert cap["instrument_policies"] == source_cap["instrument_policies"]
+        raise ReachedBuild()
+    monkeypatch.setattr(engine, "build_engine_request", checked_build)
+    declaration = dict(kind="buy_and_hold", weights={symbol: 1}, execution_policy="first_session_close.v1")
+    with pytest.raises(ReachedBuild):
+        initial.prepare_initial(None, "primary", "candidate", declaration, primary, {}, None, {}, None, [])
+
+
+@pytest.mark.parametrize("case", ["matching", "different", "ordinary", "bad_context"])
+def test_prepare_initial_wfa_acquisition_bounds(monkeypatch, case):
+    from backtester import InitialHoldBenchmark_backtester as initial
+    from backtester import EngineRequest_backtester as engine
+
+    path = Path("backtester/contracts/strategy/examples/strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json")
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    primary = engine.build_engine_request(config)
+    window = {"history_start": "2020-10-12", "start": "2020-10-12", "end": "2023-08-31"}
+    primary["workflow"]["window"] = window
+    source_config = copy.deepcopy(config)
+    source_config["data"].update(start_date="2020-10-12", end_date="2023-08-31" if case in ("matching", "bad_context") else "2024-01-01")
+    source = {"run_id": "other" if case == "different" else "primary", "config": source_config, "request": primary}
+    monkeypatch.setattr(initial, "resolve_source", lambda *args: source)
+    monkeypatch.setattr(initial, "registry_config", lambda *args: config)
+    context = {"normalized_strategy_run": {"data": {"start_date": "2015-01-01", "end_date": "2026-08-01"}}}
+    if case == "ordinary": context = None
+    if case == "bad_context": context["normalized_strategy_run"]["data"].pop("end_date")
+    class ReachedBuild(Exception): pass
+    def check_build(actual, **kwargs):
+        expected = ("2015-01-01", "2026-08-01") if case == "matching" else ("2020-10-12", "2024-01-01")
+        assert (actual["data"]["start_date"], actual["data"]["end_date"]) == expected
+        assert actual["data"]["evaluation_window"] == {"history_start": window["history_start"], "score_start": window["start"], "score_end": window["end"]}
+        raise ReachedBuild()
+    monkeypatch.setattr(engine, "build_engine_request", check_build)
+    declaration = {"kind": "buy_and_hold", "weights": {"QQQ": 1}, "execution_policy": "first_session_close.v1"}
+    with pytest.raises(ValueError if case == "bad_context" else ReachedBuild):
+        initial.prepare_initial(None, "primary", "candidate", declaration, primary, {}, None, {}, None, [], verified_wfa_context=context)

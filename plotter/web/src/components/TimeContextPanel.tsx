@@ -1,4 +1,4 @@
-import {ResultSource} from './ResultSources'
+
 import { SectionCard } from './SectionCard'
 import { InfoHint } from './InfoHint'
 import { useAppStore } from '../store'
@@ -63,7 +63,7 @@ export function TimeContextPanel({ summary = {}, compact = true, embedded=false 
           <span>{row.label} {row.hint ? <InfoHint label={row.label} body={row.hint} /> : null}</span>
           <strong>{row.value}</strong>
         </div>)}
-        <ResultSource label={language==='zh-Hant'?'時間與年化來源':'Time and annualization source'} data={{time_context:context,annualization:summary.annualization}} />
+
   </>
   if (embedded) return <div className="time-context-facts" data-testid="time-context-panel">{contents}</div>
   if (compact) {

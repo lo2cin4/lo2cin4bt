@@ -12,7 +12,7 @@ import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
-import { ResultSource } from '../components/ResultSources'
+
 import { Plot, preloadPlotly } from '../components/LazyPlot'
 import { MetricsSeriesConfirmDialog } from '../components/MetricsSeriesConfirmDialog'
 import { MissingState } from '../components/MissingState'
@@ -616,22 +616,11 @@ export function MetricsOverviewPage() {
   const [loadAll, setLoadAll] = useState(false)
   const [pendingSelectAllIds, setPendingSelectAllIds] = useState<string[] | null>(null)
 
+  const runId = search.runId || ''
+  const hasResolvedRun = Boolean(runId)
   useEffect(() => {
-    preloadPlotly()
-  }, [])
-
-  const runsQuery = useQuery({
-    queryKey: ['metrics-runs'],
-    queryFn: api.metricsRuns,
-    staleTime: 60000,
-  })
-  const availableRunIds = useMemo(
-    () => (runsQuery.data || []).map((run: any) => run.run_id),
-    [runsQuery.data],
-  )
-  const requestedRunId = search.runId || selectedMetricsRunId || ''
-  const runId = requestedRunId || runsQuery.data?.[0]?.run_id || ''
-  const hasResolvedRun = Boolean(runId && availableRunIds.includes(String(runId)))
+    if (runId) preloadPlotly()
+  }, [runId])
   const overviewQuery = useQuery({
     queryKey: ['metrics-overview', runId],
     queryFn: ({ signal }) => api.metricsOverview(runId, signal),
@@ -665,14 +654,6 @@ export function MetricsOverviewPage() {
     staleTime: 60000,
     gcTime: 0,
   })
-
-  useEffect(() => {
-    if (!runsQuery.data?.length || requestedRunId) return
-    const initialRunId = runsQuery.data[0].run_id
-    setSelectedMetricsRunId(initialRunId)
-    setSelectedBacktestId('')
-    navigate({ to: '/metrics', search: { runId: initialRunId }, replace: true })
-  }, [navigate, requestedRunId, runsQuery.data, setSelectedBacktestId, setSelectedMetricsRunId])
 
   useEffect(() => {
     if (runId && runId !== selectedMetricsRunId) {
@@ -780,18 +761,15 @@ export function MetricsOverviewPage() {
 
   const formatCell = formatFixedCell
 
-  if (runsQuery.isLoading || overviewQuery.isLoading) return <div className="page-loading">{t('common.loading.metricsOverview')}</div>
-  if (runId && runsQuery.data?.length && !hasResolvedRun) {
-    return <MissingState message={language === 'zh-Hant' ? '指定的回測批次不存在；系統不會改用其他結果。' : 'The requested run does not exist; the system will not substitute another result.'} />
-  }
-  if (!runId) return <MissingState message={language === 'zh-Hant' ? '目前尚未有可用的指標回測結果。' : 'No metrics backtest results are available yet.'} />
+  if (runId && overviewQuery.isLoading) return <div className="page-loading">{t('common.loading.metricsOverview')}</div>
+  if (!runId) return <MissingState message={language === 'zh-Hant' ? '請先選擇回測結果。' : 'Select a backtest result to continue.'} />
   if (overviewQuery.error || !overviewQuery.data) return <div className="page-error">{language === 'zh-Hant' ? '無法載入本次回測的指標總覽。' : 'Unable to load the metrics overview for this run.'}</div>
   if (overviewQuery.data.result_type === 'portfolio') {
     return <PortfolioMetricsOverview payload={overviewQuery.data} formatCell={formatCell} formatMetricValue={formatMetricValue} />
   }
 
-  return (
-    <div className="page-stack metrics-overview-page">
+  const overviewChartAndTable = (
+    <>
       <SectionCard
         captureId="equity_curve"
         title={t('metricsOverview.title')}
@@ -815,7 +793,7 @@ export function MetricsOverviewPage() {
             language={language} onChange={setBenchmarkVisible}
           />}
         </div>
-        <Plot
+        {seriesQuery.error ? <div className="page-error">{language === 'zh-Hant' ? '無法載入曲線資料。' : 'Unable to load curve data.'}</div> : !selectedIds.length ? <p className="muted">{language === 'zh-Hant' ? '請選取策略以顯示曲線。' : 'Select a strategy to show its curve.'}</p> : !plottedSeries.length ? <p className="muted" role="status">{seriesQuery.isFetching ? (language === 'zh-Hant' ? '正在載入曲線…' : 'Loading curves…') : (language === 'zh-Hant' ? '目前沒有可顯示的曲線。' : 'No curves are available.')}</p> : <Plot
           data={plotData}
           layout={makeChartLayout({
             xTitle: language==='zh-Hant' ? '時間' : 'Time',
@@ -825,12 +803,12 @@ export function MetricsOverviewPage() {
           config={plotConfig}
           className="plot-card"
           useResizeHandler
-          style={{ width: '100%', height: '420px' }}
+          style={{ width: '100%', height: '310px' }}
           onClick={(event: any) => {
             const backtestId = event?.points?.[0]?.data?.customdata
             if (backtestId) setSelectedBacktestId(String(backtestId))
           }}
-        />
+        />}
       </SectionCard>
 
       <SectionCard
@@ -883,7 +861,7 @@ export function MetricsOverviewPage() {
                 {!cashOverview && !nativeOverview && <th>{metricLabel(language,'Exposure')}</th>}
                 {!cashOverview && !nativeOverview && <th>{metricLabel(language,'Profit Factor')}</th>}
                 {!cashOverview && <th>{nativeOverview ? metricLabel(language, 'Observation End') : t('metricsTable.lastTrade')}</th>}
-                <th className="action-column-header">{t('common.actions')}</th>
+                <th className="action-column-header" style={{position:'sticky',right:0,zIndex:2,background:'var(--bg-night)'}}>{t('common.actions')}</th>
               </tr>
             </thead>
             <tbody>
@@ -916,7 +894,7 @@ export function MetricsOverviewPage() {
                   {!cashOverview && !nativeOverview && <td>{formatMetricValue('exposure_time',row.exposure_time)}</td>}
                   {!cashOverview && !nativeOverview && <td>{formatCell(row.profit_factor)}</td>}
                   {!cashOverview && <td>{nativeOverview ? <time className="overview-utc-date" title={typeof row.date_range_end === 'string' ? row.date_range_end : undefined}>{formatOverviewUtc(row.date_range_end, language)}</time> : row.last_trade_time ? String(row.last_trade_time) : '-'}</td>}
-                  <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
+                  <td className="action-column-cell" style={{position:'sticky',right:0,zIndex:1,background:'var(--bg-night)'}} onClick={(event) => event.stopPropagation()}>
                   <div className="row-actions row-actions-compact">
                     <button className="inline-action-button inline-action-button-compact" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{labelText(language, 'Backtest')}</button>
                     <button className="inline-action-button inline-action-button-compact" onClick={() => navigate({ to: '/metrics/parameter-matrix', search: { runId, backtestId: row.backtest_id } })}>{labelText(language, 'Heatmap')}</button>
@@ -935,6 +913,11 @@ export function MetricsOverviewPage() {
         </div>
       </SectionCard>
 
+    </>
+  )
+
+  return (
+    <div className="page-stack metrics-overview-page" style={{ gap: 12 }}>
       {selectedRow ? (() => {
         const strategySummary = overviewQuery.data?.strategy_summary || {}
         const summaryPrimary = [
@@ -972,6 +955,11 @@ export function MetricsOverviewPage() {
         const hasValue = (value: unknown) => value !== null && value !== undefined && value !== ''
         const remainingRisk = riskAndStability.filter(([,key])=>(!nativeOverview && !cashOverview) || !['sortino','calmar','annualized_std','std','average_drawdown'].includes(key) && hasValue(selectedRow[key]))
         const availableBenchmark = benchmarkContext.filter(([,key]) => hasValue(selectedRow[key]))
+        const displayedOverviewKeys = new Set<string>([
+          ...remainingRisk.map(([,key])=>key),
+          ...(!nativeOverview && !cashOverview ? tradeQuality.filter(([,key])=>!nativeSelected || !['profit_factor','recovery_factor'].includes(key)).map(([,key])=>key) : []),
+          ...(!nativeOverview ? availableBenchmark.map(([,key])=>key) : []),
+        ])
         const benchmarkStatus = (overviewQuery.data as typeof overviewQuery.data & {benchmark_status?: {reason_code?: string;label?:string;symbol?:string}})?.benchmark_status
         const benchmarkDifference = {...benchmarkDifferencePresentation(selectedRow.excess_return,language), ...(cashPriceReference ? {label: language === 'zh-Hant' ? '與市場價格的報酬差' : 'Return difference vs market price'} : {})}
         const benchmarkDifferenceHelp = (cashPriceReference ? priceReferenceHelp+' ' : '') + (language==='zh-Hant'
@@ -981,14 +969,15 @@ export function MetricsOverviewPage() {
 
 
         return (
+          <>
           <SectionCard
             title={language==='zh-Hant'?'策略績效':'Strategy performance'}
           >
-            <div className="snapshot-hero-shell">
-              <div className="snapshot-identity-card">
-                <div className="snapshot-eyebrow">{labelText(language, 'Current Selection')}</div>
-                <div className="snapshot-strategy-title" title={selectedRow.backtest_id}>{overviewCandidateLabel(selectedRow, strategySummary, rows)}</div>
-                <div className="snapshot-meta-grid">
+            <div className="snapshot-hero-shell" style={{ gap: 10 }}>
+              <div className="snapshot-identity-card" style={{ paddingBottom: 8 }}>
+                <div className="snapshot-eyebrow" style={{ marginBottom: 5 }}>{labelText(language, 'Current Selection')}</div>
+                <div className="snapshot-strategy-title" style={{ fontSize: 20, marginBottom: 6 }} title={selectedRow.backtest_id}>{overviewCandidateLabel(selectedRow, strategySummary, rows)}</div>
+                <div className="snapshot-meta-grid" style={{ marginTop: 6, gap: "6px 18px" }}>
                   {nativeOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉交易勝率／筆數' : 'Completed-trade win rate / count'}</span>
                     <span className="snapshot-meta-value">{selectedRow.closed_cycle_count === 0 && selectedRow.closed_cycle_win_rate_reason === 'no_completed_cycles'
@@ -1045,6 +1034,9 @@ export function MetricsOverviewPage() {
 
             </div>
 
+          </SectionCard>
+          {overviewChartAndTable}
+          <SectionCard>
             {selectedDetail.data && <AccountBenchmarkSummary detail={selectedDetail.data} strategy={selectedRow} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
             <div className="snapshot-context-grid">
               {cashOverview && <SelectedCashCycles key={`${runId}:${selectedRow.backtest_id}`} detailQuery={selectedDetail} overview={overviewQuery.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
@@ -1096,25 +1088,17 @@ export function MetricsOverviewPage() {
                 </div>
               </div>}
 
-            <details className="advanced-metrics">
-              <summary>
-                <span className="advanced-metrics-chevron" aria-hidden="true">▾</span>
-                <span>{language==='zh-Hant'?'進階績效指標':'Advanced performance metrics'}</span>
-              </summary>
-              <div className="metric-grid">
-                {ADVANCED_KPIS.filter(([,key])=>(!cashOverview && !nativeOverview || !STRATEGY_PERFORMANCE_METRICS.some(metric=>metric.key===key) && hasValue(selectedRow[key])) && (!nativeOverview || !['average_drawdown','recovery_factor'].includes(key))).map(([label, key]) => (
-                  <div key={label} className="metric-card compact">
-                    <div className="metric-label">{cashPriceReference && key.startsWith('bah_') ? referenceMetricLabel(label) : metricLabel(language, label)}</div>
-                    <div className={`metric-value ${metricTone(key,selectedRow[key])}`}>{formatMetricValue(key, selectedRow[key])}</div>
-                  </div>
-                ))}
-              </div>
+            <div className="advanced-metrics snapshot-context-grid">
+              {(() => {
+                const items=ADVANCED_KPIS.filter(([,key])=>!displayedOverviewKeys.has(key) && (!cashOverview && !nativeOverview || !STRATEGY_PERFORMANCE_METRICS.some(metric=>metric.key===key) && hasValue(selectedRow[key])) && (!nativeOverview || !['average_drawdown','recovery_factor'].includes(key)))
+                return items.length ? <div className="kpi-panel"><div className="kpi-panel-title">{language==='zh-Hant'?'其他績效指標':'Other performance metrics'}</div><div className="kpi-compact-list">{items.map(([label,key])=><div key={key} className="kpi-compact-row"><span className="kpi-compact-label">{cashPriceReference && key.startsWith('bah_') ? referenceMetricLabel(label) : metricLabel(language,label)}</span><span className={`kpi-compact-value ${metricTone(key,selectedRow[key])}`}>{formatMetricValue(key,selectedRow[key])}</span></div>)}</div></div> : null
+              })()}
+            </div>
 
-            </details>
-            <ResultSource label={language==='zh-Hant'?'所選指標原值':'Selected metric exact values'} data={{metrics:selectedRow,benchmark_status:benchmarkStatus}} />
           </SectionCard>
+          </>
         )
-      })() : null}
+      })() : overviewChartAndTable}
       {pendingSelectAllIds ? (
         <MetricsSeriesConfirmDialog
           count={pendingSelectAllIds.length}

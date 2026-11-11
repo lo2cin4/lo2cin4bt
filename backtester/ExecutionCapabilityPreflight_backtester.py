@@ -86,7 +86,27 @@ def preflight_execution_capability(
     authority_path: Path | str | None = None,
 ) -> ExecutionCapabilityPreflightResult:
     """Validate static capability declarations before data or engine work."""
+    result = _preflight_capability(engine_request, candidate_count=candidate_count,
+        direct_artifacts_enabled=direct_artifacts_enabled,
+        requested_materialization=requested_materialization, authority_path=authority_path,
+        input_validation=False)
+    assert result is not None
+    return result
 
+
+def validate_validation_input_capability(engine_request: Mapping[str, Any], *, authority_path: Path | str | None = None) -> None:
+    """Check only WFA data-input capability; this does not admit execution."""
+    workflow = _mapping(engine_request.get("workflow"))
+    if (workflow.get("workflow_id") not in {"walk_forward_analysis", "rolling_validation"}
+            or workflow.get("run_scope") != "single" or workflow.get("window") is not None):
+        _reject("execution_capability_invalid_validation_input", "validation input requires single scope and no window")
+    _preflight_capability(engine_request, candidate_count=None, direct_artifacts_enabled=True,
+        requested_materialization="full", authority_path=authority_path, input_validation=True)
+
+
+def _preflight_capability(engine_request: Mapping[str, Any], *, candidate_count: int | None,
+                          direct_artifacts_enabled: bool, requested_materialization: str | None,
+                          authority_path: Path | str | None, input_validation: bool) -> ExecutionCapabilityPreflightResult | None:
     simulation = _mapping(engine_request.get("simulation"))
     account_model = (
         "usdt_perpetual"
@@ -108,6 +128,23 @@ def preflight_execution_capability(
             workflow.get("workflow_id") == "parameter_matrix"
             and workflow.get("run_scope") in {"matrix_batch", "single"}
         )
+        validation_window = (
+            workflow.get("workflow_id") in {"walk_forward_analysis", "rolling_validation"}
+            and workflow.get("run_scope") in {"validation_train_window", "validation_test_window"}
+            and isinstance(workflow.get("window"), Mapping)
+            and all(_mapping(workflow.get("window")).get(key) for key in ("history_start", "start", "end"))
+            and _unused_cash.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+        )
+        if input_validation:
+            validation_window = _unused_cash.get("schema_version") in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+        if validation_window:
+            version = _unused_cash.get("schema_version")
+            if version == "cash_quantity_execution.v3" and _mapping(_unused_cash.get("execution_timing")).get("mode") != "next_bar_open_proxy":
+                _reject("cash_output_not_admitted", "cash validation timing is not admitted")
+            features = _mapping(engine_request.get("data_requirements")).get("external_features") or []
+            if any(_mapping(_mapping(feature).get("alignment")).get("policy_version") in {"asof_available.v1", "asof_available_v1"} for feature in features):
+                _reject("cash_output_not_admitted", "cash validation with as-of features is not admitted")
+        admitted = admitted or validation_window
         if not admitted or requested_materialization not in (None, "full"):
             _reject(
                 "cash_output_not_admitted",
@@ -172,7 +209,7 @@ def preflight_execution_capability(
             "validation_train_window",
         }
         if (
-            not shape_supported
+            not (shape_supported or input_validation)
             or requested_materialization not in {None, "full", "summary_only"}
             or (requested_materialization == "summary_only" and not summary_scope)
             or metrics.get("benchmark_symbol")
@@ -196,7 +233,10 @@ def preflight_execution_capability(
         engine_request=engine_request,
         candidate_count=count,
         direct_artifacts_enabled=bool(direct_artifacts_enabled),
-        requested_materialization=(
+        requested_materialization=requested_materialization if (
+            account_model != "usdt_perpetual"
+            or (workflow_id in {"walk_forward_analysis", "rolling_validation"} and workflow.get("run_scope") == "validation_train_window")
+        ) else (
             requested_materialization
             or (
                 "summary_only"
@@ -207,9 +247,7 @@ def preflight_execution_capability(
                 != "perpetual_execution_request.v2"
                 else "full"
             )
-        )
-        if account_model == "usdt_perpetual"
-        else requested_materialization,
+        ),
     )
     detail_contract = dict(_mapping(authority.get("candidate_detail_contract")))
     if selected not in set(detail_contract.get("required_for_materializations") or []):
@@ -227,6 +265,8 @@ def preflight_execution_capability(
         materialization=selected,
     )
 
+    if input_validation:
+        return None
     return ExecutionCapabilityPreflightResult(
         schema_version="execution_capability_preflight.v1",
         profile_id=profile_id,
@@ -1002,16 +1042,26 @@ def _select_materialization(
         model = _mapping(
             _mapping(engine_request.get("simulation")).get("perpetual_execution_spec")
         )
-        summary_supported = (
-            model.get("schema_version") != "perpetual_execution_request.v2"
-            and profile_id == "selection_timing_portfolio"
-            and _mapping(engine_request.get("workflow")).get("run_scope")
-            in {"matrix_batch", "validation_train_window"}
-            and workflow_id
-            in {"parameter_matrix", "walk_forward_analysis", "rolling_validation"}
-            and candidate_count >= 1
-            and direct_artifacts_enabled
-        )
+        scope = _mapping(engine_request.get("workflow")).get("run_scope")
+        if scope == "validation_train_window" and workflow_id in {"walk_forward_analysis", "rolling_validation"}:
+            declared = authority.get("output_capabilities")
+            summary_supported = candidate_count >= 1 and direct_artifacts_enabled and isinstance(declared, list) and any(
+                isinstance(item, Mapping)
+                and "usdt_perpetual" in (item.get("account_models") or [])
+                and profile_id in (item.get("profile_ids") or [])
+                and workflow_id in (item.get("workflow_ids") or [])
+                and item.get("materialization") == "summary_only"
+                for item in declared
+            )
+        else:
+            summary_supported = (
+                model.get("schema_version") != "perpetual_execution_request.v2"
+                and profile_id == "selection_timing_portfolio"
+                and scope == "matrix_batch"
+                and workflow_id == "parameter_matrix"
+                and candidate_count >= 1
+                and direct_artifacts_enabled
+            )
     if "cash_quantity_capability" in _mapping(engine_request.get("simulation")):
         summary_supported = False
     selected = requested_materialization or (

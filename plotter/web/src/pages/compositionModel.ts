@@ -30,10 +30,33 @@ export type CatalogRun = {
   series_id: string; series_status: 'verified' | 'isolated'; history_count: number;
   is_latest: boolean; series_rank: number; latest_run_id: string
 }
-export type Candidate = { candidate_id: string; label: string; parameters: Record<string, unknown>; parameter_status?: 'available' | 'fixed' | 'unavailable' }
+export type Candidate = { candidate_id: string; label: string; parameters: Record<string, unknown>; parameter_status?: 'available' | 'fixed' | 'unavailable'; strategy_logic?: { kind: string; label: string; detail: string }[] }
 export type Metric = { value: number | null; unavailable_reason: string | null }
+export function groupCompositionMetrics(values: Record<string, Metric>): Record<string, Record<string, Metric>> {
+  const groups: Record<string, Record<string, Metric>> = { return: {}, risk: {}, exposure: {}, rebalance: {}, relative: {}, other: {} }
+  const keys: Record<string, string[]> = {
+    return: ['total_return', 'cagr', 'best_month', 'worst_month', 'positive_month_ratio', 'profitable_period_ratio', 'elapsed_years', 'return_sample_count', 'periods_per_year'],
+    risk: ['max_drawdown', 'average_underwater_drawdown', 'average_episode_drawdown', 'annualized_std', 'downside_risk_mar_zero', 'annualized_downside_risk_mar_zero', 'sharpe_effective_rf', 'sortino_mar_zero', 'calmar', 'recovery_factor', 'var_95', 'var_99', 'cvar_95', 'cvar_99', 'skewness', 'kurtosis', 'max_drawdown_duration_days', 'max_drawdown_duration_periods'],
+    exposure: ['average_long_exposure', 'average_short_exposure', 'average_cash_weight', 'avg_holdings', 'time_weighted_long_exposure', 'time_weighted_short_exposure', 'time_weighted_cash_weight', 'time_weighted_gross_exposure', 'time_weighted_net_exposure', 'time_weighted_gross_holdings'],
+    rebalance: ['rebalance_count', 'scheduled_rebalances', 'total_turnover', 'avg_turnover', 'avg_scheduled_turnover'],
+    relative: ['bah_total_return', 'bah_cagr', 'bah_sharpe', 'benchmark_correlation', 'excess_return', 'alpha', 'beta'],
+  }
+  for (const [key, value] of Object.entries(values)) {
+    const group = Object.keys(keys).find(name => keys[name].includes(key)) || 'other'
+    groups[group][key] = value
+  }
+  return groups
+}
 export type MetricDefinition = { formula_id: string; unit: string; basis: string; definition: string; cost_scope: string; sample_basis: string; sample_count: number; producer: string; source_roles: string[] }
 export type Cell = string | number | boolean | null
+export type CalendarRow = { kind?: Cell; period?: Cell; net_return?: Cell }
+export function calendarMatrix(rows: CalendarRow[]) {
+  const monthly = rows.filter(row => row.kind === 'monthly' && typeof row.period === 'string' && /^\d{4}-\d{2}$/.test(row.period))
+  const years = [...new Set(monthly.map(row => String(row.period).slice(0, 4)))].sort()
+  const months = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'))
+  const values = new Map(monthly.map(row => [String(row.period), typeof row.net_return === 'number' && Number.isFinite(row.net_return) ? row.net_return : null]))
+  return { years, months, z: years.map(year => months.map(month => values.get(`${year}-${month}`) ?? null)) }
+}
 export type TablePage = Paged<Record<string, Cell>> & { columns: string[]; role: string }
 export type CompositionJob = {
   schema_version: 'strategy_composition_job.v1'; name: string;
@@ -96,6 +119,30 @@ export function allocationTotal(rows: Allocation[]): number | null {
   const weights = rows.map(row => percentBps(row.percent))
   return weights.some(value => value === null) ? null : weights.reduce<number>((sum, n) => sum + n!, 0)
 }
+export type ReadinessReason = 'busy' | 'name' | 'sources' | 'allocations' | 'fee' | 'risk_free' | 'window' | 'acknowledgement' | 'saved_source' | 'benchmark' | 'dates' | 'mar'
+export function compositionReadiness(input: { operation: 'v1' | 'analyze_saved' | 'reconfigure_new'; editable: boolean; name: string; allocations: string[]; acknowledged: boolean; mode: 'initial_only' | 'periodic'; fee: string; riskFree: string; windowSize: string; benchmarkReady: boolean; savedReady: boolean; start: string; end: string; mar: string }): ReadinessReason[] {
+  const reasons: ReadinessReason[] = []
+  if (!input.editable) reasons.push('busy')
+  if (!input.name.trim() || input.name.trim().length > 120) reasons.push('name')
+  if (input.operation !== 'analyze_saved') {
+    if (!input.allocations.length) reasons.push('sources')
+    else {
+      const weights = input.allocations.map(percentBps)
+      if (weights.some(value => value == null || value <= 0) || weights.reduce<number>((sum, value) => sum + (value ?? 0), 0) !== 10000) reasons.push('allocations')
+    }
+    const cost = input.mode === 'initial_only' ? 0 : percentBps(input.fee)
+    if (cost == null || cost >= 10000) reasons.push('fee')
+    if (!Number.isInteger(Number(input.windowSize)) || Number(input.windowSize) < 3 || Number(input.windowSize) > 10000) reasons.push('window')
+  } else if (!input.savedReady) reasons.push('saved_source')
+  if (!input.riskFree.trim() || !Number.isFinite(Number(input.riskFree)) || Number(input.riskFree) <= -100) reasons.push('risk_free')
+  if (input.operation !== 'v1') {
+    if (!input.benchmarkReady) reasons.push('benchmark')
+    if (!input.mar.trim() || !Number.isFinite(Number(input.mar)) || Number(input.mar) <= -100) reasons.push('mar')
+    try { if (parseCompositionUtc(input.start) > parseCompositionUtc(input.end)) reasons.push('dates') } catch { reasons.push('dates') }
+  }
+  if (!input.acknowledged) reasons.push('acknowledgement')
+  return reasons
+}
 export const sourceKey = (identity: Pick<SourceIdentity, 'run_id' | 'candidate_id'>) => `${identity.run_id}/${identity.candidate_id}`
 export const sourceSearch = (identity: SourceIdentity) => ({ runId: identity.run_id, backtestId: identity.candidate_id })
 
@@ -121,7 +168,7 @@ export function equalAllocationPercents(count: number): string[] {
 }
 export function metricText(metric: Metric | undefined, percent = false): string {
   if (!metric || metric.value === null || !Number.isFinite(metric.value)) return '—'
-  return `${(metric.value * (percent ? 100 : 1)).toLocaleString(undefined, { maximumFractionDigits: 3 })}${percent ? '%' : ''}`
+  return `${(metric.value * (percent ? 100 : 1)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${percent ? '%' : ''}`
 }
 
 

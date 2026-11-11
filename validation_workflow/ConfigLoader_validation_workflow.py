@@ -8,6 +8,7 @@ runtime packet consumed by the unified validation workflow.
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -17,9 +18,11 @@ from backtester.StrategyRunConfig_backtester import (
     is_wfa_run_schema_version,
     normalize_strategy_run_config,
     normalize_wfa_run_config,
+    prepare_wfa_allocation_search,
     plan_strategy_execution,
     validate_repo_relative_json_path,
 )
+from backtester.PerpetualBenchmark_backtester import primary_config
 from metricstracker.MetricConfig_metricstracker import resolve_metric_config
 from utils import show_error
 
@@ -31,6 +34,7 @@ class WFAConfigData:
         self.file_path = str(file_path)
         self.file_name = Path(file_path).name
         self.raw_config = deepcopy(config_dict)
+        self.source_context = deepcopy(config_dict.get("source_context", {}))
         self.wfa_config = deepcopy(config_dict.get("wfa_config", {}))
         self.dataloader_config = deepcopy(config_dict.get("dataloader", {}))
         self.backtester_config = deepcopy(config_dict.get("backtester", {}))
@@ -66,7 +70,11 @@ class WFAConfigData:
 class ConfigLoader:
     """Load only canonical ``wfa_run`` configs."""
 
+    def __init__(self) -> None:
+        self.last_error: Optional[str] = None
+
     def load_config(self, config_file: str) -> Optional[WFAConfigData]:
+        self.last_error = None
         try:
             path = Path(config_file)
             with path.open("r", encoding="utf-8-sig") as handle:
@@ -85,6 +93,7 @@ class ConfigLoader:
             StrategyRunConfigError,
             ValueError,
         ) as exc:
+            self.last_error = str(exc)
             show_error("VALIDATION_WORKFLOW", f"Unable to load config: {exc}")
             return None
 
@@ -109,9 +118,28 @@ class ConfigLoader:
             str(normalized_wfa.get("strategy_run_path") or ""),
             config_file,
         )
-        strategy_run_config = self._load_wfa_strategy_run(strategy_path)
+        original_strategy = self._load_wfa_strategy_run(strategy_path)
+        original_limits = self._dict(original_strategy.get("combo_limits"))
+        source_context = {
+            "strategy_path": str(strategy_path),
+            "normalized_strategy_run": deepcopy(original_strategy),
+            "removed_combo_guards": {key: deepcopy(original_limits[key]) for key in
+                ("execution_selection", "hard_cap_combos", "window_cap_combos") if key in original_limits},
+            "tradable_benchmark": deepcopy(self._dict(original_strategy.get("data")).get("tradable_benchmark")),
+        }
+        # The original is validated before projecting a separate WFA execution copy.
+        strategy_run_config = primary_config(original_strategy) if source_context["tradable_benchmark"] is not None else deepcopy(original_strategy)
+        limits = self._dict(strategy_run_config.get("combo_limits"))
+        for key in ("execution_selection", "hard_cap_combos", "window_cap_combos"):
+            limits.pop(key, None)
         wfa_platform = self._dict(normalized_wfa.get("platform"))
 
+        if "allocation_search" in normalized_wfa:
+            strategy_run_config, checked = prepare_wfa_allocation_search(strategy_run_config, normalized_wfa["allocation_search"])
+            source_context["allocation_search"] = checked
+            source_context["allocation_search_wrapper_sha256"] = hashlib.sha256(Path(config_file).read_bytes()).hexdigest()
+            source_context["allocation_search_base_sha256"] = hashlib.sha256(strategy_path.read_bytes()).hexdigest()
+            source_context["allocation_search_template"] = deepcopy(strategy_run_config)
         strategy_platform = deepcopy(self._dict(strategy_run_config.get("platform")))
         strategy_platform["workflow_id"] = wfa_platform["workflow_id"]
         strategy_run_config["platform"] = strategy_platform
@@ -124,19 +152,21 @@ class ConfigLoader:
             for item in list(universe.get("symbols") or [])
             if str(item).strip()
         ]
+        backtester_config = self._backtester_config_from_strategy_run(
+            strategy_run_config, strategy_path=strategy_path
+        )
+        backtester_config["source_context"] = deepcopy(source_context)
         return {
             "schema_version": "wfa_run",
             "strategy_run_path": normalized_wfa["strategy_run_path"],
+            "source_context": source_context,
             "platform": deepcopy(wfa_platform),
             "wfa_config": self._wfa_config_from_strategy_run(normalized_wfa),
             "dataloader": self._dataloader_config_from_strategy_run(
                 data_config,
                 symbols,
             ),
-            "backtester": self._backtester_config_from_strategy_run(
-                strategy_run_config,
-                strategy_path=strategy_path,
-            ),
+            "backtester": backtester_config,
             "metricstracker": resolve_metric_config(
                 strategy_run_config.get("metricstracker", {}),
                 source_config=strategy_run_config,

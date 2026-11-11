@@ -1,5 +1,6 @@
-import {TimeContextPanel} from './TimeContextPanel'
-import {ResultSource} from './ResultSources'
+import {TimeContextPanel, timeContextRows} from './TimeContextPanel'
+import {InfoHint} from './InfoHint'
+
 import type { Language } from '../i18n'
 import { useAppStore } from '../store'
 import { configuredCostSummary, localizeExecutionSummary, savedStrategySummaryValue } from '../strategyPresentation'
@@ -283,13 +284,15 @@ export function StrategyRulesPanel({ summary = {}, loading = false, className = 
           <strong title={[summary.calendar_label,summary.calendar_id,summary.timezone_label,summary.timezone].filter(Boolean).join(' | ')}>{calendar.join(' | ')}</strong>
         </div>
       ) : null}
-      {!loading && hasRenderableStrategySummary(summary) ? <ResultSource label={language==='zh-Hant'?'設定摘要':'Configuration summary'} data={{strategy_profile_id:summary.strategy_profile_id,period_label:summary.period_label,parameter_domain_label:summary.parameter_domain_label,mode_label:summary.mode_label,execution_label:summary.execution_label,
-          calendar_id:summary.calendar_id,calendar_label:summary.calendar_label,timezone:summary.timezone,timezone_label:summary.timezone_label,frequency_label:summary.frequency_label,cost_label:summary.cost_label,entry_rule:summary.entry_rule,exit_rule:summary.exit_rule,logic_steps:summary.logic_steps}} /> : null}
+
     </>
   )
 
   const title=includeTime?(language==='zh-Hant'?'策略與回測設定':'Strategy and backtest settings'):copy.title
-  const content=includeTime?<div className="settings-layout"><section><h4>{language==='zh-Hant'?'交易規則':'Trading rules'}</h4>{rules}</section><section><h4>{language==='zh-Hant'?'時間與成本':'Time and costs'}</h4><div className="metrics-strategy-line"><span>{copy.costs}</span><strong title={String(summary.cost_label||'')}>{valueFor('cost_label')}</strong></div><TimeContextPanel summary={timeSummary} embedded /></section></div>:rules
+  const timeContext = timeSummary.time_context || {}
+  const timeContent = timeSummary.annualization ? <TimeContextPanel summary={timeSummary} embedded />
+    : timeContext.execution?.stream_id && timeContext.decision?.stream_id ? <div className="time-context-facts" data-testid="time-context-panel">{timeContextRows(timeSummary, language).slice(0, 4).map(row => <div className="metrics-strategy-line" key={row.label}><span>{row.label} {row.hint ? <InfoHint label={row.label} body={row.hint} /> : null}</span><strong>{row.value}</strong></div>)}</div> : null
+  const content=includeTime?<div className="settings-layout"><section><h4>{language==='zh-Hant'?'交易規則':'Trading rules'}</h4>{rules}</section><section><h4>{language==='zh-Hant'?'時間與成本':'Time and costs'}</h4><div className="metrics-strategy-line"><span>{copy.costs}</span><strong title={String(summary.cost_label||'')}>{valueFor('cost_label')}</strong></div>{timeContent}</section></div>:rules
   if (collapsible) {
     const preview = visibleValues([valueFor('asset_label'), valueFor('frequency_label'), valueFor('mode_label')], copy.unavailable, copy.loading).join(' | ')
     return (

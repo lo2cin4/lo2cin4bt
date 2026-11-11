@@ -12,6 +12,20 @@
       "pattern": "^(?![A-Za-z]:)(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?:workspace/runs/)?[A-Za-z0-9._/-]+\\.json$",
       "description": "Path to the referenced strategy_run config. This is the preferred field for workflow contracts."
     },
+    "allocation_search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "candidates"],
+      "properties": {
+        "target": {"enum": ["allocation", "action"]},
+        "action_index": {"type": "integer", "minimum": 0},
+        "candidates": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "additionalProperties": false, "required": ["id", "weights"],
+          "properties": {"id": {"type": "string", "minLength": 1}, "weights": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number"}}}
+        }}
+      },
+      "allOf": [{"if": {"properties": {"target": {"const": "action"}}}, "then": {"required": ["action_index"]}, "else": {"not": {"required": ["action_index"]}}}]
+    },
     "windowing": {
       "type": "object",
       "properties": {

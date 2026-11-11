@@ -14,7 +14,7 @@ if str(_REPO_ROOT) not in sys.path:
 from dataloader.market_data_loader import market_data_spec_from_requirements  # noqa: E402
 
 QQQ_SMA_EXAMPLE = "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
-BTCUSDT_1M_SMA_EXAMPLE = "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+BTCUSDT_1M_SMA_EXAMPLE = "tests/fixtures/retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
 BTCUSDT_MONTHLY_NTH_WEEKDAY_EXAMPLE = "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json"
 VOO_GLD_ROTATION_EXAMPLE = "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json"
 ANNUAL_FIXED_ETF_EXAMPLE = "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
@@ -856,14 +856,15 @@ def test_btcusdt_1m_sma_public_default_matches_complete_month_golden_contract():
         "decision_stream_id": "execution_1m",
     }
     assert {
-        field["name"]: field["period"] for field in normalized["computed_fields"]
+        field["name"]: field["period"] for field in normalized["computed_fields"] if field["op"] == "indicator.sma"
     } == {"short_ma": 10, "long_ma": 20}
     assert {
         (action["signal"], action["offset_bars"], action["price"])
         for action in normalized["fill_model"]["actions"]
-    } == {("entry", 1, "open"), ("exit", 1, "open")}
-    assert normalized["fill_model"]["cost"]["transaction_cost"] == pytest.approx(0.001)
-    assert normalized["fill_model"]["cost"]["slippage"] == pytest.approx(0.0005)
+    } == {("position_decision", 1, "open")}
+    cost = normalized["simulation"]["perpetual_execution_config"]["cost"]
+    assert cost["fee"]["notional_bps"] == 10
+    assert cost["slippage"]["bps"] == 5
     assert normalized["metricstracker"] == {
         "enable_metrics_analysis": True,
         "time_unit": 365,
@@ -2388,3 +2389,38 @@ def test_unspecified_simultaneous_signal_policy_is_not_materialized():
     assert (
         "simultaneous_signal_policy" not in normalized["fill_model"]["position_policy"]
     )
+
+@pytest.mark.parametrize("name,count", [("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json",110),("wfa-run-qqq-yfinance-daily-sma-cross-example.json",171)])
+def test_wfa_full_grid_projection_preserves_validated_source(name, count):
+    from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import expand_parameter_combinations
+    path=_REPO_ROOT / "workspace" / "wfa" / name
+    loaded=ConfigLoader().load_config(str(path))
+    assert loaded is not None
+    effective=loaded.backtester_config["strategy_run_config"]
+    source=loaded.source_context["normalized_strategy_run"]
+    assert loaded.backtester_config["source_context"] == loaded.source_context
+    assert len(expand_parameter_combinations(effective["parameter_domains"])) == count
+    assert effective["parameter_domains"] == source["parameter_domains"]
+    assert "execution_selection" not in effective["combo_limits"]
+    assert "hard_cap_combos" not in effective["combo_limits"]
+    assert "window_cap_combos" not in effective["combo_limits"]
+    assert loaded.source_context["strategy_path"] == loaded.backtester_config["strategy_config_file_path"]
+    assert loaded.source_context["removed_combo_guards"]["execution_selection"] == source["combo_limits"]["execution_selection"]
+    assert loaded.source_context["tradable_benchmark"] == source["data"].get("tradable_benchmark")
+    assert "tradable_benchmark" not in effective["data"]
+
+@pytest.mark.parametrize("invalid", ["selection", "domain", "benchmark"])
+def test_wfa_projection_rejects_invalid_original_source(tmp_path, monkeypatch, invalid):
+    from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
+    wfa=_REPO_ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"
+    workflow=json.loads(wfa.read_text(encoding="utf-8-sig"))
+    source=_REPO_ROOT / workflow["strategy_run_path"]
+    config=json.loads(source.read_text(encoding="utf-8-sig"))
+    if invalid == "selection": config["combo_limits"]["execution_selection"][0]["short_ma"]=999999
+    elif invalid == "domain": config["parameter_domains"]["short_ma"]={"type":"set","values":[]}
+    else: config["data"]["tradable_benchmark"]={"invalid":True}
+    bad=tmp_path / "bad.json";bad.write_text(json.dumps(config),encoding="utf-8")
+    loader=ConfigLoader();monkeypatch.setattr(loader,"_resolve_wfa_strategy_run_path",lambda *_: bad)
+    assert loader.load_config(str(wfa)) is None
+    assert loader.last_error

@@ -11,7 +11,7 @@ from app.runtime import run_orchestration as orchestration
 def test_export_failure_closes_registry_and_preserves_completed_compute(tmp_path, monkeypatch, failure_method):
     runtime = AppRuntimeService(tmp_path)
     run_id = "export-failure"
-    config = Path(__file__).resolve().parents[1] / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+    config = Path(__file__).resolve().parents[1] / "tests/fixtures/retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     monkeypatch.setattr(runtime, "_new_run_id", lambda: run_id)
 
     class Bundle:

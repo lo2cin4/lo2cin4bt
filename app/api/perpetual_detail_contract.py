@@ -89,6 +89,46 @@ class PerpetualDetailContractService:
     def __init__(self, registry: Any):
         self.registry = registry
 
+    def _verified_wfa_parent_source(self, run_id, candidate_id, result):
+        """Authenticate the committed child request and parent seal before following its source."""
+        from backtester.EngineRequest_backtester import validate_engine_request
+        from backtester.SavedBenchmark_backtester import _cash_wfa_parent_manifest
+        from dataloader.market_data_bundle import MarketDataBundleV3
+        store = self.registry.result_packages
+        snapshot = self.registry.resolve_run_paths(run_id)['snapshot_dir']
+        manifest = _cash_wfa_parent_manifest(self.registry, store, run_id, result, snapshot)
+        if manifest is None:
+            return None
+        manifest = Path(str(manifest).removeprefix('\\\\?\\'))
+        records = [a for a in store.load_committed(run_id)['artifacts'] if a.get('artifact_type') == 'engine_request_collection.v2']
+        if len(records) != 1:
+            raise ValueError('WFA child request collection is not unique')
+        collection = (self.registry.app_paths['root'] / records[0]['relative_path']).resolve()
+        collection.relative_to(snapshot.resolve())
+        store.verify_artifact_path(run_id, collection)
+        if collection.is_symlink() or Path(io_path(collection)).stat().st_size > 32*1024*1024:
+            raise ValueError('WFA child request collection path or size invalid')
+        requests = json.loads(read_text(collection, encoding='utf-8'))
+        matches = [item for item in requests if item.get('strategy', {}).get('strategy_id') == candidate_id and item.get('request_hash') == result['request_hash']]
+        if len(matches) != 1:
+            raise ValueError('WFA child request identity differs')
+        request = matches[0]
+        validate_engine_request(request)
+        if request['workflow'].get('run_scope') != 'validation_test_window' or request['simulation'].get('perpetual_execution_spec') != result['execution_spec']:
+            raise ValueError('WFA child request scope or account differs')
+        timing = result['summary']['display_timing']
+        if request['workflow'].get('window') != {'history_start':timing['history_start'], 'start':timing['effective_score_start'], 'end':timing['effective_score_end']}:
+            raise ValueError('WFA child request window differs')
+        bundle = MarketDataBundleV3.open(io_path(manifest))
+        if bundle.bundle_id != result['source_bundle_id'] or bundle.content_hash != result['source_content_hash']:
+            raise ValueError('WFA parent bundle identity differs')
+        bundle.validate_against_engine_request(request)
+        parent = self.registry.load_registry_entry(run_id).get('parent_run_id')
+        from utils.filename_utils import artifact_run_id_from_canonical_id
+        if artifact_run_id_from_canonical_id(f"{parent}:{result['request_hash']}") != run_id:
+            raise ValueError('WFA child owner differs from parent and request')
+        return {'manifest_path': manifest, 'parent_run_id':parent, 'collection':collection}
+
     def load_source_audit(self, run_id):
         """Project the saved run lineage only; never follow its source locators."""
         from app.runtime.result_package import ResultPackageError
@@ -179,6 +219,12 @@ class PerpetualDetailContractService:
             VALIDATOR.validate(result)
             if result['candidate_id'] != candidate_id:
                 raise ValueError('candidate differs')
+            if not source_audit.get('available'):
+                bound = self._verified_wfa_parent_source(run_id, candidate_id, result)
+                if bound is not None:
+                    parent_audit = self.load_source_audit(bound['parent_run_id'])
+                    if parent_audit.get('available'):
+                        source_audit = {**parent_audit, 'scope':'parent_source', 'child_run_id':run_id}
             root = (self.registry.resolve_run_paths(run_id)['snapshot_dir'] / 'managed_artifacts').resolve()
             indexed = load_candidate_detail_index(metadata, managed_root=root, candidate_id=candidate_id)
             package.verify_artifact_path(run_id, Path(metadata['index_path']))
@@ -608,13 +654,20 @@ class PerpetualDetailContractService:
                 raise ValueError('native sealed bundle identity differs')
             manifest_path = snapshot/'market_data_bundle'/bundle_id/'manifest.json'
             reference_path = snapshot/'market_data_bundle_ref.json'
-            if not is_file(manifest_path) or not is_file(reference_path):
-                return unavailable('sealed_reference_missing')
-            if manifest_path.is_symlink() or manifest_path.parent.is_symlink():
-                raise ValueError('sealed manifest symlink invalid')
-            manifest_path.resolve().relative_to(snapshot)
-            saved_ref = json.loads(read_text(reference_path, encoding='utf-8'))
             entry = self.registry.load_registry_entry(run_id)
+            parent_source = self._verified_wfa_parent_source(run_id, candidate_id, result)
+            if parent_source is not None:
+                manifest_path = parent_source['manifest_path']
+                saved_ref = {'bundle_id':bundle_id, 'content_hash':bundle_hash}
+                entry = {**entry, 'market_data_bundle_id':bundle_id, 'market_data_bundle_hash':bundle_hash,
+                         'replay_request_collection':parent_source['collection'].relative_to(self.registry.app_paths['root'].resolve()).as_posix()}
+            else:
+                if not is_file(manifest_path) or not is_file(reference_path):
+                    return unavailable('sealed_reference_missing')
+                if manifest_path.is_symlink() or manifest_path.parent.is_symlink():
+                    raise ValueError('sealed manifest symlink invalid')
+                manifest_path.resolve().relative_to(snapshot)
+                saved_ref = json.loads(read_text(reference_path, encoding='utf-8'))
             if any(item.get('bundle_id') != bundle_id or item.get('content_hash') != bundle_hash for item in [saved_ref]):
                 raise ValueError('saved source reference identity differs')
             if entry.get('market_data_bundle_id') != bundle_id or entry.get('market_data_bundle_hash') != bundle_hash:
@@ -827,12 +880,19 @@ class PerpetualDetailContractService:
                 raise ValueError('invalid sealed bundle identity')
             manifest_path = snapshot / 'market_data_bundle' / bundle_id / 'manifest.json'
             ref_path = snapshot / 'market_data_bundle_ref.json'
-            if not is_file(manifest_path) and not is_file(ref_path):
-                return dict(available=False, reason='not_generated')
-            manifest_path.resolve().relative_to(snapshot)
-            if manifest_path.is_symlink() or manifest_path.parent.is_symlink():
-                raise ValueError('sealed source must not be a symlink')
-            ref = json.loads(read_text(ref_path, encoding='utf-8'))
+            parent_source = self._verified_wfa_parent_source(run_id, candidate_id, result)
+            if parent_source is not None:
+                manifest_path = parent_source['manifest_path']
+                ref = {'bundle_id':bundle_id, 'content_hash':source_hash}
+                entry = {**entry, 'market_data_bundle_id':bundle_id, 'market_data_bundle_hash':source_hash,
+                         'replay_request_collection':parent_source['collection'].relative_to(self.registry.app_paths['root'].resolve()).as_posix()}
+            else:
+                if not is_file(manifest_path) and not is_file(ref_path):
+                    return dict(available=False, reason='not_generated')
+                manifest_path.resolve().relative_to(snapshot)
+                if manifest_path.is_symlink() or manifest_path.parent.is_symlink():
+                    raise ValueError('sealed source must not be a symlink')
+                ref = json.loads(read_text(ref_path, encoding='utf-8'))
             provenance = entry.get('immutable_provenance') or {}
             if (ref.get('bundle_id') != bundle_id or ref.get('content_hash') != source_hash
                 or entry.get('market_data_bundle_id') != bundle_id or entry.get('market_data_bundle_hash') != source_hash
@@ -859,7 +919,7 @@ class PerpetualDetailContractService:
                 or semantics.get('availability_policy') != 'bar_close'):
                 raise ValueError('unsupported execution source or timestamp semantics')
             sources = [self._chart_hash(result_record['content_hash']), source_hash]
-            refs = [result_path.relative_to(snapshot).as_posix(), manifest_path.relative_to(snapshot).as_posix()]
+            refs = [result_path.relative_to(snapshot).as_posix(), (manifest_path.relative_to(self.registry.app_paths['root'].resolve()) if parent_source is not None else manifest_path.relative_to(snapshot)).as_posix()]
             # A collection is authenticated before selecting exactly one matching
             # candidate+request_hash. Never borrow a sibling's bound request.
             collection_name = entry.get('replay_request_collection')

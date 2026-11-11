@@ -1,6 +1,8 @@
 //! Descriptor-only service boundary for saved strategy composition.
 //! No browser arrays, market downloads, or strategy execution enter here.
 mod benchmark;
+mod cash;
+mod perpetual;
 mod io;
 mod publish;
 mod saved;
@@ -40,6 +42,36 @@ pub struct SavedSource {
     pub symbols: Vec<String>,
     pub daily: bool,
     pub tables: BTreeMap<String, FileRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cash: Option<CashSourceMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perpetual: Option<PerpetualSourceMetadata>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PerpetualSourceMetadata { pub request_hash:String, pub source_content_hash:String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSourceMetadata {
+    pub request_id: String,
+    pub request_hash: String,
+    pub source_content_hash: String,
+    pub money_scale: u32,
+    pub opening_cash_atoms: String,
+    pub final_nav_atoms: String,
+    pub tax_policy: String,
+    pub trade_summary: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_spec: Option<CashSingleSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSingleSpec {
+    pub money_scale: u32, pub price_scale: u32, pub quantity_scale: u32,
+    pub money_increment: i64, pub price_increment: i64, pub quantity_increment: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

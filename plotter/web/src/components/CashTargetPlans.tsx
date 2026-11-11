@@ -2,7 +2,7 @@ import {useMemo,useState} from 'react'
 import {cashTargetPlans,cashPlanReason,sampleCashTargetPlans} from './cashTargetPlanModel'
 import {SectionCard} from './SectionCard'
 import {InfoHint} from './InfoHint'
-import {ResultSource} from './ResultSources'
+
 import {Plot} from './LazyPlot'
 import {makeChartLayout,plotConfig} from '../chartTheme'
 
@@ -22,7 +22,7 @@ export function CashTargetPlans({audit,verified,language}:{audit:unknown;verifie
         <th>{text('交易日','Session')}</th><th>{text('原因','Reason')}</th><th>{text('目標配置','Targets')}</th>
       </tr></thead><tbody>{visible.map((plan,index)=><tr key={(current-1)*pageSize+index}>
         <td>{plan.session}</td><td title={plan.reason}>{cashPlanReason(plan.reason,language)}</td>
-        <td title={JSON.stringify(plan.sourceRows.map(row=>row.selection))}><div className="allocation-targets">{Object.entries(plan.targetWeights).map(([asset,value])=><span key={asset}>{asset} {(value*100).toFixed(2)}%</span>)}</div></td>
+        <td><div className="allocation-targets">{Object.entries(plan.targetWeights).map(([asset,value])=><span key={asset}>{asset} {(value*100).toFixed(2)}%</span>)}</div></td>
       </tr>)}</tbody></table>
     </div>
     <div className="pagination-row"><label>{text('每頁計畫 ','Plans per page ')}<select className="text-input text-input-compact" value={pageSize} onChange={event=>{setPageSize(Number(event.target.value));setPage(1)}}>{[10,20,50].map(size=><option key={size} value={size}>{size}</option>)}</select></label>
@@ -36,6 +36,6 @@ export function CashTargetPlans({audit,verified,language}:{audit:unknown;verifie
       layout={makeChartLayout({yaxis:{tickformat:'.2%'}})}
       config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}} />
     </div></div>
-    <ResultSource label={text('當頁原始來源','Page sources')} data={{plans:visible,totalPlans:plans.length,page:current,pageSize}} />
+
   </SectionCard>
 }

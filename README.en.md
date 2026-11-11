@@ -12,6 +12,8 @@
 
 lo2cin4bt is a quantitative strategy backtesting framework built by lo2cin4 using AI. Describe the strategy you want to AI, and you can create a local backtest and inspect its results in the browser app without writing any code.
 
+The current 2.3.0 version is a draft and has not been released; see the [changelog](docs/CHANGELOG.md).
+
 Note: lo2cin4bt does not provide investment advice.
 
 ## ✨ Why Choose lo2cin4bt
@@ -27,11 +29,15 @@ Note: lo2cin4bt does not provide investment advice.
 - **Configurable performance assumptions**: strategy configs can set annualization days and risk-free rate, so Sharpe, CAGR, and related metrics do not rely only on fixed defaults.
 - **Practical safety checks**: workspace checks, config validation, fixed-example regression tests, frontend/backend display checks, and quant review help catch common mistakes.
 
+Configs can opt into a buy-and-hold benchmark account; some bundled examples explicitly enable it. After the primary result, the app attempts to create a configured supported benchmark. Recovery for saved results requires sufficient sealed sources and does not rerun the primary strategy. A market-price reference is separate from an account benchmark. See [benchmark configuration](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in).
+
+Strategy composition is an implemented research mode in the unreleased 2.3.0 candidate. The page selects compatible saved strategies, allocates weights, submits the job, and reopens its saved result and curve. Initial-only weights drift after allocation. Its starting value of 100 is an unconverted research index, not a shared-cash or jointly executed account; each underlying stock backtest retains its own capital and whole-share policy.
+
 ## ⚡ Three-Step Quick Start
 
 1. On GitHub, click `<> Code`, choose `Download ZIP`, then unzip the folder.
 2. If you use a CLI assistant, type `cd <your downloaded lo2cin4bt directory>` in PowerShell, then start your tool, for example `opencode`, `claude`, `aider`, or `codex`.
-3. Ask your AI agent to read the whole folder, then copy this prompt to AI:
+3. Ask your AI agent to read `AGENTS.md`, the README, the named skill and AI manual, then only the files relevant to the task. Do not scan caches, generated results or private data. Copy this prompt to AI:
 
 ```text
 You are the PM for lo2cin4bt. Read AGENTS.md, README.en.md, agents/lo2cin4bt_PM.agent.md, and the required skills/docs first.
@@ -45,7 +51,7 @@ Tell me which agents and skills are available, what each one does, and what I ca
 - Start lo2cin4bt successfully.
 - Open the browser-based backtest platform.
 - Find and run the built-in strategy examples.
-- Try all 12 public built-in backtest examples.
+- Try the 11 public built-in backtest examples.
 - Review results, charts, metrics, holdings, and trade records.
 - Open the HTML lecture or related tutorial docs.
 - Let `lo2cin4btWorkAgent` use the `lo2cin4bt-teaching` skill to teach how the platform works.
@@ -131,7 +137,7 @@ You can also create a lo2cin4bt desktop shortcut:
 
 After that, double-click the `lo2cin4bt` desktop shortcut to start the local backtesting app. If you move the project folder later, run the shortcut command again.
 
-Reserve at least 1.5 GB of local disk space when installing the Python and frontend dependencies. Actual usage varies by operating system and package version.
+Reserve at least 1.5 GB for Python and frontend dependencies alone. Rust tooling and build caches, market data and results need additional space; Rust artifacts can grow to tens of GiB. See the [Rust toolchain guide](docs/RUST_TOOLCHAIN.md).
 
 See [`docs/INSTALL.md`](docs/INSTALL.md) for detailed setup and [`Troubleshooting.md`](Troubleshooting.md) for common issues.
 
@@ -174,8 +180,8 @@ to inspect `backtester/contracts/strategy/examples/` and initialize the current 
 
 This example uses daily QQQ data. It enters when the short moving average crosses above the long moving average and exits when it crosses below. Beginner-safe assumptions include:
 
-- Short MA from `20` to `100`
-- Long MA from `120` to `300`
+- Short MA from `20` to `50` in steps of `10`
+- Long MA from `120` to `240` in steps of `30`; the built-in config selects `20` combinations
 - Workflow: Parameter Matrix
 - Cost and slippage explicitly declared in `fill_model`
 - No live trading
@@ -214,14 +220,13 @@ Full English walkthrough: <https://youtu.be/03CduKFc4sg?si=GE7Y2EFKnsiF3HFV>
 
 ## 🧩 Supported Strategies and Research Workflows
 
-The public version includes twelve backtest examples that can be initialized locally. They are not twelve separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
+The public version includes eleven backtest examples that can be initialized locally. They are not eleven separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
 
 | Public example | Strategy capability demonstrated |
 | --- | --- |
 | QQQ Daily SMA Cross | Single-asset signals and timing |
-| BTCUSDT 1-Minute SMA(10,20) | Complete-month minute bars, next-open fills, and intraday equity |
-| BTCUSD 1-Minute SMA Matrix | Minute-bar SMA parameter research and WFA workflow |
-| BTCUSDT 1-Minute Drop/Hold Matrix | 620 bounded candidates, top-10 replay, and WFA selection |
+| BTCUSDT 1-Minute SMA Matrix | 110 SMA parameter combinations for a USDT-settled perpetual contract |
+| BTCUSDT 1-Minute Drop/Hold Matrix | 1% drop and a 1- or 20-bar hold, two candidates, with a WFA config |
 | KOSPI→SNDK Cross-Market Direction | Source-market timing, official sessions, no carry, and same-day signed targets |
 | BTC Monthly Nth Weekday Event | Calendar and trading-session events |
 | QQQ, TLT, GLD Monthly Hedge Overlay | Multi-leg events and hedge allocation |

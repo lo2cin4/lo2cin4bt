@@ -124,7 +124,7 @@ class _StrategyDisplayMixin:
             resolved.get("run_config", {}) if isinstance(resolved, dict) else {}
         )
         run_config_ref = (
-            str(run_config.get("config_path", "")).strip()
+            str(run_config.get("config_path") or "").strip()
             if isinstance(run_config, dict)
             else ""
         )
@@ -184,7 +184,7 @@ class _StrategyDisplayMixin:
             else {}
         )
         strategy_ref_path = (
-            str(strategy_ref.get("path", "")).strip()
+            str(strategy_ref.get("path") or "").strip()
             if isinstance(strategy_ref, dict)
             else ""
         )
@@ -501,6 +501,9 @@ class _StrategyDisplayMixin:
                 "source": "strategy_run",
             }
         )
+        from app.api.metrics_contract_payload import MetricsContractPayloadService
+
+        out["logic_steps"] = MetricsContractPayloadService._strategy_logic_steps(normalized)
         out["execution_plan"] = plan_strategy_execution(normalized)
         out.update(position_decision_labels(signals))
         out.update(perpetual_execution_labels(normalized))
@@ -670,6 +673,8 @@ class _StrategyDisplayMixin:
         if not isinstance(execution, dict):
             return ""
         timing = str(execution.get("timing") or "").strip()
+        if timing == "timeline" and isinstance(execution.get("actions"), list) and execution["actions"]:
+            return "timeline"
         price = str(
             execution.get("price") or execution.get("entry_price") or ""
         ).strip()

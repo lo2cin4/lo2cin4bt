@@ -375,13 +375,26 @@ pub(super) fn execute_cash_quantity_batch(
     })?;
     let mut candidates = BTreeSet::new();
     let mut paths = BTreeSet::new();
+    let first = input.engine_requests.first().ok_or_else(|| EngineRuntimeError::InvalidRequest("cash batch requires requests".into()))?;
     for request in &input.engine_requests {
         request.validate().map_err(runtime_request_error)?;
-        if request.workflow.run_scope != crate::engine_request::RunScopeId::Single
+        let validation_window = matches!(request.workflow.workflow_id, crate::config::WorkflowId::WalkForwardAnalysis | crate::config::WorkflowId::RollingValidation)
+            && matches!(request.workflow.run_scope, crate::engine_request::RunScopeId::ValidationTrainWindow | crate::engine_request::RunScopeId::ValidationTestWindow)
+            && request.workflow.window.is_some()
+            && input.result_materialization == ResultMaterializationV1::Full
+            && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| matches!(c["schema_version"].as_str(), Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5")) || (c["schema_version"] == "cash_quantity_execution.v3" && c["execution_timing"]["mode"] == "next_bar_open_proxy" && crate::runtime_route::is_single_asset_signal_request(request)))
+            && request.workflow.workflow_id == first.workflow.workflow_id
+            && request.workflow.run_scope == first.workflow.run_scope
+            && request.workflow.window == first.workflow.window
+            && serde_json::to_value(&request.data_requirements).ok() == serde_json::to_value(&first.data_requirements).ok()
+            && serde_json::to_value(&request.strategy.stream_binding).ok() == serde_json::to_value(&first.strategy.stream_binding).ok()
+            && request.simulation.cash_quantity_capability.as_ref().and_then(|c| c.get("stock_price_basis_policy")) == first.simulation.cash_quantity_capability.as_ref().and_then(|c| c.get("stock_price_basis_policy"));
+        if (request.workflow.run_scope == crate::engine_request::RunScopeId::Single && first.workflow.run_scope != crate::engine_request::RunScopeId::Single)
+            || (request.workflow.run_scope != crate::engine_request::RunScopeId::Single && !validation_window)
             || !candidates.insert(request.strategy.strategy_id.clone())
         {
             return Err(EngineRuntimeError::InvalidRequest(
-                "cash batch requires unique resolved single finance requests".into(),
+                "cash batch requires unique resolved single or compatible validation-window finance requests".into(),
             ));
         }
         let path = storage.get(&request.strategy.strategy_id).ok_or_else(|| {

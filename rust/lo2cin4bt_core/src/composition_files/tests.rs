@@ -150,6 +150,8 @@ pub(super) fn fixture(root: &Path, run: &str, returns: [f64; 4]) -> SavedSource 
         symbols: vec!["A".into()],
         daily: true,
         tables,
+        cash: None,
+        perpetual: None,
     }
 }
 
@@ -362,4 +364,30 @@ fn periodic_rebalance_file_output_reconciles_outer_fee_separately() {
             .unwrap()
             > 0
     );
+}
+
+#[test]
+fn saved_source_full_load_and_aligned_composition_proof() {
+    let Ok(path) = std::env::var("COMPOSITION_CASH_PROOF_DESCRIPTOR") else { return };
+    let root = std::env::var("COMPOSITION_CASH_PROOF_ROOT").unwrap();
+    let d: SavedSource = serde_json::from_reader(File::open(path).unwrap()).unwrap();
+    let loaded = source::load(&Path::new(&root).canonicalize().unwrap(), &d, &mut io::ReadBudget::default(), &|| false)
+        .expect("verified saved cash source must load");
+    assert!(!loaded.observations.is_empty());
+    let original_trade_count=loaded.closed_asset_trades.as_ref().unwrap().len();
+    let original = loaded.observations.clone();
+    let config = CompositionConfig { schema_version: crate::composition::CONTRACT.into(), mode: AllocationMode::InitialOnly, rebalance_schedule: None, rebalance_fee_bps: 0, risk_free_rate_annual: 0.04, rolling_window: 3, rolling_pairs: vec![], valuation_mode: ValuationMode::UnconvertedReturnIndex };
+    let out = compose(CompositionInput { config, sources: vec![loaded] }, &|| false, &|_,_,_| {})
+        .expect("saved cash source must reconcile as a single sleeve");
+    let first = original.iter().rfind(|o| o.time_ms <= out.rows[0].time_ms).unwrap().nav;
+    for row in &out.rows {
+        let o = original.iter().rfind(|o| o.time_ms <= row.time_ms).unwrap();
+        assert!(row.time_ms <= o.valid_until_ms);
+        assert!((row.equity - 100.0 * o.nav / first).abs() < 1e-7);
+        for (actual, expected) in [(row.long_exposure, o.long_exposure), (row.short_exposure, o.short_exposure), (row.cash_weight, o.cash_weight), (row.receivable_weight, o.receivable_weight)] {
+            assert!((actual.unwrap()-expected.unwrap()).abs() < 1e-9);
+        }
+        assert_eq!(row.asset_weights, o.asset_weights);
+    }
+    println!("CASH_PROOF observations={} closed_cycles={} aligned_rows={} first={} last={} tax_policy={}", original.len(), original_trade_count, out.rows.len(), out.start_time_ms, out.end_time_ms, out.cash_attribution.account_dividend_tax_policy);
 }

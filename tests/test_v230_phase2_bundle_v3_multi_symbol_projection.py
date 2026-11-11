@@ -15,7 +15,7 @@ def test_runner_releases_preparation_context_before_native_entry(tmp_path, monke
 
     config = (
         Path(__file__).resolve().parents[1]
-        / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests/fixtures/retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
     )
     request = _autorunner_config_loader_cls()().load_config(str(config)).engine_request
     bundle = MarketDataBundleV3(tmp_path / "manifest.json")

@@ -73,7 +73,8 @@
         "set_target_weights"
       ],
       "materializations": [
-        "full"
+        "full",
+        "summary_only"
       ]
     },
     "pair_spread_portfolio": {
@@ -519,7 +520,8 @@
         "usdt_perpetual"
       ],
       "profile_ids": [
-        "selection_timing_portfolio"
+        "selection_timing_portfolio",
+        "calendar_event_portfolio"
       ],
       "workflow_ids": [
         "walk_forward_analysis",
@@ -587,6 +589,10 @@
         {
           "path": "tests/test_resume_a_wfa_actual.py",
           "test": "test_package4_perpetual_full_consumer_contract"
+        },
+        {
+          "path": "tests/test_wfa_admission_boundary.py",
+          "test": "test_perpetual_v2_wfa_native_output_admission"
         }
       ],
       "limitations": [
@@ -672,7 +678,8 @@
         "usdt_perpetual"
       ],
       "profile_ids": [
-        "selection_timing_portfolio"
+        "selection_timing_portfolio",
+        "calendar_event_portfolio"
       ],
       "workflow_ids": [
         "walk_forward_analysis",
@@ -740,10 +747,14 @@
         {
           "path": "tests/test_perpetual_summary_replay_public.py",
           "test": "test_actual_native_retention_and_public_replay"
+        },
+        {
+          "path": "tests/test_wfa_admission_boundary.py",
+          "test": "test_perpetual_v2_wfa_native_output_admission"
         }
       ],
       "limitations": [
-        "Full only; fresh account per fold; no as-of batch effective-context output",
+        "Summary only; fresh account per fold; no as-of batch effective-context output",
         "Legacy rebalance/exposure/nonzero-return constraints reject when requested without native evidence"
       ]
     },
@@ -906,6 +917,107 @@
         {
           "path": "tests/test_initial_hold_benchmark.py",
           "test": "test_initial_hold_strips_strategy_and_allows_zero_weights"
+        }
+      ]
+    },
+    {
+      "capability_id": "cash_spot_validation_full",
+      "account_models": [
+        "cash_spot"
+      ],
+      "profile_ids": [
+        "selection_timing_portfolio",
+        "calendar_event_portfolio",
+        "allocation_portfolio",
+        "rotation_portfolio",
+        "multi_leg_event_portfolio"
+      ],
+      "workflow_ids": [
+        "walk_forward_analysis",
+        "rolling_validation"
+      ],
+      "materialization": "full",
+      "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+      "producer_evidence": [
+        {
+          "path": "backtester/UnifiedBacktestRunner_backtester.py",
+          "symbol": "_try_run_cash_validation_batch"
+        },
+        {
+          "path": "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py",
+          "symbol": "_run_cash_train_candidates"
+        }
+      ],
+      "reader_evidence": [
+        {
+          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
+          "symbol": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
+        }
+      ],
+      "writer_evidence": [
+        {
+          "path": "app/runtime/run_orchestration.py",
+          "symbol": "_publish_cash_wfa_child"
+        }
+      ],
+      "acceptance_tests": [
+        {
+          "path": "tests/test_unified_portfolio_wfa_runner.py",
+          "test": "test_cash_wfa_training_processes_all_chunks_without_replaying_selected"
+        },
+        {
+          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
+          "test": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
+        }
+      ]
+    },
+    {
+      "capability_id": "stock_margin_validation_full",
+      "account_models": [
+        "stock_margin"
+      ],
+      "profile_ids": [
+        "selection_timing_portfolio",
+        "rotation_portfolio",
+        "allocation_portfolio",
+        "pair_spread_portfolio"
+      ],
+      "workflow_ids": [
+        "walk_forward_analysis",
+        "rolling_validation"
+      ],
+      "materialization": "full",
+      "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
+      "producer_evidence": [
+        {
+          "path": "backtester/UnifiedBacktestRunner_backtester.py",
+          "symbol": "_try_run_cash_validation_batch"
+        },
+        {
+          "path": "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py",
+          "symbol": "_run_cash_train_candidates"
+        }
+      ],
+      "reader_evidence": [
+        {
+          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
+          "symbol": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
+        }
+      ],
+      "writer_evidence": [
+        {
+          "path": "app/runtime/run_orchestration.py",
+          "symbol": "_publish_cash_wfa_child"
+        }
+      ],
+      "acceptance_tests": [
+        {
+          "path": "tests/test_unified_portfolio_wfa_runner.py",
+          "test": "test_cash_wfa_training_processes_all_chunks_without_replaying_selected"
+        },
+        {
+          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
+          "test": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
         }
       ]
     }

@@ -59,8 +59,18 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, so
     declaration = {'kind': 'buy_and_hold'} if declaration is None else copy.deepcopy(declaration)
     from backtester.PerpetualBenchmark_backtester import validate_declaration
     config_path = registry.resolve_run_paths(run_id)['snapshot_dir'] / 'run_config.json'
-    admission_config = copy.deepcopy(json.loads(read_text(config_path, encoding='utf-8-sig')))
-    admission_config.setdefault('data', {})['tradable_benchmark'] = declaration
+    context_path = config_path.parent / 'wfa_source_context.json'
+    if context_path.is_file():
+        registry.result_packages.verify_artifact_path(run_id, context_path)
+        context = json.loads(read_text(context_path, encoding='utf-8'))
+        admission_config = copy.deepcopy(context.get('normalized_strategy_run') or {})
+        if context.get('tradable_benchmark') != declaration or (admission_config.get('data') or {}).get('tradable_benchmark') != declaration:
+            raise ValueError('saved cash benchmark: WFA source declaration differs')
+        from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config
+        admission_config = normalize_strategy_run_config(admission_config)
+    else:
+        admission_config = copy.deepcopy(json.loads(read_text(config_path, encoding='utf-8-sig')))
+        admission_config.setdefault('data', {})['tradable_benchmark'] = declaration
     validate_declaration(admission_config)
     if any(a['artifact_type'] == 'cash_valuation_result.v1' and a.get('candidate_id') == candidate_id
            for a in registry.result_packages.load_committed(run_id)['artifacts']):
@@ -107,6 +117,14 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, so
         raise ValueError('saved benchmark: formal primary window binding differs')
     source_hash = native['source_content_hash']
     manifest_path = snapshot / 'market_data_bundle' / native['source_bundle_id'] / 'manifest.json'
+    wfa_manifest = _cash_wfa_parent_manifest(registry, store, run_id, native, snapshot)
+    if wfa_manifest is not None:
+        if not context_path.is_file():
+            raise ValueError('saved benchmark: WFA source context missing')
+        manifest_path = wfa_manifest
+        _validate_wfa_cash_primary_source(context, declaration, primary, manifest_path)
+    elif context_path.is_file():
+        raise ValueError('saved benchmark: WFA parent source missing')
     bundle = MarketDataBundleV3.open(io_path(manifest_path))
     manifest = bundle.read_manifest()
     if manifest['bundle_id'] != native['source_bundle_id'] or manifest['seal']['content_hash'] != source_hash:
@@ -174,6 +192,89 @@ def _verified_shared_json(store, run_id, path, common_inputs):
     return value
 
 
+def _cash_wfa_parent_manifest(registry, store, run_id, native, snapshot):
+    source_ref_path = snapshot / 'wfa_parent_source.json'
+    if not source_ref_path.is_file():
+        return None
+    store.verify_artifact_path(run_id, source_ref_path)
+    source_ref = json.loads(read_text(source_ref_path, encoding='utf-8'))
+    parent_id = registry.load_registry_entry(run_id).get('parent_run_id')
+    if (source_ref.get('schema_version') != 'wfa_parent_source.v1' or not parent_id
+            or source_ref.get('parent_run_id') != parent_id
+            or source_ref.get('bundle_id') != native['source_bundle_id']
+            or source_ref.get('content_hash') != native['source_content_hash']):
+        raise ValueError('saved cash benchmark: WFA parent source identity differs')
+    parent_root = Path(io_path(registry.resolve_run_paths(parent_id)['snapshot_dir'])).resolve()
+    relative = Path(str(source_ref.get('manifest_relative_path') or ''))
+    if relative.is_absolute() or '..' in relative.parts:
+        raise ValueError('saved cash benchmark: WFA parent source path invalid')
+    source_path = parent_root / relative
+    if source_path.is_symlink():
+        raise ValueError('saved cash benchmark: WFA parent source symlink')
+    manifest_path = source_path.resolve(strict=True)
+    manifest_path.relative_to(parent_root)
+    return manifest_path
+
+
+def _validate_cash_baseline_window_terms(primary, request, window):
+    if primary['workflow'].get('window') != window or request['workflow'].get('window') != window:
+        raise ValueError('saved cash benchmark: source window differs')
+    if request['workflow'].get('workflow_id') != 'single_backtest' or request['workflow'].get('run_scope') != 'single':
+        raise ValueError('saved cash benchmark: separate single hold account required')
+    if financial_terms(request) != financial_terms(primary):
+        raise ValueError('saved cash benchmark: derived financial terms differ')
+
+
+def _restore_cash_acquisition_bounds(config, verified_wfa_context, window):
+    data = config['data']
+    for field in ('start_date', 'end_date'):
+        data[field] = data[field].split('T')[0]
+    restored_history = window['history_start'] < data['start_date']
+    if verified_wfa_context is not None:
+        source_data = verified_wfa_context['normalized_strategy_run']['data']
+        for field in ('start_date', 'end_date'):
+            value = source_data.get(field)
+            if not isinstance(value, str) or not value:
+                raise ValueError('saved cash benchmark: verified acquisition bounds missing')
+            data[field] = value.split('T')[0]
+    else:
+        data['start_date'] = min(data['start_date'], window['history_start'])
+    return restored_history
+
+
+def _validate_wfa_cash_primary_source(context, declaration, primary, manifest_path):
+    from backtester.EngineRequest_backtester import build_engine_request
+    from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config
+    from backtester.PerpetualBenchmark_backtester import primary_config, validate_declaration
+    from backtester.StockPriceBasisConfig_backtester import bind_request_source
+    if primary['workflow']['run_scope'] != 'validation_test_window':
+        raise ValueError('saved cash benchmark: WFA primary must be test window')
+    original = copy.deepcopy(context.get('normalized_strategy_run') or {})
+    if context.get('tradable_benchmark') != declaration or (original.get('data') or {}).get('tradable_benchmark') != declaration:
+        raise ValueError('saved cash benchmark: WFA source declaration differs')
+    original = normalize_strategy_run_config(original)
+    validate_declaration(original)
+    effective = primary_config(original)
+    if 'allocation_search' in context:
+        from backtester.StrategyRunConfig_backtester import (
+            materialize_wfa_allocation_candidate, prepare_wfa_allocation_search,
+        )
+        template, search = prepare_wfa_allocation_search(effective, context['allocation_search'])
+        effective = materialize_wfa_allocation_candidate(
+            template, search, primary['workflow']['resolved_parameters'].get('allocation_profile')
+        )
+    for key in ('execution_selection', 'hard_cap_combos', 'window_cap_combos'):
+        effective.get('combo_limits', {}).pop(key, None)
+    effective['platform']['workflow_id'] = primary['workflow']['workflow_id']
+    rebuilt = build_engine_request(effective, request_id=primary['request_id'], run_scope=primary['workflow']['run_scope'],
+        window=primary['workflow']['window'], resolved_parameters=primary['workflow']['resolved_parameters'])
+    policy = (primary['simulation'].get('cash_quantity_capability') or {}).get('stock_price_basis_policy')
+    if policy:
+        bind_request_source(rebuilt, policy, manifest_path)
+    if rebuilt != primary:
+        raise ValueError('saved cash benchmark: WFA primary differs from validated source')
+
+
 def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id, *, derive=True, common_inputs=None):
     """Bind the saved native cash account before deriving a single hold request."""
     from backtester.EngineRequest_backtester import build_engine_request, validate_engine_request
@@ -201,6 +302,10 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
     if performance['result_hash'] != report['result_hash']:
         raise ValueError('saved cash benchmark: primary validation differs')
     manifest_path = snapshot / 'market_data_bundle' / native['source_bundle_id'] / 'manifest.json'
+    source_ref_path = snapshot / 'wfa_parent_source.json'
+    wfa_manifest = _cash_wfa_parent_manifest(registry, store, run_id, native, snapshot)
+    if wfa_manifest is not None:
+        manifest_path = wfa_manifest
     manifest_bytes = Path(io_path(manifest_path)).read_bytes()
     bundle_key = ('bundle', str(manifest_path.resolve()), native['source_bundle_id'], native['source_content_hash'])
     cached = common_inputs.get(bundle_key) if common_inputs is not None else None
@@ -224,7 +329,7 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
         bound_path = registry.app_paths['root'] / chosen[0]['relative_path']
     else:
         bound_path = snapshot / 'bound_engine_request.json'
-    bound_path.resolve().relative_to(snapshot.resolve())
+    Path(io_path(bound_path)).resolve().relative_to(Path(io_path(snapshot)).resolve())
     if bound_path.is_symlink() or not Path(io_path(bound_path)).is_file() or Path(io_path(bound_path)).stat().st_size > 32 * 1024 * 1024:
         raise ValueError('saved cash benchmark: invalid request path or budget')
     if collections:
@@ -246,6 +351,12 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
     if primary['request_hash'] != native['request_hash']:
         raise ValueError('saved cash benchmark: recomputed primary request hash differs')
     window = primary['workflow']['window']
+    context_path = snapshot / 'wfa_source_context.json'
+    context = None
+    if source_ref_path.is_file():
+        store.verify_artifact_path(run_id, context_path)
+        context = json.loads(read_text(context_path, encoding='utf-8'))
+        _validate_wfa_cash_primary_source(context, declaration, primary, manifest_path)
     if window['start'] != native['window_start'] or window['end'] != native['window_end']:
         raise ValueError('saved cash benchmark: formal native period differs')
     if not derive:
@@ -257,7 +368,10 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
     if 'execution_policy' in declaration:
         from backtester.InitialHoldBenchmark_backtester import prepare_initial
         immutable = {str(p): digest(p) for p in (store.commit_path(run_id), native_path, bound_path, canonical_path, config_path, performance_path)}
-        return prepare_initial(registry,run_id,candidate_id,declaration,primary,native,native_path,report,manifest_path,immutable,performance_path,source_run_id)
+        if source_ref_path.is_file():
+            immutable[str(source_ref_path)] = digest(source_ref_path)
+            immutable[str(context_path)] = digest(context_path)
+        return prepare_initial(registry,run_id,candidate_id,declaration,primary,native,native_path,report,manifest_path,immutable,performance_path,source_run_id,verified_wfa_context=context)
     config = copy.deepcopy(json.loads(read_text(config_path, encoding='utf-8-sig')))
     config['data'].pop('tradable_benchmark', None)
     config['data']['evaluation_policy'] = dict(contract_version='evaluation-policy.v1',
@@ -267,10 +381,7 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
     config.get('combo_limits', {}).pop('execution_selection', None)
     config['platform']['workflow_id'] = 'single_backtest'
     config['data']['evaluation_window'] = dict(history_start=window['history_start'], score_start=window['start'], score_end=window['end'])
-    for field in ('start_date', 'end_date'):
-        config['data'][field] = config['data'][field].split('T')[0]
-    restored_history = window['history_start'] < config['data']['start_date']
-    config['data']['start_date'] = min(config['data']['start_date'], window['history_start'])
+    restored_history = _restore_cash_acquisition_bounds(config, context, window)
     config['parameter_domains'] = {}
     if len(config['universe']['symbols']) == 1:
         if 'weights' in declaration:
@@ -301,15 +412,16 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
     from backtester.EngineRequest_backtester import engine_request_hash
     request['request_hash'] = engine_request_hash(request)
     validate_engine_request(request)
-    if financial_terms(request) != terms:
-        changed = [k for k, v in terms.items() if financial_terms(request).get(k) != v]
-        raise ValueError('saved cash benchmark: derived financial terms differ: ' + ', '.join(changed))
+    _validate_cash_baseline_window_terms(primary, request, window)
     preflight_execution_capability(request, candidate_count=1, requested_materialization='full')
     baseline_run = 'benchmark_' + signature
     entry = registry.load_registry_entry(run_id)
     primary_binding = dict(run_id=run_id, candidate_id=candidate_id, request_hash=primary['request_hash'], result_hash=report['result_hash'],
         native_result_path=str(native_path), native_file_sha256=native_record['content_hash'])
     immutable = {str(p): digest(p) for p in (store.commit_path(run_id), native_path, bound_path, canonical_path, config_path, performance_path)}
+    if source_ref_path.is_file():
+        immutable[str(source_ref_path)] = digest(source_ref_path)
+        immutable[str(context_path)] = digest(context_path)
     return dict(schema_version='saved_benchmark_plan.v1', account_kind='cash', declaration=declaration,
         signature=signature, baseline_run_id=baseline_run,
         relation_run_id=relation_run_id(run_id, candidate_id, report['result_hash']), primary=primary_binding,
@@ -428,7 +540,7 @@ def _verify_baseline(registry, binding, plan):
     from backtester.PerpetualResult_backtester import publication_artifacts
     store = registry.result_packages
     native_path = Path(binding['native_result_path'])
-    native_path.resolve().relative_to((registry.app_paths['root'] / 'run_snapshots' / binding['run_id']).resolve())
+    Path(io_path(native_path)).resolve().relative_to(Path(io_path(registry.app_paths['root'] / 'run_snapshots' / binding['run_id'])).resolve())
     record = store.verify_artifact_path(binding['run_id'], native_path)
     cash = plan.get('account_kind') == 'cash'
     if record['artifact_type'] != ('cash_valuation_result.v1' if cash else 'perpetual_backtest_result.v1'):

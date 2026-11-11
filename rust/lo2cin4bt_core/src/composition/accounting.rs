@@ -152,6 +152,9 @@ pub fn compose(
         let long_exposure = exposure(|o| o.long_exposure);
         let short_exposure = exposure(|o| o.short_exposure);
         let cash_weight = exposure(|o| o.cash_weight);
+        let receivable_weight = complete.then(|| observations.iter().zip(&actual)
+            .map(|(o, w)| o.receivable_weight.unwrap_or(0.0) * w).sum());
+        let position_value_weight = complete.then(|| observations.iter().zip(&actual).map(|(o,w)| o.position_value_weight.unwrap_or(o.long_exposure.unwrap()-o.short_exposure.unwrap()) * w).sum());
         rows.push(CompositionRow {
             rebalance_scheduled,
             asset_gross_weights,
@@ -171,6 +174,9 @@ pub fn compose(
             long_exposure,
             short_exposure,
             cash_weight,
+            receivable_weight,
+            position_value_weight,
+            valuation_basis: if observations.iter().any(|o|o.valuation_basis==PositionValuationBasis::SeparatePositionValue) {PositionValuationBasis::SeparatePositionValue} else {PositionValuationBasis::MarketValue},
             asset_weights,
         });
         if index % 512 == 0 || index + 1 == aligned.times.len() {

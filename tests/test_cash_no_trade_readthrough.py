@@ -95,10 +95,12 @@ def test_no_trade_validation_survives_commit_and_api_read(tmp_path):
     finance = CashFinancialDetailContractService(runtime.registry).load_page(run_id, candidate)
     assert finance["status"] == "no_trade"
     assert finance["retention"]["event_count"] == "0"
-    assert finance["rows"] == {"orders": [], "fills": [], "marks": []}
+    assert finance["rows"] == {"orders": [], "fills": [], "marks": [], "borrow_fees": []}
     assert finance["pagination"]["has_next"] is False
     api = AppAPIService.__new__(AppAPIService)
     api.registry = runtime.registry
+    from app.api.metrics_contract_payload import MetricsContractPayloadService
+    api.metrics_contract_payload = MetricsContractPayloadService(runtime.registry)
     api.cash_financial_detail_contract = CashFinancialDetailContractService(runtime.registry)
     detail = api._cash_ledger_initial_detail_projection(run_id, candidate)
     assert detail["result_type"] == "cash_ledger_only"
@@ -107,6 +109,47 @@ def test_no_trade_validation_survives_commit_and_api_read(tmp_path):
         api.cash_financial_detail_contract.load_page(run_id, candidate, cursor="forged")
     with pytest.raises(CashFinancialDetailError):
         api.cash_financial_detail_contract.load_page(run_id, candidate + ":wrong")
+
+
+def test_cash_selected_summary_uses_own_committed_candidate_and_rejects_mismatch(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from app.runtime.registry import AppRegistry
+    registry = AppRegistry(tmp_path); run_id = "selected-config"
+    path = registry.build_run_paths(run_id)["snapshot_dir"] / "canonical_result_bundle.json"
+    candidates = []
+    for cid, weight in (("candidate-a", .3), ("candidate-b", .2)):
+        candidates.append({"strategy_id": cid, "request_id": cid, "request_hash": cid + "-hash",
+            "source_bundle_id": "bundle", "source_content_hash": "source", "config": {"allocation": {"weights": {"VTI": weight}}},
+            "run_validation": {"result_validation": {"status": "valid", "result_hash": "a" * 64}}})
+    body = {"schema_version": "canonical_result_bundle.v1", "run_id": run_id, "artifact_type": "cash_spot_bundle",
+            "validation": {"status": "valid"}, "result_hashes": ["a" * 64], "candidates": candidates}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    registry.result_packages.publish(run_id=run_id, workflow="walk_forward_analysis",
+        candidates=[{"candidate_id": x["strategy_id"]} for x in candidates], artifacts=[{"path": path,
+        "artifact_type": "canonical_result_bundle_json", "schema_version": "canonical_result_bundle.v1", "row_count": 1}])
+    api = AppAPIService.__new__(AppAPIService); api.registry = registry
+    api.metrics_contract_payload = SimpleNamespace(_strategy_summary=lambda *_: {"annualization": {"saved": True}})
+    api.payloads = SimpleNamespace(_apply_normalized_strategy_summary=lambda summary, config: {**summary, "weights": config["allocation"]["weights"]})
+    def cash(cid):
+        return {"validation": {"candidate_id": cid, "source_bundle_id": "bundle", "source_content_hash": "source"},
+                "candidate": {"cash_valuation": {"candidate_id": cid, "request_id": cid, "request_hash": cid + "-hash", "source_bundle_id": "bundle", "source_content_hash": "source"}}}
+    assert api._cash_selected_strategy_summary(run_id, "candidate-a", cash("candidate-a"))["weights"]["VTI"] == .3
+    selected = api._cash_selected_strategy_summary(run_id, "candidate-b", cash("candidate-b"))
+    assert selected["weights"]["VTI"] == .2 and selected["annualization"] == {"saved": True}
+    wrong = cash("candidate-b"); wrong["candidate"]["cash_valuation"]["request_hash"] = "wrong"
+    with pytest.raises(ValueError, match="source identity differs"):
+        api._cash_selected_strategy_summary(run_id, "candidate-b", wrong)
+    with pytest.raises(ValueError, match="ambiguous or missing"):
+        api._cash_selected_strategy_summary(run_id, "unknown", cash("unknown"))
+    duplicate_run = "duplicate-config"
+    duplicate_path = registry.build_run_paths(duplicate_run)["snapshot_dir"] / "canonical_result_bundle.json"
+    duplicate = {**body, "run_id": duplicate_run, "candidates": [candidates[0], candidates[0]]}
+    duplicate_path.write_text(json.dumps(duplicate), encoding="utf-8")
+    registry.result_packages.publish(run_id=duplicate_run, workflow="walk_forward_analysis", candidates=[{"candidate_id": "candidate-a"}], artifacts=[{
+        "path": duplicate_path, "artifact_type": "canonical_result_bundle_json", "schema_version": "canonical_result_bundle.v1", "row_count": 1}])
+    with pytest.raises(ValueError, match="ambiguous or missing"):
+        api._cash_selected_strategy_summary(duplicate_run, "candidate-a", cash("candidate-a"))
 
 
 @pytest.mark.parametrize("artifact", ["cash_valuation_result.v1", "cash_valuation_series.v1"])

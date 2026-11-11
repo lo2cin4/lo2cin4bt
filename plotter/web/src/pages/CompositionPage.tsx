@@ -8,7 +8,7 @@ import { CompositionPagination, useCompositionCopy } from './CompositionControls
 import { CompositionResultView } from './CompositionResultView'
 import { CompositionSourcePicker } from './CompositionSourcePicker'
 import { formatRunLogLine } from './runLogs'
-import { buildCompositionAnalysis, allocationTotal, equalAllocationPercents, isSavedCompositionParent, percentBps, sourceKey, sourceSearch } from './compositionModel'
+import { buildCompositionAnalysis, allocationTotal, compositionReadiness, equalAllocationPercents, isSavedCompositionParent, percentBps, sourceKey, sourceSearch } from './compositionModel'
 import type { Allocation, CompositionBenchmarkRequest, CompositionBenchmarkSelection, CompositionJob, CompositionIntent } from './compositionModel'
 import { pendingComposition, prepareComposition, saveCompositionSubmission, clearCompositionSubmission } from './compositionSubmission'
 import type { CompositionSubmission } from './compositionSubmission'
@@ -123,6 +123,11 @@ export function CompositionPage() {
   }, [job?.status, job?.run_id, navigate, batchId, analysisBatch])
   const active = ['queued', 'running'].includes(batch.data?.status || '')
   const editable = !busy && !active && !confirmation
+  const readiness = compositionReadiness({ operation, editable, name, allocations: allocations.map(row => row.percent), acknowledged, mode, fee, riskFree, windowSize, benchmarkReady,
+    savedReady: Boolean(savedRun && !savedSelection.isFetching && !savedSelection.error && savedSelection.data?.saved_composition_identity.run_id === savedRun), start: startUtc, end: endUtc, mar })
+  const readinessCopy: Record<string, [string, string]> = {
+    busy: ['等待目前工作或確認完成', 'Wait for the current job or confirmation'], name: ['填寫組合名稱', 'Enter a composition name'], sources: ['加入策略', 'Add strategies'], allocations: ['各策略配置須大於 0%，合計 100%', 'Enter positive allocations totaling 100%'], fee: ['填寫有效再平衡成本（可為 0）', 'Enter a valid rebalance cost (zero is allowed)'], risk_free: ['填寫有效無風險利率', 'Enter a valid risk-free rate'], window: ['滾動期數須為 3 至 10000 的整數', 'Enter an integer rolling window from 3 to 10000'], acknowledgement: ['確認研究口徑', 'Acknowledge the research basis'], saved_source: ['選擇並核對已保存組合', 'Select and verify a saved composition'], benchmark: ['選擇已核對的基準', 'Select a verified benchmark'], dates: ['填寫有效且有序的 UTC 時間', 'Enter valid ordered UTC times'], mar: ['填寫有效最低可接受報酬', 'Enter a valid minimum acceptable return'],
+  }
 
   function addSources(accepted: Allocation[]) {
     setAllocations(rows => [...rows, ...accepted.filter(item => !rows.some(row => sourceKey(row.identity) === sourceKey(item.identity)))])
@@ -136,6 +141,7 @@ export function CompositionPage() {
   }
   function review() {
     setError('')
+    if (readiness.length) { setError(readiness.map(reason => text(...readinessCopy[reason])).join('；')); return }
     if (operation === 'analyze_saved') {
       try {
         if (!acknowledged || savedSelection.isFetching || savedSelection.error
@@ -256,6 +262,7 @@ export function CompositionPage() {
     </SectionCard>}
     <details className="composition-builder-panel" open={!search.runId || operation !== 'v1'}>
     <summary>{text('建立新組合／調整配置', 'Create a composition / edit allocations')}</summary>
+    {Boolean(search.runId) && <p className="section-subtitle">{text('下方已保存結果與這份新配置分開；不會自動複製設定。', 'The saved result below is separate from this new configuration; settings are not copied automatically.')}</p>}
     <div className="composition-builder">
       {operation !== 'analyze_saved' && <SectionCard title={text('策略與資金配置', 'Strategies and allocations')} subtitle={text(`已加入 ${allocations.length} / 32 個策略參數組合`, `${allocations.length} / 32 source candidates added`)}
         actions={<button className="primary-button" type="button" disabled={!editable || allocations.length >= 32} onClick={() => setPicking(true)}>{text('＋ 加入策略', '+ Add strategies')}</button>}>
@@ -286,9 +293,9 @@ export function CompositionPage() {
             {[['every_observation', '每個組合觀測點', 'Every observation'], ['daily', '每日', 'Daily'], ['monthly', '每月', 'Monthly'], ['quarterly', '每季', 'Quarterly'], ['yearly', '每年', 'Yearly']].map(([value, zh, en]) => <option value={value} key={value}>{text(zh, en)}</option>)}
           </select></label>
         </>}
-        <details className="composition-advanced"><summary>{text('進階設定', 'Advanced settings')}<small>{text(`轉移費率 ${mode === 'periodic' ? fee : '0'}% · 無風險利率 ${riskFree}% · 滾動 ${windowSize} 期`, `Transfer fee ${mode === 'periodic' ? fee : '0'}% · Risk-free ${riskFree}% · Rolling ${windowSize}`)}</small></summary>
-        {mode === 'periodic' && <label>{text('策略間轉移費率 %', 'Outer transfer fee %')}<input inputMode="decimal" value={fee} onChange={e => setFee(e.target.value)} disabled={!editable} /></label>}
-        <p className="section-subtitle">{text('來源成本不重複扣除。外層費用按買入及贖回金額合計計算；再平衡使用當時已知資金，不提前使用下一期回報。', 'Source costs are not charged again. Outer fees apply to purchases plus redemptions using then-available NAVs.')}</p>
+        <details className="composition-advanced"><summary>{text('進階設定', 'Advanced settings')}<small>{text(`再平衡總成本 ${mode === 'periodic' ? fee : '0'}% · 無風險利率 ${riskFree}% · 滾動 ${windowSize} 期`, `Total rebalance cost ${mode === 'periodic' ? fee : '0'}% · Risk-free ${riskFree}% · Rolling ${windowSize}`)}</small></summary>
+        {mode === 'periodic' && <label>{text('策略間再平衡總成本 %', 'Total inter-strategy rebalance cost %')}<input inputMode="decimal" value={fee} onChange={e => setFee(e.target.value)} disabled={!editable} /></label>}
+        <p className="section-subtitle">{text('另行填入外層手續費加估計滑點的總費率；例如 0.10% + 0.05% = 0.15%。系統不會從來源成本自動加入滑點；輸入 0 不會自動估算成本。此費率套用於策略間買入及贖回金額絕對值的合計；來源淨值已包含來源成本，不會重複扣除。僅初始配置不收取外層再平衡成本，也不假設建立或結束成本。', 'Enter a separate combined outer commission and estimated slippage rate; for example, 0.10% + 0.05% = 0.15%. Slippage is not automatically added from source costs; zero does not automatically estimate costs. The rate applies to the sum of absolute purchases and redemptions between strategies; source NAV already includes source costs, which are not charged again. Initial-only allocation has no outer rebalance cost and assumes no opening or terminal cost.')}</p>
         <div className="composition-options">
           <label>{text('年化無風險利率 %', 'Annual risk-free rate %')}<input value={riskFree} onChange={e => setRiskFree(e.target.value)} disabled={!editable} /></label>
           <label>{text('滾動相關觀測期數', 'Rolling correlation periods')}<input type="number" min={3} max={10000} value={windowSize} onChange={e => setWindowSize(e.target.value)} disabled={!editable} /></label>
@@ -305,13 +312,14 @@ export function CompositionPage() {
           {text('此為未換匯收益指數研究，不代表 USD＝USDT，也不是實盤資金或共享保證金模擬。', 'This is unconverted return-index research, not USD=USDT, live cash or shared margin simulation.')}</label>
       </SectionCard>
     </div>
-    <div className="composition-allocation-footer" data-testid="composition-allocation-footer">
+    <div className={allocations.length || operation === 'analyze_saved' ? 'composition-allocation-footer' : ''} data-testid="composition-allocation-footer">
       {operation !== 'analyze_saved' && <div aria-live="polite"><strong className={total === 10000 ? 'composition-valid' : 'composition-error'}>{text('配置合計', 'Total allocation')}：{total === null ? '—' : total / 100}% / 100%</strong>
         <small>{total === null ? text('請填寫每個策略的比例（最多兩位小數）。', 'Enter each allocation with up to two decimal places.')
           : total < 10000 ? text(`尚欠 ${(10000 - total) / 100}%`, `${(10000 - total) / 100}% remaining`)
           : total > 10000 ? text(`超出 ${(total - 10000) / 100}%`, `${(total - 10000) / 100}% over allocated`)
           : text('配置已達 100%，請確認名稱及研究口徑。', '100% allocated. Check the name and research acknowledgement.')}</small></div>}
-      <button className="primary-button" type="button" disabled={!editable || !acknowledged || (operation === 'analyze_saved' ? !savedSelection.data || savedSelection.isFetching || Boolean(savedSelection.error) || !benchmarkReady : total !== 10000 || !allocations.length || (operation !== 'v1' && !benchmarkReady))} onClick={review}>{text('檢查並確認配置', 'Review allocation')}</button>
+      {readiness.length > 0 && <p className="section-subtitle" aria-live="polite">{text('尚需', 'Still needed')}：{readiness.map(reason => text(...readinessCopy[reason])).join('；')}</p>}
+      <button className="primary-button" type="button" disabled={readiness.length > 0} onClick={review}>{text('檢查並確認配置', 'Review allocation')}</button>
     </div>
     </details>
     {picking && <CompositionSourcePicker allocations={allocations} onAdd={addSources} onClose={() => setPicking(false)} />}

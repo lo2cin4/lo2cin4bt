@@ -206,4 +206,27 @@ class AppPayloadService(
             )
         except ResultPackageError:
             return False
-        return candidate.get("candidate_id") == candidate_id
+        if candidate.get("candidate_id") != candidate_id:
+            return False
+        package = self.registry.result_packages.load_committed(run_id)
+        canonical = [row for row in package["artifacts"] if row.get("artifact_type") == "canonical_result_bundle_json"]
+        if len(canonical) > 1:
+            raise ValueError("multiple committed canonical bundles")
+        if canonical:
+            path = self.registry.app_paths["root"] / canonical[0]["relative_path"]
+            if path != snapshot / "canonical_result_bundle.json":
+                raise ValueError("canonical bundle path differs")
+            self.registry.result_packages.verify_artifact_path(run_id, path)
+            bundle = self._load_json(path, {})
+            if not isinstance(bundle, dict) or bundle.get("run_id") != run_id:
+                raise ValueError("canonical bundle identity differs")
+            if bundle.get("artifact_type") == "cash_spot_bundle":
+                candidates = bundle.get("candidates")
+                if (not isinstance(candidates, list)
+                    or bundle.get("validation", {}).get("status") != "valid"
+                    or len(candidates) != bundle.get("validation", {}).get("validated_candidates")
+                    or {row.get("strategy_id") for row in candidates if isinstance(row, dict)} != {row.get("candidate_id") for row in package["candidates"]}
+                    or any(not isinstance(row, dict) or row.get("result_type") != "cash_spot" for row in candidates)):
+                    raise ValueError("cash canonical candidate identity differs")
+                return False
+        return True

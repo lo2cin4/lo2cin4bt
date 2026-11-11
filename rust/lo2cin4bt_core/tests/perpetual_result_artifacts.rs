@@ -157,6 +157,7 @@ fn package4_full_validation_scopes_preserve_native_guards() {
                 .into_owned(),
             artifact_output_dir: Some(root.to_string_lossy().into_owned()),
             artifact_run_id: Some("scope_test".into()),
+            candidate_artifact_run_ids: None,
             result_materialization: materialization,
             workload_plan: None,
         };
@@ -255,8 +256,10 @@ fn summary_retention_preserves_full_financial_execution_without_detail() {
     assert!(!root.exists());
     std::fs::create_dir_all(&root).unwrap();
     let mut value = raw[0].clone();
-    value["workflow"]["window"]["start"] = Value::from("2025-04-01");
-    value["workflow"]["window"]["end"] = Value::from("2025-04-10");
+    value["workflow"]["window"]["start"] = Value::from("2025-04-12");
+    value["workflow"]["window"]["end"] = Value::from("2025-04-20");
+    value["data_requirements"]["evaluation_policy"]["start_mode"] = Value::from("prehistory");
+    value["data_requirements"]["provider_config"]["evaluation_policy"]["start_mode"] = Value::from("prehistory");
     let request = package4_request(
         &value,
         "walk_forward_analysis",
@@ -269,6 +272,7 @@ fn summary_retention_preserves_full_financial_execution_without_detail() {
         market_data_bundle_root: path.parent().unwrap().to_string_lossy().into_owned(),
         artifact_output_dir: Some(output.to_string_lossy().into_owned()),
         artifact_run_id: Some("same_identity".into()),
+        candidate_artifact_run_ids: None,
         result_materialization: mode,
         workload_plan: None,
     };
@@ -293,6 +297,42 @@ fn summary_retention_preserves_full_financial_execution_without_detail() {
     }
     let full = &results[0]["perpetual_backtest_result"];
     let summary = &results[1]["perpetual_backtest_result"];
+    assert_eq!(full["summary"]["valuation_boundary_contract"], "source_cut_before_later_open.v1");
+    assert_eq!(full["summary"]["wfa_viability"]["scored_session_count"], 9);
+    assert!(full["summary"]["wfa_viability"]["active_executed_session_count"].as_u64().unwrap() > 0);
+    let full_output = root.join("full/perpetual_batch_same_identity/perpetual_same_identity_candidate_000000");
+    let mut tampered = full.clone();
+    tampered["summary"]["wfa_viability"]["active_executed_session_count"] = Value::from(999);
+    assert!(validate(&request, &manifest, path.parent().unwrap().to_str().unwrap(), &full_output, "same_identity_candidate_000000", &tampered).is_err());
+    let mut missing_marker = full.clone();
+    missing_marker["summary"].as_object_mut().unwrap().remove("valuation_boundary_contract");
+    assert!(validate(&request, &manifest, path.parent().unwrap().to_str().unwrap(), &full_output, "same_identity_candidate_000000", &missing_marker).is_err());
+    let legacy_path = PathBuf::from(std::env::var("LO2CIN4BT_LEGACY_RESULT").unwrap());
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&legacy_path).unwrap()).unwrap();
+    assert_eq!(legacy["receipt"], full["receipt"]);
+    legacy["summary"].as_object_mut().unwrap().remove("wfa_viability");
+    validate(&request, &manifest, path.parent().unwrap().to_str().unwrap(), legacy_path.parent().unwrap(), "same_identity_candidate_000000", &legacy).unwrap();
+    {
+        use arrow_array::{Array, StringArray, UInt64Array};
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        let file = std::fs::File::open(full_output.join("perpetual_valuation_series.parquet")).unwrap();
+        let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap().build().unwrap();
+        let mut found = false;
+        for batch in reader {
+            let batch = batch.unwrap();
+            let labels = batch.column_by_name("session_label").unwrap().as_any().downcast_ref::<StringArray>().unwrap();
+            let quantity = batch.column_by_name("position_quantity_atoms").unwrap().as_any().downcast_ref::<StringArray>().unwrap();
+            let cursor = batch.column_by_name("journal_cursor").unwrap().as_any().downcast_ref::<UInt64Array>().unwrap();
+            for index in 0..batch.num_rows() {
+                if labels.value(index) == "2025-04-13" {
+                    assert_eq!(quantity.value(index), "0");
+                    assert_eq!(cursor.value(index), 56);
+                    found = true;
+                }
+            }
+        }
+        assert!(found);
+    }
     for field in [
         "request_hash",
         "candidate_id",

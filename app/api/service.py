@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+from contextvars import ContextVar
+from contextlib import contextmanager
 import math
 import hashlib
 import tempfile
@@ -61,6 +63,58 @@ from .scheduler import AppBatchScheduler
 
 LOGGER = logging.getLogger(__name__)
 
+_SELECTOR_ARTIFACT_TYPES = frozenset({"metricstracker_parquet", "portfolio_metadata_json", "portfolio_equity_curve_parquet"})
+
+_matrix_executable_scope = ContextVar("matrix_executable_scope", default=None)
+_matrix_canonical_scope = ContextVar("matrix_canonical_scope", default=None)
+
+@contextmanager
+def _matrix_executable_read_scope():
+    token = _matrix_executable_scope.set({})
+    canonical_token = _matrix_canonical_scope.set({})
+    try:
+        yield
+    finally:
+        _matrix_canonical_scope.reset(canonical_token)
+        _matrix_executable_scope.reset(token)
+
+def _verified_matrix_canonical(package, run_id: str, path: Path):
+    record, raw = package.read_verified_json_bytes(run_id, path)
+    scope = _matrix_canonical_scope.get()
+    key = (package, run_id, str(path))
+    cached = scope.get(key) if scope is not None else None
+    if cached is not None and cached[0] == raw:
+        return record, cached[1]
+    payload = json.loads(raw.decode("utf-8"))
+    if scope is not None:
+        scope[key] = (raw, payload)
+    return record, payload
+
+def _matrix_executable_hash(process, path: Path) -> str:
+    """Reuse only within one synchronous request while the same executable is running."""
+    scope = _matrix_executable_scope.get()
+    args = process.args
+    launched = args[0] if isinstance(args, (list, tuple)) and args else None
+    # Windows holds the running image against replacement; do not assume that on
+    # another platform or when this process was launched through a wrapper.
+    if os.name != "nt" or not launched or Path(launched).resolve() != path.resolve():
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    stat = path.stat()
+    identity = (process, process.pid, str(path.resolve(strict=True)), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if process.poll() is not None:
+        raise ResultPackageError("engine_identity_changed", "native process exited during matrix read")
+    if scope is not None and scope:
+        if scope["identity"] != identity:
+            raise ResultPackageError("engine_identity_changed", "native executable or process changed during matrix read")
+        return scope["sha256"]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    after = path.stat()
+    if process.poll() is not None or (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns):
+        raise ResultPackageError("engine_identity_changed", "native executable changed during hashing")
+    if scope is not None:
+        scope.update(identity=identity, sha256=digest)
+    return digest
+
 
 class AppAPIService:
     def __init__(self, repo_root: Path, *, product_root: Path | None = None):
@@ -77,6 +131,7 @@ class AppAPIService:
             app_server_session_id=self.server_session_id,
         )
         self.payloads = AppPayloadService(self.repo_root, self.registry)
+        self.payloads.cash_trade_summary_reader = self._matrix_cash_trade_summary
         # Load the existing research builder before advertising API readiness.
         _ = self.payloads.heatmap_builder
         self.metrics_contract_payload = MetricsContractPayloadService(self.registry)
@@ -562,6 +617,10 @@ class AppAPIService:
         return "xdg-open"
 
     def metrics_runs(self) -> List[Dict[str, Any]]:
+        with self.registry.result_packages.read_scope():
+            return self._metrics_runs_scoped()
+
+    def _metrics_runs_scoped(self) -> List[Dict[str, Any]]:
         autorunner_runs: List[Dict[str, Any]] = []
         for row in self.registry.list_runs(module="autorunner"):
             if (
@@ -570,32 +629,25 @@ class AppAPIService:
                 or self._is_hidden_sample_run(row)
             ):
                 continue
-            cash_projection = self._cash_ledger_run_projection(row)
-            if cash_projection is not None:
-                autorunner_runs.append(cash_projection)
-                continue
-            current = self._current_metrics_run_projection(row)
-            if current is not None:
-                autorunner_runs.append(current)
-                continue
             run_id = str(row.get("run_id", ""))
-            try:
-                overview = self.metrics_contract_payload.load(run_id)
-            except (FileNotFoundError, OSError, TypeError, ValueError):
-                continue
-            strategy_summary = overview.get("strategy_summary")
-            annualization = overview.get("annualization")
-            if not self._metrics_header_is_current(strategy_summary, annualization):
-                continue
-            manifest = self._artifact_manifest_if_published(run_id)
-            autorunner_runs.append(
-                self._metrics_selector_run(
-                    row,
-                    strategy_summary=strategy_summary,
-                    manifest=manifest,
-                )
-            )
-        return self._dedupe_preferred_runs(autorunner_runs)
+            header = self._metrics_navigation_catalog(run_id)
+            manifest = self._artifact_manifest_if_published(run_id, artifact_types=_SELECTOR_ARTIFACT_TYPES)
+            projected = self._metrics_selector_run(row, strategy_summary=header["strategy_summary"], manifest=manifest)
+            projected["navigation_candidates"] = header["candidates"]
+            autorunner_runs.append(projected)
+        return self._metrics_runs_with_history(autorunner_runs)
+
+    def _metrics_runs_with_history(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            identity = load_strategy_series_identity(self.registry, str(row.get("run_id", "")))
+            grouped.setdefault(identity.series_id, []).append({**row, "series_id": identity.series_id, "series_status": identity.status})
+        output = []
+        for group in grouped.values():
+            latest = max(group, key=lambda item: (str(item.get("created_at", "")), str(item.get("run_id", ""))))
+            output.extend({**item, "history_count": len(group), "is_latest": item["run_id"] == latest["run_id"]} for item in group)
+        output.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
+        return output
 
     def _cash_ledger_run_projection(
         self, row: Dict[str, Any]
@@ -632,7 +684,7 @@ class AppAPIService:
             return None
         saved_header = self._current_metrics_header(row, allow_runtime_projection=True)
         payload = (self._decorate_run(row, strategy_summary=saved_header[0], manifest=saved_header[1])
-            if saved_header is not None else self._decorate_run(row))
+            if saved_header is not None else self._decorate_run(row, selector_only=True))
         payload.update(
             {
                 "result_type": "cash_ledger_only",
@@ -661,7 +713,10 @@ class AppAPIService:
         if not run_id:
             return None
         with registry_scope(self.registry, run_id, "metrics"):
-            manifest = self._artifact_manifest_if_published(run_id)
+            manifest = self._artifact_manifest_if_published(
+                run_id, artifact_types=_SELECTOR_ARTIFACT_TYPES,
+                artifact_filenames=frozenset({"metrics_overview_payload.json"}),
+            )
             if manifest is None:
                 return None
             path = self._verified_artifact_named_from_manifest(
@@ -732,7 +787,7 @@ class AppAPIService:
         return [
             self._decorate_run(row)
             for row in self.registry.list_runs(module=VALIDATION_WORKFLOW_CANONICAL)
-            if row.get("status") in {"completed", "partial"}
+            if row.get("status") in {"completed", "partial", "failed"}
             and self._has_renderable_wfa(str(row.get("run_id", "")))
             and self._has_current_time_context(str(row.get("run_id", "")))
         ]
@@ -767,11 +822,260 @@ class AppAPIService:
             )
         ]
 
-    def metrics_overview(self, run_id: str) -> Dict[str, Any]:
+    def metrics_overview(self, run_id: str, *, projection: str = "full") -> Dict[str, Any]:
+        if projection == "header":
+            return self._metrics_navigation_header(run_id)
+        if projection != "full":
+            raise ValueError("invalid metrics overview projection")
         return self._cash_scoped_metrics_overview(run_id)
 
+    def _metrics_navigation_catalog(self, run_id: str) -> Dict[str, Any]:
+        """Read verified saved navigation facts only, not financial or runnable validation.
+
+        Each request reads current committed bytes and checks package, candidate,
+        request and native evidence identities. This projection never feeds the
+        selected-run header, execution, financial validation or FULL analytics.
+        """
+        from backtester.EngineRequest_backtester import engine_request_hash
+
+        package = self.registry.result_packages
+        with package.read_scope():
+            manifest = self._artifact_manifest_if_published(run_id, artifact_types=frozenset({"canonical_result_bundle_json", "engine_request_collection.v2"}))
+            if manifest is None or manifest.get("run_id") != run_id:
+                raise FileNotFoundError("committed navigation authority is unavailable")
+            def read_one(kind: str, *, required: bool = True):
+                rows = [row for row in manifest.get("artifacts", []) if row.get("artifact_type") == kind]
+                if len(rows) != 1:
+                    if not rows and not required:
+                        return None
+                    raise ValueError("navigation artifact identity is missing or ambiguous")
+                _, raw = package.read_verified_json_bytes(run_id, Path(rows[0]["path"]))
+                return json.loads(raw)
+            canonical = read_one("canonical_result_bundle_json")
+            requests = read_one("engine_request_collection.v2", required=False)
+            candidates = canonical.get("candidates") if isinstance(canonical, dict) else None
+            validation = canonical.get("validation", {}) if isinstance(canonical, dict) else {}
+            if (not isinstance(canonical, dict) or canonical.get("schema_version") != "canonical_result_bundle.v1"
+                or canonical.get("contract_id") != "lo2cin4bt.canonical_result_bundle.v1"
+                or not isinstance(canonical.get("run_id"), str) or not canonical["run_id"]
+                or not isinstance(candidates, list) or not candidates or canonical.get("candidate_count") != len(candidates)
+                or not isinstance(validation, dict) or validation.get("status") != "valid"
+                or validation.get("validated_candidates") != len(candidates)
+                or (requests is not None and (not isinstance(requests, list) or len(requests) != len(candidates)))):
+                raise ValueError("navigation candidate authority is invalid")
+            committed = package.load_committed(run_id)
+            if committed.get("run_id") != run_id:
+                raise ValueError("navigation package identity differs")
+            committed_ids = {row.get("candidate_id") for row in committed.get("candidates", [])}
+            perpetual = canonical.get("artifact_type") == "perpetual_backtest_bundle"
+            if canonical.get("artifact_type") not in {"perpetual_backtest_bundle", "cash_spot_bundle"}:
+                raise ValueError("navigation result authority is unsupported")
+            by_id, by_strategy = {}, {}
+            for request in requests or []:
+                if (not isinstance(request, dict) or request.get("schema_version") != "engine_request.v2"
+                    or request.get("contract_id") != "lo2cin4bt.engine_request.v2"
+                    or not isinstance(request.get("strategy"), dict) or not isinstance(request.get("workflow"), dict)
+                    or not isinstance(request.get("data_requirements"), dict)
+                    or not isinstance(request.get("request_id"), str) or not request["request_id"]
+                    or request.get("request_hash") != engine_request_hash(request)):
+                    raise ValueError("navigation request identity is invalid")
+                request_id, strategy_id = request["request_id"], request["strategy"].get("strategy_id")
+                if request_id in by_id or not isinstance(strategy_id, str) or not strategy_id or strategy_id in by_strategy:
+                    raise ValueError("duplicate navigation request")
+                by_id[request_id], by_strategy[strategy_id] = request, request
+            navigation, seen, facts = [], set(), []
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    raise ValueError("navigation candidate is invalid")
+                candidate_id = candidate.get("strategy_id")
+                if not isinstance(candidate_id, str) or not candidate_id or candidate_id in seen or candidate_id not in committed_ids:
+                    raise ValueError("navigation candidate identity differs")
+                seen.add(candidate_id)
+                report = candidate.get("run_validation", {}).get("result_validation", {})
+                if (not isinstance(report, dict) or report.get("status") != "valid" or not report.get("result_hash")
+                    or report.get("result_hash") not in canonical.get("result_hashes", [])):
+                    raise ValueError("navigation native result identity differs")
+                request = by_strategy.get(candidate_id) if perpetual else by_id.get(candidate.get("request_id"))
+                config = candidate.get("config")
+                if requests is None:
+                    if (perpetual or len(candidates) != 1 or not isinstance(config, dict)
+                        or config.get("platform", {}).get("workflow_id") != "single_backtest" or config.get("parameter_domains") != {}):
+                        raise ValueError("navigation request collection is unavailable")
+                    params = {}
+                else:
+                    if (request is None or request["strategy"].get("strategy_id") != candidate_id
+                        or (not perpetual and request.get("request_hash") != candidate.get("request_hash"))):
+                        raise ValueError("navigation candidate/request identity differs")
+                    params = request["workflow"].get("resolved_parameters")
+                    if not isinstance(params, dict):
+                        raise ValueError("navigation parameters are unavailable")
+                if perpetual:
+                    checks = report.get("checks", [])
+                    identity = [x for x in checks if isinstance(x, dict) and x.get("check_id") == "canonical_request_source_identity"] if isinstance(checks, list) else []
+                    if (candidate.get("run_validation", {}).get("accounting_backend") != "rust_perpetual_account"
+                        or len(identity) != 1 or identity[0].get("status") != "passed"):
+                        raise ValueError("perpetual navigation identity is invalid")
+                    data = request["data_requirements"]
+                    facts.append({"asset_label": ", ".join(data.get("symbols", [])), "strategy_profile_id": request["strategy"].get("strategy_profile_id"),
+                                  "parameter_domains": request["workflow"].get("parameter_domains", {}),
+                                  "start_date": data.get("start_date"), "end_date": data.get("end_date")})
+                else:
+                    if not isinstance(config, dict) or not candidate.get("source_bundle_id") or not candidate.get("source_content_hash"):
+                        raise ValueError("cash navigation source identity is unavailable")
+                    if request is not None:
+                        reuse = request["data_requirements"].get("provider_config", {}).get("sealed_bundle_reuse")
+                        if isinstance(reuse, dict) and ((reuse.get("bundle_id") and reuse["bundle_id"] != candidate["source_bundle_id"])
+                            or (reuse.get("content_hash") and reuse["content_hash"] != candidate["source_content_hash"])):
+                            raise ValueError("cash navigation source identity differs")
+                    data, platform, universe = config.get("data", {}), config.get("platform", {}), config.get("universe", {})
+                    facts.append({"display_label": platform.get("display_label"), "asset_label": ", ".join(universe.get("symbols", [])),
+                                  "strategy_profile_id": platform.get("strategy_profile_id"), "parameter_domains": config.get("parameter_domains", {}),
+                                  "start_date": data.get("start_date"), "end_date": data.get("end_date")})
+                navigation.append({"backtest_id": candidate_id, "parameters": copy.deepcopy(params)})
+            if seen != committed_ids or (requests is not None and len(by_id) != len(seen)):
+                raise ValueError("navigation request identity differs")
+            common = {key: value for key, value in facts[0].items() if all(item.get(key) == value for item in facts)}
+            return {"strategy_summary": common, "candidates": navigation}
+
+    def _metrics_navigation_header(self, run_id: str) -> Dict[str, Any]:
+        """Project navigation facts from the committed canonical and requests."""
+        from backtester.EngineRequest_backtester import validate_engine_request, strategy_run_from_engine_request
+
+        package = self.registry.result_packages
+        with package.read_scope():
+            manifest = self._artifact_manifest_if_published(
+                run_id, artifact_types=frozenset({"canonical_result_bundle_json", "engine_request_collection.v2"})
+            )
+            if manifest is None or manifest.get("run_id") != run_id:
+                raise FileNotFoundError("committed navigation authority is unavailable")
+            def one_path(artifact_type: str) -> Path:
+                records = [a for a in manifest.get("artifacts", []) if a.get("artifact_type") == artifact_type]
+                if len(records) != 1:
+                    raise FileNotFoundError("committed navigation authority is unavailable")
+                return Path(records[0]["path"])
+
+            _, canonical_bytes = package.read_verified_json_bytes(run_id, one_path("canonical_result_bundle_json"))
+            request_records = [a for a in manifest.get("artifacts", []) if a.get("artifact_type") == "engine_request_collection.v2"]
+            if len(request_records) > 1:
+                raise ValueError("navigation request collection is ambiguous")
+            requests = None
+            if request_records:
+                _, request_bytes = package.read_verified_json_bytes(run_id, one_path("engine_request_collection.v2"))
+                requests = json.loads(request_bytes)
+            canonical = json.loads(canonical_bytes)
+            candidates = canonical.get("candidates") if isinstance(canonical, dict) else None
+            if (not isinstance(canonical, dict) or not isinstance(canonical.get("run_id"), str) or not canonical.get("run_id")
+                or canonical.get("schema_version") != "canonical_result_bundle.v1"
+                or canonical.get("contract_id") != "lo2cin4bt.canonical_result_bundle.v1"
+                or canonical.get("validation", {}).get("status") != "valid"
+                or not isinstance(candidates, list) or not candidates
+                or canonical.get("candidate_count") != len(candidates)
+                or canonical.get("validation", {}).get("validated_candidates") != len(candidates)
+                or (requests is not None and (not isinstance(requests, list) or len(requests) != len(candidates)))):
+                raise ValueError("navigation candidate authority is invalid")
+            committed = package.load_committed(run_id)
+            if committed.get("run_id") != run_id:
+                raise ValueError("navigation package identity differs")
+            committed_ids = {item.get("candidate_id") for item in committed.get("candidates", [])}
+            perpetual = canonical.get("artifact_type") == "perpetual_backtest_bundle"
+            if perpetual and requests is None:
+                raise FileNotFoundError("committed perpetual navigation requests are unavailable")
+            by_id = {}
+            by_strategy = {}
+            for request in requests or []:
+                if not isinstance(request, dict):
+                    raise ValueError("navigation request is invalid")
+                validate_engine_request(request)
+                request_id = request["request_id"]
+                if request_id in by_id:
+                    raise ValueError("duplicate navigation request")
+                by_id[request_id] = request
+                strategy_id = request.get("strategy", {}).get("strategy_id")
+                if not isinstance(strategy_id, str) or not strategy_id or strategy_id in by_strategy:
+                    raise ValueError("duplicate navigation request strategy")
+                by_strategy[strategy_id] = request
+            navigation = []
+            seen = set()
+            summaries = []
+            def navigation_summary(config: Dict[str, Any]) -> Dict[str, Any]:
+                summary = self.payloads._apply_normalized_strategy_summary({}, config)
+                data = config.get("data", {})
+                if isinstance(data, dict):
+                    dates = [data.get("start_date"), data.get("end_date")]
+                    if all(isinstance(value, str) and value for value in dates):
+                        summary["period_label"] = " – ".join(dates)
+                return summary
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    raise ValueError("navigation candidate is invalid")
+                candidate_id = candidate.get("strategy_id")
+                request_id = candidate.get("request_id")
+                request = by_strategy.get(candidate_id) if perpetual else by_id.get(request_id)
+                config = candidate.get("config")
+                if (not isinstance(candidate_id, str) or not candidate_id or candidate_id in seen
+                    or candidate_id not in committed_ids or (not perpetual and not isinstance(config, dict))):
+                    raise ValueError("navigation candidate/request identity differs")
+                seen.add(candidate_id)
+                if requests is None:
+                    if (len(candidates) != 1 or config.get("platform", {}).get("workflow_id") != "single_backtest"
+                        or config.get("parameter_domains") != {}):
+                        raise FileNotFoundError("committed navigation request collection is unavailable")
+                    params = {}
+                else:
+                    if (request is None or request.get("strategy", {}).get("strategy_id") != candidate_id
+                        or (not perpetual and request.get("request_hash") != candidate.get("request_hash"))):
+                        raise ValueError("navigation candidate/request identity differs")
+                    if perpetual:
+                        validation = candidate.get("run_validation", {})
+                        report = validation.get("result_validation", {})
+                        checks = report.get("checks", [])
+                        identity = [check for check in checks if isinstance(check, dict) and check.get("check_id") == "canonical_request_source_identity"] if isinstance(checks, list) else []
+                        if (validation.get("status") != "valid" or validation.get("accounting_backend") != "rust_perpetual_account"
+                            or report.get("status") != "valid" or not report.get("result_hash")
+                            or report.get("result_hash") not in canonical.get("result_hashes", [])
+                            or len(identity) != 1 or identity[0].get("status") != "passed"):
+                            raise ValueError("perpetual navigation validation is invalid")
+                        config = strategy_run_from_engine_request(request)
+                        decision = request["strategy"]["decision_plan"]
+                        for key in ("computed_fields", "signals", "selection", "allocation", "rebalance"):
+                            config[key] = copy.deepcopy(decision.get(key, [] if key == "computed_fields" else {}))
+                        config["fill_model"] = copy.deepcopy(request["simulation"].get("fill_model", {}))
+                        summaries.append(navigation_summary(config))
+                    params = request.get("workflow", {}).get("resolved_parameters")
+                if not isinstance(params, dict):
+                    raise ValueError("navigation parameters are unavailable")
+                navigation.append({"backtest_id": candidate_id, "parameters": copy.deepcopy(params)})
+            if seen != committed_ids or (requests is not None and len(seen) != len(by_id)):
+                raise ValueError("navigation request identity differs")
+            unavailable_fields = []
+            if perpetual:
+                summary = dict(summaries[0])
+                unavailable_fields = sorted(key for key in set().union(*(item.keys() for item in summaries))
+                                            if any(key not in item or item[key] != summaries[0].get(key) for item in summaries))
+                for key in unavailable_fields:
+                    summary.pop(key, None)
+            else:
+                summary = navigation_summary(candidates[0]["config"])
+            # A saved registry label is a user-facing alias, not evidence for
+            # candidate, source, execution or financial identity.
+            registry_path = self.registry.resolve_run_paths(run_id)["run_registry"]
+            saved = self.registry._read_json(registry_path, {})
+            alias = saved.get("display_label") if isinstance(saved, dict) and saved.get("run_id") == run_id else None
+            if isinstance(alias, str) and alias.strip():
+                summary["display_label"] = alias.strip()
+            elif summary.get("asset_label"):
+                summary["display_label"] = str(summary["asset_label"])
+            return {"projection": "header", "analytics_complete": False, "run_id": run_id,
+                    "native_run_id": canonical["run_id"], "parameter_source": "request_collection" if requests is not None else "fixed_config",
+                    "display_label_source": "run_registry_alias" if isinstance(alias, str) and alias.strip() else "verified_asset_fallback" if summary.get("asset_label") else "unavailable",
+                    "unavailable_summary_fields": unavailable_fields,
+                    "strategy_summary": summary, "time_context": summary.get("time_context"),
+                    "annualization": None, "annualization_status": "unavailable",
+                    "candidates": navigation}
+
     def _cash_scoped_metrics_overview(
-        self, run_id: str, *, candidate_id: str | None = None, cash=None
+        self, run_id: str, *, candidate_id: str | None = None,
+        candidate_ids: list[str] | None = None, cash=None
     ) -> Dict[str, Any]:
         snapshot = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
         canonical_path = snapshot / "canonical_result_bundle.json"
@@ -786,9 +1090,15 @@ class AppAPIService:
                 self.metrics_contract_payload.load(run_id)
             )
             projections = {}
-            if candidate_id is not None:
-                candidates = [native for native in candidates if native.get("strategy_id") == candidate_id]
-                if len(candidates) != 1:
+            if candidate_id is not None and candidate_ids is not None:
+                raise ValueError("cash candidate selectors are mutually exclusive")
+            if candidate_id is not None or candidate_ids is not None:
+                requested = [candidate_id] if candidate_id is not None else candidate_ids
+                if any(not isinstance(item, str) or not item for item in requested) or len(set(requested)) != len(requested):
+                    raise ValueError("cash requested candidate identity is invalid or duplicate")
+                candidates = [native for native in candidates if native.get("strategy_id") in requested]
+                found = [native.get("strategy_id") for native in candidates]
+                if len(found) != len(requested) or set(found) != set(requested):
                     raise ValueError("cash native candidate identity is ambiguous or missing")
             for native in candidates:
                 selected_cash = cash if candidate_id is not None and cash is not None else self._cash_ledger_projection(run_id, native["strategy_id"])
@@ -989,6 +1299,43 @@ class AppAPIService:
         except (ValueError, KeyError, TypeError, OSError, ResultPackageError):
             return unavailable('formal_cash_performance_contract_invalid','error')
 
+    def _cash_selected_strategy_summary(self, run_id: str, candidate_id: str, cash: Dict[str, Any]) -> Dict[str, Any]:
+        """Overlay only the unique verified candidate config; preserve legacy no-canonical runs."""
+        package = self.registry.result_packages
+        with package.read_scope():
+            committed = package.load_committed(run_id)
+            records = [row for row in committed.get("artifacts", []) if row.get("artifact_type") == "canonical_result_bundle_json"]
+            summary = self.metrics_contract_payload._strategy_summary(run_id, self.registry.load_registry_entry(run_id))
+            if not records:
+                from runtime_contracts.windows_path_io import is_file as io_is_file
+                if io_is_file(self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "canonical_result_bundle.json"):
+                    raise ValueError("cash selected canonical authority is uncommitted")
+                return summary
+            if len(records) != 1:
+                raise ValueError("cash selected canonical authority is ambiguous")
+            canonical_path = self.registry.app_paths["root"] / records[0]["relative_path"]
+            _, raw = package.read_verified_json_bytes(run_id, canonical_path)
+            canonical = json.loads(raw)
+            rows = canonical.get("candidates") if isinstance(canonical, dict) else None
+            if (not isinstance(rows, list) or canonical.get("run_id") != run_id
+                or canonical.get("artifact_type") != "cash_spot_bundle"
+                or canonical.get("validation", {}).get("status") != "valid"):
+                raise ValueError("cash selected canonical authority is invalid")
+            matches = [row for row in rows if isinstance(row, dict) and row.get("strategy_id") == candidate_id]
+            if len(matches) != 1:
+                raise ValueError("cash selected candidate identity is ambiguous or missing")
+            selected = matches[0]
+            validation = cash.get("validation", {})
+            valuation = cash.get("candidate", {}).get("cash_valuation", {})
+            report = selected.get("run_validation", {}).get("result_validation", {})
+            if (not isinstance(selected.get("config"), dict) or validation.get("candidate_id") != candidate_id
+                or not isinstance(valuation, dict) or valuation.get("candidate_id") != candidate_id
+                or any(selected.get(key) != valuation.get(key) for key in ("request_id", "request_hash", "source_bundle_id", "source_content_hash"))
+                or any(selected.get(key) != validation.get(key) for key in ("source_bundle_id", "source_content_hash"))
+                or report.get("status") != "valid" or report.get("result_hash") not in canonical.get("result_hashes", [])):
+                raise ValueError("cash selected candidate source identity differs")
+            return self.payloads._apply_normalized_strategy_summary(summary, selected["config"])
+
     def _cash_ledger_initial_detail_projection(
         self, run_id: str, backtest_id: str
     ) -> Dict[str, Any] | None:
@@ -1057,7 +1404,7 @@ class AppAPIService:
             "backtest_id": candidate_id,
             "candidate_id": candidate_id,
             "label": label,
-            "strategy_summary": self.metrics_contract_payload._strategy_summary(run_id, self.registry.load_registry_entry(run_id)),
+            "strategy_summary": self._cash_selected_strategy_summary(run_id, candidate_id, cash),
             "performance_claims": False,
             "performance_status": performance_status,
         }
@@ -1150,25 +1497,30 @@ class AppAPIService:
         include_benchmark: bool = True,
         point_limit: int = 2000,
     ) -> Dict[str, Any]:
-        payload = self.metrics_contract_payload.load_series(
-            run_id, candidate_ids=candidate_ids, include_benchmark=include_benchmark, point_limit=point_limit,
-        )
-        canonical = AppPayloadService._load_json(self.registry.resolve_run_paths(run_id)['snapshot_dir']/'canonical_result_bundle.json', {})
-        if canonical.get('artifact_type') == 'cash_spot_bundle':
-            overview = self.metrics_overview(run_id)
-            # Curves carry identity/policy context; the full audit remains in overview/detail.
-            payload['candidate_metadata'] = {item['backtest_id']: {
-                key: value for key, value in overview['candidate_metadata'][item['backtest_id']].items()
-                if key != 'rebalance_audit'}
-                for item in payload.get('series', [])}
-        return payload
-
-    def parameter_matrix(self, run_id: str, *, include_benchmark: bool = True) -> Dict[str, Any]:
         from backtester.EngineRequest_backtester import matrix_request_validation_scope
         with self.registry.result_packages.read_scope(), matrix_request_validation_scope():
-            return self._parameter_matrix_scoped(run_id, include_benchmark=include_benchmark)
+            payload = self.metrics_contract_payload.load_series(
+                run_id, candidate_ids=candidate_ids, include_benchmark=include_benchmark, point_limit=point_limit,
+            )
+            canonical = AppPayloadService._load_json(self.registry.resolve_run_paths(run_id)['snapshot_dir']/'canonical_result_bundle.json', {})
+            if canonical.get('artifact_type') == 'cash_spot_bundle':
+                output_ids = [item["backtest_id"] for item in payload.get("series", [])]
+                overview = self._cash_scoped_metrics_overview(run_id, candidate_ids=output_ids)
+                # Curves carry identity/policy context; the full audit remains in overview/detail.
+                payload['candidate_metadata'] = {item['backtest_id']: {
+                    key: value for key, value in overview['candidate_metadata'][item['backtest_id']].items()
+                    if key != 'rebalance_audit'}
+                    for item in payload.get('series', [])}
+            return payload
 
-    def _parameter_matrix_scoped(self, run_id: str, *, include_benchmark: bool = True) -> Dict[str, Any]:
+    def parameter_matrix(self, run_id: str, *, include_benchmark: bool = True, projection: str = "full") -> Dict[str, Any]:
+        if projection not in {"basic", "full"}:
+            raise ValueError("invalid matrix projection")
+        from backtester.EngineRequest_backtester import matrix_request_validation_scope
+        with self.registry.result_packages.read_scope(), matrix_request_validation_scope(), _matrix_executable_read_scope():
+            return self._parameter_matrix_scoped(run_id, include_benchmark=include_benchmark, projection=projection)
+
+    def _parameter_matrix_scoped(self, run_id: str, *, include_benchmark: bool = True, projection: str = "full") -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()
         from .matrix_presentation import normalize_matrix_metrics
         payload = normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
@@ -1177,6 +1529,7 @@ class AppAPIService:
             ranking_config_override=default_overrides["ranking"],
             acceptance_config_override=default_overrides["acceptance"],
             reuse_research=True,
+            projection=projection,
         ))
         if payload.get("result_type") == "cash_spot" and not include_benchmark:
             for row in payload.get("rows", []):
@@ -1273,12 +1626,14 @@ class AppAPIService:
             if isinstance(incoming_acceptance, dict):
                 acceptance.update(incoming_acceptance)
         from .matrix_presentation import normalize_matrix_metrics
-        return normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
-            run_id,
-            force=True,
-            ranking_config_override=ranking,
-            acceptance_config_override=acceptance,
-        ))
+        from backtester.EngineRequest_backtester import matrix_request_validation_scope
+        with self.registry.result_packages.read_scope(), matrix_request_validation_scope(), _matrix_executable_read_scope():
+            return normalize_matrix_metrics(self.payloads.build_parameter_matrix_payload(
+                run_id,
+                force=True,
+                ranking_config_override=ranking,
+                acceptance_config_override=acceptance,
+            ))
 
     def list_parameter_review_templates(self) -> Dict[str, Any]:
         store = self._load_parameter_review_template_store()
@@ -1817,7 +2172,7 @@ class AppAPIService:
                 "run_id": run_id,
                 "backtest_id": backtest_id,
                 "label": candidate.get("strategy_display_label") or backtest_id,
-                "strategy_summary": self.metrics_contract_payload._strategy_summary(run_id, self.registry.load_registry_entry(run_id)),
+                "strategy_summary": self._cash_selected_strategy_summary(run_id, backtest_id, cash),
                 "performance_claims": False,
                 "performance_status": cash["validation"].get("metrics_status")
                 or {"status": "unavailable", "reason": "cash_ledger_only_no_performance"},
@@ -2008,7 +2363,10 @@ class AppAPIService:
                 return CashAnalysisContract(self).load(run_id, candidate_id)
             return self._cash_analysis_summary(run_id, candidate_id)
 
-    def _cash_analysis_summary(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
+    def _matrix_cash_trade_summary(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
+        return self._cash_analysis_summary(run_id, candidate_id, trade_only=True)
+
+    def _cash_analysis_summary(self, run_id: str, candidate_id: str, *, trade_only: bool = False) -> Dict[str, Any]:
         from .cash_analysis_contract import CashAnalysisContract
         from .cash_financial_detail_contract import CashFinancialDetailError
         from runtime_transport import rust_core_bridge as bridge
@@ -2020,8 +2378,7 @@ class AppAPIService:
         if cash is None:
             raise CashFinancialDetailError("cash_analysis_invalid", "one validated cash ledger candidate required")
         canonical_path = snapshot / "canonical_result_bundle.json"
-        canonical_record = package.verify_artifact_path(run_id, canonical_path)
-        canonical = AppPayloadService._load_json(canonical_path, {})
+        canonical_record, canonical = _verified_matrix_canonical(package, run_id, canonical_path)
         native = [row for row in canonical.get("candidates", []) if row.get("strategy_id") == candidate_id]
         if (canonical.get("artifact_type") != "cash_spot_bundle" or canonical.get("validation", {}).get("status") != "valid"
                 or len(native) != 1 or native[0].get("run_validation", {}).get("result_validation", {}).get("status") != "valid"):
@@ -2034,10 +2391,10 @@ class AppAPIService:
             for name in ("backtest_result_index.json", "cash_matrix_validation.json", "cash_ledger_validation.json"):
                 path = snapshot / name
                 files[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-            identity = {"method": "cash_summary.v1", "run": run_id, "candidate": candidate_id,
+            identity = {"method": "cash_summary.v1", "trade_only": trade_only, "run": run_id, "candidate": candidate_id,
                         "commit": hashlib.sha256(package.commit_path(run_id).read_bytes()).hexdigest(),
                         "canonical": canonical_record["content_hash"], "cash": cash, "indexes": files,
-                        "cli_sha256": hashlib.sha256(bridge._ENGINE_SERVICE_BIN.read_bytes()).hexdigest(), "cli_pid": process.pid}
+                        "cli_sha256": _matrix_executable_hash(process, bridge._ENGINE_SERVICE_BIN), "cli_pid": process.pid}
             return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
         def verify_dependencies(summary):
             if summary["equity"].get("available"):
@@ -2065,12 +2422,14 @@ class AppAPIService:
                 verify_dependencies(summary)
                 cache.move_to_end(key)
                 return summary
-        response = CashAnalysisContract(self).load(run_id, candidate_id)
+        response = (CashAnalysisContract(self).load(run_id, candidate_id, trade_only=True)
+                    if trade_only else CashAnalysisContract(self).load(run_id, candidate_id))
         summary = CashAnalysisContract.summary(response)
         verify_dependencies(summary)
         encoded = json.dumps(summary, separators=(",", ":"), allow_nan=False).encode("utf-8")
         key = current_key()
-        if key is not None and summary["equity"].get("available") and len(encoded) <= 2 * 1024 * 1024:
+        available = summary["trade" if trade_only else "equity"].get("available")
+        if key is not None and available and len(encoded) <= 2 * 1024 * 1024:
             with lock:
                 cache[key] = encoded
                 cache.move_to_end(key)
@@ -2388,7 +2747,9 @@ class AppAPIService:
 
     def wfa_dashboard(self, run_id: str) -> Dict[str, Any]:
         path = self.payloads.ensure_wfa_dashboard_payload(run_id)
-        return AppPayloadService._load_json(path, {})
+        payload = AppPayloadService._load_json(path, {})
+        payload['strategy_summary'] = self.payloads.project_wfa_summary(run_id, payload.get('strategy_summary', {}))
+        return payload
 
     def statanalyser_summary(self, run_id: str) -> Dict[str, Any]:
         path = self.payloads.ensure_statanalyser_summary_payload(run_id)
@@ -2398,41 +2759,17 @@ class AppAPIService:
         path = self.payloads.ensure_ai_readable_output(run_id)
         return AppPayloadService._load_json(path, {})
 
-    def _dedupe_preferred_runs(
-        self, rows: List[Dict[str, Any]]
-    ) -> List[Dict[str, Any]]:
-        grouped: Dict[str, List[Dict[str, Any]]] = {}
-        for row in rows:
-            run_id = str(row.get("run_id", ""))
-            identity = load_strategy_series_identity(self.registry, run_id)
-            grouped.setdefault(identity.series_id, []).append(
-                {**row, "series_id": identity.series_id, "series_status": identity.status}
-            )
-
-        def score(item: Dict[str, Any]) -> tuple[str, str]:
-            return (str(item.get("created_at", "")), str(item.get("run_id", "")))
-
-        selected = []
-        for group in grouped.values():
-            latest = max(group, key=score)
-            selected.append(
-                {
-                    **latest,
-                    "history_count": len(group),
-                    "is_latest": True,
-                }
-            )
-        selected.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
-        return selected
-
     def _decorate_run(
         self,
         row: Dict[str, Any],
         *,
         strategy_summary: Dict[str, Any] | None = None,
         manifest: Dict[str, Any] | None = None,
+        selector_only: bool = False,
     ) -> Dict[str, Any]:
         payload = dict(row)
+        if selector_only:
+            payload.pop("strategy_summary", None)
         run_id = str(row.get("run_id", ""))
         snapshot_dir = self.registry.resolve_run_paths(run_id)["snapshot_dir"]
         snapshot = snapshot_dir / "run_snapshot.json"
@@ -2481,15 +2818,17 @@ class AppAPIService:
             payload["semantic_index_complete"] = index_path.exists()
             if not index_path.exists():
                 payload["strategy_label_mode"] = "internal_id_fallback"
-            payload["strategy_summary"] = (
-                copy.deepcopy(strategy_summary)
-                if strategy_summary is not None
-                else self.payloads._strategy_summary(run_id)
-            )
+            if not selector_only:
+                payload["strategy_summary"] = (
+                    copy.deepcopy(strategy_summary)
+                    if strategy_summary is not None
+                    else self.payloads._strategy_summary(run_id)
+                )
         payload = decorate_run_label(payload)
         resolved_manifest = (
             manifest
-            or self._artifact_manifest_if_published(run_id)
+            or (self._artifact_manifest_if_published(run_id, artifact_types=_SELECTOR_ARTIFACT_TYPES)
+                if selector_only else self._artifact_manifest_if_published(run_id))
             or {"artifacts": []}
         )
         artifacts = (
@@ -2497,7 +2836,7 @@ class AppAPIService:
             if isinstance(resolved_manifest, dict)
             else []
         )
-        if str(row.get("module", "")) == "autorunner" and strategy_summary is None:
+        if str(row.get("module", "")) == "autorunner" and strategy_summary is None and not selector_only:
             for artifact in artifacts:
                 if artifact.get("artifact_type") != "portfolio_metadata_json":
                     continue
@@ -2662,10 +3001,14 @@ class AppAPIService:
                 continue
         return None
 
-    def _artifact_manifest_if_published(self, run_id: str) -> Dict[str, Any] | None:
+    def _artifact_manifest_if_published(self, run_id: str, *, artifact_types: frozenset[str] | None = None, artifact_filenames: frozenset[str] | None = None) -> Dict[str, Any] | None:
         """Return absence only before a committed package exists; propagate damage."""
 
         try:
+            if artifact_filenames is not None:
+                return self.registry.load_artifact_manifest(run_id, artifact_types=artifact_types, artifact_filenames=artifact_filenames)
+            if artifact_types is not None:
+                return self.registry.load_artifact_manifest(run_id, artifact_types=artifact_types)
             return self.registry.load_artifact_manifest(run_id)
         except ResultPackageError as exc:
             if exc.is_preverification_absence:

@@ -150,6 +150,11 @@ Current extension direction:
 
 ## Native benchmark account (opt-in)
 
+Some bundled examples explicitly enable this account; it is not an automatic
+assumption for every config. The normal app flow creates it after the primary
+package when configured and supported. Saved-result recovery is a separate
+operation and requires the necessary sealed sources.
+
 Set `data.tradable_benchmark` to `{"kind":"buy_and_hold"}` for a supported
 single-instrument native cash or perpetual run. For a fixed-weight cash portfolio,
 provide explicit initial weights, for example:

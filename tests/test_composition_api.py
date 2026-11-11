@@ -373,3 +373,46 @@ def test_compact_and_full_envelopes_do_not_hide_real_parameters(
     compact["candidates"][0]["config"] = {"resolved_params": {"window": 999}}
     with pytest.raises(ValueError, match="Ambiguous"):
         views.candidates("source-a", "", 1, 10)
+
+
+def test_fixed_candidate_uses_verified_config_and_existing_logic_summary():
+    from app.api.candidate_parameter_catalog import candidate_parameter_rows
+
+    key = "example:single_backtest:fixed"
+    config = {"platform": {"workflow_id": "single_backtest"}, "parameter_domains": {},
+              "computed_fields": [{"name": "momentum", "op": "indicator.momentum", "period": 90},
+                                  {"name": "sma", "op": "indicator.sma", "period": 250}]}
+    body = {"candidates": [{"strategy_id": key, "config": config}]}
+    package = {"run_id": "saved", "workflow": "single_backtest", "candidates": [{"candidate_id": key}],
+               "artifacts": [{"schema_version": "canonical_result_bundle.v1"}]}
+    row = candidate_parameter_rows(package, lambda _: body, "saved")[0]
+    assert row["parameter_status"] == "fixed"
+    assert row["parameters"] == {}
+    assert "90" in str(row["strategy_logic"]) and "250" in str(row["strategy_logic"])
+
+
+def test_missing_or_mismatched_fixed_config_is_not_claimed_fixed():
+    from app.api.candidate_parameter_catalog import candidate_parameter_rows
+
+    key = "example:single_backtest:fixed"
+    package = {"run_id": "saved", "workflow": "single_backtest", "candidates": [{"candidate_id": key}],
+               "artifacts": [{"schema_version": "canonical_result_bundle.v1"}]}
+    for config in [None, {"platform": {"workflow_id": "parameter_matrix"}, "parameter_domains": {}},
+                   {"platform": {"workflow_id": "single_backtest"}},
+                   {"platform": {"workflow_id": "single_backtest"}, "parameter_domains": {"n": [1, 2]}}]:
+        body = {"candidates": [{"strategy_id": key, "config": config}]}
+        assert candidate_parameter_rows(package, lambda _: body, "saved")[0]["parameter_status"] == "unavailable"
+
+
+def test_fixed_configuration_rejects_conflicting_nonempty_matrix_summary():
+    from app.api.candidate_parameter_catalog import candidate_parameter_rows
+
+    key = "example:single_backtest:fixed"
+    package = {"run_id": "saved", "workflow": "single_backtest", "candidates": [{"candidate_id": key}],
+               "artifacts": [{"schema_version": "canonical_result_bundle.v1"},
+                             {"schema_version": "portfolio_matrix_summary.v1"}]}
+    bodies = {"canonical_result_bundle.v1": {"candidates": [{"strategy_id": key, "config": {
+        "platform": {"workflow_id": "single_backtest"}, "parameter_domains": {}}}]},
+        "portfolio_matrix_summary.v1": {"run_id": "saved", "rows": [{"strategy_id": key, "semantic_combo": {"n": 10}}]}}
+    with pytest.raises(ValueError, match="Ambiguous candidate parameters"):
+        candidate_parameter_rows(package, lambda record: bodies[record["schema_version"]], "saved")

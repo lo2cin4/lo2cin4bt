@@ -145,6 +145,10 @@ fn one_common_row(
             long_exposure: exposure(|row| row.long_exposure),
             short_exposure: exposure(|row| row.short_exposure),
             cash_weight: exposure(|row| row.cash_weight),
+            receivable_weight: complete.then(|| observations.iter().zip(&weights)
+                .map(|(row, weight)| row.receivable_weight.unwrap_or(0.0) * weight).sum()),
+            position_value_weight: complete.then(|| observations.iter().zip(&weights).map(|(row,w)| row.position_value_weight.unwrap_or(row.long_exposure.unwrap()-row.short_exposure.unwrap()) * w).sum()),
+            valuation_basis: if observations.iter().any(|o|o.valuation_basis==PositionValuationBasis::SeparatePositionValue) {PositionValuationBasis::SeparatePositionValue} else {PositionValuationBasis::MarketValue},
             asset_weights,
         }],
     ))
@@ -200,6 +204,10 @@ pub fn reconfigure(
                     f.observation_index -= first;
                     f
                 })
+                .collect();
+            ledger.account_income = ledger.account_income.iter()
+                .filter(|f| f.observation_index > first && f.observation_index <= last)
+                .map(|f| { let mut f = f.clone(); f.observation_index -= first; f })
                 .collect();
         }
     }

@@ -83,10 +83,10 @@ class WalkForwardEngine:
         cash_quantity_capability = request_simulation.get(
             "cash_quantity_capability"
         )
-        is_cash_v3 = (
+        is_known_cash_quantity = (
             isinstance(cash_quantity_capability, dict)
             and cash_quantity_capability.get("schema_version")
-            == "cash_quantity_execution.v3"
+            in {"cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"}
         )
         if "sealed_bundle_reuse" in strategy_run_config.get("data", {}):
             if self.sealed_bundle_loader is None:
@@ -99,9 +99,9 @@ class WalkForwardEngine:
             data_request,
             output_root=bundle_root,
             config_file_path=strategy_config_file_path or None,
-            cash_quantity_capability=cash_quantity_capability if is_cash_v3 else None,
+            cash_quantity_capability=cash_quantity_capability if is_known_cash_quantity else None,
             instrument_terms=request_simulation.get("instrument_terms")
-            if is_cash_v3
+            if is_known_cash_quantity
             else None,
             )
         workflow_config = self._canonical_workflow_config()
@@ -117,6 +117,10 @@ class WalkForwardEngine:
             wfa_config=workflow_config,
             artifact_output_dir=candidate_artifact_dir,
             oos_artifact_owner_resolver=self.oos_artifact_owner_resolver,
+            source_context=deepcopy(backtester_config.get("source_context") or {}),
+            bound_source_context={"engine_request": deepcopy(data_request),
+                                  "bundle_id": market_data_bundle.bundle_id,
+                                  "content_hash": market_data_bundle.content_hash},
         ).run()
 
         metadata = (
@@ -162,15 +166,10 @@ class WalkForwardEngine:
 
     @staticmethod
     def admission_request(strategy_config, workflow_config, *, request_id="validation_workflow:market_data"):
-        from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
-        perpetual = "perpetual_execution_config" in strategy_config.get("simulation", {})
-        data = strategy_config.get("data", {})
-        window = ({"history_start": data.get("start_date"), "start": data.get("start_date"), "end": data.get("end_date")}
-                  if perpetual else None)
-        request = build_engine_request(strategy_config, request_id=request_id,
-            run_scope="validation_train_window" if perpetual else "single", window=window)
+        from backtester.ExecutionCapabilityPreflight_backtester import validate_validation_input_capability
+        request = build_engine_request(strategy_config, request_id=request_id, run_scope="single")
         UnifiedPortfolioWFARunner.validate_input_admission(request, workflow_config)
-        preflight_execution_capability(request)
+        validate_validation_input_capability(request)
         return request
 
     def _canonical_workflow_config(self) -> Dict[str, Any]:

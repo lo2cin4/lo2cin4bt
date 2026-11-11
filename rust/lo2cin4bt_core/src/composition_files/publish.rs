@@ -151,7 +151,7 @@ fn save_composition(
         "time_ms":r.time_ms,"equity":r.equity,"period_return":r.period_return,"rebalance_fee":r.rebalance_fee,
         "rebalance_scheduled":r.rebalance_scheduled,
         "gross_transfer_notional":r.gross_transfer_notional,"long_exposure":r.long_exposure,
-        "short_exposure":r.short_exposure,"cash_weight":r.cash_weight
+        "short_exposure":r.short_exposure,"cash_weight":r.cash_weight,"receivable_weight":r.receivable_weight,"position_value_weight":r.position_value_weight,"valuation_basis":r.valuation_basis
     })))) as Iter)?;
     table("composition_sleeves", Box::new(output.rows.iter().flat_map(|r| (0..r.sleeve_values.len()).map(move |i| flat(json!({
         "time_ms":r.time_ms,"source_index":i,"sleeve_value":r.sleeve_values[i],"weight":r.weights_after_rebalance[i],
@@ -325,7 +325,7 @@ pub(super) fn save_analysis(
                     "rebalance_scheduled":row.rebalance_scheduled,
                     "gross_transfer_notional":row.gross_transfer_notional,
                     "long_exposure":row.long_exposure,"short_exposure":row.short_exposure,
-                    "cash_weight":row.cash_weight
+                    "cash_weight":row.cash_weight,"receivable_weight":row.receivable_weight,"position_value_weight":row.position_value_weight,"valuation_basis":row.valuation_basis
                 }))
             }),
             cancelled,

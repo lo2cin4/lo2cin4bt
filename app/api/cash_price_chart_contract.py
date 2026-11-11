@@ -55,6 +55,23 @@ class CashPriceChartContract:
         return digest.hexdigest()
 
     @staticmethod
+    def _rows_with_exact_times(batch):
+        times = {
+            key: batch.column(batch.schema.get_field_index(key))
+            .cast(pa.timestamp("ns", tz="UTC"))
+            .cast(pa.int64())
+            .to_pylist()
+            for key in ("event_timestamp", "available_timestamp")
+            if key in batch.schema.names
+        }
+        for index, row in enumerate(batch.drop_columns(list(times)).to_pylist()):
+            for key, values in times.items():
+                if type(values[index]) is not int:
+                    raise ValueError("source time must be exact nanoseconds")
+                row["_" + key + "_ns"] = values[index]
+            yield row
+
+    @staticmethod
     def _same_row(execution, evidence):
         return all(
             execution[left] == evidence[right]
@@ -182,24 +199,34 @@ class CashPriceChartContract:
             )
         ):
             raise ValueError("cash native identity differs")
-        # Ignore saved absolute source paths. This run's relative sealed copy is authoritative.
+        # WFA children bind the parent's sealed source through the committed reference.
         bundle_id, source_hash = (
             identity["source_bundle_id"],
             identity["source_content_hash"],
         )
         if bundle_id != "mdbv3-sha256-" + source_hash:
             raise ValueError("invalid sealed identity")
-        manifest_path = snapshot / "market_data_bundle" / bundle_id / "manifest.json"
-        manifest_path.resolve().relative_to(snapshot)
+        from backtester.SavedBenchmark_backtester import _cash_wfa_parent_manifest
+        parent_manifest = _cash_wfa_parent_manifest(service.registry, package, run_id, native, snapshot)
+        source_root = snapshot
+        source_prefix = ""
+        if parent_manifest is not None:
+            parent_id = service.registry.load_registry_entry(run_id)["parent_run_id"]
+            source_root = Path(io_path(service.registry.resolve_run_paths(parent_id)["snapshot_dir"])).resolve()
+            manifest_path = parent_manifest
+            source_prefix = f"wfa-parent:{parent_id}/"
+        else:
+            manifest_path = snapshot / "market_data_bundle" / bundle_id / "manifest.json"
+        manifest_path.resolve().relative_to(source_root)
         if (
             Path(io_path(manifest_path)).is_symlink()
             or Path(io_path(manifest_path.parent)).is_symlink()
         ):
             raise ValueError("sealed source cannot be a symlink")
         ref = json.loads(
-            read_text(snapshot / "market_data_bundle_ref.json", encoding="utf-8")
+            read_text(source_root / "market_data_bundle_ref.json", encoding="utf-8")
         )
-        entry = service.registry.load_registry_entry(run_id)
+        entry = service.registry.load_registry_entry(parent_id if parent_manifest is not None else run_id)
         if (
             ref["bundle_id"] != bundle_id
             or ref["content_hash"] != source_hash
@@ -222,7 +249,7 @@ class CashPriceChartContract:
                 raise ValueError("sealed replay did not verify source")
 
         sources.extend([source_hash, self._hash(manifest_path)])
-        refs.append(manifest_path.relative_to(snapshot).as_posix())
+        refs.append(source_prefix + manifest_path.relative_to(source_root).as_posix())
 
         def table(name):
             descriptor = manifest["tables"][name]
@@ -240,22 +267,9 @@ class CashPriceChartContract:
             ):
                 raise ValueError("source table row count/budget differs")
             sources.append(self._hash(path))
-            refs.append(path.relative_to(snapshot).as_posix())
+            refs.append(source_prefix + path.relative_to(source_root).as_posix())
             for batch in parquet.iter_batches(batch_size=200):
-                times = {
-                    key: batch.column(batch.schema.get_field_index(key))
-                    .cast(pa.timestamp("ns", tz="UTC"))
-                    .cast(pa.int64())
-                    .to_pylist()
-                    for key in ("event_timestamp", "available_timestamp")
-                    if key in batch.schema.names
-                }
-                for index, row in enumerate(batch.to_pylist()):
-                    for key, values in times.items():
-                        if type(values[index]) is not int:
-                            raise ValueError("source time must be exact nanoseconds")
-                        row["_" + key + "_ns"] = values[index]
-                    yield row
+                yield from self._rows_with_exact_times(batch)
 
         stream = manifest["execution_stream"]
         coinbase_raw = (
@@ -340,7 +354,7 @@ class CashPriceChartContract:
         ]
         session_path = manifest_path.parent / session_descriptor["path"]
         sources.append(self._hash(session_path))
-        refs.append(session_path.relative_to(snapshot).as_posix())
+        refs.append(source_prefix + session_path.relative_to(source_root).as_posix())
         source_session_labels = sorted(
             {row["session_label"] for row in executions.values()}
         )
@@ -369,7 +383,17 @@ class CashPriceChartContract:
             raise ValueError("candidate instrument differs from sealed source")
         restored_source = None
         if not coinbase_raw:
-            collection_name = entry.get("replay_request_collection")
+            child_entry = service.registry.load_registry_entry(run_id)
+            collection_name = child_entry.get("replay_request_collection")
+            if parent_manifest is not None:
+                committed = package.load_committed(run_id)
+                if committed.get("workflow") != "walk_forward_analysis":
+                    raise ValueError("WFA request workflow differs")
+                collections = [a for a in committed["artifacts"]
+                               if a["artifact_type"] == "engine_request_collection.v2"]
+                if len(collections) != 1:
+                    raise ValueError("WFA request collection is not unique")
+                collection_name = collections[0]["relative_path"]
             if collection_name:
                 relative = Path(collection_name)
                 if relative.is_absolute() or ".." in relative.parts:
@@ -387,10 +411,17 @@ class CashPriceChartContract:
                     request
                     for request in requests
                     if request.get("strategy", {}).get("strategy_id") == candidate_id
+                    and (parent_manifest is None or request.get("request_hash") == identity["request_hash"])
                 ]
                 if len(selected) != 1:
                     raise ValueError("candidate request identity differs")
                 bound = selected[0]
+                if parent_manifest is not None:
+                    from backtester.EngineRequest_backtester import validate_engine_request
+                    validate_engine_request(bound)
+                    if bound.get("workflow", {}).get("workflow_id") != "walk_forward_analysis":
+                        raise ValueError("WFA request workflow differs")
+                    bundle.validate_against_engine_request(bound)
             else:
                 # Existing single runs bind their saved request to the authenticated
                 # native request hash below; a Matrix run-level ID cannot match.

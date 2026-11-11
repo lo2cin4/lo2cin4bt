@@ -142,6 +142,8 @@ candidate parameters, including candidates outside the overview top 20.
   A compact envelope without config must not hide the saved summary parameters.
   Conflicting, foreign or duplicate parameter evidence fails explicitly; missing
   metadata is distinct from an explicit fixed configuration (no parameter matrix).
+  A verified saved single-backtest config with empty parameter domains is fixed;
+  its saved indicator details can be displayed without decoding candidate IDs.
   A fixed source shows that meaning directly and does not render a meaningless
   candidate-search box. Search tokenizes case, spaces and punctuation, and includes
   strategy titles, IDs and `key = value` card wording.
@@ -158,6 +160,9 @@ candidate parameters, including candidates outside the overview top 20.
   of the removed generic records panel on the original Backtests page.
 - Source costs are already in NAV; outer rebalancing fees are separate. A
   100% allocation can still hold cash or have leveraged look-through exposure.
+- The unconverted research index begins at 100. Initial-only weights drift;
+  it does not model a shared-cash account or joint fills and does not change
+  the underlying stock backtest's capital or whole-share policy.
 - Currency labels remain explicit. The current mode is an unconverted research
   index, not equivalent to FX conversion or shared-margin/live cash simulation.
 - Undefined metrics retain reasons. No composition benchmark is implied, so its

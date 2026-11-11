@@ -150,14 +150,14 @@ def test_cash_v3_requires_explicit_complete_instrument_terms() -> None:
 
 
 def test_cash_v3_loader_handoff_is_explicit_and_must_match_request() -> None:
-    default_request = build_engine_request(_config())
+    default_request = {"simulation": {}}
     assert DataLoaderAutorunner._cash_v3_handoff_spec(
         default_request,
         cash_quantity_capability=None,
         instrument_terms=None,
     ) == {}
 
-    v3_request = build_engine_request(_config(v3=True))
+    v3_request = {"simulation": {"cash_quantity_capability": _v3_capability(), "instrument_terms": [{"symbol": "SPY"}]}}
     simulation = v3_request["simulation"]
     forwarded = DataLoaderAutorunner._cash_v3_handoff_spec(
         v3_request,
@@ -238,13 +238,15 @@ def test_cash_v3_survives_wfa_candidate_request_derivation() -> None:
     assert request["simulation"]["instrument_terms"] == strategy_config["simulation"]["instrument_terms"]
 
 
+@pytest.mark.parametrize("version", ["cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5", "cash_quantity_execution.v999"])
 def test_wfa_loads_one_bundle_with_explicit_cash_v3_terms(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
 ) -> None:
     engine_module = importlib.import_module(
         "validation_workflow.WalkForwardEngine_validation_workflow"
     )
     strategy_config = _config(v3=True, workflow="walk_forward_analysis", matrix=True)
+    strategy_config["simulation"]["cash_quantity_capability"]["schema_version"] = version
     config_path = tmp_path / "wfa_cash_v3.json"
     data = SimpleNamespace(
         backtester_config={
@@ -295,13 +297,19 @@ def test_wfa_loads_one_bundle_with_explicit_cash_v3_terms(
     monkeypatch.setattr(engine_module, "UnifiedPortfolioWFARunner", FakeWfaRunner)
     monkeypatch.setattr(engine_module, "UnifiedPortfolioWFAExporter", FakeExporter)
 
+    expected = copy.deepcopy(strategy_config["simulation"])
+    monkeypatch.setattr(engine_module.WalkForwardEngine, "admission_request", staticmethod(lambda *_args, **_kwargs: {"simulation": copy.deepcopy(expected)}))
     engine = engine_module.WalkForwardEngine(data)
     payload = engine._run_canonical_workflow()
     assert len(loader_calls) == 1
     loaded_request, load_kwargs = loader_calls[0]
-    assert loaded_request["simulation"]["cash_quantity_capability"] == _v3_capability()
-    assert load_kwargs["cash_quantity_capability"] == _v3_capability()
-    assert load_kwargs["instrument_terms"] == strategy_config["simulation"]["instrument_terms"]
+    assert loaded_request["simulation"]["cash_quantity_capability"] == expected["cash_quantity_capability"]
+    if version.endswith("v999"):
+        assert load_kwargs["cash_quantity_capability"] is None
+        assert load_kwargs["instrument_terms"] is None
+    else:
+        assert load_kwargs["cash_quantity_capability"] == expected["cash_quantity_capability"]
+        assert load_kwargs["instrument_terms"] == strategy_config["simulation"]["instrument_terms"]
     assert runner_bundle == [bundle]
     assert payload["market_data_bundle"]["bundle_id"] == bundle.bundle_id
 

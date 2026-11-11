@@ -17,6 +17,10 @@ class CashAnalysisContract:
     MAX_BYTES = 2 * 1024 * 1024
     MAX_INPUT_BYTES = 64 * 1024 * 1024
 
+    @staticmethod
+    def _mark_matches_request(mark_id, request_id):
+        return isinstance(request_id, str) and bool(request_id) and isinstance(mark_id, str) and mark_id.startswith(request_id + "::")
+
     def __init__(self, service):
         self.service = service
 
@@ -33,15 +37,15 @@ class CashAnalysisContract:
             raise ValueError("formal curve time must declare timezone")
         return str(stamp.value)
 
-    def load(self, run_id, candidate_id):
+    def load(self, run_id, candidate_id, *, trade_only=False):
         try:
-            return self._load(run_id, candidate_id)
+            return self._load(run_id, candidate_id, trade_only=trade_only)
         except CashFinancialDetailError:
             raise
         except Exception as exc:
             raise CashFinancialDetailError("cash_analysis_invalid", str(exc)) from exc
 
-    def _load(self, run_id, candidate_id):
+    def _load(self, run_id, candidate_id, *, trade_only=False):
         from runtime_transport.rust_core_bridge import run_cash_analysis_via_cli
 
         self.run, self.candidate = run_id, candidate_id
@@ -98,7 +102,7 @@ class CashAnalysisContract:
             for k in ("request_hash", "source_bundle_id", "source_content_hash")
         ):
             raise ValueError("candidate request/source differs")
-        equity, equity_reason = self.equity()
+        equity, equity_reason = (None, "trade_only_view") if trade_only else self.equity()
         self.percentage_evidence = None
         self.position_intervals = None
         trade, trade_reason = self.trade()
@@ -393,7 +397,7 @@ class CashAnalysisContract:
                     and seq <= prior_sequence
                     or raw["source_row_id"] in seen
                     or not raw["source_row_id"]
-                    or not raw["stable_mark_event_id"].startswith(self.candidate + "::")
+                    or not self._mark_matches_request(raw["stable_mark_event_id"], self.native["request_id"])
                 ):
                     raise ValueError("native valuation identity/order differs")
                 if not -(2**63) <= atoms < 2**63:
