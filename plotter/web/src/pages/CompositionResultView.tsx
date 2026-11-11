@@ -387,6 +387,7 @@ function SavedAnalysisResult({ result, charts, chartError, projection, projectio
   const text = useCompositionCopy()
   return <div className="page-stack" data-testid="composition-result">
     <SectionCard title={result.name} subtitle={text('已保存曲線分析・研究指數單位', 'Saved curve analysis · research-index units')} actions={<CompositionMetricExportControls key={result.run_id} runId={result.run_id} />}>
+      <Link to="/compositions" search={{ runId: result.parent.run_id, view: 'results' }}>{text('返回原組合結果', 'Return to original composition')}</Link>
       <p>{text('申請 UTC', 'Requested UTC')}：{utc(result.requested_window.start_time_ms)} → {utc(result.requested_window.end_time_ms)}</p>
       <p>{text('有效 UTC', 'Effective UTC')}：{utc(result.effective_window.start_time_ms)} → {utc(result.effective_window.end_time_ms)}</p>
       <p>{text('報酬區間數', 'Return intervals')}：{result.return_interval_count} · rf {result.calculation.risk_free_rate_annual} · MAR {result.calculation.minimum_acceptable_return_annual}</p>

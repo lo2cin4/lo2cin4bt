@@ -366,7 +366,7 @@ export function CompositionPage() {
       <select aria-label={text('回測結果', 'Results')} value={search.runId || ''} onChange={event => navigate({ to: '/compositions', search: { runId: event.target.value || undefined, view: 'results' } })}>
         <option value="">{text('選擇已保存結果', 'Select a saved result')}</option>
         {search.runId && !results.data?.rows.some(row => row.run_id === search.runId) && <option value={search.runId}>{text('目前結果', 'Current result')}</option>}
-        {results.data?.rows.filter(isSavedCompositionParent).map(row => <option key={row.run_id} value={row.run_id}>{row.label}</option>)}
+        {results.data?.rows.map(row => <option key={row.run_id} value={row.run_id}>{row.label}</option>)}
       </select>
       <CompositionPagination data={results.data} page={resultPage} setPage={setResultPage} />
     </SectionCard>
