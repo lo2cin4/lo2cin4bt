@@ -176,7 +176,8 @@ function ratio(left: number | null | undefined, right: number | null | undefined
 }
 
 function reviewReasonLabel(reason: string, language: Language) {
-  return controlledReviewReasonLabel(reason, language)
+  const label = controlledReviewReasonLabel(reason, language)
+  return language === 'zh-Hant' ? label.replace(/IS active rebalance/ig, '訓練期有效調整').replace(/IS exposure ratio/ig, '訓練期持倉比例').replace(/\bIS\b/g, '訓練期') : label
 }
 
 function selectionEvidenceLabel(value: string | null | undefined, language: Language) {
@@ -554,7 +555,7 @@ export function WFAPage() {
   const skippedWindowCount = new Set(notExecuted.map((item) => item.window_id)).size
   const actualWindowCount = Number(batchMetadata.actual_window_count ?? new Set(rows.map((row) => row.window_id)).size)
   const verdictStatus = isReadmeDemoPayload ? wf('示範：未驗證', 'Demo: not validated')
-    : !rows.length && notExecuted.length ? wf('無合格參數', 'No eligible parameters')
+    : !rows.length && notExecuted.length ? wf('沒有符合條件的參數', 'No eligible parameters')
     : notExecuted.length ? wf('部分視窗未執行', 'Some windows not executed')
     : reviewCount ? wf('需檢視', 'Needs Review')
     : unknownCount || !rows.length ? wf('未知', 'Unknown')
@@ -617,8 +618,8 @@ export function WFAPage() {
         title={isRollingValidation ? t('wfa.rollingValidationTitle') : t('wfa.title')}
         subtitle={
           isRollingValidation
-            ? wf('每個視窗會把固定策略放到對應的樣本外(OOS)區間驗證，不會在樣本內(IS)區間重新尋找參數。', 'Each window validates the fixed strategy on its matching OOS period without re-optimizing parameters in IS.')
-            : wf('每個視窗先在樣本內(IS)區間尋找最佳參數，再把該視窗選出的參數放到對應樣本外(OOS)區間測試。', 'Each window first finds the best parameters in IS, then tests that selected set on the matching OOS period.')
+            ? wf('每個視窗以固定策略在測試期驗證，不重新選擇參數。', 'Each window validates the fixed strategy in its test period without reselecting parameters.')
+            : wf('每個視窗在訓練期選擇參數，再於測試期驗證。', 'Each window selects parameters in its training period, then validates them in its test period.')
         }
       >
         <div className="selector-shell">
@@ -648,8 +649,8 @@ export function WFAPage() {
           <StrategyRulesPanel summary={strategySummary} loading={query.isLoading} className="wfa-strategy-summary" collapsible includeTime />
         </div>
         {chartRows.length > 0 && <div className="wfa-window-flow" aria-label={wf('視窗資料範圍', 'Window data ranges')}>
-          <div><strong>{wf(`視窗 ${chartRows[0].window_id} · `, `Window ${chartRows[0].window_id} · `)}{isRollingValidation ? wf('樣本內參考', 'IS reference') : wf('樣本內選參數', 'IS selection')}</strong><span>{chartRows[0].train_start_date?.slice(0, 10) || '—'} → {chartRows[0].train_end_date?.slice(0, 10) || '—'}</span><small>{wf('候選數', 'Candidates')}: {chartRows[0].candidate_count ?? '—'}</small></div>
-          <div><strong>{wf('樣本外檢查', 'OOS check')}</strong><span>{chartRows[0].test_start_date?.slice(0, 10) || '—'} → {chartRows[0].test_end_date?.slice(0, 10) || '—'}</span><small>{wf(`視窗 ${chartRows[0].window_id}；共 ${chartRows.length} 個視窗`, `Window ${chartRows[0].window_id}; ${chartRows.length} total`)}</small></div>
+          <div><strong>{wf(`視窗 ${chartRows[0].window_id} · `, `Window ${chartRows[0].window_id} · `)}{isRollingValidation ? wf('訓練期參考', 'Training reference') : wf('訓練期選參數', 'Training selection')}</strong><span>{chartRows[0].train_start_date?.slice(0, 10) || '—'} → {chartRows[0].train_end_date?.slice(0, 10) || '—'}</span><small>{wf('候選數', 'Candidates')}: {chartRows[0].candidate_count ?? '—'}</small></div>
+          <div><strong>{wf('測試期檢查', 'Test period')}</strong><span>{chartRows[0].test_start_date?.slice(0, 10) || '—'} → {chartRows[0].test_end_date?.slice(0, 10) || '—'}</span><small>{wf(`視窗 ${chartRows[0].window_id}；共 ${chartRows.length} 個視窗`, `Window ${chartRows[0].window_id}; ${chartRows.length} total`)}</small></div>
         </div>}
         {legacyGridDetected ? (
           <div className="research-feedback-banner" style={{ marginBottom: '0.75rem' }}>
@@ -661,8 +662,8 @@ export function WFAPage() {
           <InfoHint label={wf('摘要檢查', 'Summary check')} body={verdictReasonSummary} />
           {actualWindowCount === 1 && <span>{wf('單一視窗不足以判斷跨時期可靠性。', 'One window cannot establish reliability across periods.')}</span>}
         </div>
-        {notExecuted.length > 0 && <div className="research-feedback-banner">{wf(`未執行 ${notExecuted.length} 個視窗／目標：`, `${notExecuted.length} window/objective selections not executed: `)}{notExecuted.map((item) => `${item.window_id} / ${item.objective}: ${item.reason === 'no_eligible_candidates' ? wf('沒有符合門檻的候選', 'no eligible candidate') : wf('目標指標不可排名', 'objective unavailable')}`).join('； ')}</div>}
-        <div className="shortlist-summary-strip wfa-primary-strip">
+        {notExecuted.length > 0 && <div className="research-feedback-banner">{wf(`未執行 ${notExecuted.length} 個視窗／目標：`, `${notExecuted.length} window/objective selections not executed: `)}{notExecuted.map((item) => `${item.window_id} / ${item.objective}: ${item.reason === 'no_eligible_candidates' ? wf('沒有符合條件的參數', 'no eligible candidate') : wf('目標指標不可排名', 'objective unavailable')}`).join('； ')}</div>}
+        {rows.length > 0 && <><div className="shortlist-summary-strip wfa-primary-strip">
           <div className="shortlist-summary-card"><div className="summary-chip-label">{wfaLabelWithHelp(wf('視窗數', 'Windows'), 'selected_windows')}</div><div className="summary-chip-value">{actualWindowCount}</div></div>
           <div className="shortlist-summary-card"><div className="summary-chip-label">{wfaLabelWithHelp(wf(`平均樣本外 ${metricLabel}`, `Mean OOS ${metricLabelEn}`), 'average_oos')}</div><div className="summary-chip-value">{formatMetric(meanOos, 2)}</div><div className="muted">{wfaLabelWithHelp(wf('平均 IS', 'Mean IS'), 'average_is')} {formatMetric(meanIs, 2)}</div></div>
           <div className="shortlist-summary-card"><div className="summary-chip-label">{wf('指標為正的視窗', 'Windows with positive metric')}<InfoHint label={wf('指標為正的視窗', 'Windows with positive metric')} body={wf('所選樣本外指標大於零的視窗比例，不代表獲利視窗比例。', 'Share of windows where the selected OOS metric is positive; this is not the share of profitable windows.')} /></div><div className="summary-chip-value">{formatPercent(positiveOosRatio)}</div><div className="muted">{wfaLabelWithHelp(wf('中位數', 'Median'), 'median_oos')} {formatMetric(medianOos, 2)} · {wfaLabelWithHelp(wf('最差', 'Worst'), 'worst_oos')} {formatMetric(worstOos, 2)}</div></div>
@@ -676,6 +677,7 @@ export function WFAPage() {
           <span>{wf('視窗切分', 'Window sizing')}: {windowSizingLabel}<InfoHint label={windowSizingLabel} body={`${windowSizingBody} ${effectiveWindowText}`} /></span>
           {!isRollingValidation && <span>{wf('候選篩選', 'Candidate filter')}: {selectionConstraintText}<InfoHint label={selectionConstraintText} body={selectionConstraintBody} /></span>}
         </div>
+        </>}
         {chartRows.length > 0 && <>
         <div className="section-subheading">
           {isRollingValidation ? wf('視窗驗證時間線', 'Window Validation Timeline') : wf('視窗最佳參數時間線', 'Window Best-Parameter Timeline')}
@@ -801,13 +803,10 @@ export function WFAPage() {
         {diagnosticRowCount > 0 ? (
           <details className="diagnostic-details" open={rows.length === 0 ? true : undefined} style={{ marginTop: '1rem' }}>
             <summary>{wf(`候選診斷（${diagnosticRowCount} 列）`, `Candidate Diagnostics (${diagnosticRowCount} rows)`)}</summary>
-            <div className="muted" style={{ marginTop: '0.5rem' }}>
-              {wf('候選診斷會保留網格與候選組合的證據，但不會用於正式前向分析(WFA)通過 / 不通過判斷。', 'Candidate diagnostics retain grid and candidate-set evidence, but are not used for formal WFA pass/fail decisions.')}
-            </div>
-            <p className="muted">{wf('以下為樣本內候選篩選，並非樣本外績效。', 'These are in-sample candidate gates, not OOS performance.')}</p>
-            <div className="table-wrap"><table><thead><tr>
+            <p className="muted">{wf('列出訓練期的篩選結果；不代表測試期績效。', 'Training-period screening does not represent test-period performance.')}</p>
+            <div className="table-wrap" style={{ overflowX: 'auto' }}><table style={{ minWidth: 800 }}><thead><tr>
               <th>{wf('視窗', 'Window')}</th><th>{wf('候選參數', 'Parameters')}</th><th>{wf('篩選結果及原因', 'Gate and reasons')}</th>
-              <th>{wf('活動日／門檻', 'Active sessions / minimum')}</th><th>{wf('曝險／門檻', 'Exposure / minimum')}</th><th>{wf('非零回報日／門檻', 'Nonzero days / minimum')}</th><th>{wf('明細', 'Detail')}</th>
+              <th>{wf('調整次數／門檻', 'Adjustments / minimum')}</th><th>{wf('曝險／門檻', 'Exposure / minimum')}</th><th>{wf('非零回報日／門檻', 'Nonzero days / minimum')}</th><th>{wf('明細', 'Detail')}</th>
             </tr></thead><tbody>{trainingDiagnostics.map((row, index) => <tr key={`${row.window_id}-${index}`}>
               <td>{row.window_id}</td><td>{typeof row.semantic_combo === 'string' ? row.semantic_combo : comboLabel(row.semantic_combo || row.combo || {}, language)}</td>
               <td>{row.candidate_viability_pass === true ? wf('符合', 'Eligible') : row.candidate_viability_pass === false ? wf('未符合', 'Not eligible') : '—'} {String(row.candidate_viability_reasons || '').split(';').map((reason) => reason.trim()).filter(Boolean).map((reason) => reviewReasonLabel(reason, language)).join('； ')}</td>

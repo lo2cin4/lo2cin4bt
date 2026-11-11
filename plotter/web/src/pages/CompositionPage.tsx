@@ -22,7 +22,7 @@ function BenchmarkSelectionDetails({ selection }: { selection?: CompositionBench
   return <div className="composition-benchmark-details">
     <strong>{selection.label}</strong>
     <small>{text('計價幣別', 'Valuation currency')}：{selection.valuation_currency}</small>
-    <small>{text('來源 provenance', 'Provenance')}：{selection.provenance_kind || text('伺服器未提供', 'Not provided by server')}</small>
+    <small>{text('資料來源', 'Provenance')}：{selection.provenance_kind || text('伺服器未提供', 'Not provided by server')}</small>
     {hasCoverage && <small>{text('來源覆蓋 UTC', 'Source coverage UTC')}：{new Date(selection.coverage_start_ms!).toISOString()} → {new Date(selection.coverage_end_ms!).toISOString()}</small>}
     {selection.availability_policy && <small>{text('可用性政策', 'Availability policy')}：{selection.availability_policy}</small>}
   </div>
@@ -112,12 +112,16 @@ export function CompositionPage() {
     }
   }, [savedSelection.data, savedRun])
   const batchId = search.batchId || ''
+  const view = search.view === 'results' ? 'results' : search.view === 'configure' ? 'configure' : search.runId ? 'results' : 'configure'
+  function setView(next: 'configure' | 'results') {
+    navigate({ to: '/compositions', search: { ...search, view: next } })
+  }
   const batch = useQuery({ queryKey: ['composition-batch', batchId], queryFn: () => api.getBatch(batchId), enabled: Boolean(batchId),
     refetchInterval: query => ['queued', 'running'].includes(query.state.data?.status || '') ? 1000 : false, gcTime: 0 })
   const job = batch.data?.jobs?.[0]
   useEffect(() => {
     if (job?.status === 'completed' && job.run_id) {
-      navigate({ to: '/compositions', search: { runId: job.run_id }, replace: true })
+      navigate({ to: '/compositions', search: { runId: job.run_id, view: 'results' }, replace: true })
       void results.refetch()
     }
   }, [job?.status, job?.run_id, navigate, batchId, analysisBatch])
@@ -126,7 +130,7 @@ export function CompositionPage() {
   const readiness = compositionReadiness({ operation, editable, name, allocations: allocations.map(row => row.percent), acknowledged, mode, fee, riskFree, windowSize, benchmarkReady,
     savedReady: Boolean(savedRun && !savedSelection.isFetching && !savedSelection.error && savedSelection.data?.saved_composition_identity.run_id === savedRun), start: startUtc, end: endUtc, mar })
   const readinessCopy: Record<string, [string, string]> = {
-    busy: ['等待目前工作或確認完成', 'Wait for the current job or confirmation'], name: ['填寫組合名稱', 'Enter a composition name'], sources: ['加入策略', 'Add strategies'], allocations: ['各策略配置須大於 0%，合計 100%', 'Enter positive allocations totaling 100%'], fee: ['填寫有效再平衡成本（可為 0）', 'Enter a valid rebalance cost (zero is allowed)'], risk_free: ['填寫有效無風險利率', 'Enter a valid risk-free rate'], window: ['滾動期數須為 3 至 10000 的整數', 'Enter an integer rolling window from 3 to 10000'], acknowledgement: ['確認研究口徑', 'Acknowledge the research basis'], saved_source: ['選擇並核對已保存組合', 'Select and verify a saved composition'], benchmark: ['選擇已核對的基準', 'Select a verified benchmark'], dates: ['填寫有效且有序的 UTC 時間', 'Enter valid ordered UTC times'], mar: ['填寫有效最低可接受報酬', 'Enter a valid minimum acceptable return'],
+    busy: ['等待目前工作或確認完成', 'Wait for the current job or confirmation'], name: ['填寫組合名稱', 'Enter a composition name'], sources: ['加入策略', 'Add strategies'], allocations: ['各策略配置須大於 0%，合計 100%', 'Enter positive allocations totaling 100%'], fee: ['填寫有效再平衡成本（可為 0）', 'Enter a valid rebalance cost (zero is allowed)'], risk_free: ['填寫有效無風險利率', 'Enter a valid risk-free rate'], window: ['滾動期數須為 3 至 10000 的整數', 'Enter an integer rolling window from 3 to 10000'], acknowledgement: ['確認組合計算方式', 'Acknowledge how the composition is calculated'], saved_source: ['選擇並核對已保存組合', 'Select and verify a saved composition'], benchmark: ['選擇已核對的基準', 'Select a verified benchmark'], dates: ['填寫有效且有序的 UTC 時間', 'Enter valid ordered UTC times'], mar: ['填寫有效最低可接受報酬', 'Enter a valid minimum acceptable return'],
   }
 
   function addSources(accepted: Allocation[]) {
@@ -156,7 +160,7 @@ export function CompositionPage() {
     if (!name.trim() || !allocations.length || total !== 10000 || allocations.some(row => !percentBps(row.percent))
       || parsedFee === null || parsedFee >= 10000 || riskFree.trim() === '' || !Number.isFinite(Number(riskFree)) || Number(riskFree) <= -100
       || !Number.isInteger(Number(windowSize)) || Number(windowSize) < 3 || Number(windowSize) > 10000 || !acknowledged) {
-      setError(text('請填寫名稱、有效配置（合計 100%）、費用及統計設定，並確認研究口徑。', 'Enter a name, valid allocations totaling 100%, fees and metric settings, and acknowledge the research basis.')); return
+      setError(text('請填寫名稱、有效配置（合計 100%）、費用及統計設定，並確認組合計算方式。', 'Enter a name, valid allocations totaling 100%, fees and metric settings, and acknowledge the research basis.')); return
     }
     const baseJob: CompositionJob = { schema_version: 'strategy_composition_job.v1', name: name.trim(),
       config: { schema_version: 'strategy_composition.v1', mode, rebalance_schedule: mode === 'periodic' ? schedule : null,
@@ -195,12 +199,15 @@ export function CompositionPage() {
     } catch (err) { setSubmissionError(compositionError(err)) } finally { submitting.current = false; setBusy(false) }
   }
 
-  return <div className="page-stack composition-page">
-    <SectionCard title={text('策略資金組合', 'Strategy allocation')} subtitle={text('選取確切回測及參數，以已扣成本的資金曲線組合；原策略結果保持不變。', 'Combine exact saved candidates using after-cost NAVs. Original results remain unchanged.')}>
-      <p>{text('共同日期區間 · 最大來源週期 · 起點 100 · 完整資料重新計算績效', 'Common date range · Coarsest source period · Starts at 100 · Metrics from complete data')}</p>
+  return <div className="page-stack metrics-cosmos composition-page">
+    <SectionCard title={text('策略資金組合', 'Strategy allocation')} subtitle={text('已保存曲線・起點 100・不換匯', 'Saved curves · starts at 100 · no FX')} actions={<nav className="control-row" aria-label={text('組合頁面', 'Composition views')}>
+      <button type="button" className={`subnav-link ${view === 'configure' ? 'active' : ''}`} aria-current={view === 'configure' ? 'page' : undefined} onClick={() => setView('configure')}>{text('配置', 'Configuration')}</button>
+      <button type="button" className={`subnav-link ${view === 'results' ? 'active' : ''}`} aria-current={view === 'results' ? 'page' : undefined} onClick={() => setView('results')}>{text('回測結果', 'Results')}</button>
+    </nav>}>
       {error && <p role="alert" className="composition-error">{error}</p>}
       {active && <p role="status">{text('已有組合工作排隊或執行中。', 'A composition is queued or running.')}</p>}
     </SectionCard>
+    {view === 'configure' && <>
     <SectionCard title={text('操作與 UTC 時間範圍', 'Operation and UTC window')}>
       <label>{text('操作', 'Operation')}<select aria-label={text('操作', 'Operation')} value={operation} disabled={!editable} onChange={event => { setOperation(event.target.value as typeof operation); setError('') }}>
         <option value="v1">{text('建立組合（原有完整區間）', 'Create composition (original full window)')}</option>
@@ -225,14 +232,14 @@ export function CompositionPage() {
         <p>{text('以上輸入均為 UTC，可選同一時間點。估值列包含兩端；報酬／成本區間為 (首點,末點]，起始配置不收費。有效範圍由伺服器計算。', 'Inputs are UTC; equal endpoints are allowed. Valuation rows include both endpoints; returns/costs use (first,last], with no initial allocation fee. The server determines the effective window.')}</p>
       </>}
     </SectionCard>
-    {operation !== 'v1' && <SectionCard title={text('可選比較基準', 'Optional comparison benchmark')} subtitle={text('基準只接受伺服器已核准的 typed selection；前端不換匯、不重算金融指標。', 'Benchmarks use only server-admitted typed selections; the browser performs no FX conversion or finance math.')}>
+    {operation !== 'v1' && <SectionCard title={text('可選比較基準', 'Optional comparison benchmark')} subtitle={text('選擇可用基準；結果不會自動換匯。', 'Choose an available benchmark; results are not converted between currencies.')}>
       <label>{text('比較類型', 'Comparison type')}<select aria-label={text('比較類型', 'Comparison type')} value={benchmarkKind} disabled={!editable} onChange={event => {
         const value = event.target.value as typeof benchmarkKind
         setBenchmarkKind(value); setBenchmarkSourceRun(''); setBenchmarkCandidateId(''); setPassiveBenchmarkId(''); setError('')
       }}>
         <option value="none">{text('不比較基準', 'No benchmark')}</option>
-        <option value="saved_strategy_nav">{text('保存策略 NAV comparator', 'Saved strategy NAV comparator')}</option>
-        <option value="passive_total_return_price">{text('伺服器核准 passive benchmark', 'Server-admitted passive benchmark')}</option>
+        <option value="saved_strategy_nav">{text('已保存策略', 'Saved strategy')}</option>
+        <option value="passive_total_return_price">{text('基準資料', 'Benchmark data')}</option>
       </select></label>
       {benchmarkKind === 'saved_strategy_nav' && <>
         <label>{text('保存來源', 'Saved source')}<select aria-label={text('保存來源', 'Saved source')} value={benchmarkSourceRun} disabled={!editable} onChange={event => { setBenchmarkSourceRun(event.target.value); setBenchmarkCandidateId(''); setBenchmarkCandidatePage(1) }}>
@@ -252,7 +259,7 @@ export function CompositionPage() {
         {passiveBenchmarkCatalog.error && <p role="alert">{compositionError(passiveBenchmarkCatalog.error)}</p>}
         {passiveBenchmarkCatalog.data?.unavailable_reason && <p role="alert" data-testid="benchmark-unavailable-reason">{passiveBenchmarkCatalog.data.unavailable_reason}</p>}
         {passiveBenchmarkCatalog.data?.unavailable.map(item => <p key={item.benchmark_id} className="section-subtitle">{item.benchmark_id}：{item.reason}</p>)}
-        <label>{text('Passive benchmark', 'Passive benchmark')}<select aria-label={text('Passive benchmark', 'Passive benchmark')} value={passiveBenchmarkId} disabled={!editable || !passiveBenchmarkCatalog.data?.items.length} onChange={event => setPassiveBenchmarkId(event.target.value)}>
+        <label>{text('基準資料', 'Benchmark data')}<select aria-label={text('基準資料', 'Benchmark data')} value={passiveBenchmarkId} disabled={!editable || !passiveBenchmarkCatalog.data?.items.length} onChange={event => setPassiveBenchmarkId(event.target.value)}>
           <option value="">{text('選擇已核准來源', 'Select an admitted source')}</option>
           {passiveBenchmarkCatalog.data?.items.map(item => item.benchmark.kind === 'passive_total_return_price' && <option key={item.benchmark.benchmark_id} value={item.benchmark.benchmark_id}>{item.label}</option>)}
         </select></label>
@@ -260,9 +267,7 @@ export function CompositionPage() {
         <BenchmarkSelectionDetails selection={passiveBenchmarkSelection.data} />
       </>}
     </SectionCard>}
-    <details className="composition-builder-panel" open={!search.runId || operation !== 'v1'}>
-    <summary>{text('建立新組合／調整配置', 'Create a composition / edit allocations')}</summary>
-    {Boolean(search.runId) && <p className="section-subtitle">{text('下方已保存結果與這份新配置分開；不會自動複製設定。', 'The saved result below is separate from this new configuration; settings are not copied automatically.')}</p>}
+    {Boolean(search.runId) && <p className="section-subtitle">{text('這裡設定新組合；已保存結果請到「回測結果」。', 'Configure a new composition here; saved results are under Results.')}</p>}
     <div className="composition-builder">
       {operation !== 'analyze_saved' && <SectionCard title={text('策略與資金配置', 'Strategies and allocations')} subtitle={text(`已加入 ${allocations.length} / 32 個策略參數組合`, `${allocations.length} / 32 source candidates added`)}
         actions={<button className="primary-button" type="button" disabled={!editable || allocations.length >= 32} onClick={() => setPicking(true)}>{text('＋ 加入策略', '+ Add strategies')}</button>}>
@@ -295,7 +300,7 @@ export function CompositionPage() {
         </>}
         <details className="composition-advanced"><summary>{text('進階設定', 'Advanced settings')}<small>{text(`再平衡總成本 ${mode === 'periodic' ? fee : '0'}% · 無風險利率 ${riskFree}% · 滾動 ${windowSize} 期`, `Total rebalance cost ${mode === 'periodic' ? fee : '0'}% · Risk-free ${riskFree}% · Rolling ${windowSize}`)}</small></summary>
         {mode === 'periodic' && <label>{text('策略間再平衡總成本 %', 'Total inter-strategy rebalance cost %')}<input inputMode="decimal" value={fee} onChange={e => setFee(e.target.value)} disabled={!editable} /></label>}
-        <p className="section-subtitle">{text('另行填入外層手續費加估計滑點的總費率；例如 0.10% + 0.05% = 0.15%。系統不會從來源成本自動加入滑點；輸入 0 不會自動估算成本。此費率套用於策略間買入及贖回金額絕對值的合計；來源淨值已包含來源成本，不會重複扣除。僅初始配置不收取外層再平衡成本，也不假設建立或結束成本。', 'Enter a separate combined outer commission and estimated slippage rate; for example, 0.10% + 0.05% = 0.15%. Slippage is not automatically added from source costs; zero does not automatically estimate costs. The rate applies to the sum of absolute purchases and redemptions between strategies; source NAV already includes source costs, which are not charged again. Initial-only allocation has no outer rebalance cost and assumes no opening or terminal cost.')}</p>
+        <p className="section-subtitle">{text('填寫策略間調整的手續費與滑點合計，例如 0.10%＋0.05%＝0.15%。按買入與贖回金額合計收費，原策略費用已包含在曲線內。填 0 或只作初始配置均不另計成本。', 'Enter combined inter-strategy fees and slippage, e.g. 0.10% + 0.05% = 0.15%. The rate applies to purchases and redemptions; source costs are already in the curves. Zero or initial-only adds no cost.')}</p>
         <div className="composition-options">
           <label>{text('年化無風險利率 %', 'Annual risk-free rate %')}<input value={riskFree} onChange={e => setRiskFree(e.target.value)} disabled={!editable} /></label>
           <label>{text('滾動相關觀測期數', 'Rolling correlation periods')}<input type="number" min={3} max={10000} value={windowSize} onChange={e => setWindowSize(e.target.value)} disabled={!editable} /></label>
@@ -309,7 +314,7 @@ export function CompositionPage() {
         </>}
         {operation === 'analyze_saved' && <label>{text('年化無風險利率 %', 'Annual risk-free rate %')}<input value={riskFree} disabled={!editable} onChange={event => setRiskFree(event.target.value)} /></label>}
         <label className="composition-check"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} disabled={!editable} />
-          {text('此為未換匯收益指數研究，不代表 USD＝USDT，也不是實盤資金或共享保證金模擬。', 'This is unconverted return-index research, not USD=USDT, live cash or shared margin simulation.')}</label>
+          {text('我已了解：組合以已保存策略曲線計算，起點為 100，沒有模擬共用帳戶下單或換匯。', 'I understand: this combines saved curves from 100; it does not simulate shared-account orders or currency conversion.')}</label>
       </SectionCard>
     </div>
     <div className={allocations.length || operation === 'analyze_saved' ? 'composition-allocation-footer' : ''} data-testid="composition-allocation-footer">
@@ -317,11 +322,11 @@ export function CompositionPage() {
         <small>{total === null ? text('請填寫每個策略的比例（最多兩位小數）。', 'Enter each allocation with up to two decimal places.')
           : total < 10000 ? text(`尚欠 ${(10000 - total) / 100}%`, `${(10000 - total) / 100}% remaining`)
           : total > 10000 ? text(`超出 ${(total - 10000) / 100}%`, `${(total - 10000) / 100}% over allocated`)
-          : text('配置已達 100%，請確認名稱及研究口徑。', '100% allocated. Check the name and research acknowledgement.')}</small></div>}
+          : text('配置已達 100%，請確認名稱及組合計算方式。', '100% allocated. Check the name and calculation acknowledgement.')}</small></div>}
       {readiness.length > 0 && <p className="section-subtitle" aria-live="polite">{text('尚需', 'Still needed')}：{readiness.map(reason => text(...readinessCopy[reason])).join('；')}</p>}
       <button className="primary-button" type="button" disabled={readiness.length > 0} onClick={review}>{text('檢查並確認配置', 'Review allocation')}</button>
     </div>
-    </details>
+    </>}
     {picking && <CompositionSourcePicker allocations={allocations} onAdd={addSources} onClose={() => setPicking(false)} />}
     <dialog ref={dialog} className="composition-modal" aria-label={text('確認策略組合', 'Confirm composition')} onCancel={event => { if (busy) event.preventDefault(); else setConfirmation(null) }}>
     {confirmation && <>
@@ -356,12 +361,16 @@ export function CompositionPage() {
       <div className="composition-log">{(job?.log_events || []).slice(-8).map((event: unknown, i: number) => <div key={i}>{formatRunLogLine(event, language)}</div>)}</div>
       {active && <button type="button" onClick={() => { void api.cancelBatch(batchId).then(() => batch.refetch()).catch(err => setError(compositionError(err))) }}>{text('停止', 'Stop')}</button>}
     </SectionCard>}
-    <SectionCard title={text('已儲存的策略組合', 'Saved compositions')}>
+    {view === 'results' && <><SectionCard title={text('回測結果', 'Results')}>
       {results.error && <p role="alert">{compositionError(results.error)}</p>}
-      {!results.data?.total_rows && <p>{text('尚無已完成組合。', 'No completed compositions yet.')}</p>}
-      {results.data?.rows.filter(isSavedCompositionParent).map(row => <div className="composition-candidate" key={row.run_id}><Link to="/compositions" search={{ runId: row.run_id }}>{row.label}</Link><small>{row.created_at}</small></div>)}
+      <select aria-label={text('回測結果', 'Results')} value={search.runId || ''} onChange={event => navigate({ to: '/compositions', search: { runId: event.target.value || undefined, view: 'results' } })}>
+        <option value="">{text('選擇已保存結果', 'Select a saved result')}</option>
+        {search.runId && !results.data?.rows.some(row => row.run_id === search.runId) && <option value={search.runId}>{text('目前結果', 'Current result')}</option>}
+        {results.data?.rows.filter(isSavedCompositionParent).map(row => <option key={row.run_id} value={row.run_id}>{row.label}</option>)}
+      </select>
       <CompositionPagination data={results.data} page={resultPage} setPage={setResultPage} />
     </SectionCard>
-    {search.runId && <CompositionResultView key={search.runId} runId={search.runId} onAnalyze={editable ? () => { setSavedRun(search.runId || ''); setOperation('analyze_saved') } : undefined} />}
+    {search.runId && <CompositionResultView key={search.runId} runId={search.runId} onAnalyze={editable ? () => { setSavedRun(search.runId || ''); setOperation('analyze_saved'); setView('configure') } : undefined} />}
+    {!search.runId && <p>{text('請選擇已保存的組合結果。', 'Select a saved composition result.')}</p>}</>}
   </div>
 }

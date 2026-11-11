@@ -18,11 +18,11 @@ const metricLabels: Record<string, [string, string]> = {
   downside_risk_mar_configured: ['下行風險（設定 MAR）', 'Downside risk (configured MAR)'],
   annualized_downside_risk_mar_configured: ['年化下行風險（設定 MAR）', 'Annualized downside (configured MAR)'],
   sortino_mar_configured: ['Sortino（設定 MAR）', 'Sortino (configured MAR)'],
-  sharpe_effective_rf: ['夏普（有效年利率）', 'Sharpe (effective annual rate)'],
-  sortino_mar_zero: ['Sortino（目標 0%、全部樣本）', 'Sortino (0% target, full sample)'],
+  sharpe_effective_rf: ['夏普比率', 'Sharpe ratio'],
+  sortino_mar_zero: ['Sortino 比率', 'Sortino ratio'],
   downside_risk_mar_zero: ['每期下行風險（全部樣本）', 'Period downside (full sample)'],
   annualized_downside_risk_mar_zero: ['年化下行風險（全部樣本）', 'Annualized downside (full sample)'],
-  average_underwater_drawdown: ['水下觀測平均回撤', 'Mean underwater drawdown'],
+  average_underwater_drawdown: ['下跌期間平均回撤', 'Mean underwater drawdown'],
   average_episode_drawdown: ['每次回撤谷底平均', 'Mean drawdown episode trough'],
   return_sample_count: ['有效報酬樣本數', 'Return sample count'],
   profitable_period_ratio: ['盈利期間比例', 'Profitable period ratio'],
@@ -45,7 +45,7 @@ const metricLabels: Record<string, [string, string]> = {
   source_borrow_cost_total: ['已歸屬來源借貸費', 'Attributed source borrow costs'],
   account_dividend_net_income_total: ['帳戶股息收入淨額', 'Net account dividend income'],
   total_return: ['總報酬', 'Total return'], cagr: ['年化報酬', 'CAGR'], sharpe: ['夏普（線性無風險利率）', 'Sharpe (linear risk-free rate)'],
-  sortino: ['Sortino（舊下行口徑）', 'Sortino (legacy downside basis)'], calmar: ['卡瑪比率', 'Calmar'], max_drawdown: ['最大回撤', 'Maximum drawdown'],
+  sortino: ['Sortino（舊版下行計算方式）', 'Sortino (legacy downside basis)'], calmar: ['卡瑪比率', 'Calmar'], max_drawdown: ['最大回撤', 'Maximum drawdown'],
   average_drawdown: ['每次回撤谷底平均（舊欄位）', 'Mean episode trough (legacy field)'], annualized_std: ['年化波動率', 'Annualized volatility'],
   annualized_downside_risk: ['年化下行風險（僅負收益樣本）', 'Annualized downside (negative-only sample)'], recovery_factor: ['恢復因子', 'Recovery factor'],
   periods_per_year: ['年化期數', 'Periods per year'], elapsed_years: ['經過年數', 'Elapsed years'],
@@ -70,7 +70,7 @@ const percentages = new Set(['downside_risk_mar_zero', 'annualized_downside_risk
 const reasons: Record<string, [string, string]> = {
   no_active_rebalances: ['沒有實際調倉事件，平均值無定義', 'No active rebalance events'],
   no_scheduled_rebalances: ['期間內沒有再平衡檢查點', 'No scheduled checkpoints'],
-  no_underwater_observations: ['沒有水下觀測，平均值無定義', 'No underwater observations'],
+  no_underwater_observations: ['沒有下跌期間觀測，平均值無定義', 'No underwater observations'],
   zero_variance_or_nonfinite_excess_returns: ['超額報酬零變異、非有限值或樣本不足', 'Zero variance, nonfinite excess returns or insufficient samples'],
   no_winning_or_losing_trades: ['須同時有盈利與虧損完整交易', 'Both winning and losing closed cycles are required'],
   source_valuation_pnl_ledger_missing: ['缺少來源逐期盈虧帳本，不能視為零交易', 'Missing source valuation P&L ledger; not zero trades'],
@@ -115,18 +115,30 @@ const columns: Record<string, [string, string]> = {
   gross_pnl: ['扣費前盈虧', 'Gross P&L'], source_trade_cost: ['來源交易費', 'Source trade cost'], source_borrow_cost: ['來源借貸費', 'Source borrow cost'], source_funding_pnl: ['資金費損益', 'Funding P&L'], position_value_weight: ['持倉估值權重', 'Position value weight'], net_pnl: ['淨盈虧', 'Net P&L'], scaled_new_entry_notional: ['期間新增倉位名義額', 'Scaled new-entry notional'],
 }
 
-function Metrics({ values, namespace = 'metrics', definitions = {}, compact = false }: { values: Record<string, unknown>; namespace?: string; definitions?: Record<string, MetricDefinition>; compact?: boolean }) {
+function Metrics({ values, namespace = 'metrics', definitions = {}, compact = false, primary = false }: { values: Record<string, unknown>; namespace?: string; definitions?: Record<string, MetricDefinition>; compact?: boolean; primary?: boolean }) {
   const text = useCompositionCopy()
   const priority = ['total_return', 'cagr', 'sharpe_effective_rf', 'sortino_mar_zero', 'max_drawdown', 'annualized_std', 'win_rate', 'profit_factor']
   const rank = (key: string) => priority.includes(key) ? priority.indexOf(key) : priority.length
-  return <div className="composition-metrics" style={compact ? { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 6 } : undefined}>{Object.entries(values).filter(([, v]) => v && typeof v === 'object' && 'value' in v).sort(([a], [b]) => rank(a) - rank(b)).map(([key, v]) => {
+  return <div className={primary ? 'composition-metrics composition-trade-primary' : 'composition-metrics'} style={compact && !primary ? { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 6 } : undefined}>{Object.entries(values).filter(([, v]) => v && typeof v === 'object' && 'value' in v).sort(([a], [b]) => rank(a) - rank(b)).map(([key, v]) => {
     const metric = v as Metric
     const reason = metric.unavailable_reason || ''
     const definition = definitions[`${namespace}.${key}`]
-    return <div key={key} data-metric={key} data-metric-id={`${namespace}.${key}`} style={compact ? { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto auto', alignItems: 'center', gap: 8, minHeight: 44, padding: '8px 10px' } : undefined} title={definition ? `${definition.definition}\n${definition.formula_id}\n${definition.cost_scope}` : undefined}><span>{metricLabels[key] ? text(...metricLabels[key]) : key}</span><strong style={compact ? { textAlign: 'right', marginTop: 0, fontSize: 16 } : undefined}>{metricText(metric, percentages.has(key))}</strong>
+    return <div key={key} data-metric={key} data-metric-id={`${namespace}.${key}`} style={compact ? { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto auto', alignItems: 'center', gap: 8, minHeight: 44, padding: '8px 10px' } : undefined} title={undefined}><span>{metricLabels[key] ? text(...metricLabels[key]) : key}</span><strong style={compact ? { textAlign: 'right', marginTop: 0, fontSize: 16 } : undefined}>{metric.value != null && /(?:^|_)(?:count|rebalances|intervals)$/.test(key) ? metric.value.toLocaleString(undefined, { maximumFractionDigits: 0 }) : metricText(metric, percentages.has(key))}</strong>
       {definition && <span title={`${definition.definition}\n${definition.formula_id}\n${definition.cost_scope}\n${definition.sample_basis}: ${definition.sample_count}`}>ⓘ</span>}
       {metric.value === null && <small style={compact ? { gridColumn: '1 / -1' } : undefined} title={reason}>{reasons[reason] ? text(...reasons[reason]) : `${text('未定義', 'Unavailable')} · ${reason}`}</small>}</div>
   })}</div>
+}
+
+const kpiKeys = ['total_return', 'cagr', 'max_drawdown', 'sharpe', 'sortino', 'calmar', 'annualized_std', 'average_drawdown']
+const metricKey = (key: string, explicit: boolean, analysis = false) => explicit ? ({ sharpe: 'sharpe_effective_rf', sortino: analysis ? 'sortino_mar_configured' : 'sortino_mar_zero', average_drawdown: 'average_underwater_drawdown' } as Record<string, string>)[key] || key : key
+export function PerformanceKpis({ values, explicit, analysis = false }: { values: Record<string, Metric>; explicit: boolean; analysis?: boolean }) {
+  const text = useCompositionCopy()
+  return <StrategyPerformanceMetrics metrics={kpiKeys.map(key => { const actual = metricKey(key, explicit, analysis); const metric = values[actual]; return {
+    key, label: <>{key === 'sharpe' ? text('夏普比率', 'Sharpe ratio') : key === 'sortino' ? text('Sortino 比率', 'Sortino ratio') : metricLabels[actual] ? text(...metricLabels[actual]) : actual}{metric?.value == null && <abbr title={metric?.unavailable_reason || text('未提供', 'Not provided')}> ⓘ</abbr>}</>,
+    value: metric?.value == null ? '—' : `${(metric.value * (percentages.has(actual) ? 100 : 1)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${percentages.has(actual) ? '%' : ''}`,
+    title: key === 'sharpe' ? text('以年化無風險利率計算。', 'Uses the annual risk-free rate.') : key === 'sortino' ? (analysis ? text('下行報酬使用設定的最低可接受報酬。', 'Downside returns use the configured minimum acceptable return.') : text('下行報酬以零為目標。', 'Downside returns use a zero target.')) : undefined,
+    tone: ['total_return', 'cagr', 'max_drawdown'].includes(key) && metric?.value != null ? (metric.value >= 0 ? 'tone-positive' : 'tone-negative') : undefined,
+  } })} />
 }
 
 function MetricGroups({ values, definitions }: { values: Record<string, Metric>; definitions?: Record<string, MetricDefinition> }) {
@@ -146,7 +158,7 @@ function BenchmarkMetadata({ benchmark, window }: { benchmark?: CompositionBench
   return <SectionCard title={`${text('比較基準', 'Comparison benchmark')} · ${benchmark.label}`}>
     <p>{text('類型', 'Kind')}：{selection.kind}</p>
     <p>{text('計價幣別', 'Valuation currency')}：{benchmark.valuation_currency}</p>
-    <p>{text('來源 provenance', 'Provenance')}：{benchmark.provenance_kind || text('伺服器未提供', 'Not provided by server')}</p>
+    <p>{text('資料來源', 'Provenance')}：{benchmark.provenance_kind || text('伺服器未提供', 'Not provided by server')}</p>
     {coverage && <p>{text('基準覆蓋 UTC', 'Benchmark coverage UTC')}：{utc(benchmark.coverage_start_ms!)} → {utc(benchmark.coverage_end_ms!)}</p>}
     {window && <p>{text('組合有效 UTC', 'Composition effective UTC')}：{utc(window.start_time_ms)} → {utc(window.end_time_ms)}</p>}
     {benchmark.availability_policy && <p>{text('可用性政策', 'Availability policy')}：{benchmark.availability_policy}</p>}
@@ -164,9 +176,8 @@ function benchmarkTrace(charts: CompositionCharts, label: string) {
   }]
 }
 
-function ResultCharts({ charts, result }: { charts: CompositionCharts; result: CompositionResult }) {
+function EquityChart({ charts, result }: { charts: CompositionCharts; result: CompositionResult }) {
   const text = useCompositionCopy()
-  const [correlationKind, setCorrelationKind] = useState('pearson')
   const series = useMemo(() => [
     { x: charts.equity.map(row => new Date(row.time_ms!).toISOString()), y: charts.equity.map(row => row.equity), name: text('組合', 'Composition'), type: 'scatter', mode: 'lines', line: { color: '#e8b97d', width: 3 } },
     ...(result.benchmark ? benchmarkTrace(charts, result.benchmark.label) : []),
@@ -175,6 +186,17 @@ function ResultCharts({ charts, result }: { charts: CompositionCharts; result: C
       name: text(`來源 ${i + 1}`, `Source ${i + 1}`), type: 'scatter', mode: 'lines', visible: 'legendonly',
     } }),
   ], [charts, result, text])
+  return <>
+      <h3>{text('資金曲線', 'Equity curve')}</h3><p className="section-subtitle">{text('組合及來源由 100 起算。', 'Composition and sources start at 100.')}</p>
+      <Plot data={series} layout={makeChartLayout({ yTitle: text('資金指數', 'Equity index'), height: 420, showlegend: true })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 420 }} />
+      <details><summary>{text('來源對照', 'Source key')}</summary>{result.sources.map((source, i) => <p key={source.identity.candidate_id}>{text(`來源 ${i + 1}`, `Source ${i + 1}`)}：{source.label}</p>)}</details>
+      <details><summary>{text('圖表資料說明', 'Chart data')}</summary><small>{text('完整資料點', 'Full observations')} {charts.source_observations} · {text('圖上資料點', 'Chart observations')} {charts.display_observations}</small></details>
+  </>
+}
+
+function ResultCharts({ charts, result }: { charts: CompositionCharts; result: CompositionResult }) {
+  const text = useCompositionCopy()
+  const [correlationKind, setCorrelationKind] = useState('pearson')
   const matrix = useMemo(() => {
     const rows = result.sources.map(() => result.sources.map(() => null as Cell))
     for (const pair of charts.correlations) {
@@ -184,13 +206,7 @@ function ResultCharts({ charts, result }: { charts: CompositionCharts; result: C
     return rows
   }, [charts, result, correlationKind])
   return <>
-    <SectionCard title={text('組合資金曲線', 'Composition equity')} subtitle={text('點擊圖例比較各來源；來源及組合都由 100 起算。', 'Toggle legends to compare sources; all curves start at 100.')}>
-      <Plot data={series} layout={makeChartLayout({ yTitle: text('資金指數', 'Equity index'), height: 420, showlegend: true })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 420 }} />
-      <details><summary>{text('來源對照', 'Source key')}</summary>{result.sources.map((source, i) => <p key={source.identity.candidate_id}>{text(`來源 ${i + 1}`, `Source ${i + 1}`)}：{source.label}</p>)}</details>
-      <p className="section-subtitle">{text('全期觀測', 'Full observations')} {charts.source_observations} · {text('圖上觀測', 'Chart observations')} {charts.display_observations}。
-        {text('圖表顯示密度不影響績效；完整各期資料可在下方逐頁查看或下載。', 'Chart density never affects metrics. Every observation is available in tables and downloads below.')}</p>
-    </SectionCard>
-    <SectionCard title={text('底層多／空曝險與帳戶餘額', 'Look-through exposure and wallet balance')}>
+<SectionCard title={text('底層多／空曝險與帳戶餘額', 'Look-through exposure and wallet balance')}>
       <p className="section-subtitle">{text('衍生品曝險按名義本金計；帳戶餘額不代表可用保證金。', 'Derivative exposure is notional; wallet balance is not available margin.')}</p>
       <Plot data={(['long_exposure', 'short_exposure', 'cash_weight', ...(charts.equity.some(row => row.receivable_weight != null) ? ['receivable_weight' as const] : [])] as const).map((key, i) => ({
         x: charts.equity.map(row => new Date(row.time_ms!).toISOString()), y: charts.equity.map(row => row[key]),
@@ -273,12 +289,8 @@ export function CompositionResultView({ runId, onAnalyze }: { runId: string; onA
   const legacyMetrics = Object.fromEntries(Object.entries(result.metrics).filter(([key]) => legacyKeys.has(key)))
   const benchmarkMissing = Object.fromEntries(Object.entries(mainMetrics).filter(([, metric]) => metric.unavailable_reason === 'benchmark_not_selected'))
   const shownMetrics = Object.fromEntries(Object.entries(mainMetrics).filter(([, metric]) => metric.unavailable_reason !== 'benchmark_not_selected'))
-  const kpiKeys = ['total_return', 'cagr', 'max_drawdown', 'sharpe', 'sortino', 'calmar', 'annualized_std', 'average_drawdown']
-  const metricKey = (key: string) => explicitMetrics ? ({ sharpe: 'sharpe_effective_rf', sortino: 'sortino_mar_zero', average_drawdown: 'average_underwater_drawdown' } as Record<string, string>)[key] || key : key
   return <div className="page-stack" data-testid="composition-result">
-    {onAnalyze && <button type="button" onClick={onAnalyze}>{text('分析此保存曲線的時間範圍', 'Analyze a window of this saved curve')}</button>}
-    <CompositionMetricExportControls key={result.run_id} runId={result.run_id} />
-    <SectionCard title={result.name} subtitle={`${utc(result.start_time_ms)} → ${utc(result.end_time_ms)}`}>
+    <SectionCard title={result.name} subtitle={`${utc(result.start_time_ms)} → ${utc(result.end_time_ms)}`} actions={<div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, minWidth: 'min(300px, 80vw)' }}>{onAnalyze && <button type="button" onClick={onAnalyze}>{text('分析時段', 'Analyze period')}</button>}<CompositionMetricExportControls key={result.run_id} runId={result.run_id} /></div>}>
       <div className="composition-saved-settings" style={{ display: 'grid', gap: 10, marginBottom: 16 }}>
         <strong>{text('初始配置', 'Initial allocation')}</strong>
         <div className="composition-allocation-segments" style={{ display: 'flex', height: 12 }} aria-label={text('初始策略配置比例', 'Initial strategy allocations')}>{result.sources.map((source, i) => <div key={`${source.identity.run_id}/${source.identity.candidate_id}`} style={{ flexGrow: result.weights_bps[i] ?? 0, flexBasis: 0, background: i % 2 ? '#7db7e8' : 'var(--accent-gold)' }} title={`${source.label}: ${result.weights_bps[i] == null ? '—' : `${result.weights_bps[i] / 100}%`}`} />)}</div>
@@ -291,43 +303,44 @@ export function CompositionResultView({ runId, onAnalyze }: { runId: string; onA
           <span title={String(result.total_rebalance_fees ?? '')}>{text('實際成本（指數單位）', 'Actual cost (index units)')} <strong>{result.total_rebalance_fees == null ? '—' : result.total_rebalance_fees.toFixed(2)}</strong></span>
         </div>
       </div>
-      <details><summary>{text('計算與資料詳情', 'Calculation and data details')}</summary><p>{text('共同頻率', 'Aligned period')}：{result.aligned_period.kind === 'fixed' ? `${result.aligned_period.seconds} ${text('秒', 'seconds')}` : `${result.aligned_period.months} ${text('個月', 'months')}`} · {text('完整觀測數', 'Complete observations')}：{result.observation_count}</p><p>{text('未換匯收益指數 · 年化使用完整 UTC 格點（365 日），不是假設 252 個股票交易日。', 'Unconverted return index · Annualization uses the complete UTC grid (365 days), not an assumed 252 equity sessions.')}</p></details>
+      <details><summary>{text('計算與資料詳情', 'Calculation and data details')}</summary><p>{text('共同頻率', 'Aligned period')}：{result.aligned_period.kind === 'fixed' ? `${result.aligned_period.seconds} ${text('秒', 'seconds')}` : `${result.aligned_period.months} ${text('個月', 'months')}`} · {text('完整資料點數', 'Complete observations')}：{result.observation_count}</p><p>{text('未換匯收益指數 · 年化使用完整 UTC 格點（365 日），不是假設 252 個股票交易日。', 'Unconverted return index · Annualization uses the complete UTC grid (365 days), not an assumed 252 equity sessions.')}</p></details>
       {v2 && <p>{text('重新配置結果・申請 UTC', 'Reconfigured result · Requested UTC')} {utc(result.requested_window!.start_time_ms)} → {utc(result.requested_window!.end_time_ms)}<br />
         {text('有效 UTC', 'Effective UTC')} {utc(result.effective_window!.start_time_ms)} → {utc(result.effective_window!.end_time_ms)}<br />
         {result.boundary_trade_policy} · rf {result.calculation!.risk_free_rate_annual} · MAR {result.calculation!.minimum_acceptable_return_annual}</p>}
-      <StrategyPerformanceMetrics metrics={kpiKeys.map(key => { const actual = metricKey(key); const definition = result.metric_definitions?.[`metrics.${actual}`]; return {
-        key, label: <>{metricLabels[actual] ? text(...metricLabels[actual]) : actual}{result.metrics[actual]?.value == null && <abbr title={result.metrics[actual]?.unavailable_reason || text('未提供', 'Not provided')}> ⓘ</abbr>}</>,
-        value: result.metrics[actual]?.value == null ? '—' : `${(result.metrics[actual].value! * (percentages.has(actual) ? 100 : 1)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${percentages.has(actual) ? '%' : ''}`, title: definition ? `${definition.definition}\n${definition.formula_id}\n${definition.cost_scope}` : undefined,
-        tone: ['total_return', 'cagr', 'max_drawdown'].includes(actual) && result.metrics[actual]?.value != null ? (result.metrics[actual].value! >= 0 ? 'tone-positive' : 'tone-negative') : undefined,
-      } })} />
+    </SectionCard>
+    <SectionCard title={text('策略績效', 'Strategy performance')}>
+      <PerformanceKpis values={result.metrics} explicit={Boolean(explicitMetrics)} />
+      {charts.data && <EquityChart charts={charts.data} result={result} />}
     </SectionCard>
     {charts.error && <SectionCard><p role="alert">{errorText(charts.error)}</p></SectionCard>}
-    {charts.data && <ResultCharts charts={charts.data} result={result} />}
     <CompositionSummaryCharts result={result} />
-    <SectionCard title={text('完整績效指標', 'Complete performance metrics')}>
-      <MetricGroups values={shownMetrics} definitions={result.metric_definitions} />
-      {Object.keys(benchmarkMissing).length > 0 && <details><summary>{text('尚未選擇組合基準', 'No composition benchmark selected')}</summary><Metrics values={benchmarkMissing} definitions={result.metric_definitions} /></details>}
-      {explicitMetrics && <details className="composition-advanced"><summary>{text('比較舊計算口徑', 'Compare legacy calculation bases')}</summary>
-        <Metrics values={legacyMetrics} definitions={result.metric_definitions} />
-      </details>}
-      <p className="section-subtitle">{explicitMetrics
-        ? text('新下行風險使用全部報酬樣本、目標為 0%。時間加權曝險以估值格點估算；可將游標放在指標上查看公式與成本範圍。', 'New downside metrics use all return samples and a 0% target. Time-weighted exposure is a valuation-grid estimate; hover a metric for its formula and cost scope.')
-        : text('此為舊版已保存結果；新增口徑需重新建立組合，畫面不會自行重算舊數值。', 'This saved result uses legacy metrics. Create a new composition for the additional definitions; the browser does not recalculate saved values.')}</p>
-    </SectionCard>
+    {charts.data && <ResultCharts charts={charts.data} result={result} />}
     <BenchmarkMetadata benchmark={result.benchmark} window={v2 ? result.effective_window : undefined} />
     <SectionCard title={text('來源策略與資金貢獻', 'Sources and cash contribution')}>
       <div className="composition-table-scroll"><table><thead><tr>{[text('策略／參數', 'Source / parameters'), text('初始配置', 'Initial weight'), text('淨盈虧貢獻', 'Net P&L contribution'), text('變異數貢獻', 'Variance contribution')].map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{result.sources.map((source, i) => <tr key={i}><td><Link to="/metrics/backtests" search={sourceSearch(source.identity)}>{i + 1}. {source.label}</Link>
           <details><summary>{text('來源識別資料', 'Source identity')}</summary><small>{source.identity.candidate_id} · {result.source_currencies[i]}</small></details></td><td>{result.weights_bps[i] / 100}%</td><td>{result.cumulative_sleeve_pnl[i]?.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td><td>{metricText(result.variance_contributions[i], true)}</td></tr>)}
-          <tr><td>{text('外層再平衡成本（另計）', 'Outer rebalance cost (separate)')}</td><td>—</td><td>-{result.total_rebalance_fees.toLocaleString()}</td><td>{metricText(result.variance_contributions[result.variance_contributions.length - 1], true)}</td></tr></tbody></table></div>
+          <tr><td>{text('策略間再平衡成本（另計）', 'Inter-strategy rebalance cost (separate)')}</td><td>—</td><td>-{result.total_rebalance_fees.toLocaleString()}</td><td>{metricText(result.variance_contributions[result.variance_contributions.length - 1], true)}</td></tr></tbody></table></div>
     </SectionCard>
-    <SectionCard title={text('交易表現：組合資金盈虧', 'Trading performance: funded cash P&L')} subtitle={text('按各期實際配置資金歸屬，包含來源費用；外層再平衡費另列，不攤成假交易。未平倉及跨期盈虧分開核對。', 'Uses actual sleeve funding and source costs. Outer fees remain separate; open and boundary cycles reconcile separately.')}>
-      <Metrics values={cash} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={result.metric_definitions} />
+    <SectionCard title={text('交易表現：組合資金盈虧', 'Trading performance: funded cash P&L')} subtitle={<span title={text('包含來源費用；策略間再平衡費另列，未平倉及跨期盈虧分開核對。', 'Includes source costs; inter-strategy fees, open and boundary cycles are separate.')}>{text('按各期實際配置資金歸屬。 ⓘ', 'Attributed to allocated capital. ⓘ')}</span>}>
+      <Metrics values={Object.fromEntries(Object.entries(cash).filter(([key]) => ['win_rate', 'profit_factor', 'average_profit', 'average_loss'].includes(key)))} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={result.metric_definitions} compact primary />
+      <div><h3>{text('其他資金盈虧', 'Other cash attribution')}</h3><Metrics values={Object.fromEntries(Object.entries(cash).filter(([key]) => !['win_rate', 'profit_factor', 'average_profit', 'average_loss'].includes(key)))} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={result.metric_definitions} compact /></div>
       {cash.account_dividend_tax_policy === 'not_modeled' && <p>{text('此結果未計入股息預扣稅。','This result does not include dividend withholding tax.')}</p>}
     </SectionCard>
-    <SectionCard title={text('交易表現：來源交易統計', 'Trading performance: source trades')} subtitle={text('合併共同區間內的完整已平倉交易，不平均各策略勝率。原現金交易報酬按保存的成交口徑；零股現金結算另計入資金損益。點來源策略可回到原回測。', 'Pools complete closed source trades in the common window, not an average of win rates. Native cash trade returns use saved fill-based results; cash-in-lieu is included separately in funded P&L. Source links return to original backtests.')}>
+    <SectionCard title={text('交易表現：來源交易統計', 'Trading performance: source trades')} subtitle={<span title={text('不平均策略勝率；零股現金結算另計入資金損益。', 'Win rates are not averaged; cash-in-lieu is included in funded P&L.')}>{text('共同期間內的來源已平倉交易。 ⓘ', 'Closed source trades in the common window. ⓘ')}</span>}>
       <p>{text('已納入交易', 'Included trades')}：{String(trades.included_count)} · {text('跨邊界排除交易', 'Boundary exclusions')}：{String(trades.excluded_boundary_count)}</p>
-      <Metrics values={trades} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={result.metric_definitions} />
+      <Metrics values={Object.fromEntries(Object.entries(trades).filter(([key]) => ['win_rate', 'capital_weighted_profit_factor', 'average_winning_trade_return', 'average_losing_trade_return'].includes(key)))} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={result.metric_definitions} compact primary />
+      <div><h3>{text('其他交易統計', 'Other trade statistics')}</h3><Metrics values={Object.fromEntries(Object.entries(trades).filter(([key]) => !['win_rate', 'capital_weighted_profit_factor', 'average_winning_trade_return', 'average_losing_trade_return'].includes(key)))} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={result.metric_definitions} compact /></div>
+    </SectionCard>
+    <SectionCard title={text('其他績效指標', 'Additional performance metrics')}>
+      <MetricGroups values={Object.fromEntries(Object.entries(shownMetrics).filter(([key]) => !kpiKeys.some(primary => metricKey(primary, Boolean(explicitMetrics)) === key)))} definitions={result.metric_definitions} />
+      {Object.keys(benchmarkMissing).length > 0 && <details><summary>{text('尚未選擇組合基準', 'No composition benchmark selected')}</summary><Metrics values={benchmarkMissing} definitions={result.metric_definitions} /></details>}
+      {explicitMetrics && <details className="composition-advanced"><summary>{text('比較舊版計算方式', 'Compare legacy calculation bases')}</summary>
+        <Metrics values={legacyMetrics} definitions={result.metric_definitions} />
+      </details>}
+      <p className="section-subtitle">{explicitMetrics
+        ? text('新下行風險使用全部報酬樣本、目標為 0%。時間加權曝險以估值格點估算；可將游標放在指標上查看公式與成本範圍。', 'New downside metrics use all return samples and a 0% target. Time-weighted exposure is a valuation-grid estimate; hover a metric for its formula and cost scope.')
+        : text('此為舊版已保存結果；新增計算方式需重新建立組合，畫面不會自行重算舊數值。', 'This saved result uses legacy metrics. Create a new composition for the additional definitions; the browser does not recalculate saved values.')}</p>
     </SectionCard>
     <ResultTable result={result} />
   </div>
@@ -339,28 +352,30 @@ function SavedAnalysisResult({ result, charts, chartError }: {
 }) {
   const text = useCompositionCopy()
   return <div className="page-stack" data-testid="composition-result">
-    <CompositionMetricExportControls key={result.run_id} runId={result.run_id} />
-    <SectionCard title={result.name} subtitle={text('已保存曲線分析・研究指數單位', 'Saved curve analysis · research-index units')}>
+    <SectionCard title={result.name} subtitle={text('已保存曲線分析・研究指數單位', 'Saved curve analysis · research-index units')} actions={<CompositionMetricExportControls key={result.run_id} runId={result.run_id} />}>
       <p>{text('申請 UTC', 'Requested UTC')}：{utc(result.requested_window.start_time_ms)} → {utc(result.requested_window.end_time_ms)}</p>
       <p>{text('有效 UTC', 'Effective UTC')}：{utc(result.effective_window.start_time_ms)} → {utc(result.effective_window.end_time_ms)}</p>
       <p>{text('報酬區間數', 'Return intervals')}：{result.return_interval_count} · rf {result.calculation.risk_free_rate_annual} · MAR {result.calculation.minimum_acceptable_return_annual}</p>
-      <p>{result.interval_boundary} · {result.initial_allocation_fee_policy} · {result.boundary_trade_policy}</p>
+      <details><summary>{text('計算詳情', 'Calculation details')}</summary><p>{result.interval_boundary} · {result.initial_allocation_fee_policy} · {result.boundary_trade_policy}</p></details>
       <p>{text('首列排除再平衡費', 'Excluded first-row rebalance fee')}：{result.excluded_first_row_rebalance_fee}</p>
-      <details><summary>{text('父結果身份與正規化', 'Parent identity and normalization')}</summary>
+      <details><summary>{text('來源結果與計算詳情', 'Parent identity and normalization')}</summary>
         <pre>{JSON.stringify({ parent: result.parent, normalization: result.normalization }, null, 2)}</pre>
       </details>
-      <Metrics values={result.metrics} definitions={result.metric_definitions} />
     </SectionCard>
     <BenchmarkMetadata benchmark={result.benchmark} window={result.effective_window} />
     {Boolean(chartError) && <SectionCard><p role="alert">{errorText(chartError)}</p></SectionCard>}
-    {charts && <SectionCard title={text('保存分析資金曲線', 'Saved analysis equity')}>
+    <SectionCard title={text('策略績效', 'Strategy performance')}>
+      <PerformanceKpis values={result.metrics} explicit={Boolean(result.metric_contract_version?.startsWith('composition_metrics.v2'))} analysis />
+      {charts && <>
       <Plot data={[{ x: charts.equity.map(row => new Date(row.time_ms!).toISOString()),
         y: charts.equity.map(row => row.equity), type: 'scatter', mode: 'lines+markers', name: text('研究指數', 'Research index') },
         ...(result.benchmark ? benchmarkTrace(charts, result.benchmark.label) : [])]}
         layout={makeChartLayout({ height: 360 })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 360 }} />
-      <p>{text('完整觀測', 'Full observations')} {charts.source_observations} · {text('圖上觀測', 'Display observations')} {charts.display_observations}</p>
-    </SectionCard>}
+      <details><summary>{text('圖表資料說明', 'Chart data')}</summary><small>{text('完整資料點', 'Full observations')} {charts.source_observations} · {text('圖上資料點', 'Display observations')} {charts.display_observations}</small></details>
+      </>}
+    </SectionCard>
     <CompositionSummaryCharts result={result} />
+    <SectionCard title={text('其他績效指標', 'Additional performance metrics')}><MetricGroups values={Object.fromEntries(Object.entries(result.metrics).filter(([key]) => !kpiKeys.some(primary => metricKey(primary, Boolean(result.metric_contract_version?.startsWith('composition_metrics.v2')), true) === key)))} definitions={result.metric_definitions} /></SectionCard>
     <SectionCard title={text('分析窗口資金盈虧', 'Window cash attribution')}>
       <Metrics values={result.analysis_cash_attribution} namespace="analysis_cash_attribution" definitions={result.metric_definitions} />
       {result.analysis_cash_attribution.account_dividend_tax_policy === 'not_modeled' && <p>{text('此結果未計入股息預扣稅。','This result does not include dividend withholding tax.')}</p>}
@@ -369,7 +384,7 @@ function SavedAnalysisResult({ result, charts, chartError }: {
       <Metrics values={result.analysis_trade_statistics} namespace="analysis_trade_statistics" definitions={result.metric_definitions} />
     </SectionCard>
     <SectionCard title={text('已保存期間與相關性診斷', 'Saved period and correlation diagnostics')}>
-      <details><summary>{text('查看 producer 原始資料', 'View saved producer data')}</summary><pre>{JSON.stringify({
+      <details><summary>{text('查看詳細資料', 'View saved producer data')}</summary><pre>{JSON.stringify({
         monthly_returns: result.monthly_returns, yearly_returns: result.yearly_returns,
         correlations: result.correlations, rolling_correlations: result.rolling_correlations,
         variance_contributions: result.variance_contributions,

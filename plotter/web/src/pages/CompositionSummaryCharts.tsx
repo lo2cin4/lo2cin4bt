@@ -31,7 +31,7 @@ export function CompositionSummaryCharts({ result }: { result: CompositionResult
       {yearly.length > 0 && <Plot data={[{ type: 'bar', x: yearly.map(row => String(row.period)), y: yearly.map(row => row.net_return), marker: { color: '#e8b97d' }, hovertemplate: '%{x}: %{y:.2%}<extra></extra>' }]}
         layout={makeChartLayout({ height: 260, xaxis: { type: 'category' }, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 260 }} />}
     </SectionCard>
-    {!analysis && <SectionCard title={text('來源貢獻', 'Source contribution')} subtitle={text('研究指數單位；外層再平衡成本另列。', 'Research-index units; outer rebalance cost is separate.')}>
+    {!analysis && <SectionCard title={text('來源貢獻', 'Source contribution')} subtitle={text('研究指數單位；策略間再平衡成本另列。', 'Research-index units; inter-strategy rebalance cost is separate.')}>
       <Plot data={[{ type: 'bar', orientation: 'h', y: [...result.sources.map((_, i) => text(`來源 ${i + 1}`, `Source ${i + 1}`)), text('再平衡成本', 'Rebalance cost')], x: [...result.cumulative_sleeve_pnl, -result.total_rebalance_fees], marker: { color: '#e8b97d' }, hovertemplate: '%{y}: %{x:.2f}<extra></extra>' }]}
         layout={makeChartLayout({ height: Math.max(220, result.sources.length * 38 + 120), yaxis: { type: 'category', automargin: true } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: Math.max(220, result.sources.length * 38 + 120) }} />
     </SectionCard>}

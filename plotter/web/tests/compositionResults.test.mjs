@@ -21,11 +21,13 @@ for (let index = 0; index < 5; index++) test(`frozen result ${index} renders exa
     '../api': { api: { compositionDownload: (run,role) => `/api/app/compositions/${run}/tables/${role}/download` }, AppApiError: class extends Error {} },
     '../chartTheme': { makeChartLayout: value => value, plotConfig: {} },
     '../components/LazyPlot': { Plot: () => React.createElement('span', {}, 'plot placeholder') },
+    '../components/StrategyPerformanceMetrics': { StrategyPerformanceMetrics: ({ metrics }) => React.createElement('div', {}, metrics.map(item => React.createElement('span', { key: item.key }, item.label, item.value))) },
+    './CompositionSummaryCharts': { CompositionSummaryCharts: () => null },
     '../components/SectionCard': { SectionCard: ({ title, subtitle, actions, children }) => React.createElement('section', {}, title, subtitle, actions, children) },
     '../routing': { Link: ({ children }) => React.createElement('a', {}, children) },
     './CompositionControls': { useCompositionCopy: () => (_zh,en) => en, CompositionPagination: () => null },
     './CompositionMetricExportControls': { CompositionMetricExportControls: () => null },
-    './compositionModel': { metricText: metric => metric?.value === null ? '—' : String(metric?.value), sourceSearch: identity => identity },
+    './compositionModel': { groupCompositionMetrics: values => ({ other: values }), metricText: metric => metric?.value === null ? '—' : String(metric?.value), sourceSearch: identity => identity },
   }
   const exports = {}
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText,
@@ -63,11 +65,13 @@ test('benchmark result metadata uses server label, currency, provenance and wind
     '../api': { api: { compositionDownload: (run, role) => `/api/app/compositions/${run}/tables/${role}/download` }, AppApiError: class extends Error {} },
     '../chartTheme': { makeChartLayout: value => value, plotConfig: {} },
     '../components/LazyPlot': { Plot: () => React.createElement('span', {}, 'plot placeholder') },
+    '../components/StrategyPerformanceMetrics': { StrategyPerformanceMetrics: ({ metrics }) => React.createElement('div', {}, metrics.map(item => React.createElement('span', { key: item.key }, item.label, item.value))) },
+    './CompositionSummaryCharts': { CompositionSummaryCharts: () => null },
     '../components/SectionCard': { SectionCard: ({ title, subtitle, actions, children }) => React.createElement('section', {}, title, subtitle, actions, children) },
     '../routing': { Link: ({ children }) => React.createElement('a', {}, children) },
     './CompositionControls': { useCompositionCopy: () => (_zh, en) => en, CompositionPagination: () => null },
     './CompositionMetricExportControls': { CompositionMetricExportControls: () => null },
-    './compositionModel': { metricText: metric => metric?.value === null ? '—' : String(metric?.value), sourceSearch: identity => identity },
+    './compositionModel': { groupCompositionMetrics: values => ({ other: values }), metricText: metric => metric?.value === null ? '—' : String(metric?.value), sourceSearch: identity => identity },
   }
   const exports = {}
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText,
@@ -79,4 +83,18 @@ test('benchmark result metadata uses server label, currency, provenance and wind
   assert.ok(html.includes('Effective UTC'))
   assert.ok(html.includes('benchmark-run'))
   assert.ok(!html.includes('Buy &amp; Hold'))
+})
+
+for (const [analysis, expected] of [[false, '1.25'], [true, '2.50']]) test(`Sortino uses ${analysis ? 'configured' : 'zero'} target`, () => {
+  const source = fs.readFileSync(new URL('../src/pages/CompositionResultView.tsx', import.meta.url), 'utf8')
+  const deps = { react: React, 'react/jsx-runtime': jsx,
+    '../components/StrategyPerformanceMetrics': { StrategyPerformanceMetrics: ({ metrics }) => React.createElement('div', {}, metrics.map(item => React.createElement('span', { key: item.key }, item.label, item.value))) },
+    './CompositionControls': { useCompositionCopy: () => (_zh, en) => en },
+  }
+  const exports = {}
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText,
+    { exports, require: key => deps[key] || {} })
+  const values = { sortino_mar_zero: { value: 1.25 }, sortino_mar_configured: { value: 2.5 } }
+  const html = renderToStaticMarkup(React.createElement(exports.PerformanceKpis, { values, explicit: true, analysis }))
+  assert.ok(html.includes(expected)); assert.ok(!html.includes(analysis ? '1.25' : '2.50'))
 })

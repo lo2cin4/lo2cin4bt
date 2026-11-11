@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, AppApiError } from '../api'
-import { SectionCard } from '../components/SectionCard'
 import { useCompositionCopy } from './CompositionControls'
 
 export function CompositionMetricExportControls({ runId }: { runId: string }) {
@@ -40,13 +39,11 @@ export function CompositionMetricExportControls({ runId }: { runId: string }) {
     }
   }
 
-  return <SectionCard title={text('指標匯出與 AI 資料', 'Metric export and AI data')}>
-    <p>{text('下載此保存契約的全部指標、缺值原因及公式定義。AI 資料僅為本機 JSON，不會傳送至外部服務。',
-      'Download every metric, unavailable reason and formula definition in this saved contract. AI data is local JSON; nothing is sent to an external service.')}</p>
-    <button type="button" disabled={busy} onClick={() => void download('export')}>{text('匯出指標 JSON', 'Export metrics JSON')}</button>
-    <button type="button" disabled={busy} onClick={() => void download('ai-readable')}>{text('下載 AI 結構化資料', 'Download structured AI data')}</button>
-    {busy && <p role="status">{text('正在驗證保存資料…', 'Verifying saved data…')}</p>}
-    {done && <p role="status">{text('已準備下載。', 'Download prepared.')}</p>}
-    {error && <p role="alert">{error}</p>}
-  </SectionCard>
+  return <div className="control-row" title={text('下載保存的指標、缺值原因及計算定義。', 'Download saved metrics, availability reasons and definitions.')}>
+    <button type="button" disabled={busy} onClick={() => void download('export')}>{text('匯出指標', 'Export metrics')}</button>
+    <button type="button" disabled={busy} onClick={() => void download('ai-readable')}>{text('下載 AI 資料', 'Download AI data')}</button>
+    {busy && <small role="status">{text('下載中…', 'Downloading…')}</small>}
+    {done && <small role="status">{text('下載已準備。', 'Download ready.')}</small>}
+    {error && <small role="alert">{error}</small>}
+  </div>
 }

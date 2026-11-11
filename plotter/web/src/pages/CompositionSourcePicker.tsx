@@ -94,7 +94,7 @@ export function CompositionSourcePicker({ allocations, onAdd, onClose }: {
     try {
       const selection = await api.compositionSelection(run.run_id, candidate.candidate_id, controller.signal)
       if (controller.signal.aborted) return
-      if (sourceKey(selection.identity) !== key) throw new Error(text('來源身份不一致。', 'Source identity mismatch.'))
+      if (sourceKey(selection.identity) !== key) throw new Error(text('來源識別資料不一致。', 'Source identity mismatch.'))
       setPending(rows => rows.some(row => pendingKey(row) === key) || rows.length + allocations.length >= 32
         ? rows : [...rows, { run: item.run, candidate: item.candidate, selection }])
     } catch (err) {
