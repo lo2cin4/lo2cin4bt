@@ -8,8 +8,7 @@ mod target_intents;
 use crate::cash_wallet::CashWallet;
 
 struct PortfolioReplayObserver<'a> {
-    collector: CashEvidenceCollector,
-    symbol: &'a str,
+    collectors: BTreeMap<String, CashEvidenceCollector>,
     canceled: &'a dyn Fn() -> bool,
     progress: &'a dyn Fn(Value),
     rows: usize,
@@ -22,16 +21,19 @@ impl MarketDataBundleV3ReplayBatchConsumer for PortfolioReplayObserver<'_> {
     fn phase_progress(&mut self, phase: &str, state: &str) -> Result<(), String> {
         self.checkpoint()?;
         (self.progress)(json!({"stage":"backtester", "phase":"source_preparation_work",
-            "operation_phase":format!("portfolio_symbol_replay:{}", self.symbol),
+            "operation_phase":"portfolio_replay",
             "operation":phase, "state":state, "candidate_completed":0, "candidate_total":1}));
         self.checkpoint()
     }
     fn consume_validated_batch(&mut self, spec: &TableSpec, batch: &RecordBatch) -> Result<(), String> {
         self.checkpoint()?;
-        self.collector.consume_validated_batch(spec, batch)?;
+        for collector in self.collectors.values_mut() {
+            if (self.canceled)() { return Err("runtime_source_preparation_canceled".into()); }
+            collector.consume_validated_batch(spec, batch)?;
+        }
         self.rows = self.rows.checked_add(batch.num_rows()).ok_or("portfolio replay row count overflow")?;
         (self.progress)(json!({"stage":"backtester", "phase":"source_replay",
-            "operation_phase":format!("portfolio_symbol_replay:{}", self.symbol),
+            "operation_phase":"portfolio_replay",
             "table_id":spec.table_id, "rows_processed":self.rows, "candidate_completed":0, "candidate_total":1}));
         self.checkpoint()
     }
@@ -401,29 +403,32 @@ pub(super) fn execute_with_callbacks(
     let mut stock_by_symbol = BTreeMap::new();
     for symbol in &symbols {
         let policy = effective(capability, symbol)?;
-        if matches!(policy["stock_price_basis_policy"]["schema_version"].as_str(),Some("stock_price_basis_authoring.v1"|"stock_price_basis_authoring.v2"))
-        {
+        if matches!(policy["stock_price_basis_policy"]["schema_version"].as_str(),Some("stock_price_basis_authoring.v1"|"stock_price_basis_authoring.v2")) {
             return unsupported("stock_source_binding_required_before_finance");
         }
+    }
+    if canceled() { return Err(EngineRuntimeError::Canceled); }
+    boundary("portfolio_replay", "started");
+    let mut observer = PortfolioReplayObserver {
+        collectors: symbols.iter().map(|symbol| (symbol.clone(), CashEvidenceCollector {
+            target_symbol: symbol.clone(), ..Default::default()
+        })).collect(),
+        canceled, progress, rows: 0,
+    };
+    replay_market_data_bundle_v3_with_consumer(
+        MarketDataBundleV3ReplayInput {
+            manifest: manifest.clone(), bundle_root: bundle_root.into(), batch_rows: 1024,
+        },
+        &mut observer,
+    ).map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
+        EngineRuntimeError::Canceled
+    } else { error(message) })?;
+    boundary("portfolio_replay", "completed");
+    for symbol in &symbols {
+        let policy = effective(capability, symbol)?;
         if canceled() { return Err(EngineRuntimeError::Canceled); }
-        boundary(&format!("symbol_replay:{symbol}"), "started");
-        let mut observer = PortfolioReplayObserver {
-            collector: CashEvidenceCollector { target_symbol: symbol.clone(), ..Default::default() },
-            symbol, canceled, progress, rows: 0,
-        };
-        replay_market_data_bundle_v3_with_consumer(
-            MarketDataBundleV3ReplayInput {
-                manifest: manifest.clone(),
-                bundle_root: bundle_root.into(),
-                batch_rows: 1024,
-            },
-            &mut observer,
-        )
-        .map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
-            EngineRuntimeError::Canceled
-        } else { error(message) })?;
-        boundary(&format!("symbol_replay:{symbol}"), "completed");
-        let mut collector = observer.collector;
+        let mut collector = observer.collectors.remove(symbol)
+            .ok_or_else(|| error("portfolio evidence collector missing"))?;
         collector
             .rows
             .sort_by_key(|row| (row.event_ns, row.sequence));
