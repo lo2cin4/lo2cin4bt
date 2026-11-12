@@ -1,6 +1,6 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "workspace/runs/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/wfa-support/btc-coinbase-monthly-week1-wednesday.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
@@ -11,11 +11,10 @@
   },
   "windowing": {
     "mode": "rolling",
-    "size_mode": "ratio",
-    "target_window_count": 6,
+    "size_mode": "auto",
+    "target_window_count": 5,
     "train_ratio": 0.6,
-    "test_ratio": 0.2,
-    "step_size": 180
+    "test_ratio": 0.08
   },
   "optimizer": {
     "type": "grid",
@@ -24,8 +23,6 @@
       "calmar"
     ],
     "primary_objective": "sharpe",
-
-
     "selection_constraints": {
       "enabled": true,
       "min_is_active_rebalances": 2,

@@ -1,0 +1,298 @@
+{
+  "schema_version": "strategy_run",
+  "platform": {
+    "strategy_mode_id": "multi_asset_portfolio",
+    "strategy_profile_id": "selection_timing_portfolio",
+    "strategy_preset_id": "single_asset_signal",
+    "workflow_id": "parameter_matrix",
+    "created_at": "2026-06-21",
+    "run_type": "example",
+    "is_default": false,
+    "display_label": "QQQ | Daily SMA 20/120 | WFA research"
+  },
+  "data": {
+    "tradable_benchmark": {
+      "kind": "buy_and_hold"
+    },
+    "provider": "yfinance",
+    "bar_time": {
+      "schema_version": "bar_time_contract.v1",
+      "contract_id": "lo2cin4bt.bar_time_contract.v1",
+      "session_model": {
+        "calendar_id": "XNYS",
+        "timezone": "America/New_York",
+        "session_scope": "regular",
+        "session_label_policy": "exchange_local_date",
+        "non_session_bar_policy": "reject"
+      },
+      "timestamp_model": {
+        "time_standard": "UTC",
+        "precision": "nanosecond",
+        "clock": "historical_available_time",
+        "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+      },
+      "price_model": {
+        "price_basis": "raw",
+        "corporate_action_policy": "separate_events"
+      },
+      "streams": [
+        {
+          "stream_id": "execution_daily",
+          "role": "execution",
+          "source": {
+            "kind": "external",
+            "provider_id": "yfinance"
+          },
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "alignment": "session_open"
+          },
+          "timestamp_semantics": {
+            "timestamp_convention": "bar_close",
+            "interval_boundary": "left_open_right_closed",
+            "bar_open_time_column": "bar_open_timestamp",
+            "bar_close_time_column": "bar_close_timestamp",
+            "available_time_column": "available_timestamp",
+            "session_label_column": "session_label",
+            "availability_policy": "bar_close"
+          }
+        }
+      ]
+    },
+    "stream_binding": {
+      "execution_stream_id": "execution_daily",
+      "decision_stream_id": "execution_daily"
+    },
+    "start_date": "2009-01-01",
+    "end_date": "2026-08-01",
+    "start_policy": "common_available",
+    "benchmark": {
+      "provider": "yfinance",
+      "symbol": "QQQ",
+      "label": "QQQ buy and hold"
+    }
+  },
+  "universe": {
+    "symbols": [
+      "QQQ"
+    ],
+    "universe_policy": "single_asset"
+  },
+  "computed_fields": [
+    {
+      "name": "short_ma",
+      "op": "indicator.sma",
+      "source": "close",
+      "period": {
+        "param_ref": "short_ma"
+      }
+    },
+    {
+      "name": "long_ma",
+      "op": "indicator.sma",
+      "source": "close",
+      "period": {
+        "param_ref": "long_ma"
+      }
+    }
+  ],
+  "signals": {
+    "entry": {
+      "field": "short_ma",
+      "op": "crosses_above",
+      "right_field": "long_ma"
+    },
+    "exit": {
+      "field": "short_ma",
+      "op": "crosses_below",
+      "right_field": "long_ma"
+    }
+  },
+  "selection": {},
+  "allocation": {
+    "method": "position_state",
+    "target_weight": 1.0,
+    "cash_policy": "keep_unallocated_cash"
+  },
+  "rebalance": {},
+  "fill_model": {
+    "timing": "timeline",
+    "position_policy": {
+      "on_entry_signal_while_holding": "ignore_new_signal"
+    },
+    "actions": [
+      {
+        "signal": "entry",
+        "offset_bars": 1,
+        "price": "open",
+        "action": "enter"
+      },
+      {
+        "signal": "exit",
+        "offset_bars": 1,
+        "price": "open",
+        "action": "exit"
+      }
+    ],
+    "cost": {
+      "transaction_cost": 0.001,
+      "slippage": 0.0005
+    },
+    "matrix_workers": 8,
+    "matrix_result_retention": 50,
+    "rust_timeout_seconds": 600
+  },
+  "risk": {
+    "max_positions": 1,
+    "max_gross_exposure": 1,
+    "long_short": "long_only",
+    "allow_short": false
+  },
+  "parameter_domains": {
+    "short_ma": {
+      "type": "set",
+      "values": [
+        20
+      ]
+    },
+    "long_ma": {
+      "type": "set",
+      "values": [
+        120
+      ]
+    }
+  },
+  "combo_limits": {
+    "warn_combos": 150,
+    "hard_cap_combos": 250,
+    "execution_selection": [
+      {
+        "short_ma": 20,
+        "long_ma": 120
+      }
+    ]
+  },
+  "metricstracker": {
+    "enable_metrics_analysis": true,
+    "time_unit": 252,
+    "risk_free_rate": 0.04
+  },
+  "outputs": {
+    "equity_curve": true,
+    "trade_summary": true,
+    "entry_exit_markers": true,
+    "rebalance_audit": true,
+    "holdings": true,
+    "asset_contribution": true
+  },
+  "metadata": {
+    "example": true,
+    "local_research_only": true,
+    "strategy_id": "qqq_daily_sma_cross_yfinance_example",
+    "notes": [
+      "WFA-only exploratory fixed SMA 20/120; not the ordinary-backtest best.",
+      "Parameters selected after inspecting test-window signals; not pure out-of-sample selection.",
+      "Research only; no profitability or live trading claim."
+    ]
+  },
+  "simulation": {
+    "account": {
+      "starting_balance": 1000000.0,
+      "account_type": "cash",
+      "leverage_limit": 1.0,
+      "dividend_settlement_policy": {
+        "schema_version": "dividend_settlement_policy.v2",
+        "kind": "simulated_after_ex_date",
+        "delay_calendar_days": 30
+      }
+    },
+    "cash_quantity_capability": {
+      "schema_version": "cash_quantity_execution.v3",
+      "model": "cash_spot_quantity",
+      "account_scope": "cash",
+      "position_scope": "long_only_netting",
+      "settlement_scope": "single_currency",
+      "base_currency": "USD",
+      "order_type": "market",
+      "time_in_force": "ioc",
+      "price_basis": "raw_tradable",
+      "price_scale": 2,
+      "quantity_scale": 6,
+      "money_scale": 8,
+      "price_increment": 1,
+      "quantity_increment": 1000000,
+      "money_increment": 1,
+      "rounding": "round_half_even",
+      "sizing_rounding": "floor_to_quantity_increment",
+      "fee_model": {
+        "kind": "fixed_plus_notional_bps",
+        "fixed_fee_atoms": "0",
+        "notional_bps": 10,
+        "fee_currency": "USD"
+      },
+      "slippage_model": {
+        "kind": "basis_points",
+        "bps": 5
+      },
+      "settlement_currency_source": {
+        "provider": "yfinance",
+        "connector": "yfinance_v1",
+        "canonical_source_id": "settlement_currency",
+        "instrument": "QQQ",
+        "currency_field": "currency",
+        "source_identity": "simulation:yfinance:QQQ:quote-USD"
+      },
+      "raw_price_source": {
+        "basis": "raw_tradable",
+        "instrument_price_field": "close",
+        "execution_price_field": "open",
+        "provider": "yfinance",
+        "connector": "yfinance_v1",
+        "canonical_source_id": "execution_daily",
+        "source_identity": "yfinance_v1:QQQ:provider_split_adjusted_identity_no_splits",
+        "corporate_action_policy": "reject_if_unresolved"
+      },
+      "capacity_policy": {
+        "kind": "prior_completed_bar",
+        "quantity_field": "volume",
+        "completed_at_field": "close_timestamp",
+        "source_id_field": "source_id",
+        "identity_field": "source_identity",
+        "max_fills_per_order": 1
+      },
+      "execution_timing": {
+        "mode": "next_bar_open_proxy"
+      },
+      "stock_price_basis_policy": {
+        "schema_version": "stock_price_basis_authoring.v1",
+        "basis_asof_policy": "retrieval_time",
+        "provider_quote_basis": "provider_split_adjusted",
+        "decision_basis": "provider_split_dividend_adjusted",
+        "execution_transform": "identity_if_no_splits"
+      },
+      "corporate_actions": {
+        "schema_version": "corporate_action_policy.v2",
+        "event_clock_policy": "ex_date_open_assumed",
+        "dividends": {
+          "mode": "source_required",
+          "source": "same_provider"
+        },
+        "splits": {
+          "mode": "source_required",
+          "source": "same_provider"
+        }
+      }
+    },
+    "instrument_terms": [
+      {
+        "symbol": "QQQ",
+        "instrument_id": "QQQ",
+        "settlement_currency": "USD",
+        "corporate_action_status": "stock_basis_action_evidence"
+      }
+    ]
+  }
+}

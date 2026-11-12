@@ -1,6 +1,6 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "workspace/runs/strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/wfa-support/btc-1m-sma-10-200.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
@@ -11,18 +11,18 @@
   },
   "windowing": {
     "mode": "rolling",
-    "size_mode": "ratio",
-    "target_window_count": 4,
+    "size_mode": "auto",
+    "target_window_count": 5,
     "train_ratio": 0.6,
-    "test_ratio": 0.2,
-    "step_size": 7
+    "test_ratio": 0.08
   },
   "optimizer": {
     "type": "grid",
-    "objectives": ["sharpe", "calmar"],
+    "objectives": [
+      "sharpe",
+      "calmar"
+    ],
     "primary_objective": "sharpe",
-
-
     "selection_constraints": {
       "enabled": true,
       "min_is_active_rebalances": 1,
@@ -31,8 +31,17 @@
       "max_lookback_fraction_of_train": 0.95
     }
   },
-  "acceptance": {"require_positive_oos": false, "min_oos_sharpe": 0.0, "min_oos_calmar": 0.0, "min_oos_is_ratio": 0.0},
-  "outputs": {"selected_optimum": true, "candidate_diagnostics": true, "window_backtests": true},
+  "acceptance": {
+    "require_positive_oos": false,
+    "min_oos_sharpe": 0.0,
+    "min_oos_calmar": 0.0,
+    "min_oos_is_ratio": 0.0
+  },
+  "outputs": {
+    "selected_optimum": true,
+    "candidate_diagnostics": true,
+    "window_backtests": true
+  },
   "metadata": {
     "example": true,
     "public_example": true,

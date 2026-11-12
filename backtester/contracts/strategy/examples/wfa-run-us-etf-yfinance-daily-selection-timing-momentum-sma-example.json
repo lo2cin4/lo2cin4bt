@@ -11,11 +11,11 @@
   },
   "windowing": {
     "mode": "rolling",
-    "size_mode": "ratio",
-    "target_window_count": 6,
+    "size_mode": "auto",
+    "target_window_count": 5,
     "train_ratio": 0.6,
-    "test_ratio": 0.2,
-    "step_size": 126
+    "test_ratio": 0.08
+
   },
   "optimizer": {
     "type": "grid",

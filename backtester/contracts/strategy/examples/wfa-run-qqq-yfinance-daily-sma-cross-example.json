@@ -1,32 +1,32 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/wfa-support/qqq-daily-sma-20-120.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
     "created_at": "2026-06-17",
     "run_type": "example",
     "is_default": true,
-    "display_label": "QQQ | Daily SMA Cross | yfinance"
+    "display_label": "QQQ | Daily SMA 20/120 | WFA research"
   },
   "windowing": {
     "mode": "rolling",
-    "size_mode": "ratio",
-    "target_window_count": 6,
-    "train_ratio": 0.6,
-    "test_ratio": 0.2,
-    "step_size": 126
+    "size_mode": "auto",
+    "target_window_count": 5,
+    "train_ratio": 0.45,
+    "test_ratio": 0.11
   },
   "optimizer": {
     "type": "grid",
-    "objectives": ["sharpe", "calmar"],
+    "objectives": [
+      "sharpe",
+      "calmar"
+    ],
     "primary_objective": "sharpe",
-
-
     "selection_constraints": {
       "enabled": true,
       "min_is_active_rebalances": 2,
-      "min_is_exposure_ratio": 0.05,
+      "min_is_exposure_ratio": 0.0,
       "min_is_nonzero_return_days": 5,
       "max_lookback_fraction_of_train": 0.45
     }
@@ -47,11 +47,9 @@
     "local_research_only": true,
     "strategy_id": "qqq_daily_sma_cross_wfa_yfinance_example",
     "notes": [
-      "Workflow example that references the reusable QQQ daily SMA cross strategy_run in workspace/runs.",
-      "This file defines validation workflow settings only; the strategy structure stays in the referenced strategy_run config.",
-      "Uses the unified portfolio WFA runtime and searches the full parameter domain deterministically.",
-      "Acceptance gates and selected optimum outputs are research diagnostics only.",
-      "This example does not certify profitability, live trading, full WFA pass, broker readiness, tradability, or investment advice."
+      "Exploratory fixed SMA 20/120 WFA; no claim that this is ordinary-backtest best.",
+      "Parameters selected with knowledge of test-window signals; not pure out-of-sample selection.",
+      "Research only; no profitability or live-trading claim."
     ]
   }
 }

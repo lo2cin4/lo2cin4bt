@@ -211,3 +211,7 @@ Fail action: stop closeout, report the failing contract or test, and repair the 
 ## Report Requirements
 
 Record scope, architecture decisions, changed paths, validation commands and results, unresolved risks, and a semantic before/after summary. Append reusable decisions to the assigned `memory.jsonl` only after evidence exists.
+
+## 內建 WFA 固定參數
+
+內建 WFA 可引用 `backtester/contracts/strategy/examples/wfa-support/` 的專用策略設定；保留普通回測策略及參數矩陣。確認引用、資產、日期、本金、成本及固定參數後才執行，結果須分開報告實際 OOS 窗、無成交／未定義指標與績效門檻。若選參已參考測試期，應明示其研究限制。

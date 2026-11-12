@@ -299,3 +299,7 @@ lo2cin4bt 的目標是將策略想法放入一條有文件、有驗證、可檢�
 ## 💬 聯絡 / 商務
 
 如需合作、教學、研究流程設計或商務查詢，請透過 [Telegram](https://t.me/lo2cin4group) 或 [Discord](https://discord.gg/sSnZuq3DNu) 聯絡 lo2cin4。
+
+## 內建前向分析設定
+
+目前提供 11 份內建回測設定與 11 份對應的前向分析設定。前向分析的固定參數支援設定保存在產品的 `backtester/contracts/strategy/examples/wfa-support/`；普通策略矩陣保持獨立。檢查結果時，請分開看實際測試窗口、成交、指標及通過門檻的情況。固定參數若參考過測試期間，結果不能作為純樣本外選參證據。
