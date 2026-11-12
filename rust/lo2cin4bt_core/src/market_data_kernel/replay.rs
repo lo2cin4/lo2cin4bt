@@ -319,11 +319,8 @@ pub(super) fn capture_evidence(
                 ));
             }
             let sequence: i64 = database
-                .query_row(
-                    NEXT_EXECUTION_SEQUENCE_QUERY,
-                    params![stream_id, symbol],
-                    |value| value.get(0),
-                )
+                .prepare_cached(NEXT_EXECUTION_SEQUENCE_QUERY)
+                .and_then(|mut statement| statement.query_row(params![stream_id, symbol], |value| value.get(0)))
                 .map_err(|error| format!("{} sequence ordinal: {error}", spec.table_id))?;
             database
                 .prepare_cached("INSERT INTO execution_rows(source_row_id, stream_id, symbol, session_label, event_ns, available_ns, sequence, open_price, close_price, volume) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")
@@ -1010,11 +1007,8 @@ pub(super) fn validate_raw_stream_bindings(
         let session_label: String = row.get(3).map_err(|error| error.to_string())?;
         let event_ns: i64 = row.get(4).map_err(|error| error.to_string())?;
         let session_bounds: Option<(i64, i64)> = database
-            .query_row(
-                "SELECT open_ns, close_ns FROM sessions WHERE calendar_id=?1 AND session_label=?2",
-                params![stream.calendar_id, session_label],
-                |session| Ok((session.get(0)?, session.get(1)?)),
-            )
+            .prepare_cached("SELECT open_ns, close_ns FROM sessions WHERE calendar_id=?1 AND session_label=?2")
+            .and_then(|mut statement| statement.query_row(params![stream.calendar_id, session_label], |session| Ok((session.get(0)?, session.get(1)?))))
             .optional()
             .map_err(|error| error.to_string())?;
         let event_matches_session =
