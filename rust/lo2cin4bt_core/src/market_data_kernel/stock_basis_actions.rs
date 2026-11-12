@@ -14,6 +14,11 @@ pub(crate) fn read_stock_basis_rows(path: &Path) -> Result<BTreeMap<String, Stoc
     let mut rows = BTreeMap::new();
     for batch in reader {
         let batch = batch.map_err(|e|e.to_string())?;
+        append_stock_basis_batch(&mut rows, &batch)?;
+    }
+    Ok(rows)
+}
+pub(crate) fn append_stock_basis_batch(rows: &mut BTreeMap<String, StockBasisRow>, batch: &RecordBatch) -> Result<(), String> {
         for i in 0..batch.num_rows() {
             let text = |name: &str| -> Result<String,String> {
                 let a = batch.column_by_name(name).and_then(|a|a.as_any().downcast_ref::<StringArray>()).ok_or_else(||format!("stock string field {name}"))?;
@@ -37,8 +42,7 @@ pub(crate) fn read_stock_basis_rows(path: &Path) -> Result<BTreeMap<String, Stoc
             if row.quote_open<=0.0||row.quote_high<=0.0||row.quote_low<=0.0||row.quote_close<=0.0||row.adj_close.is_some_and(|v|v<=0.0)||row.quote_volume<0.0||row.dividends.is_some_and(|v|!v.is_finite()||v<0.0)||!matches!(row.scope.as_str(),"execution_parent"|"basis_tail")||row.basis_asof.is_empty(){return Err("stock basis/action row invalid".into());}
             if rows.insert(row.source_row_id.clone(),row).is_some(){return Err("duplicate stock source row".into());}
         }
-    }
-    Ok(rows)
+    Ok(())
 }
 // Preserve provider evidence; only the canonical decision table is projected.
 pub(super) fn project_decision_rows(input: &Path, output: &Path, stock: &Path, adjusted: bool) -> Result<(),String> {

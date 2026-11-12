@@ -2,7 +2,7 @@ use super::cash_corporate_actions::{build_stock_settlement_schedule,apply_stock_
 #[path = "cash_scheduled_actions.rs"]
 pub(super) mod scheduled_actions;
 #[path = "cash_portfolio_runtime.rs"]
-mod portfolio;
+pub(super) mod portfolio;
 use super::*;
 use crate::cash_execution_matcher::{
     DeterministicExecutionCost, DeterministicFeeModel, DeterministicSlippageModel, EventKey,
@@ -264,7 +264,7 @@ pub(super) fn execute_retained(
     materialization: ResultMaterializationV1,
 ) -> Result<Value, EngineRuntimeError> {
     execute_retained_with_callbacks(request, bundle, manifest, bundle_root,
-        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {})
+        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {}, None)
 }
 
 pub(super) fn execute_retained_with_callbacks(
@@ -273,14 +273,15 @@ pub(super) fn execute_retained_with_callbacks(
     artifact_output_dir: Option<&str>, artifact_run_id: Option<&str>,
     materialization: ResultMaterializationV1,
     canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value),
+    captured: Option<portfolio::PortfolioEvidenceSnapshot<'_>>,
 ) -> Result<Value, EngineRuntimeError> {
     request.validate().map_err(runtime_request_error)?;
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap|cap["schema_version"]=="cash_quantity_execution.v5") {
-        return portfolio::execute_with_callbacks(request,bundle,manifest,bundle_root,artifact_output_dir,artifact_run_id,materialization,canceled,progress);
+        return portfolio::execute_with_callbacks(request,bundle,manifest,bundle_root,artifact_output_dir,artifact_run_id,materialization,canceled,progress,captured);
     }
     if crate::runtime_route::classify_runtime_route(request).is_ok_and(|route| matches!(route, crate::runtime_route::RuntimeRoute::FixedAllocation | crate::runtime_route::RuntimeRoute::DailyRank | crate::runtime_route::RuntimeRoute::CalendarOverlay))
         && request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4") {
-        return portfolio::execute_with_callbacks(request, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id, materialization,canceled,progress);
+        return portfolio::execute_with_callbacks(request, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id, materialization,canceled,progress,None);
     }
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| matches!(c["stock_price_basis_policy"]["schema_version"].as_str(),Some("stock_price_basis_authoring.v1"|"stock_price_basis_authoring.v2"))) {return unsupported("stock_source_binding_required_before_finance");}
     let validation_window = matches!(request.workflow.workflow_id, crate::config::WorkflowId::WalkForwardAnalysis | crate::config::WorkflowId::RollingValidation)

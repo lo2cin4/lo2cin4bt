@@ -718,16 +718,24 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
         "state": state, "candidate_completed": 0, "candidate_total": 1,
     }));
     source_phase("sealed_source_replay", "started");
-    let base_bundle = RuntimeMarketDataBundle::from_v3_base_with_control(
-        &input.engine_request,
-        &input.market_data_bundle,
-        &input.market_data_bundle_root,
-        &mut operation_counts,
-        crate::runtime_market_data_view::RuntimeReplayControl {
-            canceled, progress: &source_progress, phase_progress: &source_phase,
-        },
-    )
-    .map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
+    let mut captured = input.engine_request.simulation.cash_quantity_capability.as_ref()
+        .filter(|cap| cap["schema_version"] == "cash_quantity_execution.v5")
+        .map(|_| cash_runtime_v230::portfolio::PortfolioEvidenceSnapshot::new(&input.market_data_bundle, &input.engine_request.data_requirements.symbols, canceled));
+    let control = crate::runtime_market_data_view::RuntimeReplayControl {
+        canceled, progress: &source_progress, phase_progress: &source_phase,
+    };
+    let base_result = if let Some(snapshot) = captured.as_mut() {
+        RuntimeMarketDataBundle::from_v3_base_with_fanout(
+            &input.engine_request, &input.market_data_bundle, &input.market_data_bundle_root,
+            &mut operation_counts, control, snapshot,
+        )
+    } else {
+        RuntimeMarketDataBundle::from_v3_base_with_control(
+            &input.engine_request, &input.market_data_bundle, &input.market_data_bundle_root,
+            &mut operation_counts, control,
+        )
+    };
+    let base_bundle = base_result.map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
         EngineRuntimeError::Canceled
     } else {
         EngineRuntimeError::SealedExecutionIdentityMismatch(message)
@@ -806,6 +814,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
             materialization,
             canceled,
             progress,
+            captured,
         )?;
         attach_execution_identities(
             &mut result,

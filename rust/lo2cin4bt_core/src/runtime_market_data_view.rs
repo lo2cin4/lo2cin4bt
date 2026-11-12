@@ -380,7 +380,7 @@ impl RuntimeMarketDataBundle {
         bundle_root: &str,
         counts: &mut RuntimeMarketDataOperationCounts,
     ) -> Result<Self, String> {
-        Self::from_v3_base_for_account(request, manifest, bundle_root, counts, false, None)
+        Self::from_v3_base_for_account(request, manifest, bundle_root, counts, false, None, None)
     }
 
     pub(crate) fn from_v3_base_with_control(
@@ -390,7 +390,15 @@ impl RuntimeMarketDataBundle {
         counts: &mut RuntimeMarketDataOperationCounts,
         control: RuntimeReplayControl<'_>,
     ) -> Result<Self, String> {
-        Self::from_v3_base_for_account(request, manifest, bundle_root, counts, false, Some(control))
+        Self::from_v3_base_for_account(request, manifest, bundle_root, counts, false, Some(control), None)
+    }
+
+    pub(crate) fn from_v3_base_with_fanout<'a>(
+        request: &EngineRequestV2, manifest: &MarketDataBundleV3, bundle_root: &str,
+        counts: &mut RuntimeMarketDataOperationCounts, control: RuntimeReplayControl<'a>,
+        consumer: &'a mut dyn MarketDataBundleV3ReplayBatchConsumer,
+    ) -> Result<Self, String> {
+        Self::from_v3_base_for_account(request, manifest, bundle_root, counts, false, Some(control), Some(consumer))
     }
 
     /// Account-typed preparation for the same sealed decoder. This is not an
@@ -429,17 +437,19 @@ impl RuntimeMarketDataBundle {
             &mut counts,
             true,
             control,
+            None,
         )?;
         Ok((bundle, inputs))
     }
 
-    fn from_v3_base_for_account(
+    fn from_v3_base_for_account<'a>(
         request: &EngineRequestV2,
         manifest: &MarketDataBundleV3,
         bundle_root: &str,
         counts: &mut RuntimeMarketDataOperationCounts,
         perpetual_preparation: bool,
-        control: Option<RuntimeReplayControl<'_>>,
+        control: Option<RuntimeReplayControl<'a>>,
+        fanout: Option<&'a mut dyn MarketDataBundleV3ReplayBatchConsumer>,
     ) -> Result<Self, String> {
         validate_runtime_request_coverage(request, manifest)?;
         if !perpetual_preparation
@@ -452,6 +462,7 @@ impl RuntimeMarketDataBundle {
         let wanted_table_ids = runtime_table_ids(manifest)?;
         let mut replay_frames = RuntimeReplayFrameCollector::new(wanted_table_ids);
         replay_frames.control = control;
+        replay_frames.fanout = fanout;
         replay_market_data_bundle_v3_with_consumer(
             MarketDataBundleV3ReplayInput {
                 manifest: manifest.clone(),
@@ -1360,6 +1371,7 @@ struct RuntimeReplayFrameCollector<'a> {
     retained_byte_budget: usize,
     control: Option<RuntimeReplayControl<'a>>,
     validated_rows: usize,
+    fanout: Option<&'a mut dyn MarketDataBundleV3ReplayBatchConsumer>,
 }
 
 impl RuntimeReplayFrameCollector<'_> {
@@ -1373,6 +1385,7 @@ impl RuntimeReplayFrameCollector<'_> {
             retained_byte_budget: retained_source_byte_budget(),
             control: None,
             validated_rows: 0,
+            fanout: None,
         }
     }
 
@@ -1493,6 +1506,10 @@ impl MarketDataBundleV3ReplayBatchConsumer for RuntimeReplayFrameCollector<'_> {
         spec: &TableSpec,
         batch: &RecordBatch,
     ) -> Result<(), String> {
+        if let Some(consumer) = self.fanout.as_deref_mut() {
+            consumer.checkpoint()?;
+            consumer.consume_validated_batch(spec, batch)?;
+        }
         if self.wanted_table_ids.contains(&spec.table_id) {
             let frame = validated_record_batch_to_frame(batch)?;
             self.retain_validated_frame(&spec.table_id, frame)?;

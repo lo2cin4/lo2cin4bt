@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 mod stock_basis_actions;
 pub(crate) mod stock_share_units;
-pub(crate) use stock_basis_actions::{StockBasisRow, read_stock_basis_rows, first_dividend_settlement_session, require_stock_action_coverage};
+pub(crate) use stock_basis_actions::{StockBasisRow, read_stock_basis_rows, append_stock_basis_batch, first_dividend_settlement_session, require_stock_action_coverage};
 mod contracts;
 pub use contracts::*;
 mod atomic_ingress;

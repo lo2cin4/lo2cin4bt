@@ -7,6 +7,38 @@ mod reporting;
 mod target_intents;
 use crate::cash_wallet::CashWallet;
 
+pub(in crate::engine_runtime) struct PortfolioEvidenceSnapshot<'a> {
+    canceled: &'a dyn Fn() -> bool,
+    content_hash: String,
+    collectors: BTreeMap<String, CashEvidenceCollector>,
+    stock: BTreeMap<String, crate::market_data_kernel::StockBasisRow>,
+}
+
+impl<'a> PortfolioEvidenceSnapshot<'a> {
+    pub(in crate::engine_runtime) fn new(manifest: &MarketDataBundleV3, symbols: &[String], canceled: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            canceled,
+            content_hash: manifest.seal.content_hash.clone(),
+            collectors: symbols.iter().map(|symbol| (symbol.clone(), CashEvidenceCollector {
+                target_symbol: symbol.clone(), ..Default::default()
+            })).collect(),
+            stock: BTreeMap::new(),
+        }
+    }
+}
+impl MarketDataBundleV3ReplayBatchConsumer for PortfolioEvidenceSnapshot<'_> {
+    fn consume_validated_batch(&mut self, spec: &TableSpec, batch: &RecordBatch) -> Result<(), String> {
+        if matches!(spec.role.as_str(), "stock_basis_action_evidence_v1" | "stock_basis_action_evidence_v2") {
+            crate::market_data_kernel::append_stock_basis_batch(&mut self.stock, batch)?;
+        }
+        for collector in self.collectors.values_mut() {
+            if (self.canceled)() { return Err("runtime_source_preparation_canceled".into()); }
+            collector.consume_validated_batch(spec, batch)?;
+        }
+        Ok(())
+    }
+}
+
 struct PortfolioReplayObserver<'a> {
     collectors: BTreeMap<String, CashEvidenceCollector>,
     canceled: &'a dyn Fn() -> bool,
@@ -312,7 +344,7 @@ pub(super) fn execute(
     materialization: ResultMaterializationV1,
 ) -> Result<Value, EngineRuntimeError> {
     execute_with_callbacks(request, bundle, manifest, bundle_root, output, run_id,
-        materialization, &|| false, &|_| {})
+        materialization, &|| false, &|_| {}, None)
 }
 
 pub(super) fn execute_with_callbacks(
@@ -320,6 +352,7 @@ pub(super) fn execute_with_callbacks(
     manifest: &MarketDataBundleV3, bundle_root: &str,
     output: Option<&str>, run_id: Option<&str>, materialization: ResultMaterializationV1,
     canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value),
+    snapshot: Option<PortfolioEvidenceSnapshot<'_>>,
 ) -> Result<Value, EngineRuntimeError> {
     let capability = request
         .simulation
@@ -387,12 +420,17 @@ pub(super) fn execute_with_callbacks(
     boundary("prepare_runtime_streams", "started");
     let prepared = prepare_runtime_streams(request, &physical_bundle)?;
     boundary("prepare_runtime_streams", "completed");
-    let stock = match &manifest.tables.stock_basis_action_evidence {
-        Some(spec) => crate::market_data_kernel::read_stock_basis_rows(
-            &Path::new(bundle_root).join(&spec.path),
-        )
-        .map_err(EngineRuntimeError::InvalidBundle)?,
-        None => BTreeMap::new(),
+    let (stock, captured_collectors) = if let Some(snapshot) = snapshot {
+        if snapshot.content_hash != manifest.seal.content_hash || snapshot.collectors.keys().cloned().collect::<std::collections::BTreeSet<_>>() != symbols {
+            return Err(error("portfolio captured source identity differs"));
+        }
+        (snapshot.stock, Some(snapshot.collectors))
+    } else {
+        let stock = match &manifest.tables.stock_basis_action_evidence {
+            Some(spec) => crate::market_data_kernel::read_stock_basis_rows(&Path::new(bundle_root).join(&spec.path)).map_err(EngineRuntimeError::InvalidBundle)?,
+            None => BTreeMap::new(),
+        };
+        (stock, None)
     };
     let mut rows_by_symbol = BTreeMap::new();
     let mut bars_by_symbol = BTreeMap::new();
@@ -407,27 +445,32 @@ pub(super) fn execute_with_callbacks(
             return unsupported("stock_source_binding_required_before_finance");
         }
     }
-    if canceled() { return Err(EngineRuntimeError::Canceled); }
-    boundary("portfolio_replay", "started");
-    let mut observer = PortfolioReplayObserver {
-        collectors: symbols.iter().map(|symbol| (symbol.clone(), CashEvidenceCollector {
-            target_symbol: symbol.clone(), ..Default::default()
-        })).collect(),
-        canceled, progress, rows: 0,
+    let mut collectors = if let Some(collectors) = captured_collectors {
+        collectors
+    } else {
+        if canceled() { return Err(EngineRuntimeError::Canceled); }
+        boundary("portfolio_replay", "started");
+        let mut observer = PortfolioReplayObserver {
+            collectors: symbols.iter().map(|symbol| (symbol.clone(), CashEvidenceCollector {
+                target_symbol: symbol.clone(), ..Default::default()
+            })).collect(),
+            canceled, progress, rows: 0,
+        };
+        replay_market_data_bundle_v3_with_consumer(
+            MarketDataBundleV3ReplayInput {
+                manifest: manifest.clone(), bundle_root: bundle_root.into(), batch_rows: 1024,
+            },
+            &mut observer,
+        ).map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
+            EngineRuntimeError::Canceled
+        } else { error(message) })?;
+        boundary("portfolio_replay", "completed");
+        observer.collectors
     };
-    replay_market_data_bundle_v3_with_consumer(
-        MarketDataBundleV3ReplayInput {
-            manifest: manifest.clone(), bundle_root: bundle_root.into(), batch_rows: 1024,
-        },
-        &mut observer,
-    ).map_err(|message| if canceled() && message.contains("runtime_source_preparation_canceled") {
-        EngineRuntimeError::Canceled
-    } else { error(message) })?;
-    boundary("portfolio_replay", "completed");
     for symbol in &symbols {
         let policy = effective(capability, symbol)?;
         if canceled() { return Err(EngineRuntimeError::Canceled); }
-        let mut collector = observer.collectors.remove(symbol)
+        let mut collector = collectors.remove(symbol)
             .ok_or_else(|| error("portfolio evidence collector missing"))?;
         collector
             .rows
