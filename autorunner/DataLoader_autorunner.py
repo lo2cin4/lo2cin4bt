@@ -11,6 +11,7 @@ import pandas as pd
 from autorunner.utils import get_console
 from backtester.ExecutionCapabilityPreflight_backtester import (
     preflight_execution_capability,
+    validate_validation_input_capability,
 )
 from dataloader.market_data_bundle import MarketDataBundleV3
 from dataloader.market_data_loader import (
@@ -51,12 +52,18 @@ class DataLoaderAutorunner:
         instrument_terms: Optional[List[Dict[str, Any]]] = None,
         preflight_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        input_purpose: str = "execution",
     ) -> MarketDataBundleV3:
         """Own the complete data stage and return its immutable runtime artifact."""
 
         from backtester.EngineRequest_backtester import validate_engine_request
 
-        preflight_execution_capability(engine_request)
+        if input_purpose == "validation":
+            validate_validation_input_capability(engine_request)
+        elif input_purpose == "execution":
+            preflight_execution_capability(engine_request)
+        else:
+            raise ValueError("unknown market data input purpose")
         validate_engine_request(engine_request)
         requirements = engine_request.get("data_requirements")
         if not isinstance(requirements, dict):

@@ -100,6 +100,7 @@ class WalkForwardEngine:
             ).load_market_data_bundle(
             data_request,
             output_root=bundle_root,
+            input_purpose="validation",
             config_file_path=strategy_config_file_path or None,
             cash_quantity_capability=cash_quantity_capability if is_known_cash_quantity else None,
             instrument_terms=request_simulation.get("instrument_terms")

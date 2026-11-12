@@ -167,11 +167,15 @@ def test_app_wfa_admission_reaches_engine_without_inventing_window(tmp_path, mon
     workflow = strategy["platform"]["workflow_id"]
     assert request["workflow"]["workflow_id"] == workflow
     assert request["workflow"]["window"] is None
-    assert preflight_execution_capability(request).workflow_id == workflow
+    from backtester.ExecutionCapabilityPreflight_backtester import validate_validation_input_capability
+    assert validate_validation_input_capability(request) is None
 
     reached = []
 
+    from validation_workflow.WalkForwardEngine_validation_workflow import WalkForwardEngine
+
     class NoNetworkEngine:
+        admission_request = staticmethod(WalkForwardEngine.admission_request)
         def __init__(self, config_data, **kwargs):
             reached.append(config_data)
 
