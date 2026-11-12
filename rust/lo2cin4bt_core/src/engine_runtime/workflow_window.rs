@@ -210,6 +210,88 @@ pub(super) fn delayed_static_cash_hold(request:&EngineRequestV2)->bool {
         && request.simulation.fill_model["actions"]==json!([{"signal":"rebalance","action":"set_target_weights","offset_bars":1,"price":"close"}])
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct OutsideWindowNextBar {
+    pub symbol: String,
+    pub decision: SourceBar,
+    pub next: SourceBar,
+}
+
+impl OutsideWindowNextBar {
+    pub(super) fn matches(&self, symbol: &str, decision: &PreparedDecisionBar) -> bool {
+        self.symbol == symbol && self.decision.stream_id == decision.stream_id
+            && self.decision.external_execution_sequence == decision.source_execution_sequence
+            && self.decision.event_timestamp == decision.event_timestamp
+            && self.decision.available_timestamp == decision.available_timestamp
+    }
+
+    pub(super) fn metadata(&self, action: &str) -> Value {
+        json!({"signal_action":action,"status":"skipped","reason":"next_execution_outside_window",
+            "symbol":self.symbol,"stream_id":self.decision.stream_id,
+            "decision_session":self.decision.session_label,"decision_event_timestamp":self.decision.event_timestamp,
+            "decision_sequence":self.decision.external_execution_sequence,
+            "next_session":self.next.session_label,"next_open_timestamp":self.next.bar_open_timestamp,
+            "next_sequence":self.next.external_execution_sequence})
+    }
+}
+
+fn classify_outside_window_next(
+    symbol: &str, end: &str, decision: SourceBar, next: Option<SourceBar>,
+) -> Result<Option<OutsideWindowNextBar>, EngineRuntimeError> {
+    let Some(next) = next else { return Ok(None) };
+    if decision.session_label != end || next.session_label.as_str() <= end { return Ok(None); }
+    let index = ExecutionBarIndex::new(&[decision.clone(), next.clone()])
+        .map_err(|e| EngineRuntimeError::MarketData(e.to_string()))?;
+    if index.next_eligible(&decision.available_timestamp, decision.external_execution_sequence).ok() != Some(1) {
+        return Ok(None);
+    }
+    Ok(Some(OutsideWindowNextBar { symbol: symbol.to_string(), decision, next }))
+}
+
+// Derive only from the retained, already validated source timeline, before it is
+// sliced. An absent or ambiguous successor remains None and is never exempted.
+pub(super) fn outside_window_next_bar(
+    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+) -> Result<Option<OutsideWindowNextBar>, EngineRuntimeError> {
+    let Some(window) = canonical_workflow_window(request)? else { return Ok(None) };
+    let Some(cap) = request.simulation.cash_quantity_capability.as_ref() else { return Ok(None) };
+    if cap["schema_version"] != "cash_quantity_execution.v3"
+        || cap["execution_timing"]["mode"] != "next_bar_open_proxy"
+        || request.data_requirements.symbols.len() != 1
+        || request.strategy.stream_binding.decision_stream_id != bundle.execution_stream.stream_id
+    { return Ok(None); }
+    let end = bundle.effective_scoring_context.as_ref()
+        .map(|c| c.effective_score_end.as_str()).unwrap_or(&window.end);
+    let execution = &bundle.execution_stream;
+    let timeline = read_bundle_table(bundle, &execution.timeline_table)?;
+    let labels = table_string_values(&timeline, &execution.timestamp_semantics.session_label_column)?;
+    let opens = table_timestamp_values(&timeline, &execution.timestamp_semantics.bar_open_time_column)?;
+    let closes = table_timestamp_values(&timeline, &execution.timestamp_semantics.bar_close_time_column)?;
+    let available = table_timestamp_values(&timeline, &execution.timestamp_semantics.available_time_column)?;
+    let sequences = table_u64_column(&timeline, &execution.timestamp_semantics.external_execution_sequence_column)?;
+    let Some(index) = labels.iter().enumerate().filter_map(|(i,s)| (s == Some(end)).then_some(i)).last() else { return Ok(None) };
+    let next_index = index + 1;
+    if next_index >= timeline.height() || labels.get(next_index).is_none_or(|s| s <= end) { return Ok(None); }
+    let symbol = &request.data_requirements.symbols[0];
+    let read_price = |name: &str, i: usize| -> Result<f64, EngineRuntimeError> {
+        let frame = read_bundle_table(bundle, name)?;
+        let column = frame.column(symbol).map_err(|e| EngineRuntimeError::MarketData(e.to_string()))?;
+        let value = column.f64().map_err(|e| EngineRuntimeError::MarketData(e.to_string()))?.get(i)
+            .ok_or_else(|| EngineRuntimeError::InvalidBundle("boundary price missing".into()))?;
+        if !value.is_finite() { return Err(EngineRuntimeError::InvalidBundle("boundary price invalid".into())); }
+        Ok(value)
+    };
+    let bar = |i: usize| -> Result<SourceBar, EngineRuntimeError> { Ok(SourceBar {
+        stream_id: execution.stream_id.clone(), external_execution_sequence: sequences[i],
+        bar_open_timestamp: opens.get(i).unwrap().to_string(), event_timestamp: closes.get(i).unwrap().to_string(),
+        available_timestamp: available.get(i).unwrap().to_string(), session_label: labels.get(i).unwrap().to_string(),
+        open: read_price(&execution.ohlcv_tables.open,i)?, high: read_price(&execution.ohlcv_tables.high,i)?,
+        low: read_price(&execution.ohlcv_tables.low,i)?, close: read_price(&execution.ohlcv_tables.close,i)?,
+        volume: read_price(&execution.ohlcv_tables.volume,i)?,
+    }) };
+    classify_outside_window_next(symbol, end, bar(index)?, Some(bar(next_index)?))
+}
+
 pub(super) fn apply_workflow_history_window(
     request: &EngineRequestV2,
     bundle: &mut RuntimeMarketDataBundle,
@@ -536,13 +618,31 @@ pub(super) fn remap_signal_candidate_to_execution(
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_workflow_window, evaluation_seed_context, perpetual_display_timing, delayed_static_cash_hold};
+    use super::{canonical_workflow_window, evaluation_seed_context, perpetual_display_timing, delayed_static_cash_hold, classify_outside_window_next};
+    use crate::bar_aggregation::SourceBar;
     use crate::engine_request::{EngineRequestV2, EvaluationStartModeV1};
     use serde_json::{json, Value};
 
     const REQUEST_FIXTURE: &str = include_str!(
         "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
     );
+
+    #[test]
+    fn boundary_proof_requires_real_eligible_successor_outside_window() {
+        let bar = |session: &str, open: &str, close: &str, sequence: u64| SourceBar {
+            stream_id: "execution_daily".into(), session_label: session.into(),
+            bar_open_timestamp: open.into(), event_timestamp: close.into(),
+            available_timestamp: close.into(), external_execution_sequence: sequence,
+            open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 10.0,
+        };
+        let end = bar("2022-09-09", "2022-09-09T13:30:00Z", "2022-09-09T20:00:00Z", 10);
+        let next = bar("2022-09-12", "2022-09-12T13:30:00Z", "2022-09-12T20:00:00Z", 11);
+        let proof = classify_outside_window_next("QQQ", "2022-09-09", end.clone(), Some(next)).unwrap().unwrap();
+        assert_eq!(proof.metadata("enter")["reason"], "next_execution_outside_window");
+        assert_eq!(proof.metadata("exit")["next_session"], "2022-09-12");
+        assert!(classify_outside_window_next("QQQ", "2022-09-09", end.clone(), None).unwrap().is_none());
+        assert!(classify_outside_window_next("QQQ", "2022-09-12", end.clone(), Some(end)).unwrap().is_none());
+    }
 
     fn request_with_policy(mode: &str) -> EngineRequestV2 {
         let fixture: Value = serde_json::from_str(REQUEST_FIXTURE).expect("request fixture");

@@ -914,6 +914,9 @@ class UnifiedBacktestRunnerBacktester:
             if valuation_result is not None:
                 backtest_result["cash_valuation_result"] = valuation_result
                 backtest_result["_market_data_bundle_hash"] = result.source_content_hash
+                terminal_decision = _dict_or_empty(summary.get("cash_runtime")).get("terminal_decision")
+                if isinstance(terminal_decision, dict):
+                    backtest_result["_cash_terminal_decision"] = copy.deepcopy(terminal_decision)
                 if result.status == "no_trade":
                     backtest_result["_cash_runtime_reason"] = _dict_or_empty(
                         summary.get("cash_runtime")
@@ -1644,6 +1647,7 @@ class UnifiedBacktestRunnerBacktester:
                 "metrics_artifacts": child["metrics_artifacts"],
                 "replay_inputs": child["replay_inputs"],
                 "cash_runtime_reason": child.get("_cash_runtime_reason"),
+                "cash_terminal_decision": child.get("_cash_terminal_decision"),
                 "market_data_bundle_hash": child.get("_market_data_bundle_hash"),
             }
             context_path = root / candidate_root.relative_to(managed_io_root) / "cash_wfa_result_context.v1.json"

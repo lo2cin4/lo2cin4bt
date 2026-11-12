@@ -264,7 +264,7 @@ pub(super) fn execute_retained(
     materialization: ResultMaterializationV1,
 ) -> Result<Value, EngineRuntimeError> {
     execute_retained_with_callbacks(request, bundle, manifest, bundle_root,
-        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {}, None)
+        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {}, None, None)
 }
 
 pub(super) fn execute_retained_with_callbacks(
@@ -274,6 +274,7 @@ pub(super) fn execute_retained_with_callbacks(
     materialization: ResultMaterializationV1,
     canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value),
     captured: Option<portfolio::PortfolioEvidenceSnapshot<'_>>,
+    outside_window_next: Option<&OutsideWindowNextBar>,
 ) -> Result<Value, EngineRuntimeError> {
     request.validate().map_err(runtime_request_error)?;
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap|cap["schema_version"]=="cash_quantity_execution.v5") {
@@ -505,11 +506,20 @@ pub(super) fn execute_retained_with_callbacks(
         .entry_signal
         .iter()
         .zip(decision_bars)
-        .any(|(entry, bar)| *entry && bar.next_execution_index.is_none());
+        .any(|(entry, bar)| *entry && bar.next_execution_index.is_none()
+            && !outside_window_next.is_some_and(|proof| proof.matches(&asset, bar)));
+    let terminal_outside = decision_bars.iter().enumerate().find_map(|(i, bar)| {
+        let proof = outside_window_next.filter(|proof| proof.matches(&asset, bar))?;
+        if bar.next_execution_index.is_some() { return None; }
+        let action = if decision_candidate.entry_signal[i] { "enter" }
+            else if decision_candidate.exit_signal[i] { "exit" } else { return None };
+        Some(proof.metadata(action))
+    });
     let terminal_signals = decision_bars
         .iter()
         .enumerate()
-        .filter(|(_, bar)| bar.next_execution_index.is_none())
+        .filter(|(_, bar)| bar.next_execution_index.is_none()
+            && !outside_window_next.is_some_and(|proof| proof.matches(&asset, bar)))
         .map(|(i, bar)| {
             (
                 bar.session_label.clone(),
@@ -563,7 +573,7 @@ pub(super) fn execute_retained_with_callbacks(
                     true,
                 )?;
             }
-            return publish_no_trade_summary(
+            let mut summary = publish_no_trade_summary(
                 request,
                 manifest,
                 capability,
@@ -574,7 +584,9 @@ pub(super) fn execute_retained_with_callbacks(
                 None,
                 None,
                 valuation.get("cash_valuation_result"),
-            );
+            )?;
+            if let Some(evidence) = &terminal_outside { summary["cash_runtime"]["terminal_decision"] = evidence.clone(); }
+            return Ok(summary);
         }
         let mut result = no_trade_result(
             request,
@@ -583,6 +595,7 @@ pub(super) fn execute_retained_with_callbacks(
             account_atoms,
             "no_entry_signal",
         );
+        if let Some(evidence) = &terminal_outside { result["cash_runtime"]["terminal_decision"] = evidence.clone(); }
         if bar_open_proxy_runtime && target_enabled && first_entry.is_none() {
             let valuation_rows = materialize_no_entry_v3_valuation(
                 &mut result,
@@ -1533,6 +1546,7 @@ pub(super) fn execute_retained_with_callbacks(
         runtime_result["execution_timing"] = json!({"mode":"next_bar_open_proxy"});
     }
     let mut response = json!({"cash_runtime":runtime_result});
+    if let Some(evidence) = &terminal_outside { response["cash_runtime"]["terminal_decision"] = evidence.clone(); }
     if let Some(series) = &valuation_artifact {
         if valuation_unavailable_reason.is_none() {
             let by_bar:BTreeMap<_,_> = collector.rows.iter().map(|row|((row.stream_id.as_str(),row.session_label.as_str(),row.sequence),row)).collect();

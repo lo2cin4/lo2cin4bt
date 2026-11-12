@@ -795,6 +795,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
         .map_err(EngineRuntimeError::InvalidBundle)?;
     source_phase("pre_session_proof", "completed");
     runtime_bundle.effective_scoring_context = effective_context.clone();
+    let outside_window_next = outside_window_next_bar(&input.engine_request, &runtime_bundle)?;
     apply_workflow_history_window(&input.engine_request, &mut runtime_bundle)?;
     runtime_bundle.release_reference_source_frames();
     drop(base_bundle);
@@ -815,6 +816,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
             canceled,
             progress,
             captured,
+            outside_window_next.as_ref(),
         )?;
         attach_execution_identities(
             &mut result,

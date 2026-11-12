@@ -800,7 +800,7 @@ class UnifiedPortfolioWFARunner:
                     "cash_valuation_result":asdict(child["cash_valuation_result"]),
                     "exported_files":list(child.get("exported_files") or []),
                     "metrics_artifacts":list(child.get("metrics_artifacts") or []), "replay_inputs":copy.deepcopy(child.get("replay_inputs")),
-                    "cash_runtime_reason":child.get("_cash_runtime_reason"), "market_data_bundle_hash":child.get("_market_data_bundle_hash")})
+                    "cash_runtime_reason":child.get("_cash_runtime_reason"), "cash_terminal_decision":copy.deepcopy(child.get("_cash_terminal_decision")), "market_data_bundle_hash":child.get("_market_data_bundle_hash")})
             self._cash_train_batches.append({"owner":owner, "managed_root":str(root), "children":saved_children, "exported_files":list(batch[2])})
         return items, "rust_cash_account"
 
