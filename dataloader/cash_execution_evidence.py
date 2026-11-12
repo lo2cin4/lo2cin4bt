@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import struct
+from bisect import bisect_left
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -400,6 +401,12 @@ def materialize_cash_execution_evidence_v3(
     if not set(capacities["symbol"]).issubset(terms_by_symbol):
         raise ValueError("capacity_bars symbols require explicit instrument terms")
 
+    capacity_groups = {}
+    for key, group in capacities.groupby(
+        ["execution_stream_id", "symbol"], sort=False, dropna=False
+    ):
+        records = group.to_dict(orient="records")
+        capacity_groups[key] = ([row["event_timestamp"] for row in records], records)
     first_parent_ids = {
         str(group.iloc[0]["source_row_id"])
         for _, group in capacities.groupby(
@@ -410,19 +417,22 @@ def materialize_cash_execution_evidence_v3(
     for parent in parents.to_dict(orient="records"):
         terms = terms_by_symbol[parent["symbol"]]
         open_at = parent["bar_open_timestamp"]
-        candidates = capacities.loc[
-            (capacities["execution_stream_id"] == parent["execution_stream_id"])
-            & (capacities["symbol"] == parent["symbol"])
-            & (capacities["source_row_id"] != parent["source_row_id"])
-            & (capacities["event_timestamp"] < open_at)
-            & (capacities["available_timestamp"] <= open_at)
-        ]
-        if candidates.empty and parent["source_row_id"] not in first_parent_ids:
+        timestamps, records = capacity_groups.get(
+            (parent["execution_stream_id"], parent["symbol"]), ([], [])
+        )
+        index = bisect_left(timestamps, open_at) - 1
+        while index >= 0:
+            candidate = records[index]
+            if (candidate["source_row_id"] != parent["source_row_id"]
+                    and candidate["available_timestamp"] <= open_at):
+                break
+            index -= 1
+        if index < 0 and parent["source_row_id"] not in first_parent_ids:
             raise ValueError(
                 f"execution row {parent['source_row_id']} has no prior completed capacity bar"
             )
-        sentinel = candidates.empty
-        capacity = None if sentinel else candidates.iloc[-1]
+        sentinel = index < 0
+        capacity = None if sentinel else records[index]
         def source_quote(value: float, field: str) -> dict[str, str]:
             if defer_native_share_units:
                 number = float(value)

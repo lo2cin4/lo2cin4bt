@@ -149,3 +149,23 @@ def test_v2_contract_remains_unchanged_for_exact_tick_inputs() -> None:
     bars["open"] = 763.15
     rows = materialize_cash_execution_evidence_v2(bars, _terms())
     assert list(rows["open_price_atoms"]) == ["76315", "76315"]
+
+
+def test_v3_prior_capacity_excludes_delayed_same_row_and_open_boundary() -> None:
+    template = _bars().iloc[0].to_dict()
+    def bar(row_id, event, available):
+        return {**template, "source_row_id": row_id, "event_timestamp": event,
+                "available_timestamp": available, "bar_open_timestamp": event}
+
+    open_at = "2026-09-21T13:30:00Z"
+    parent = pd.DataFrame([bar("same", "2026-09-21T20:00:00Z", "2026-09-21T20:00:00Z")])
+    parent.loc[0, "bar_open_timestamp"] = open_at
+    capacities = pd.DataFrame([
+        bar("eligible", "2026-09-17T20:00:00Z", "2026-09-17T20:00:00Z"),
+        bar("delayed", "2026-09-18T20:00:00Z", "2026-09-22T20:00:00Z"),
+        bar("same", "2026-09-19T20:00:00Z", "2026-09-19T20:00:00Z"),
+        bar("boundary", open_at, open_at),
+    ])
+    result = materialize_cash_execution_evidence_v3(parent, _terms(), capacity_bars=capacities)
+    assert result.loc[0, "capacity_source_row_id"] == "eligible"
+    assert result.loc[0, "capacity_completed_at"] == pd.Timestamp("2026-09-17T20:00:00Z")
