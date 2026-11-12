@@ -1,6 +1,12 @@
 //! Scheduled raw-bar order intents, executed by the existing cash matcher.
 use super::*;
 
+// Map validated prior-source timestamps into source-ordinal-derived execution
+// phases. The caller first validates prior identity and availability.
+fn scheduled_prior_key(timestamp: i64, phase_sequence: u64) -> EventKey {
+    EventKey { effective_time: timestamp, sequence: phase_sequence }
+}
+
 pub(super) fn execute(
     request: &EngineRequestV2, manifest: &MarketDataBundleV3, rows: &[CashEvidenceRow],
     bars: &[super::super::SourceBar], output: Option<&str>, run_id: Option<&str>,
@@ -69,7 +75,12 @@ pub(super) fn execute(
             let close_ns = parse_utc_nanos(&bar.event_timestamp).map_err(|e| fail(format!("{e:?}")))?;
             let capacity = *by_source.get(row.capacity_source_row_id.as_str())
                 .ok_or_else(|| fail("scheduled prior capacity is missing".into()))?;
-            let phase_sequence = (index as u64).checked_mul(64).ok_or_else(|| fail("scheduled sequence overflow".into()))?;
+            // Keep all scheduled phases in the sealed source ordinal domain.
+            // A WFA slice starts at a nonzero source ordinal; its local index
+            // cannot be compared with prior valuation journal sequences.
+            let phase_sequence = row.sequence.checked_mul(64)
+                .and_then(|base| base.checked_add(32).map(|_| base))
+                .ok_or_else(|| fail("scheduled sequence overflow".into()))?;
             let open_key = EventKey { effective_time: open_ns, sequence: phase_sequence + 16 };
             validate_v3_destination_evidence(row, capacity, bar, open_key.clone(), capability).map_err(fail)?;
             // Pure calendar facts permit scheduling before open. Reference and
@@ -84,7 +95,7 @@ pub(super) fn execute(
                 return Err(fail("scheduled reference close does not bind prior sealed bar".into()));
             }
             let reference = ReferenceQuote { price: reference_row.close_price,
-                available_at: EventKey { effective_time: reference_row.available_ns, sequence: reference_row.sequence }, identity: identity.clone() };
+                available_at: scheduled_prior_key(reference_row.available_ns, phase_sequence), identity: identity.clone() };
             let submitted_at = EventKey { effective_time: submit_ns, sequence: phase_sequence + 8 };
             let order_id = format!("{}::scheduled-open::{}", request.request_id, row.source_row_id);
             let target = exact_target_weight(request)?;
@@ -100,7 +111,7 @@ pub(super) fn execute(
                 matcher.admit(intent).map_err(accounting_error)?;
                 let event_id = format!("{}::match-open::{}", request.request_id, row.source_row_id);
                 let event = MatchingEvent { event_id: event_id.clone(), key: open_key.clone(), raw_price: row.open_price,
-                    capacity: Some(PriorCompletedCapacity { quantity: row.capacity, completed_at: EventKey { effective_time: row.capacity_completed_ns, sequence: capacity.sequence }, source_id: capacity.source_row_id.clone(), identity: identity.clone() }), identity: identity.clone() };
+                    capacity: Some(PriorCompletedCapacity { quantity: row.capacity, completed_at: scheduled_prior_key(row.capacity_completed_ns, phase_sequence), source_id: capacity.source_row_id.clone(), identity: identity.clone() }), identity: identity.clone() };
                 let outcome = matcher.activate_scheduled_bar_proxy(event).map_err(accounting_error)?;
                 append_lineage(&mut lineage, &outcome, &event_id, row);
                 if !outcome.fills.is_empty() { first_row.get_or_insert(row); }
@@ -117,7 +128,7 @@ pub(super) fn execute(
                     reference, time_in_force: TimeInForce::IocMarket }).map_err(accounting_error)?;
                 let event_id = format!("{}::match-close::{}", request.request_id, row.source_row_id);
                 let outcome = matcher.activate_scheduled_bar_proxy(MatchingEvent { event_id: event_id.clone(), key: close_key, raw_price: row.close_price,
-                    capacity: Some(PriorCompletedCapacity { quantity: row.capacity, completed_at: EventKey { effective_time: row.capacity_completed_ns, sequence: capacity.sequence }, source_id: capacity.source_row_id.clone(), identity: identity.clone() }), identity: identity.clone() }).map_err(accounting_error)?;
+                    capacity: Some(PriorCompletedCapacity { quantity: row.capacity, completed_at: scheduled_prior_key(row.capacity_completed_ns, phase_sequence), source_id: capacity.source_row_id.clone(), identity: identity.clone() }), identity: identity.clone() }).map_err(accounting_error)?;
                 append_lineage(&mut lineage, &outcome, &event_id, row);
             }
         }
@@ -350,6 +361,18 @@ fn cash_wfa_viability(labels: &[String], equity: &[f64], holdings: &[bool], fill
 #[cfg(test)]
 mod cash_wfa_viability_tests {
     use super::*;
+    #[test]
+    fn scheduled_prior_key_orders_same_clock_before_submit_and_keeps_future_late() {
+        let base = 1966_u64 * 64;
+        let submit = EventKey { effective_time: 100, sequence: base + 8 };
+        let activation = EventKey { effective_time: 100, sequence: base + 16 };
+        assert!(scheduled_prior_key(100, base) < submit);
+        assert!(scheduled_prior_key(100, base) < activation);
+        assert!(scheduled_prior_key(101, base) > submit);
+        // One IOC activation emits at most a fill and cancel request/ack;
+        // the prior close and its subsequent mark precede the next open.
+        assert!(base + 32 + 4 < (1967_u64 * 64) + 8);
+    }
     #[test]
     fn cash_wfa_viability_session_projection_and_fail_closed() {
         let labels = ["2024-01-01","2024-01-02","2024-01-02","2024-01-03","2024-01-04"].map(String::from);

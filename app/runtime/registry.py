@@ -97,6 +97,27 @@ class AppRegistry:
             rows.append(payload)
         return rows
 
+    def list_benchmark_source_runs(self, *, provider: str, symbols: set[str]) -> List[Dict[str, Any]]:
+        """Read source candidates without applying the UI's latest-100 limit.
+
+        Missing metadata is not evidence of incompatibility; the benchmark
+        resolver still verifies the committed package and complete source.
+        """
+        rows = []
+        for path in self.app_paths["run_registry"].glob("*.json"):
+            payload = self._read_json(path, {})
+            if not isinstance(payload, dict) or not payload.get("run_id") or payload.get("status") != "completed":
+                continue
+            source_provider = payload.get("provider")
+            source_symbols = payload.get("symbols")
+            if source_provider and source_provider != provider:
+                continue
+            if isinstance(source_symbols, list) and source_symbols and not symbols.issubset(set(source_symbols)):
+                continue
+            rows.append(self._registry_summary(payload, path))
+        rows.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
+        return rows
+
     def load_registry_entry(self, run_id: str) -> Dict[str, Any]:
         path = self.resolve_run_paths(run_id)["run_registry"]
         return self._read_json(path, {})

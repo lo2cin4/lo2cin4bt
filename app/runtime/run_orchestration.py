@@ -3295,7 +3295,7 @@ class _RunOrchestrationMixin:
             config_data.backtester_config.get("strategy_run_config") or {}
         )
         try:
-            WalkForwardEngine.admission_request(
+            wfa_admission_request = WalkForwardEngine.admission_request(
                 embedded_strategy_run_config,
                 config_data.wfa_config,
                 request_id=f"{run_id}:execution_capability_preflight",
@@ -3393,7 +3393,14 @@ class _RunOrchestrationMixin:
                 str(bundle_ref.get("manifest_path") or "")
             )
             market_data_manifest = market_data_bundle.read_manifest()
-            wfa_data = market_data_bundle.primary_frame()
+            frame_capability = (wfa_admission_request.get("simulation") or {}).get("cash_quantity_capability") or {}
+            frame_requirements = wfa_admission_request.get("data_requirements") or {}
+            financial_window = (
+                (str(frame_requirements["start_date"]), str(frame_requirements["end_date"]))
+                if frame_capability.get("schema_version") == "cash_quantity_execution.v5"
+                else None
+            )
+            wfa_data = market_data_bundle.primary_frame(financial_window=financial_window)
             registry_payload["market_data_bundle_id"] = market_data_manifest["bundle_id"]
             registry_payload["market_data_bundle_hash"] = market_data_bundle.content_hash
             registry_payload["market_data_bundle_manifest"] = str(
@@ -3617,7 +3624,7 @@ class _RunOrchestrationMixin:
             child = {"Backtest_id":cid, "native_request":copy.deepcopy(request), "cash_ledger_result":ledger, "cash_valuation_result":valuation,
                      "cash_performance":performance, "cash_native_validation":report,
                      "exported_files":list(record.get("exported_files") or []), "metrics_artifacts":list(record.get("metrics_artifacts") or [])}
-            child["cash_ledger_validation"] = self._validate_cash_ledger_result(run_id=child_id, result=ledger)
+            child["cash_ledger_validation"] = self._validate_cash_ledger_result(run_id=child_id, result=ledger, native_validation=report)
             child["cash_valuation_validation"] = self._validate_cash_valuation_result(
                 run_id=child_id, result=valuation, ledger_result=ledger, engine_request=request,
                 cash_runtime_reason=record.get("cash_runtime_reason"), runner_bundle_id=ledger.source_bundle_id,
@@ -4599,6 +4606,7 @@ class _RunOrchestrationMixin:
         *,
         run_id: str,
         result: CashLedgerOnlyResult,
+        native_validation: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         from utils.filename_utils import artifact_run_id_from_canonical_id
 
@@ -4614,11 +4622,13 @@ class _RunOrchestrationMixin:
             )
         artifact_refs: List[Dict[str, Any]] = []
         expected_run_id = artifact_run_id_from_canonical_id(result.strategy_id)
-        if result.status == "filled" or (result.status == "no_trade" and result.schema_version == "cash_ledger_result.v2"):
+        if result.status == "filled" or (result.status == "no_trade" and (result.schema_version == "cash_ledger_result.v2" or result.artifacts)):
             required = {
                 "financial_events": "cash_financial_events.v1",
                 "fill_lineage": "cash_fill_lineage.v1",
             }
+            if result.status == "no_trade" and result.schema_version == "cash_ledger_result.v1":
+                required["execution_projection"] = "cash_execution_projection.v1"
             if "execution_projection" in result.artifacts:
                 required["execution_projection"] = "cash_execution_projection.v1"
             for key, schema in required.items():
@@ -4696,14 +4706,39 @@ class _RunOrchestrationMixin:
             raise ValueError(
                 "cash_ledger_artifact_invalid: no-trade result has artifacts or invalid status"
             )
+        if result.status == "no_trade" and result.schema_version == "cash_ledger_result.v1" and result.artifacts:
+            from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+            UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(
+                result=result,
+                output_root=self.registry.resolve_run_paths(run_id)["snapshot_dir"] / "managed_artifacts",
+                expected_run_id=expected_run_id,
+            )
         if (
             result.realized_pnl_atoms is not None
             and result.position_quantity_atoms == "0"
         ):
-            if result.position_basis_atoms != "0" or (
-                int(result.cash_atoms) - int(result.starting_cash_atoms)
-                != int(result.realized_pnl_atoms)
-            ):
+            cash_delta = int(result.cash_atoms) - int(result.starting_cash_atoms)
+            realized = int(result.realized_pnl_atoms)
+            settled_dividends = 0
+            if cash_delta != realized and isinstance(native_validation, dict) and native_validation.get("status") == "valid" and not native_validation.get("errors"):
+                # The native report was already bound to the child request,
+                # source and result before this publication check. Read only
+                # its hash-verified canonical journal; receivables are not cash.
+                events = pq.read_table(io_path(result.artifacts["financial_events"]["path"]),
+                    columns=["event_kind", "canonical_payload"], filters=[("event_kind", "=", "corporate_action")])
+                seen = set()
+                for row in events.to_pylist():
+                    event = json.loads(row["canonical_payload"])
+                    action = event.get("corporate_action") or {}
+                    if event.get("schema") != "cash_financial_event.v1" or event.get("event_kind") != "corporate_action":
+                        raise ValueError("cash_ledger_artifact_invalid: corporate action event differs")
+                    if action.get("kind") == "dividend_simulated_settlement":
+                        action_id, amount = action.get("source_action_id"), action.get("settlement_money_atoms")
+                        if not isinstance(action_id, str) or not action_id or action_id in seen or not isinstance(amount, str) or not amount.isdigit():
+                            raise ValueError("cash_ledger_artifact_invalid: dividend settlement evidence invalid")
+                        seen.add(action_id)
+                        settled_dividends += int(amount)
+            if result.position_basis_atoms != "0" or cash_delta != realized + settled_dividends:
                 raise ValueError(
                     "cash_ledger_artifact_invalid: closed-position realized PnL differs from cash"
                 )
@@ -4799,9 +4834,14 @@ class _RunOrchestrationMixin:
                 raise ValueError(
                     "cash_valuation_artifact_invalid: no-trade policy attestation differs"
                 )
+        full_no_trade_ledger_validation = None
+        if no_trade_flat and ledger_result.artifacts:
+            # A native full no-trade result carries a validated journal,
+            # empty fill lineage and projection. Legacy no-artifact results
+            # retain their existing path; neither bypasses the checks below.
+            full_no_trade_ledger_validation = self._validate_cash_ledger_result(run_id=run_id, result=ledger_result)
         if no_trade_flat and (
-            ledger_result.artifacts
-            or ledger_result.cash_atoms != ledger_result.starting_cash_atoms
+            ledger_result.cash_atoms != ledger_result.starting_cash_atoms
             or ledger_result.position_quantity_atoms != "0"
             or ledger_result.position_basis_atoms != "0"
             or result.nav_status != "available"
@@ -5029,8 +5069,10 @@ class _RunOrchestrationMixin:
                 "starting_cash_atoms": ledger_result.starting_cash_atoms,
                 "financial_event_count": "0",
             }
-            if no_trade_flat
+            if no_trade_flat and not ledger_result.artifacts
             else None,
+            **({"full_no_trade_ledger_validation": full_no_trade_ledger_validation}
+               if full_no_trade_ledger_validation is not None else {}),
             "nav_status": result.nav_status,
             "series_complete": result.series_complete,
             "final_nav_atoms": result.final_nav_atoms,

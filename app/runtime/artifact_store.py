@@ -1017,6 +1017,37 @@ class _ArtifactStoreMixin:
         }
         series = result.artifacts["valuation_series"]
         refs = validation.get("artifacts", [])
+        if ledger.artifacts:
+            proof = validation.get("full_no_trade_ledger_validation") or {}
+            proof_refs = {item.get("artifact_type"): item for item in proof.get("artifacts", [])}
+            required = {
+                "financial_events": "cash_financial_events.v1",
+                "fill_lineage": "cash_fill_lineage.v1",
+                "execution_projection": "cash_execution_projection.v1",
+            }
+            if (
+                validation.get("schema_version") != "cash_valuation_validation.v1"
+                or validation.get("status") != "valid"
+                or validation.get("no_trade_attestation") is not None
+                or any(validation.get(key) != value for key, value in identities.items())
+                or proof.get("schema_version") != "cash_ledger_validation.v1"
+                or proof.get("status") != "valid"
+                or proof.get("cash_ledger_status") != "no_trade"
+                or any(proof.get(key) != identities[key] for key in ("run_id", "candidate_id", "source_bundle_id", "source_content_hash"))
+                or any(
+                    not isinstance(ledger.artifacts.get(key), dict)
+                    or not isinstance(proof_refs.get(kind), dict)
+                    or any(str(proof_refs[kind].get(field)) != str(ledger.artifacts[key].get(field)) for field in ("path", "sha256", "row_count"))
+                    for key, kind in required.items()
+                )
+                or ledger.cash_atoms != ledger.starting_cash_atoms
+                or result.final_nav_atoms != ledger.starting_cash_atoms
+                or len(refs) != 2
+                or refs[0].get("sha256") != series["sha256"]
+                or refs[1].get("sha256") != series["manifest_sha256"]
+            ):
+                raise ValueError("no-trade valuation requires its validated request-bound ledger")
+            return None
         if (
             validation.get("schema_version") != "cash_valuation_validation.v1"
             or validation.get("status") != "valid"

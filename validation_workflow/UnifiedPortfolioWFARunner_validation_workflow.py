@@ -122,9 +122,16 @@ class UnifiedPortfolioWFARunner:
         else:
             market_data_bundle.validate_against_engine_request(data_request)
         self.market_data_bundle = market_data_bundle
-        self.market_data = market_data_bundle.load_frames()
         self.execution_timeline = market_data_bundle.load_execution_timeline()
-        close = self.market_data.get("close")
+        capability = (data_request.get("simulation") or {}).get("cash_quantity_capability") or {}
+        if capability.get("schema_version") == "cash_quantity_execution.v5":
+            # Stock-margin WFA uses this frame only to plan window indices.
+            # The native cash route consumes the complete sealed bundle, including
+            # each symbol's available history, not these control values.
+            self.market_data = {"timeline": self.execution_timeline[["session_label"]].copy()}
+        else:
+            self.market_data = market_data_bundle.load_frames()
+        close = self._control_frame(self.market_data)
         if not isinstance(close, pd.DataFrame) or close.empty:
             raise ValueError("UnifiedPortfolioWFARunner requires non-empty close data")
         self.execution_timeline = self.execution_timeline.reindex(close.index)
@@ -281,7 +288,7 @@ class UnifiedPortfolioWFARunner:
                 window["test_end"],
                 warmup_sessions=int(test_warmup["required_execution_sessions"]),
             )
-            if train_data["close"].empty or test_data["close"].empty:
+            if self._control_frame(train_data).empty or self._control_frame(test_data).empty:
                 continue
             oos_cache: Dict[str, Dict[str, Any]] = {}
 
@@ -718,10 +725,31 @@ class UnifiedPortfolioWFARunner:
             raise ValueError("cash WFA native viability exposure invalid")
         if train_size <= 0:
             raise ValueError("cash WFA train size invalid")
-        max_lookback = self._strategy_max_lookback_days(candidate.get("config", {}), candidate.get("params", {}))
+        candidate_config = candidate.get("config", {})
+        candidate_params = candidate.get("params", {})
+        max_lookback = self._strategy_max_lookback_days(candidate_config, candidate_params)
+        calendar_incomplete = False
+        calendar_points = self._calendar_return_required_month_ends(candidate_config, candidate_params)
+        native_window = ((child.get("native_request") or {}).get("workflow") or {})
+        if calendar_points and native_window.get("run_scope") not in {"validation_train_window", "validation_test_window"}:
+            raise ValueError("calendar-return viability requires the native workflow window")
+        gate_train_size = train_size
+        if calendar_points and native_window.get("run_scope") == "validation_train_window":
+            # Native viability counts scored sessions only; warmup rows must
+            # not enlarge the selection constraint's training denominator.
+            gate_train_size = sessions
+            bounds = native_window.get("window") or {}
+            start, end = str(bounds.get("start") or ""), str(bounds.get("end") or "")
+            calendar_span = self._calendar_return_max_session_span(
+                self._ordered_session_labels, start, end, calendar_points
+            )
+            calendar_incomplete = calendar_span is None
+            if calendar_span is not None:
+                max_lookback = max(max_lookback, calendar_span)
         constraints = self.selection_constraints
         reasons = []
         if constraints.get("enabled"):
+            if calendar_incomplete: reasons.append("calendar_month_end_lookback_unavailable")
             min_active = int(constraints.get("min_is_active_rebalances") or 0)
             min_exposure = float(constraints.get("min_is_exposure_ratio") or 0)
             min_nonzero = int(constraints.get("min_is_nonzero_return_days") or 0)
@@ -729,7 +757,7 @@ class UnifiedPortfolioWFARunner:
             if active < min_active: reasons.append(f"is_active_rebalances_below_{min_active}")
             if exposure < min_exposure: reasons.append(f"is_exposure_ratio_below_{min_exposure:g}")
             if nonzero < min_nonzero: reasons.append(f"is_nonzero_return_days_below_{min_nonzero}")
-            if max_fraction > 0 and max_lookback / train_size > max_fraction: reasons.append(f"lookback_fraction_above_{max_fraction:g}")
+            if max_fraction > 0 and max_lookback / gate_train_size > max_fraction: reasons.append(f"lookback_fraction_above_{max_fraction:g}")
         viability = {"passed": not reasons, "reasons": reasons or (["meets_selection_constraints"] if constraints.get("enabled") else ["selection_constraints_disabled"]),
                      "active_rebalance_count": active, "exposure_ratio": exposure, "nonzero_return_days": nonzero, "max_lookback": max_lookback,
                      "activity_semantics": evidence["activity_semantics"]}
@@ -1028,7 +1056,7 @@ class UnifiedPortfolioWFARunner:
                 require_batch_plan=False,
             )
         if getattr(result, "account_model", None) == "cash_spot":
-            item = self._cash_train_item(candidate, result.cash_child, max(1, len(test_data["close"])))
+            item = self._cash_train_item(candidate, result.cash_child, max(1, len(self._control_frame(test_data))))
             cached = {"result": result, "metrics": item["metrics"]}
             cache[cache_key] = cached
             return cached
@@ -1233,7 +1261,7 @@ class UnifiedPortfolioWFARunner:
         params = (
             candidate.get("params") if isinstance(candidate.get("params"), dict) else {}
         )
-        close = market_data.get("close")
+        close = self._control_frame(market_data)
         if not isinstance(close, pd.DataFrame) or close.empty:
             raise ValueError("Validation EngineRequest requires non-empty close data")
         history_timeline = self.execution_timeline.reindex(close.index)
@@ -1728,6 +1756,11 @@ class UnifiedPortfolioWFARunner:
                 }
             )
             start += step_size
+        calendar_points = self._calendar_return_required_month_ends(self.strategy_config)
+        calendar_span = self._calendar_return_max_session_span(
+            self._ordered_session_labels, self._ordered_session_labels[0],
+            self._ordered_session_labels[-1], calendar_points,
+        ) if calendar_points else None
         self._last_windowing_metadata = {
             "size_mode": sizing_mode,
             "sizing_source": sizing_source,
@@ -1744,10 +1777,16 @@ class UnifiedPortfolioWFARunner:
             "requested_train_ratio": train_ratio,
             "requested_test_ratio": test_ratio,
             "strategy_max_lookback": strategy_lookback,
+            "strategy_max_lookback_scope": "bar_heuristic_used_for_sizing",
+            "calendar_max_lookback_sessions_for_gate": calendar_span,
             "auto_indicators": auto_indicators,
             "train_warmup_policy": "use_available_pre_window_history_and_report_completeness",
         }
         return windows
+
+    @staticmethod
+    def _control_frame(market_data: Dict[str, pd.DataFrame]) -> Optional[pd.DataFrame]:
+        return market_data.get("timeline") if "timeline" in market_data else market_data.get("close")
 
     def _slice_market_data(
         self,
@@ -1905,6 +1944,26 @@ class UnifiedPortfolioWFARunner:
                     break
             method = "typed_intraday_bar_capacity"
         complete = available_units >= lookback
+        # Calendar-return lags count completed month-end observations, not
+        # daily bars. Include the anchor as well as start_lag prior month ends.
+        calendar_lag = self._calendar_return_required_month_ends(self.strategy_config)
+        available_month_ends = 0
+        if calendar_lag:
+            labels = self._ordered_session_labels
+            month_ends = [i for i in range(start_position)
+                          if labels[i][:7] < start_label[:7]
+                          and i + 1 < len(labels) and labels[i][:7] != labels[i + 1][:7]]
+            available_month_ends = len(month_ends)
+            calendar_start = month_ends[-calendar_lag] if available_month_ends >= calendar_lag else 0
+            required = max(required, start_position - calendar_start)
+            complete = complete and available_month_ends >= calendar_lag
+            method = f"{method}+calendar_month_end"
+        capability = ((self.strategy_config.get("simulation") or {}).get("cash_quantity_capability") or {})
+        prior_bar_required = (capability.get("capacity_policy") or {}).get("kind") == "prior_completed_bar"
+        if prior_bar_required:
+            required = max(required, min(1, start_position))
+            complete = complete and start_position >= 1
+            method = f"{method}+prior_completed_bar"
         return {
             "schema_version": "wfa_warmup_projection.v1",
             "evaluation_start_session": start_label,
@@ -1914,8 +1973,45 @@ class UnifiedPortfolioWFARunner:
             "projection_method": method,
             "required_execution_sessions": required,
             "available_decision_bars_or_periods": available_units,
+            "required_completed_month_ends": calendar_lag,
+            "available_completed_month_ends": available_month_ends,
+            "prior_completed_bar_required": prior_bar_required,
             "complete": complete,
         }
+
+    @staticmethod
+    def _calendar_return_max_session_span(labels: List[str], start: str, end: str, points: int) -> Optional[int]:
+        month_ends = [i for i in range(len(labels) - 1)
+                      if start <= labels[i] <= end and labels[i][:7] != labels[i + 1][:7]]
+        if points <= 0 or len(month_ends) < points:
+            return None
+        return max(month_ends[i] - month_ends[i - points + 1]
+                   for i in range(points - 1, len(month_ends)))
+
+    @staticmethod
+    def _calendar_return_required_month_ends(config: Dict[str, Any], params: Optional[Dict[str, Any]] = None) -> int:
+        calendar_lag = 0
+        domains = config.get("parameter_domains") or {}
+        for field in config.get("computed_fields") or []:
+            if not isinstance(field, dict) or field.get("op") != "indicator.calendar_return" or field.get("sampling") != "month_end":
+                continue
+            lag = field.get("start_lag")
+            if isinstance(lag, dict) and set(lag) == {"param_ref"}:
+                spec = (params or {}).get(lag["param_ref"], domains.get(lag["param_ref"]))
+                if isinstance(spec, dict) and isinstance(spec.get("values"), list):
+                    lag = max(spec["values"])
+                elif isinstance(spec, dict) and spec.get("type") == "range":
+                    lag = spec.get("end")
+                elif isinstance(spec, list) and spec:
+                    lag = max(spec)
+                elif isinstance(spec, int) and not isinstance(spec, bool):
+                    lag = spec
+                else:
+                    raise ValueError("calendar-return start_lag parameter domain is unavailable")
+            if isinstance(lag, bool) or not isinstance(lag, int) or lag < 0:
+                raise ValueError("calendar-return start_lag must be a nonnegative integer")
+            calendar_lag = max(calendar_lag, lag + 1)
+        return calendar_lag
 
     def _bound_decision_stream(self) -> Dict[str, Any]:
         data_value = self.strategy_config.get("data")

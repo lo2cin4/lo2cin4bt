@@ -193,6 +193,8 @@ pub(super) fn slice_runtime_bundle_to_session_range(
         table.row_count = length;
         table.frame = Some(sliced);
     }
+    bundle.slice_execution_coverage_facts(first, length)
+        .map_err(EngineRuntimeError::InvalidBundle)?;
     bundle.row_count = length;
     bundle.session_windows.retain(|window| {
         window.session_label.as_str() >= start && window.session_label.as_str() <= end

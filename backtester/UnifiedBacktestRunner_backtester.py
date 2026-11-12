@@ -950,9 +950,10 @@ class UnifiedBacktestRunnerBacktester:
         expected_run_id: str,
     ) -> None:
         if result.status == "no_trade" and result.schema_version != "cash_ledger_result.v2":
-            if result.artifacts:
-                raise RuntimeError("cash_ledger_artifact_invalid: no-trade result has artifacts")
-            return
+            if not result.artifacts:
+                return
+            if not {"financial_events", "fill_lineage", "execution_projection"}.issubset(result.artifacts):
+                raise RuntimeError("cash_ledger_artifact_invalid: no-trade full evidence is incomplete")
         required = {
             "financial_events": "cash_financial_events.v1",
             "fill_lineage": "cash_fill_lineage.v1",
@@ -997,8 +998,10 @@ class UnifiedBacktestRunnerBacktester:
             if int(lineage.get("row_count", -1)) != 0 or len(pd.read_parquet(io_path(lineage["path"]))) != 0:
                 raise RuntimeError("cash_ledger_artifact_invalid: no-trade lineage is not empty")
             frame = pd.read_parquet(io_path(projection["path"]), columns=["record_kind"])
-            if (frame["record_kind"] == "fill").any():
-                raise RuntimeError("cash_ledger_artifact_invalid: no-trade projection contains fills")
+            forbidden = ["order", "fill"] if result.schema_version != "cash_ledger_result.v2" else ["fill"]
+            if frame["record_kind"].isin(forbidden).any():
+                message = "orders or fills" if result.schema_version != "cash_ledger_result.v2" else "fills"
+                raise RuntimeError(f"cash_ledger_artifact_invalid: no-trade projection contains {message}")
 
     @staticmethod
     def _verify_cash_valuation_artifacts(

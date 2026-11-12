@@ -378,3 +378,29 @@ def test_prepare_initial_wfa_acquisition_bounds(monkeypatch, case):
     declaration = {"kind": "buy_and_hold", "weights": {"QQQ": 1}, "execution_policy": "first_session_close.v1"}
     with pytest.raises(ValueError if case == "bad_context" else ReachedBuild):
         initial.prepare_initial(None, "primary", "candidate", declaration, primary, {}, None, {}, None, [], verified_wfa_context=context)
+
+
+def test_benchmark_source_search_does_not_use_ui_latest_100(tmp_path):
+    from app.runtime.registry import AppRegistry
+    from backtester.InitialHoldBenchmark_backtester import resolve_source
+
+    registry = object.__new__(AppRegistry)
+    registry.app_paths = {"run_registry": tmp_path}
+    for i in range(101):
+        (tmp_path / f"new{i}.json").write_text(json.dumps({
+            "run_id": f"new{i}", "status": "completed", "created_at": f"2026-11-12T{i:03d}",
+            "provider": "unrelated", "symbols": ["OTHER"],
+        }))
+    (tmp_path / "old.json").write_text(json.dumps({
+        "run_id": "old", "status": "completed", "created_at": "2026-11-01T00:00:00",
+    }))
+    assert [x["run_id"] for x in registry.list_benchmark_source_runs(provider="yfinance", symbols={"SPY"})] == ["old"]
+
+    class MissingPackages:
+        def load_committed(self, run_id):
+            raise FileNotFoundError(run_id)
+
+    registry.result_packages = MissingPackages()
+    primary = {"data_requirements": {"provider_config": {"provider": "yfinance"}}}
+    with pytest.raises(ValueError, match="no committed same-provider source for SPY"):
+        resolve_source(registry, "current", primary, {"weights": {"SPY": 1}}, tmp_path / "manifest.json")

@@ -583,7 +583,7 @@ pub(super) fn execute_retained_with_callbacks(
             "no_entry_signal",
         );
         if bar_open_proxy_runtime && target_enabled && first_entry.is_none() {
-            materialize_no_entry_v3_valuation(
+            let valuation_rows = materialize_no_entry_v3_valuation(
                 &mut result,
                 request,
                 manifest,
@@ -595,6 +595,13 @@ pub(super) fn execute_retained_with_callbacks(
                 artifact_run_id,
                 false,
             )?;
+            if validation_window && materialization == ResultMaterializationV1::Full {
+                publish_no_entry_full_performance(
+                    &mut result, request, manifest, capability, account_atoms,
+                    &collector.rows, execution_bars, &stock_basis_rows, bundle_root,
+                    artifact_output_dir, artifact_run_id, &valuation_rows,
+                )?;
+            }
         }
         return Ok(result);
     }
@@ -1976,7 +1983,7 @@ fn materialize_no_entry_v3_valuation(
     artifact_output_dir: Option<&str>,
     artifact_run_id: Option<&str>,
     summary_only: bool,
-) -> Result<(), EngineRuntimeError> {
+) -> Result<Vec<CashValuationSeriesRow>, EngineRuntimeError> {
     let window = request.workflow.window.as_ref().ok_or_else(|| {
         EngineRuntimeError::InvalidRequest(
             "cash v3 valuation requires a bounded workflow window".into(),
@@ -2090,7 +2097,7 @@ fn materialize_no_entry_v3_valuation(
             "observed_mark_count":series_rows.len().to_string(),"unavailable_reason":unavailable_reason,
             "final_nav_atoms":if series_complete {json!(starting_cash_atoms.to_string())} else {Value::Null}
         });
-        return Ok(());
+        return Ok(series_rows);
     }
     let run_id = artifact_run_id
         .filter(|value| !value.is_empty())
@@ -2174,6 +2181,106 @@ fn materialize_no_entry_v3_valuation(
             }
         }
     });
+    Ok(series_rows)
+}
+
+fn publish_no_entry_full_performance(
+    response: &mut Value, request: &EngineRequestV2, manifest: &MarketDataBundleV3,
+    capability: &Value, initial_cash: i64, rows: &[CashEvidenceRow],
+    bars: &[super::SourceBar], stock: &BTreeMap<String, crate::market_data_kernel::StockBasisRow>,
+    bundle_root: &str, output: Option<&str>, artifact_run_id: Option<&str>,
+    valuation_rows: &[CashValuationSeriesRow],
+) -> Result<(), EngineRuntimeError> {
+    let fail = |message: String| EngineRuntimeError::Accounting(message);
+    if response["cash_valuation_result"]["series_complete"] != true || valuation_rows.is_empty() {
+        return Err(fail("cash no-entry full result requires complete sealed valuation".into()));
+    }
+    let scales = capability_scales(capability)?;
+    let cost = capability_cost(capability)?;
+    let identity = ReducerIdentity {
+        execution_id: request.request_id.clone(), candidate_id: request.strategy.strategy_id.clone(),
+        account_id: request.request_id.clone(), strategy_id: request.strategy.strategy_id.clone(),
+        base_currency: capability["base_currency"].as_str().unwrap_or_default().into(),
+        instrument: request.data_requirements.symbols[0].clone(),
+    };
+    let run_id = artifact_run_id.filter(|v| !v.is_empty()).unwrap_or(&request.request_id);
+    let root = Path::new(output.ok_or_else(|| fail("cash no-entry output missing".into()))?)
+        .join("cash-runtime-v230").join(safe_component(run_id));
+    let temporary = tempfile::tempdir().map_err(|e| fail(e.to_string()))?;
+    let sink_path = temporary.path().join("cash_financial_events.sqlite3");
+    let sink = CashEventSink::open(&sink_path, RetentionMode::Full).map_err(|e| fail(e.to_string()))?;
+    let config = ReducerConfig { scales: scales.clone(), initial_cash, identity: identity.clone() };
+    let mut matcher = ExecutionMatcher::new_with_cost_and_sink(config.clone(), cost.clone(), sink)
+        .map_err(|e| fail(format!("cash no-entry matcher: {e:?}")))?;
+    let evidence: BTreeMap<_, _> = rows.iter().map(|row| (row.source_row_id.as_str(), row)).collect();
+    if evidence.len() != rows.len() { return Err(fail("cash no-entry valuation source is ambiguous".into())); }
+    let mut marked_rows = Vec::new();
+    let mut marked_snapshots = Vec::new();
+    for expected in valuation_rows {
+        let row = evidence.get(expected.source_row_id.as_str())
+            .ok_or_else(|| fail("cash no-entry valuation source missing".into()))?;
+        if let Some(reason) = apply_v3_valuation_mark(&mut matcher, &request.request_id, row, &mut marked_snapshots, &mut marked_rows)? {
+            return Err(fail(format!("cash no-entry valuation unavailable: {reason}")));
+        }
+    }
+    if marked_rows != valuation_rows { return Err(fail("cash no-entry marked valuation differs from sealed series".into())); }
+    let snapshot = matcher.snapshot().map_err(|e| fail(format!("cash no-entry snapshot: {e:?}")))?;
+    if snapshot.reducer.cash != initial_cash || snapshot.reducer.position.quantity != 0
+        || snapshot.reserved_buy_cash != 0 || snapshot.reserved_sell_quantity != 0 {
+        return Err(fail("cash no-entry account is not initial and flat".into()));
+    }
+    drop(matcher);
+    let context = matcher_context(&identity, initial_cash, &scales, &cost);
+    let (count, digest, retained) = publish_financial_artifact(
+        &root, &sink_path, &context, run_id, &identity, manifest, request, ResultMaterializationV1::Full,
+    )?;
+    if count != valuation_rows.len() as u64 { return Err(fail("cash no-entry journal mark count differs".into())); }
+    let RetainedCashArtifact::Full(artifact) = retained else { return Err(fail("cash no-entry full artifact missing".into())); };
+    let source = CashEventSink::open(&sink_path, RetentionMode::Full).map_err(|e| fail(e.to_string()))?;
+    let projection = crate::cash_financial_artifact_writer::write_cash_execution_projection(
+        &source, &artifact.published_root, run_id, &identity.candidate_id, &manifest.seal.content_hash,
+        &digest, Some(&artifact.artifact_file_sha256), false,
+    ).map_err(|e| fail(format!("cash no-entry projection: {e:?}")))?;
+    let lineage = Vec::new();
+    let fill_lineage = write_cash_fill_lineage(&artifact.published_root, run_id, &identity.candidate_id,
+        &manifest.seal.content_hash, &artifact.artifact_file_sha256, &lineage)
+        .map_err(|e| fail(format!("cash no-entry lineage: {e:?}")))?;
+    let by_bar: BTreeMap<_, _> = rows.iter().map(|row| ((row.stream_id.as_str(), row.session_label.as_str(), row.sequence), row)).collect();
+    if by_bar.len() != rows.len() { return Err(fail("cash no-entry source mapping ambiguous".into())); }
+    let mut sources = BTreeMap::new();
+    for bar in bars {
+        let row = by_bar.get(&(bar.stream_id.as_str(), bar.session_label.as_str(), bar.external_execution_sequence))
+            .ok_or_else(|| fail("cash no-entry source mapping missing".into()))?;
+        if !cash_row_matches_source_bar(row, bar) || sources.insert(row.source_row_id.clone(), bar.clone()).is_some() {
+            return Err(fail("cash no-entry source mapping differs".into()));
+        }
+    }
+    let validation = crate::result_validator::validate_cash_account_projection(
+        config, &context, &cost, &sink_path, &sources, valuation_rows, &lineage, &snapshot.reducer,
+        &manifest.seal.content_hash, &request.request_hash, &digest,
+        capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(), stock, true,
+        request.simulation.account.dividend_settlement_policy.as_ref(), None, Some(request), None,
+    ).map_err(|e| fail(format!("cash no-entry native validation: {e:?}")))?;
+    let series_hash = response["cash_valuation_result"]["artifacts"]["valuation_series"]["sha256"]
+        .as_str().ok_or_else(|| fail("cash no-entry valuation hash missing".into()))?;
+    let performance = scheduled_actions::write_performance(request, manifest, &identity, &scales, initial_cash,
+        &sources, valuation_rows, &root, &validation, series_hash, &lineage,
+        Some(stock.values().filter(|row| row.scope == "execution_parent" && row.dividends.is_some_and(|v| v > 0.0)).count()),
+        None, Some(bundle_root))?;
+    response["cash_runtime"]["financial_digest"] = json!(digest);
+    response["cash_runtime"]["financial_event_count"] = json!(count);
+    response["cash_runtime"]["execution_projection"] = projection.clone();
+    response["cash_ledger_result"]["trade_summary"] = projection["trade_summary"].clone();
+    response["cash_ledger_result"]["artifacts"] = json!({
+        "financial_events":{"schema_version":artifact.schema_version,"path":artifact.artifact_path,
+            "manifest_path":artifact.published_root.join("cash_financial_events.v1.manifest.json"),"sha256":artifact.artifact_file_sha256,"row_count":artifact.row_count},
+        "fill_lineage":{"schema_version":fill_lineage.schema_version,"path":fill_lineage.path,"manifest_path":fill_lineage.manifest_path,
+            "sha256":fill_lineage.artifact_file_sha256,"manifest_sha256":fill_lineage.manifest_sha256,"row_count":fill_lineage.row_count,
+            "financial_artifact_sha256":fill_lineage.financial_artifact_sha256},
+        "execution_projection":projection["artifact"],
+    });
+    response["cash_native_validation"] = serde_json::to_value(validation).map_err(|e| fail(e.to_string()))?;
+    response["cash_performance"] = performance;
     Ok(())
 }
 

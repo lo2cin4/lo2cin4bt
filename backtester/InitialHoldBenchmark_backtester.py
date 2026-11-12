@@ -130,7 +130,8 @@ def resolve_source(registry, run_id, primary, declaration, manifest_path, source
     if source_run_id and source_run_id != run_id:
         candidates.append(source_run_id)
     if not source_run_id:
-        candidates += sorted({r['run_id'] for r in registry.list_runs() if r.get('run_id') != run_id}, reverse=True)[:100]
+        candidates += [r['run_id'] for r in registry.list_benchmark_source_runs(provider=provider, symbols=targets)
+                       if r.get('run_id') != run_id]
     failures = []
     for candidate in candidates:
         try:

@@ -1926,6 +1926,42 @@ def test_unified_portfolio_wfa_accepts_typed_subdaily_without_normalizing_timest
     assert sliced["close"].index[0] == pd.Timestamp("2024-01-02T14:31:00Z")
 
 
+def test_stock_margin_wfa_timeline_control_keeps_prelisting_history():
+    runner_mod = importlib.import_module(
+        "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
+    )
+    runner = object.__new__(runner_mod.UnifiedPortfolioWFARunner)
+    index = pd.date_range("2024-01-01", periods=4, tz="UTC", name="Time")
+    runner.execution_timeline = pd.DataFrame(
+        {"session_label": ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]},
+        index=index,
+    )
+    runner._ordered_session_labels = list(runner.execution_timeline["session_label"])
+    runner.market_data = {"timeline": runner.execution_timeline[["session_label"]].copy()}
+    sliced = runner._slice_market_data(pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-04"), warmup_sessions=2)
+    assert list(sliced) == ["timeline"]
+    assert runner._control_frame(sliced).index.equals(index)
+    assert list(sliced["timeline"]["session_label"]) == runner._ordered_session_labels
+
+
+@pytest.mark.parametrize(("start", "expected_history"), [
+    ("2023-04-27", "2022-03-31"),
+    ("2023-05-01", "2022-04-29"),
+])
+def test_calendar_return_warmup_includes_thirteen_completed_month_ends(start, expected_history):
+    runner_mod = importlib.import_module("validation_workflow.UnifiedPortfolioWFARunner_validation_workflow")
+    runner = object.__new__(runner_mod.UnifiedPortfolioWFARunner)
+    runner.strategy_config = {"computed_fields": [{"op": "indicator.calendar_return", "sampling": "month_end",
+                                                   "start_lag": 12, "end_lag": 1}]}
+    runner._ordered_session_labels = [x.strftime("%Y-%m-%d") for x in pd.bdate_range("2022-01-03", "2023-06-30")]
+    runner._bound_decision_stream = lambda: {"stream_id": "daily", "source": {"kind": "external"}, "bar_spec": {"unit": "day"}}
+    projection = runner._required_warmup_sessions(pd.Timestamp(start))
+    pos = runner._ordered_session_labels.index(start)
+    assert runner._ordered_session_labels[pos - projection["required_execution_sessions"]] == expected_history
+    assert projection["required_completed_month_ends"] == 13
+    assert projection["complete"] is True
+
+
 def test_subdaily_wfa_windows_use_sessions_and_slice_preserves_warmup_events():
     runner_mod = importlib.import_module(
         "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
@@ -2213,6 +2249,28 @@ def test_cash_wfa_native_train_item_uses_verified_metrics_and_constraints():
     bad=copy.deepcopy(child);bad["cash_performance"]["wfa_viability"]["nonzero_return_days"]=5
     with pytest.raises(ValueError,match="viability"):
         runner._cash_train_item(candidate,bad,10)
+
+
+def test_calendar_return_gate_uses_scored_sessions_not_warmup():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    runner._ordered_session_labels = [x.strftime("%Y-%m-%d") for x in pd.bdate_range("2021-01-01", "2024-02-01")]
+    runner.selection_constraints = {"enabled": True, "min_is_active_rebalances": 0, "min_is_exposure_ratio": 0,
+                                    "min_is_nonzero_return_days": 0, "max_lookback_fraction_of_train": .45}
+    candidate = {"candidate_id": "cash:walk_forward_analysis:base", "params": {"lag": 12}, "config": {
+        "computed_fields": [{"op": "indicator.calendar_return", "sampling": "month_end", "start_lag": {"param_ref": "lag"}}]}}
+    perf = {"candidate_id": candidate["candidate_id"], "time_unit": 252, "risk_free_rate": .04,
+            "metrics": {"Annualization": {"schema_version": "metrics_annualization.v1", "periods_per_year": 252, "risk_free_rate_annual": .04},
+                        "Total_return": .2, "Sharpe": 1.1, "Calmar": .7, "Max_drawdown": -.1},
+            "wfa_viability": {"schema_version": "cash_wfa_viability.v1", "active_executed_session_count": 2,
+                "exposure_ratio": .5, "nonzero_return_days": 2, "scored_session_count": 300, "exposed_session_count": 150,
+                "activity_semantics": "distinct_scored_sessions_with_executed_fills", "exposure_semantics": "session_close_position_or_executed_fill",
+                "returns_semantics": "native_session_close_returns_excluding_first_anchor"}}
+    child = {"Backtest_id": candidate["candidate_id"], "cash_performance": perf,
+             "native_request": {"workflow": {"run_scope": "validation_train_window", "window": {"start": "2022-01-03", "end": "2023-12-29"}}}}
+    item = runner._cash_train_item(candidate, child, 1000)
+    assert item["viability"]["max_lookback"] > 200
+    assert "lookback_fraction_above_0.45" in item["viability"]["reasons"]
 
 
 def test_perpetual_native_wfa_selection_projection_and_gates(monkeypatch):

@@ -701,6 +701,27 @@ impl RuntimeMarketDataBundle {
         })
     }
 
+    pub(crate) fn slice_execution_coverage_facts(&mut self, first: usize, length: usize) -> Result<(), String> {
+        let facts = &self.execution_coverage_facts;
+        if facts.len() == 0 {
+            return Ok(());
+        }
+        let end = first.checked_add(length).ok_or("execution coverage slice overflow")?;
+        if end > facts.len() || facts.session_indices.len() != facts.len() {
+            return Err("execution coverage slice differs from timeline".to_string());
+        }
+        if first == 0 && end == facts.len() {
+            return Ok(());
+        }
+        self.execution_coverage_facts = Arc::new(ExecutionCoverageFacts {
+            source_rows: RowHistory::from_slice(&facts.source_rows.as_slice()[first..end])?,
+            session_indices: RowHistory::from_slice(&facts.session_indices.as_slice()[first..end])?,
+            sessions: facts.sessions.clone(),
+            source_columns: facts.source_columns.clone(),
+        });
+        Ok(())
+    }
+
     pub(crate) fn build_coverage_facts(
         &self,
         request_hash: &str,
@@ -2089,6 +2110,7 @@ fn build_execution_frames_controlled(
     Ok((row_count, timeline, tables))
 }
 
+#[derive(Clone)]
 struct ExecutionCoverageSourceColumns {
     row_ids: Column,
     events: Column,
@@ -7400,6 +7422,15 @@ mod tests {
                 }
             }
             assert!(!runtime.execution_coverage_facts.is_empty());
+            let original_rows = runtime.execution_coverage_facts.materialize().unwrap();
+            assert!(original_rows.len() > 1);
+            let mut window = runtime.clone();
+            window.slice_execution_coverage_facts(1, original_rows.len() - 1).unwrap();
+            let window_rows = window.execution_coverage_facts.materialize().unwrap();
+            assert_eq!(window_rows, original_rows[1..]);
+            assert_eq!(runtime.execution_coverage_facts.materialize().unwrap(), original_rows);
+            assert!(!Arc::ptr_eq(&window.execution_coverage_facts, &runtime.execution_coverage_facts));
+            drop(window);
             let mut candidates = (0..620).map(|_| runtime.clone()).collect::<Vec<_>>();
             assert!(
                 candidates.iter().all(|candidate| Arc::ptr_eq(

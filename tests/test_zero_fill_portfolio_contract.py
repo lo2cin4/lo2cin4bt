@@ -61,3 +61,35 @@ def test_no_trade_projection_cannot_hide_a_fill(tmp_path):
                              strategy_id="candidate", source_content_hash="seal")
     with pytest.raises(RuntimeError, match="projection contains fills"):
         UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=result, output_root=tmp_path, expected_run_id="run")
+
+
+def test_single_instrument_no_trade_rejects_partial_full_evidence(tmp_path):
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+
+    result = SimpleNamespace(status="no_trade", schema_version="cash_ledger_result.v1",
+                             artifacts={"financial_events": {}}, strategy_id="candidate", source_content_hash="seal")
+    with pytest.raises(RuntimeError, match="full evidence is incomplete"):
+        UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=result, output_root=tmp_path, expected_run_id="run")
+
+
+def test_single_instrument_no_trade_accepts_bound_empty_full_evidence(tmp_path):
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+
+    events = tmp_path / "events.bin"
+    events.write_bytes(b"empty journal evidence")
+    digest = hashlib.sha256(events.read_bytes()).hexdigest()
+    artifacts = {"financial_events": {"schema_version": "cash_financial_events.v1", "path": str(events),
+                                       "sha256": digest, "row_count": 0}}
+    for key in ("fill_lineage", "execution_projection"):
+        path = tmp_path / f"{key}.parquet"
+        pd.DataFrame({"record_kind": pd.Series(dtype="str")}).to_parquet(path)
+        manifest = tmp_path / f"{key}.json"
+        schema = f"cash_{key}.v1"
+        manifest.write_text(json.dumps({"schema_version": schema, "run_id": "run", "candidate_id": "candidate",
+                                        "input_key": "seal", "financial_artifact_sha256": digest}))
+        artifacts[key] = {"schema_version": schema, "path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                          "row_count": 0, "manifest_path": str(manifest),
+                          "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest()}
+    result = SimpleNamespace(status="no_trade", schema_version="cash_ledger_result.v1", artifacts=artifacts,
+                             strategy_id="candidate", source_content_hash="seal", trade_summary=None)
+    UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=result, output_root=tmp_path, expected_run_id="run")
