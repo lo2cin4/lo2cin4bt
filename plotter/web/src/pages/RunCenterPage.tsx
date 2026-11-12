@@ -898,10 +898,9 @@ export function RunCenterPage() {
   )
 
   return (
-    <div className="page-stack run-center-page">
+    <div className="page-stack metrics-cosmos run-center-page">
       <SectionCard
         title={t('runCenter.title')}
-        subtitle={t('runCenter.subtitle')}
       >
         <div className="run-module-bar selector-header">
           <div className="run-module-tabs selector-actions" aria-label={language === 'zh-Hant' ? '執行模組' : 'Run module'}>
@@ -976,19 +975,11 @@ export function RunCenterPage() {
       </SectionCard>
 
       <div id="run-center-debug-panel">
-        <SectionCard
-          title={language === 'zh-Hant' ? 'DEBUG 中心' : 'Debug Panel'}
-          subtitle={
-            language === 'zh-Hant'
-              ? '原始錯誤、job stage、config path 與最後日誌集中在這裡，平時保持摺疊。'
-              : 'Raw errors, job stages, config paths, and recent logs are collected here and kept collapsed by default.'
-          }
-        >
           <details className="diagnostic-details">
             <summary>
               {language === 'zh-Hant'
-                ? `目前追蹤 ${safeBatches.length} 個批次`
-                : `${safeBatches.length} tracked ${safeBatches.length === 1 ? 'batch' : 'batches'}`}
+                ? `執行詳情 · ${safeBatches.length} 個批次`
+                : `Run details · ${safeBatches.length} ${safeBatches.length === 1 ? 'batch' : 'batches'}`}
             </summary>
             <pre className="log-view">
               {JSON.stringify(
@@ -1001,7 +992,6 @@ export function RunCenterPage() {
               )}
             </pre>
           </details>
-        </SectionCard>
       </div>
 
       <SectionCard title={t('runCenter.runningJobs')}>

@@ -553,6 +553,15 @@ export function WFAPage() {
   const reviewCount = [...windowStatuses.values()].filter((status) => status === 'review').length
   const unknownCount = [...windowStatuses.values()].filter((status) => status === 'unknown').length
   const skippedWindowCount = new Set(notExecuted.map((item) => item.window_id)).size
+  const noEligibleCount = notExecuted.filter((item) => item.reason === 'no_eligible_candidates').length
+  const intervalRows = chartRows.map((row) => {
+    const dates = [row.train_start_date, row.train_end_date, row.test_start_date, row.test_end_date]
+    const times = dates.map((date) => date && /^\d{4}-\d{2}-\d{2}/.test(date) ? Date.parse(date.slice(0, 10)) : NaN)
+    return { row, dates, times }
+  }).filter(({ times }) => times.every(Number.isFinite) && times[0] <= times[1] && times[1] < times[2] && times[2] <= times[3])
+  const intervalMin = Math.min(...intervalRows.map(({ times }) => times[0]))
+  const intervalMax = Math.max(...intervalRows.map(({ times }) => times[3]))
+  const intervalSpan = intervalMax - intervalMin || 1
   const actualWindowCount = Number(batchMetadata.actual_window_count ?? new Set(rows.map((row) => row.window_id)).size)
   const verdictStatus = isReadmeDemoPayload ? wf('示範：未驗證', 'Demo: not validated')
     : !rows.length && notExecuted.length ? wf('沒有符合條件的參數', 'No eligible parameters')
@@ -648,9 +657,17 @@ export function WFAPage() {
           </div>
           <StrategyRulesPanel summary={strategySummary} loading={query.isLoading} className="wfa-strategy-summary" collapsible includeTime />
         </div>
-        {chartRows.length > 0 && <div className="wfa-window-flow" aria-label={wf('視窗資料範圍', 'Window data ranges')}>
-          <div><strong>{wf(`視窗 ${chartRows[0].window_id} · `, `Window ${chartRows[0].window_id} · `)}{isRollingValidation ? wf('訓練期參考', 'Training reference') : wf('訓練期選參數', 'Training selection')}</strong><span>{chartRows[0].train_start_date?.slice(0, 10) || '—'} → {chartRows[0].train_end_date?.slice(0, 10) || '—'}</span><small>{wf('候選數', 'Candidates')}: {chartRows[0].candidate_count ?? '—'}</small></div>
-          <div><strong>{wf('測試期檢查', 'Test period')}</strong><span>{chartRows[0].test_start_date?.slice(0, 10) || '—'} → {chartRows[0].test_end_date?.slice(0, 10) || '—'}</span><small>{wf(`視窗 ${chartRows[0].window_id}；共 ${chartRows.length} 個視窗`, `Window ${chartRows[0].window_id}; ${chartRows.length} total`)}</small></div>
+        {intervalRows.length > 0 && <div className="wfa-window-flow" aria-label={wf('各視窗訓練及測試日期', 'Train and test dates by window')}>
+          <strong>{wf('訓練 / 測試期間', 'Train / test periods')} · {new Date(intervalMin).toISOString().slice(0, 10)} → {new Date(intervalMax).toISOString().slice(0, 10)}</strong>
+          <div><span className="wfa-interval-train">　</span> {wf('訓練', 'Train')}　<span className="wfa-interval-test">　</span> {wf('測試', 'Test')}</div>
+          <table className="data-table"><tbody>{intervalRows.map(({ row, dates, times }) => <tr key={row.window_id}>
+            <td style={{ width: 80, whiteSpace: 'nowrap' }}>{wf('視窗', 'Window')} {row.window_id}</td>
+            <td><div className="wfa-interval-track">
+              <span tabIndex={0} role="img" aria-label={`${wf('訓練', 'Train')}: ${dates[0]} → ${dates[1]}`} className="wfa-interval-train" title={`${wf('訓練', 'Train')}: ${dates[0]} → ${dates[1]}`} style={{ left: `${(times[0] - intervalMin) / intervalSpan * 100}%`, width: `${Math.max((times[1] - times[0]) / intervalSpan * 100, 0.4)}%` }} />
+              <span tabIndex={0} role="img" aria-label={`${wf('測試', 'Test')}: ${dates[2]} → ${dates[3]}`} className="wfa-interval-test" title={`${wf('測試', 'Test')}: ${dates[2]} → ${dates[3]}`} style={{ left: `${(times[2] - intervalMin) / intervalSpan * 100}%`, width: `${Math.max((times[3] - times[2]) / intervalSpan * 100, 0.4)}%` }} />
+            </div></td>
+          </tr>)}</tbody></table>
+          {intervalRows.length < chartRows.length && <small>{wf('部分視窗缺少有效日期，未顯示。', 'Some windows lack valid dates and are omitted.')}</small>}
         </div>}
         {legacyGridDetected ? (
           <div className="research-feedback-banner" style={{ marginBottom: '0.75rem' }}>
@@ -662,7 +679,7 @@ export function WFAPage() {
           <InfoHint label={wf('摘要檢查', 'Summary check')} body={verdictReasonSummary} />
           {actualWindowCount === 1 && <span>{wf('單一視窗不足以判斷跨時期可靠性。', 'One window cannot establish reliability across periods.')}</span>}
         </div>
-        {notExecuted.length > 0 && <div className="research-feedback-banner">{wf(`未執行 ${notExecuted.length} 個視窗／目標：`, `${notExecuted.length} window/objective selections not executed: `)}{notExecuted.map((item) => `${item.window_id} / ${item.objective}: ${item.reason === 'no_eligible_candidates' ? wf('沒有符合條件的參數', 'no eligible candidate') : wf('目標指標不可排名', 'objective unavailable')}`).join('； ')}</div>}
+        {notExecuted.length > 0 && <details className="research-feedback-banner"><summary>{wf(`${skippedWindowCount} 個視窗有 ${notExecuted.length} 項排名目標未選取`, `${notExecuted.length} objectives not selected across ${skippedWindowCount} windows`)} · {wf('沒有合格候選', 'No eligible candidate')} {noEligibleCount} · {wf('其他原因', 'Other reasons')} {notExecuted.length - noEligibleCount}</summary>{notExecuted.map((item) => `${item.window_id} / ${item.objective}: ${item.reason === 'no_eligible_candidates' ? wf('沒有符合條件的參數', 'no eligible candidate') : wf('目標指標不可排名', 'objective unavailable')}`).join('； ')}</details>}
         {rows.length > 0 && <><div className="shortlist-summary-strip wfa-primary-strip">
           <div className="shortlist-summary-card"><div className="summary-chip-label">{wfaLabelWithHelp(wf('視窗數', 'Windows'), 'selected_windows')}</div><div className="summary-chip-value">{actualWindowCount}</div></div>
           <div className="shortlist-summary-card"><div className="summary-chip-label">{wfaLabelWithHelp(wf(`平均樣本外 ${metricLabel}`, `Mean OOS ${metricLabelEn}`), 'average_oos')}</div><div className="summary-chip-value">{formatMetric(meanOos, 2)}</div><div className="muted">{wfaLabelWithHelp(wf('平均 IS', 'Mean IS'), 'average_is')} {formatMetric(meanIs, 2)}</div></div>
@@ -804,7 +821,7 @@ export function WFAPage() {
           <details className="diagnostic-details" open={rows.length === 0 ? true : undefined} style={{ marginTop: '1rem' }}>
             <summary>{wf(`候選診斷（${diagnosticRowCount} 列）`, `Candidate Diagnostics (${diagnosticRowCount} rows)`)}</summary>
             <p className="muted">{wf('列出訓練期的篩選結果；不代表測試期績效。', 'Training-period screening does not represent test-period performance.')}</p>
-            <div className="table-wrap" style={{ overflowX: 'auto' }}><table style={{ minWidth: 800 }}><thead><tr>
+            <div className="data-table-wrap"><table className="data-table" style={{ minWidth: 800 }}><thead><tr>
               <th>{wf('視窗', 'Window')}</th><th>{wf('候選參數', 'Parameters')}</th><th>{wf('篩選結果及原因', 'Gate and reasons')}</th>
               <th>{wf('調整次數／門檻', 'Adjustments / minimum')}</th><th>{wf('曝險／門檻', 'Exposure / minimum')}</th><th>{wf('非零回報日／門檻', 'Nonzero days / minimum')}</th><th>{wf('明細', 'Detail')}</th>
             </tr></thead><tbody>{trainingDiagnostics.map((row, index) => <tr key={`${row.window_id}-${index}`}>
@@ -813,7 +830,7 @@ export function WFAPage() {
               <td>{row.is_active_rebalance_count ?? '—'} / {selectionConstraintsMetadata.min_is_active_rebalances ?? '—'}</td>
               <td>{formatPercentPrecise(row.is_exposure_ratio)} / {formatPercentPrecise(selectionConstraintsMetadata.min_is_exposure_ratio)}</td>
               <td>{row.is_nonzero_return_days ?? '—'} / {selectionConstraintsMetadata.min_is_nonzero_return_days ?? '—'}</td>
-              <td>{row.linked_backtest_run_id && row.linked_backtest_id ? <Link to="/metrics/backtests" search={{runId: row.linked_backtest_run_id, backtestId: row.linked_backtest_id}}>{wf('查看／重播', 'View / replay')}</Link> : '—'}</td>
+              <td>{row.linked_backtest_run_id && row.linked_backtest_id ? <Link className="inline-action-button inline-action-button-compact" to="/metrics/backtests" search={{runId: row.linked_backtest_run_id, backtestId: row.linked_backtest_id}}>{wf('查看／重播', 'View / replay')}</Link> : '—'}</td>
             </tr>)}</tbody></table></div>
           </details>
         ) : null}

@@ -94,10 +94,9 @@ export function CommandCenterPage() {
   ]
 
   return (
-    <div className="page-stack">
+    <div className="page-stack metrics-cosmos command-center-page">
       <SectionCard
         title={t('commandCenter.title')}
-        subtitle={t('commandCenter.subtitle')}
       >
         <div className="command-center-hero">
           <div className="command-center-copy">
@@ -106,9 +105,7 @@ export function CommandCenterPage() {
                 ? `${activeBatches.length} ${t('commandCenter.activeRunning')}`
                 : t('commandCenter.noActiveBatch')}
             </div>
-            <div className="hero-line muted">
-              {t('commandCenter.successfulRunsHint')}
-            </div>
+            <Link to="/run-center" className="inline-action-button inline-action-button-compact">{t('commandCenter.openRunCenter')}</Link>
           </div>
           <div className="command-center-kpis command-center-kpis-corner">
             <div className="metric-card compact">
@@ -123,23 +120,18 @@ export function CommandCenterPage() {
               <div className="metric-label">{t('commandCenter.failed')}</div>
               <div className="metric-value">{data.resource_snapshot.failed_runs}</div>
             </div>
-            <div className="metric-card compact">
-              <div className="metric-label">{t('commandCenter.latestResult')}</div>
-              <div className="metric-value metric-value-small">
-                {data.resource_snapshot.latest_result_time || '-'}
-              </div>
-            </div>
-            <div className="system-detail-line">
-              {t('commandCenter.capacity')} {data.resource_snapshot.scheduler_capacity} | {t('commandCenter.cpu')} {data.resource_snapshot.cpu_count}
-            </div>
-            <div className="system-detail-line">
+            <div className="system-detail-line" title={data.resource_snapshot.latest_result_time || undefined}>
+              <span>{t('commandCenter.latestResult')}: {data.resource_snapshot.latest_result_time?.replace('T', ' ') || '—'}</span>
+              <span>{t('commandCenter.capacity')} {data.resource_snapshot.scheduler_capacity} · {t('commandCenter.cpu')} {data.resource_snapshot.cpu_count}</span>
+              <span>
               {t('commandCenter.completedBreakdown')}: {t('workflow.factorAnalysis')} {moduleCount(completedByModule, 'statanalyser')} | {t('workflow.backtests')} {moduleCount(completedByModule, 'autorunner')} | {t('workflow.walkForward')} {moduleCount(completedByModule, 'validation_workflow')}
-            </div>
+              </span>
             {failedBreakdown.some((count) => count > 0) ? (
-              <div className="system-detail-line">
+              <span>
                 {t('commandCenter.failedBreakdown')}: {t('workflow.factorAnalysis')} {failedBreakdown[2]} | {t('workflow.backtests')} {failedBreakdown[0]} | {t('workflow.walkForward')} {failedBreakdown[1]}
-              </div>
+              </span>
             ) : null}
+            </div>
           </div>
         </div>
       </SectionCard>
@@ -153,8 +145,8 @@ export function CommandCenterPage() {
               <div key={batch.batch_id} className="run-card">
                 <div className="run-card-header">
                   <div>
-                    <div className="run-card-title">{batch.batch_id}</div>
-                    <div className="run-card-subtitle">{formatModuleName(String(batch.module || ''), t, language)}</div>
+                    <div className="run-card-title">{formatModuleName(String(batch.module || ''), t, language)}</div>
+                    <div className="run-card-subtitle">{batch.batch_id}</div>
                   </div>
                   <StatusBadge status={batch.status} />
                 </div>
@@ -184,7 +176,7 @@ export function CommandCenterPage() {
                 <tr key={run.run_id}>
                   <td>{formatModuleName(String(run.module || run.module_display || ''), t, language)}</td>
                   <td>
-                    <span className="table-label-main">
+                    <span className="table-label-main" title={run.run_id}>
                       {formatRunCenterLabel(
                         String(run.display_label || run.config_filename || run.primary_artifact_name || run.run_id),
                         language,
@@ -195,18 +187,17 @@ export function CommandCenterPage() {
                         </span>
                       ))}
                     </span>
-                    <div className="checkbox-label-subtle">{run.run_id}</div>
                   </td>
                   <td>
                     <StatusBadge status={run.status} />
                   </td>
-                  <td>{run.created_at}</td>
+                  <td>{run.created_at || '—'}</td>
                   <td>
                     {run.module === 'autorunner' ? (
                       <Link
                         to="/metrics"
                         search={{ runId: run.run_id }}
-                        className="inline-action"
+                        className="inline-action-button inline-action-button-compact"
                       >
                         {t('commandCenter.viewMetrics')}
                       </Link>
@@ -214,12 +205,12 @@ export function CommandCenterPage() {
                       <Link
                         to="/wfa"
                         search={{ runId: run.run_id }}
-                        className="inline-action"
+                        className="inline-action-button inline-action-button-compact"
                       >
                         {t('commandCenter.viewWalkForward')}
                       </Link>
                     ) : (
-                      <Link to="/run-center" className="inline-action">
+                      <Link to="/run-center" className="inline-action-button inline-action-button-compact">
                         {t('commandCenter.openRunCenter')}
                       </Link>
                     )}

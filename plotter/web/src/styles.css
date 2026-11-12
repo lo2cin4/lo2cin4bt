@@ -2100,12 +2100,8 @@ input {
 .command-center-hero {
 
   display: flex;
-
-  justify-content: space-between;
-
-  gap: 20px;
-
-  align-items: flex-start;
+  flex-direction: column;
+  gap: 12px;
 
 }
 
@@ -2114,12 +2110,9 @@ input {
 .command-center-copy {
 
   display: flex;
-
-  flex-direction: column;
-
-  gap: 8px;
-
-  max-width: 760px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 
 }
 
@@ -2138,12 +2131,9 @@ input {
 .command-center-kpis {
 
   display: grid;
-
-  grid-template-columns: repeat(2, minmax(92px, 1fr));
-
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-
-  min-width: 240px;
+  width: 100%;
 
 }
 
@@ -4610,16 +4600,6 @@ input {
 
 
 
-  .command-center-kpis {
-
-    grid-template-columns: repeat(4, minmax(88px, 1fr));
-
-    min-width: 0;
-
-    width: 100%;
-
-  }
-
 }
 
 
@@ -5075,20 +5055,12 @@ input {
 .snapshot-context-grid .kpi-compact-row { flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:5px; padding:6px 0; }
 .snapshot-context-grid .kpi-compact-value { text-align:left; }
 
-.command-center-kpis-corner {
-
-  grid-template-columns: repeat(2, minmax(120px, 1fr));
-
-  align-items: start;
-
-}
-
-
-
 .system-detail-line {
 
   grid-column: 1 / -1;
-
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
   color: var(--text-dim);
 
   font-size: 13px;
@@ -8473,10 +8445,11 @@ input {
 
 .metrics-cosmos { position: relative; isolation: isolate; padding: 16px; border-radius: 10px; background: transparent; }
 
-.wfa-window-flow { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin: 8px 0; }
-.wfa-window-flow > div { display: grid; gap: 4px; padding: 8px 12px; border: 1px solid var(--panel-border); border-radius: 8px; background: var(--bg-panel-strong); }
-.wfa-window-flow strong { color: var(--accent-gold); }
-.wfa-window-flow small { color: var(--text-dim); }
+.wfa-window-flow { max-height: 320px; overflow: auto; margin: 12px 0; }
+.wfa-interval-track { position: relative; height: 16px; min-width: 120px; }
+.wfa-interval-track span { position: absolute; height: 12px; }
+.wfa-interval-train { background: #71859e; } .wfa-interval-test { background: var(--accent-gold); }
+.command-center-page .data-table :is(th,td):not(:nth-child(2)), .command-center-page .status-badge { white-space: nowrap; }
 
 .metrics-cosmos :is(.section-card,.metrics-header-shell,.time-context-panel) { border-radius: 10px; border-color: rgba(var(--neon-cyan-rgb),.2); background: var(--bg-night); box-shadow: none; backdrop-filter: none; overflow: visible; }
 
