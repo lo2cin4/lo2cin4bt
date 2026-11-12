@@ -75,20 +75,25 @@ def validate_authoring(config: Mapping[str, Any]) -> bool:
     return True
 
 
-def _verify_source_file(receipt: Mapping[str, Any]) -> str:
+def _verify_source_file(receipt: Mapping[str, Any], verified: dict | None = None) -> str:
     from runtime_contracts.windows_path_io import io_path
 
     path = Path(str(receipt.get("path") or "")).resolve(strict=True)
     digest = str(receipt.get("sha256") or "")
+    key = (path, digest)
+    if verified is not None and key in verified:
+        return verified[key]
     if (
         path.is_symlink()
         or hashlib.sha256(Path(io_path(path)).read_bytes()).hexdigest() != digest
     ):
         raise ValueError("stock_source_binding_file_hash_differs")
+    if verified is not None:
+        verified[key] = digest
     return digest
 
 
-def _verify_policy(authoring: Mapping[str, Any], binding: Any, manifest_path: Path, symbol: str | None = None) -> bool:
+def _verify_policy(authoring: Mapping[str, Any], binding: Any, manifest_path: Path, symbol: str | None = None, context: dict | None = None) -> bool:
     is_authoring = authoring.get("schema_version") in AUTHORING_VERSIONS
     is_bound = authoring.get("schema_version") in BOUND_VERSIONS
     if not is_authoring and not is_bound:
@@ -109,22 +114,31 @@ def _verify_policy(authoring: Mapping[str, Any], binding: Any, manifest_path: Pa
         or not binding.get("basis_tail")
     ):
         raise ValueError("stock_source_binding_receipt_missing")
-    units = {_verify_source_file(unit) for unit in binding["source_cache_units"]}
-    tail = _verify_source_file(binding["basis_tail"])
+    verified = context["verified_files"] if context is not None else None
+    units = {_verify_source_file(unit, verified) for unit in binding["source_cache_units"]}
+    tail = _verify_source_file(binding["basis_tail"], verified)
     from runtime_contracts.windows_path_io import io_path
     import pyarrow.parquet as pq
 
-    manifest = json.loads(Path(io_path(manifest_path)).read_text(encoding="utf-8"))
+    manifest = context.get("manifest") if context is not None else None
+    if manifest is None:
+        manifest = json.loads(Path(io_path(manifest_path)).read_text(encoding="utf-8"))
+        if context is not None:
+            context["manifest"] = manifest
     spec = manifest["tables"].get("stock_basis_action_evidence")
     if manifest["seal"]["state"] != "sealed" or not spec:
         raise ValueError("stock_source_binding_requires_sealed_producer")
     if binding.get("execution_transform") == "restore_historical_share_units" and spec.get("stock_price_basis_policy") != binding:
         raise ValueError("stock_source_binding_native_restoration_policy_differs")
-    source = pq.read_table(
-        io_path(manifest_path.parent / spec["path"]),
-        columns=["symbol", "evidence_scope", "source_input_sha256", "source_basis", "basis_asof"],
-    )
-    rows = [row for row in source.to_pylist() if symbol is None or row["symbol"] == symbol]
+    source_rows = context.get("source_rows") if context is not None else None
+    if source_rows is None:
+        source_rows = pq.read_table(
+            io_path(manifest_path.parent / spec["path"]),
+            columns=["symbol", "evidence_scope", "source_input_sha256", "source_basis", "basis_asof"],
+        ).to_pylist()
+        if context is not None:
+            context["source_rows"] = source_rows
+    rows = [row for row in source_rows if symbol is None or row["symbol"] == symbol]
     if not rows:
         raise ValueError("stock_source_binding_symbol_coverage_missing")
     parent_hashes = {
@@ -138,7 +152,7 @@ def _verify_policy(authoring: Mapping[str, Any], binding: Any, manifest_path: Pa
         if row["evidence_scope"] == "basis_tail"
     }
     if symbol is not None:
-        units=_symbol_source_hashes(binding["source_cache_units"],symbol)
+        units=_symbol_source_hashes(binding["source_cache_units"],symbol,verified)
     if (
         units != parent_hashes
         or tail_hashes != {tail}
@@ -157,7 +171,8 @@ def _verify_policy(authoring: Mapping[str, Any], binding: Any, manifest_path: Pa
 def bind_request_source(request: dict[str, Any], binding: Any, manifest_path: Path) -> bool:
     capability = request["simulation"].get("cash_quantity_capability") or {}
     common = capability.get("stock_price_basis_policy") or {}
-    changed = _verify_policy(common, binding, manifest_path)
+    context = {"verified_files": {}}
+    changed = _verify_policy(common, binding, manifest_path, context=context)
     symbols = request["data_requirements"]["symbols"]
     overrides = capability.get("instrument_policies") or {}
     if set(overrides) - set(symbols):
@@ -170,7 +185,7 @@ def bind_request_source(request: dict[str, Any], binding: Any, manifest_path: Pa
         if authoring.get("schema_version") in AUTHORING_VERSIONS:
             for key in ("provider_quote_basis", "decision_basis", "execution_transform", *(RESTORATION_KEYS if authoring.get("execution_transform") == "restore_historical_share_units" else ())):
                 effective_binding[key] = authoring[key]
-        _verify_policy(authoring, effective_binding, manifest_path, symbol)
+        _verify_policy(authoring, effective_binding, manifest_path, symbol, context)
         resolved[symbol] = {
             "stock_price_basis_policy": effective_binding,
             "corporate_actions": copy.deepcopy(override.get("corporate_actions", capability.get("corporate_actions"))),
@@ -186,7 +201,7 @@ def bind_request_source(request: dict[str, Any], binding: Any, manifest_path: Pa
     return True
 
 
-def _symbol_source_hashes(units: list[Mapping[str, Any]], symbol: str) -> set[str]:
+def _symbol_source_hashes(units: list[Mapping[str, Any]], symbol: str, verified: dict | None = None) -> set[str]:
     """Exact receipts with real valid OHLCV for this symbol; pre-IPO NaN is absent."""
     import numpy as np
     import pyarrow.parquet as pq
@@ -194,7 +209,7 @@ def _symbol_source_hashes(units: list[Mapping[str, Any]], symbol: str) -> set[st
     from runtime_contracts.windows_path_io import io_path
     expected=set()
     for unit in units:
-        digest=_verify_source_file(unit)
+        digest=_verify_source_file(unit,verified)
         for batch in pq.ParquetFile(io_path(unit["path"])).iter_batches(batch_size=8192):
             frame=batch.to_pandas()
             values=np.column_stack([_series(frame,name,symbol).to_numpy(dtype=float) for name in ("Open","High","Low","Close","Volume")])

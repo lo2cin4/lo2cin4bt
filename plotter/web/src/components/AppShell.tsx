@@ -42,7 +42,7 @@ export function AppShell({ children }: PropsWithChildren) {
             <p className="sidebar-cta-copy">{t('sidebarCta.copy')}</p>
             <a
               className="sidebar-cta-primary"
-              href="https://lo2cin4.com/membership/"
+              href="https://lo2cin4.com/course"
               target="_blank"
               rel="noreferrer"
             >
