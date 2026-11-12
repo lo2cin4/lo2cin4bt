@@ -600,7 +600,7 @@ class UnifiedPortfolioWFARunner:
         if "cash_quantity_capability" in requests[0].get("simulation", {}):
             if supported:
                 raise ValueError("cash WFA as-of effective context is not yet supported")
-            return self._run_cash_train_candidates(candidates, train_data, train_size, window_id, evaluation_start, evaluation_end)
+            return self._run_cash_train_candidates(candidates, train_data, train_size, window_id, evaluation_start, evaluation_end, prepared_requests=requests)
         capability = preflight_execution_capability(
             requests[0],
             candidate_count=len(candidates),
@@ -763,28 +763,31 @@ class UnifiedPortfolioWFARunner:
                      "activity_semantics": evidence["activity_semantics"]}
         return {"candidate": candidate, "train_result": None, "cash_child": child, "metrics": metrics, "viability": viability}
 
-    def _run_cash_train_candidates(self, candidates, train_data, train_size, window_id, evaluation_start, evaluation_end):
+    def _run_cash_train_candidates(self, candidates, train_data, train_size, window_id, evaluation_start, evaluation_end, prepared_requests=None):
         if self.artifact_output_dir is None:
             raise RuntimeError("cash WFA requires managed artifact output")
-        first = self._candidate_engine_config(candidates[0], run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+        requests = prepared_requests if prepared_requests is not None else [self._candidate_engine_request(c, run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end) for c in candidates]
+        if len(requests) != len(candidates):
+            raise ValueError("cash WFA prepared request count differs")
+        first = self._candidate_engine_config(candidates[0], run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end, prepared_request=requests[0])
         size = self._rust_batch_chunk_size(candidate_count=len(candidates), portfolio_config=first)
         bridge = UnifiedBacktestRunnerBacktester()
         items = []
         for index, start in enumerate(range(0, len(candidates), size)):
             chunk = candidates[start:start + size]
-            request = self._candidate_engine_request(chunk[0], run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+            chunk_requests = requests[start:start + len(chunk)]
+            request = copy.deepcopy(chunk_requests[0])
             preflight_execution_capability(request, candidate_count=len(chunk), direct_artifacts_enabled=True, requested_materialization="full")
-            variants = [{"config": self._candidate_engine_config(c, run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end), "candidate_id":c["candidate_id"]} for c in chunk]
+            variants = [{"config": self._candidate_engine_config(c, run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end, prepared_request=r), "candidate_id":c["candidate_id"]} for c, r in zip(chunk, chunk_requests, strict=True)]
             owner = self.oos_artifact_owner_resolver(request) if getattr(self, "oos_artifact_owner_resolver", None) else None
             root = Path(owner["managed_root"]) if owner else self.artifact_output_dir / f"wfa_train_window_{window_id:03d}" / f"chunk_{index + 1:03d}"
-            batch = bridge.try_run_rust_matrix_batch(variants=variants, market_data=train_data, market_data_bundle=self.market_data_bundle, engine_request=request,
+            batch = bridge.try_run_rust_matrix_batch(variants=variants, market_data=train_data, market_data_bundle=self.market_data_bundle, engine_request=copy.deepcopy(request),
                 portfolio_config=variants[0]["config"], cache_dir=None, export_config={"output_dir":str(root), "rust_direct_artifacts":True}, result_materialization="full")
             if batch is None or len(batch[0]) != len(chunk) or len(batch[1]) != len(chunk):
                 raise RuntimeError("cash WFA full train candidate execution incomplete")
             saved_children = []
-            for candidate, child in zip(chunk, batch[0], strict=True):
-                request = self._candidate_engine_request(candidate, run_scope="validation_train_window", market_data=train_data,
-                    evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+            for candidate, child, expected in zip(chunk, batch[0], chunk_requests, strict=True):
+                request = copy.deepcopy(expected)
                 if child.get("engine_request_hash") != request.get("request_hash"):
                     raise ValueError("cash WFA train request identity differs")
                 child["native_request"] = request
@@ -1040,13 +1043,18 @@ class UnifiedPortfolioWFARunner:
                 "OOS-window artifacts; WFA has no Python engine fallback"
             )
         result = results[0]
-        oos_request = self._candidate_engine_request(
-            candidate,
-            run_scope="validation_test_window",
-            market_data=test_data,
-            evaluation_start=evaluation_start,
-            evaluation_end=evaluation_end,
-        )
+        if getattr(result, "account_model", None) == "cash_spot":
+            # The cash bridge already compared this request against the returned
+            # native identity before attaching it to the child.
+            oos_request = copy.deepcopy(result.cash_child["native_request"])
+        else:
+            oos_request = self._candidate_engine_request(
+                candidate,
+                run_scope="validation_test_window",
+                market_data=test_data,
+                evaluation_start=evaluation_start,
+                evaluation_end=evaluation_end,
+            )
         if self._effective_context_route_supported(oos_request):
             self._validate_effective_context_results(
                 candidates=[candidate],
@@ -1101,6 +1109,10 @@ class UnifiedPortfolioWFARunner:
     ) -> Optional[List[Any]]:
         if not candidates:
             return None
+        requests = [self._candidate_engine_request(
+            candidate, run_scope=run_scope, market_data=market_data,
+            evaluation_start=evaluation_start, evaluation_end=evaluation_end,
+        ) for candidate in candidates]
         variants = [
             {
                 "config": self._candidate_engine_config(
@@ -1109,22 +1121,17 @@ class UnifiedPortfolioWFARunner:
                     market_data=market_data,
                     evaluation_start=evaluation_start,
                     evaluation_end=evaluation_end,
+                    prepared_request=request,
                 ),
                 "suffix": self._semantic_combo_suffix(candidate.get("params", {})),
                 "candidate_id": validate_canonical_candidate_id(
                     candidate.get("candidate_id")
                 ),
             }
-            for candidate in candidates
+            for candidate, request in zip(candidates, requests, strict=True)
         ]
         first_config: Dict[str, Any] = dict(cast(Dict[str, Any], variants[0]["config"]))
-        base_request = self._candidate_engine_request(
-            candidates[0],
-            run_scope=run_scope,
-            market_data=market_data,
-            evaluation_start=evaluation_start,
-            evaluation_end=evaluation_end,
-        )
+        base_request = copy.deepcopy(requests[0])
         perpetual = "perpetual_execution_spec" in base_request.get("simulation", {})
         cash = "cash_quantity_capability" in base_request.get("simulation", {})
         if perpetual:
@@ -1153,7 +1160,7 @@ class UnifiedPortfolioWFARunner:
                 variants=chunk,
                 market_data=market_data,
                 market_data_bundle=self.market_data_bundle,
-                engine_request=base_request,
+                engine_request=copy.deepcopy(base_request),
                 portfolio_config=chunk_config,
                 cache_dir=None,
                 export_config=({"output_dir": str(chunk_output_dir)}
@@ -1173,9 +1180,8 @@ class UnifiedPortfolioWFARunner:
                 return None
             if cash:
                 converted = []
-                for candidate, child in zip(candidates[start:start + len(chunk)], chunk_results, strict=True):
-                    request = self._candidate_engine_request(candidate, run_scope=run_scope, market_data=market_data,
-                        evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+                for candidate, child, expected in zip(candidates[start:start + len(chunk)], chunk_results, requests[start:start + len(chunk)], strict=True):
+                    request = copy.deepcopy(expected)
                     if child.get("engine_request_hash") != request.get("request_hash"):
                         raise ValueError("cash WFA OOS request identity differs")
                     child["native_request"] = request
@@ -1216,8 +1222,9 @@ class UnifiedPortfolioWFARunner:
         market_data: Dict[str, pd.DataFrame],
         evaluation_start: pd.Timestamp,
         evaluation_end: pd.Timestamp,
+        prepared_request: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        request = self._candidate_engine_request(
+        request = copy.deepcopy(prepared_request) if prepared_request is not None else self._candidate_engine_request(
             candidate,
             run_scope=run_scope,
             market_data=market_data,
