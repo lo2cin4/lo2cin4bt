@@ -136,9 +136,25 @@ def resolve_source(registry, run_id, primary, declaration, manifest_path, source
     for candidate in candidates:
         try:
             store = registry.result_packages
-            package = store.load_committed(candidate)
             snapshot = registry.resolve_run_paths(candidate)['snapshot_dir']
             config_path = snapshot/'run_config.json'
+            if not source_run_id:
+                # Only rule out a definite mismatch; a possible source still
+                # takes the original committed-package and identity checks.
+                try:
+                    peek = json.loads(read_text(config_path, encoding='utf-8-sig'))
+                    data = peek.get('data') if isinstance(peek, dict) else None
+                    universe = peek.get('universe') if isinstance(peek, dict) else None
+                    candidate_provider = data.get('provider') if isinstance(data, dict) else None
+                    candidate_symbols = universe.get('symbols') if isinstance(universe, dict) else None
+                    if (isinstance(candidate_provider, str) and candidate_provider
+                            and isinstance(candidate_symbols, list)
+                            and all(isinstance(value, str) for value in candidate_symbols)
+                            and (candidate_provider != provider or not targets.issubset(candidate_symbols))):
+                        continue
+                except (OSError, ValueError, TypeError):
+                    pass  # Preserve the original path for missing/invalid data.
+            package = store.load_committed(candidate)
             config = json.loads(read_text(config_path, encoding='utf-8-sig'))
             if config['data']['provider'] != provider or not targets.issubset(config['universe']['symbols']):
                 continue
