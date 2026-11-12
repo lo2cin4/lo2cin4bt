@@ -72,6 +72,38 @@ from .runtime_support import (
 # mypy: disable-error-code="attr-defined"
 
 
+def _wfa_progress_publisher(emit):
+    """Publish native phase milestones and candidate counts on the bounded channel."""
+    last_key = None
+    def publish(event):
+        nonlocal last_key
+        phase_status = event.get("phase_status")
+        context = event.get("wfa_context") or {}
+        count = context.get("window_candidate_completed")
+        total = context.get("window_candidate_total")
+        if phase_status not in {"started", "completed", "failed"} and type(count) is not int:
+            return
+        key = (context.get("window_id"), context.get("chunk_index"), event.get("request_id"),
+               event.get("operation_phase"), phase_status, count)
+        if phase_status not in {"started", "completed", "failed"} and key == last_key:
+            return
+        last_key = key
+        message = (f"WFA window={context.get('window_id')} chunk={context.get('chunk_index')} "
+                   f"request={event.get('request_id')} phase={event.get('operation_phase')} "
+                   f"state={phase_status} elapsed_ms={event.get('phase_elapsed_ms')} "
+                   f"evaluated_unsealed={count}/{total}")
+        paired = type(count) is int and type(total) is int and 0 <= count <= total
+        progress = build_progress_event(
+            major_stage=VALIDATION_WORKFLOW_CANONICAL, substep="native_wfa", substep_current=1,
+            substep_total=1, status="running", message=message,
+            unit="candidates_evaluated" if paired else None, current=count if paired else None,
+            total=total if paired else None,
+        )
+        progress["native_event"] = dict(event)
+        publish_progress(emit, progress)
+    return publish
+
+
 def _same_resolved_registry_path(registry_value: Any, expected_path: Path) -> bool:
     """Compare registry paths after normalizing Windows extended-length prefixes."""
     registered_path = str(registry_value or "")
@@ -3320,6 +3352,7 @@ class _RunOrchestrationMixin:
         engine = WalkForwardEngine(
             config_data,
             logger=self.logger,
+            progress_callback=_wfa_progress_publisher(emit),
             market_data_bundle_root=run_paths["snapshot_dir"] / "market_data_bundle",
             artifact_output_dir=managed_root / "candidate_details",
             oos_artifact_owner_resolver=lambda request: self._wfa_oos_artifact_owner(

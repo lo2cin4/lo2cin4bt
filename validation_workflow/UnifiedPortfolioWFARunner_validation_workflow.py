@@ -70,6 +70,21 @@ class _NoSelectionOutcome(Exception):
         super().__init__(reason)
 
 
+def _wfa_chunk_progress_callback(callback, *, window_id, chunk_index, offset, candidate_total):
+    if callback is None:
+        return None
+    def forward(event):
+        native = dict(event)
+        completed = native.get("candidate_completed")
+        native["wfa_context"] = {
+            "window_id": window_id, "chunk_index": chunk_index, "chunk_offset": offset,
+            "window_candidate_completed": offset + completed if type(completed) is int and 0 <= completed <= candidate_total - offset else None,
+            "window_candidate_total": candidate_total,
+        }
+        callback(native)
+    return forward
+
+
 class UnifiedPortfolioWFARunner:
     """Run walk-forward optimization using the unified portfolio engine."""
 
@@ -83,6 +98,7 @@ class UnifiedPortfolioWFARunner:
         oos_artifact_owner_resolver=None,
         bound_source_context: Optional[Dict[str, Any]] = None,
         source_context: Optional[Dict[str, Any]] = None,
+        progress_callback=None,
     ) -> None:
         if not isinstance(market_data_bundle, MarketDataBundleV3):
             raise TypeError(
@@ -92,6 +108,7 @@ class UnifiedPortfolioWFARunner:
             copy.deepcopy(strategy_config or {})
         )
         self.oos_artifact_owner_resolver = oos_artifact_owner_resolver
+        self.progress_callback = progress_callback
         data_request = build_engine_request(
             self.strategy_config,
             request_id="validation_workflow:market_data",
@@ -634,6 +651,7 @@ class UnifiedPortfolioWFARunner:
             run_scope="validation_train_window",
             evaluation_start=evaluation_start,
             evaluation_end=evaluation_end,
+            window_id=window_id,
         )
         if compact_rows is not None:
             if supported:
@@ -837,6 +855,7 @@ class UnifiedPortfolioWFARunner:
         run_scope: str,
         evaluation_start: pd.Timestamp,
         evaluation_end: pd.Timestamp,
+        window_id: int = 0,
     ) -> Optional[List[Dict[str, Any]]]:
         if not candidates:
             return None
@@ -890,6 +909,10 @@ class UnifiedPortfolioWFARunner:
                     market_data=market_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end)
                 owner = self.oos_artifact_owner_resolver(owner_request)
                 chunk_output_dir = Path(owner['managed_root'])
+            chunk_progress = _wfa_chunk_progress_callback(
+                getattr(self, "progress_callback", None), window_id=window_id,
+                chunk_index=chunk_index + 1, offset=start, candidate_total=len(candidates),
+            )
             batch = bridge.try_run_rust_matrix_batch(
                 variants=chunk,
                 market_data=market_data,
@@ -903,6 +926,7 @@ class UnifiedPortfolioWFARunner:
                 },
                 run_id_base=f"{run_id_base}_summary_{chunk_index + 1:03d}",
                 result_materialization="summary_only",
+                **({"progress_callback": chunk_progress} if chunk_progress else {}),
             )
             if batch is None:
                 return None

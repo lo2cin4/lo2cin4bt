@@ -30,6 +30,7 @@ class WalkForwardEngine:
         artifact_output_dir: Optional[Path] = None,
         oos_artifact_owner_resolver=None,
         sealed_bundle_loader=None,
+        progress_callback=None,
     ):
         self.config_data = config_data
         self.logger = logger or logging.getLogger(
@@ -39,6 +40,7 @@ class WalkForwardEngine:
         self.artifact_output_dir = artifact_output_dir
         self.oos_artifact_owner_resolver = oos_artifact_owner_resolver
         self.sealed_bundle_loader = sealed_bundle_loader
+        self.progress_callback = progress_callback
         self.wfa_config = deepcopy(getattr(config_data, "wfa_config", {}) or {})
         self.results: List[Dict[str, Any]] = []
         self.failure_message: Optional[str] = None
@@ -118,6 +120,7 @@ class WalkForwardEngine:
             artifact_output_dir=candidate_artifact_dir,
             oos_artifact_owner_resolver=self.oos_artifact_owner_resolver,
             source_context=deepcopy(backtester_config.get("source_context") or {}),
+            progress_callback=self.progress_callback,
             bound_source_context={"engine_request": deepcopy(data_request),
                                   "bundle_id": market_data_bundle.bundle_id,
                                   "content_hash": market_data_bundle.content_hash},

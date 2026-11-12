@@ -1526,6 +1526,7 @@ class UnifiedBacktestRunnerBacktester:
         export_config: Optional[Dict[str, Any]] = None,
         run_id_base: str = "portfolio_matrix",
         result_materialization: str = "full",
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Optional[
         tuple[List[MultiAssetBacktestResult], List[Dict[str, Any]], List[str]]
     ]:
@@ -1534,7 +1535,8 @@ class UnifiedBacktestRunnerBacktester:
             return self._try_run_perpetual_validation_batch(
                 variants=variants, market_data_bundle=market_data_bundle,
                 engine_request=engine_request, export_config=export_config,
-                run_id_base=run_id_base, result_materialization=result_materialization)
+                run_id_base=run_id_base, result_materialization=result_materialization,
+                **({"progress_callback": progress_callback} if progress_callback else {}))
         if (engine_request is not None
                 and "cash_quantity_capability" in engine_request.get("simulation", {})
                 and engine_request.get("workflow", {}).get("workflow_id") in {"walk_forward_analysis", "rolling_validation"}):
@@ -1655,7 +1657,7 @@ class UnifiedBacktestRunnerBacktester:
 
     def _try_run_perpetual_validation_batch(
         self, *, variants, market_data_bundle, engine_request, export_config,
-        run_id_base, result_materialization,
+        run_id_base, result_materialization, progress_callback=None,
     ):
         """Read verified native retention without manufacturing Full result objects."""
         from types import SimpleNamespace
@@ -1678,7 +1680,8 @@ class UnifiedBacktestRunnerBacktester:
         envelope = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(requests, manifest,
             market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
             timeout=None, idle_heartbeat_timeout=STALL_HEARTBEAT_TIMEOUT_SECONDS,
-            artifact_output_dir=str(root), artifact_run_id=run_id, result_materialization=result_materialization)
+            artifact_output_dir=str(root), artifact_run_id=run_id, result_materialization=result_materialization,
+            progress_callback=progress_callback)
         native, reports, result_root = validated_batch_response(envelope, requests, manifest, root, run_id)
         replay_inputs = self._persist_replay_inputs(requests, market_data_bundle, result_root)
         replay_path = result_root / 'replay_inputs.json'
