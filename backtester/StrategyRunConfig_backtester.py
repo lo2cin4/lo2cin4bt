@@ -752,7 +752,7 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     _validate_timeline_target_action_contract(out)
     _validate_simultaneous_signal_policy(out)
     try:
-        validate_strategy_run_support(out)
+        validate_strategy_run_support(out, registry=registry)
     except StrategyBuildingBlockSupportError as exc:
         raise StrategyRunConfigError(str(exc)) from exc
     return out
