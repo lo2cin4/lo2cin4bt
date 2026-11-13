@@ -95,7 +95,7 @@ class AppRegistry:
             payload = dict(item)
             payload["module"] = canonical_module_id(str(payload.get("module", "")))
             rows.append(payload)
-        return rows
+        return rows[:100]
 
     def list_benchmark_source_runs(self, *, provider: str, symbols: set[str]) -> List[Dict[str, Any]]:
         """Read source candidates without applying the UI's latest-100 limit.
@@ -387,8 +387,8 @@ class AppRegistry:
             if not isinstance(payload, dict) or not payload.get("run_id"):
                 continue
             summaries.append(self._registry_summary(payload, registry_path))
-        summaries.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
-        return summaries[:100]
+        summaries.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+        return summaries
 
     def _refresh_latest_runs_cache(self) -> List[Dict[str, Any]]:
         with self._latest_runs_lock:
