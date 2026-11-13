@@ -1,6 +1,6 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "workspace/runs/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
@@ -47,14 +47,28 @@
     "local_research_only": true,
     "strategy_id": "spy_qqq_yfinance_monthly_pair_spread_wfa_example",
     "notes": [
-      "Workflow settings reference the original strategy configuration.",
-      "Research validation only; results do not certify profitability or live trading readiness."
+      "Each IS window searches matched long/short exposures of 50%, 75% and 100%, within the existing risk limits.",
+      "Local research only; historical observations may have influenced the domain. No profitability or live-trading claim."
     ]
   },
   "allocation_search": {
     "target": "action",
     "action_index": 0,
     "candidates": [
+      {
+        "id": "half",
+        "weights": {
+          "SPY": 0.5,
+          "QQQ": -0.5
+        }
+      },
+      {
+        "id": "three_quarters",
+        "weights": {
+          "SPY": 0.75,
+          "QQQ": -0.75
+        }
+      },
       {
         "id": "full_exposure",
         "weights": {

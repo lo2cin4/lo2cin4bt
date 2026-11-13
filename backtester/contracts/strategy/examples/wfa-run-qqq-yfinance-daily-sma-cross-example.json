@@ -1,13 +1,13 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "backtester/contracts/strategy/examples/wfa-support/qqq-daily-sma-20-120.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
     "created_at": "2026-06-17",
     "run_type": "example",
     "is_default": true,
-    "display_label": "QQQ | Daily SMA 20/120 | WFA research"
+    "display_label": "QQQ | Daily SMA 20-Candidate WFA | yfinance"
   },
   "windowing": {
     "mode": "rolling",
@@ -47,9 +47,8 @@
     "local_research_only": true,
     "strategy_id": "qqq_daily_sma_cross_wfa_yfinance_example",
     "notes": [
-      "Exploratory fixed SMA 20/120 WFA; no claim that this is ordinary-backtest best.",
-      "Parameters selected with knowledge of test-window signals; not pure out-of-sample selection.",
-      "Research only; no profitability or live-trading claim."
+      "Each IS window searches short SMA 20/30/40/50 and long SMA 120/150/180/210/240.",
+      "The historical research context may have influenced the domain; selection in each window uses IS only. No profitability or live-trading claim."
     ]
   }
 }

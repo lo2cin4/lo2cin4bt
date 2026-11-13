@@ -1,6 +1,6 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "backtester/contracts/strategy/examples/wfa-support/btc-coinbase-monthly-week1-wednesday.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/wfa-support/btc-coinbase-monthly-28-candidates.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
@@ -47,11 +47,9 @@
     "local_research_only": true,
     "strategy_id": "btcusd_monthly_nth_weekday_same_session_wfa_coinbase_example",
     "notes": [
-      "Workflow example that references the BTC-USD Coinbase monthly nth-weekday same-session strategy_run in workspace/runs.",
-      "This file defines validation workflow settings only; the strategy structure stays in the referenced strategy_run config.",
-      "The parameter grid is month_week 1-4 times weekday Monday-Sunday.",
-      "Daily crypto candles approximate same-session open/close under exchange UTC candle conventions and are not executable fill guarantees.",
-      "This example is for WFA mechanics and local research only; it is not a calendar-anomaly claim, live-trading signal, broker instruction, or investment advice."
+      "Each IS window searches month_week 1-4 and all seven weekdays.",
+      "Daily crypto candles approximate same-session open/close under exchange UTC candle conventions, not guaranteed fills.",
+      "Local research only; historical observations may have influenced the domain. No profitability or live-trading claim."
     ]
   }
 }

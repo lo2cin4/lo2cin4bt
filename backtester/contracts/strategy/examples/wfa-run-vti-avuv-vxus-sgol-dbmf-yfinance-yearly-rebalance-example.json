@@ -1,6 +1,6 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
@@ -47,8 +47,8 @@
     "local_research_only": true,
     "strategy_id": "vti_avuv_vxus_sgol_dbmf_yfinance_yearly_rebalance_wfa_example",
     "notes": [
-      "Workflow settings reference the original strategy configuration.",
-      "Research validation only; results do not certify profitability or live trading readiness."
+      "Each IS window searches the three declared fixed-weight portfolios, each totaling 100%.",
+      "Local research only; historical observations may have influenced the domain. No profitability or live-trading claim."
     ]
   },
   "allocation_search": {
@@ -61,6 +61,26 @@
           "AVUV": 0.1,
           "VXUS": 0.2,
           "SGOL": 0.2,
+          "DBMF": 0.2
+        }
+      },
+      {
+        "id": "vti_35",
+        "weights": {
+          "VTI": 0.35,
+          "AVUV": 0.1,
+          "VXUS": 0.2,
+          "SGOL": 0.15,
+          "DBMF": 0.2
+        }
+      },
+      {
+        "id": "vti_25",
+        "weights": {
+          "VTI": 0.25,
+          "AVUV": 0.1,
+          "VXUS": 0.2,
+          "SGOL": 0.25,
           "DBMF": 0.2
         }
       }

@@ -1,6 +1,6 @@
 {
   "schema_version": "wfa_run",
-  "strategy_run_path": "backtester/contracts/strategy/examples/wfa-support/btc-1m-drop-1pct-hold20.json",
+  "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
   "engine": "unified_portfolio_wfa",
   "platform": {
     "workflow_id": "walk_forward_analysis",
@@ -48,9 +48,8 @@
     "local_research_only": true,
     "strategy_id": "btcusdt_binance_1m_drop_hold_wfa_example",
     "notes": [
-      "Walk-forward workflow companion for the public BTCUSDT one-minute drop/hold strategy_run Parameter Matrix template.",
-      "Each train window evaluates the same 2 candidates (drop threshold 1.0%, hold 1 or 20 bars) through compact Rust summaries and retains only the selected candidate before OOS execution.",
-      "This example is for local research and contract testing only, not investment advice or a live-trading instruction."
+      "Each IS window searches 1% drop with 1 or 20 bars held.",
+      "Local research only; historical observations may have influenced the domain. No profitability or live-trading claim."
     ]
   }
 }
