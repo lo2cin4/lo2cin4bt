@@ -12,8 +12,10 @@ import hashlib
 import json
 import logging
 import math
+import os
 import shutil
 import tempfile
+import time
 from dataclasses import asdict, is_dataclass
 from datetime import date
 from pathlib import Path
@@ -739,6 +741,7 @@ class UnifiedBacktestRunnerBacktester:
         from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
 
         try:
+            single_native_started = time.perf_counter() if os.environ.get("LO2CIN4BT_WFA_TASK_TIMING") == "1" and native_summary is None else None
             summary = native_summary if native_summary is not None else _ENGINE_SERVICE_CLIENT.execute_engine_request(
                 engine_request,
                 market_data_bundle.read_manifest(),
@@ -756,6 +759,8 @@ class UnifiedBacktestRunnerBacktester:
                 artifact_run_id=storage_run_id,
                 progress_callback=progress_callback,
             )
+            if single_native_started is not None:
+                self.logger.info("WFA_TASK_TIMING phase=cash_native_single scope=%s seconds=%.6f", _dict_or_empty(engine_request.get("workflow")).get("run_scope"), time.perf_counter() - single_native_started)
             raw_result = _dict_or_empty(summary.get("cash_ledger_result"))
             if not raw_result:
                 raise RuntimeError(
@@ -1574,6 +1579,8 @@ class UnifiedBacktestRunnerBacktester:
         from metricstracker.MetricConfig_metricstracker import resolve_metric_config
         from metricstracker.MetricsArtifactWriter_metricstracker import export_cash_metrics_artifacts
 
+        timing = os.environ.get("LO2CIN4BT_WFA_TASK_TIMING") == "1"
+        prepare_started = time.perf_counter() if timing else 0.0
         workflow = engine_request.get("workflow", {})
         enabled, output = self._direct_artifacts_request(export_config)
         if (not variants or market_data_bundle is None or not enabled
@@ -1589,6 +1596,9 @@ class UnifiedBacktestRunnerBacktester:
         root.mkdir(parents=True, exist_ok=True)
         replay = self._persist_replay_inputs(requests, market_data_bundle, root)
         storage = {candidate: artifact_run_id_from_canonical_id(candidate) for candidate in ids}
+        if timing:
+            self.logger.info("WFA_TASK_TIMING phase=cash_batch_preparation scope=%s candidates=%s seconds=%.6f", workflow.get("run_scope"), len(requests), time.perf_counter() - prepare_started)
+        native_started = time.perf_counter() if timing else 0.0
         batch = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
             requests, market_data_bundle.read_manifest(),
             market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
@@ -1596,6 +1606,9 @@ class UnifiedBacktestRunnerBacktester:
             result_materialization="full", timeout=None,
             idle_heartbeat_timeout=STALL_HEARTBEAT_TIMEOUT_SECONDS,
         )
+        if timing:
+            self.logger.info("WFA_TASK_TIMING phase=cash_native_batch scope=%s candidates=%s seconds=%.6f", workflow.get("run_scope"), len(requests), time.perf_counter() - native_started)
+        projection_started = time.perf_counter() if timing else 0.0
         summaries = batch.get("cash_results")
         if (batch.get("schema_version") != "cash_engine_batch.v1"
                 or not isinstance(summaries, list) or len(summaries) != len(requests)
@@ -1608,6 +1621,9 @@ class UnifiedBacktestRunnerBacktester:
             strategy_config=strategy_config, requests=requests, summaries=summaries,
             export_config=export_config, replay=replay,
         )
+        if timing:
+            self.logger.info("WFA_TASK_TIMING phase=cash_projection scope=%s candidates=%s seconds=%.6f", workflow.get("run_scope"), len(requests), time.perf_counter() - projection_started)
+        metrics_started = time.perf_counter() if timing else 0.0
         children = projected["cash_matrix_results"]
         rows = projected["portfolio_matrix_summary"]["rows"]
         if len(children) != len(requests) or len(rows) != len(requests):
@@ -1660,6 +1676,8 @@ class UnifiedBacktestRunnerBacktester:
             row["_cash_native_performance"] = copy.deepcopy(performance)
             row["_cash_native_validation"] = copy.deepcopy(report)
             row["_cash_metrics_artifacts"] = list(child["metrics_artifacts"])
+        if timing:
+            self.logger.info("WFA_TASK_TIMING phase=cash_metrics_context scope=%s candidates=%s seconds=%.6f", workflow.get("run_scope"), len(requests), time.perf_counter() - metrics_started)
         return children, rows, list(dict.fromkeys(exported))
 
     def _try_run_perpetual_validation_batch(

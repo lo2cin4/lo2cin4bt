@@ -14,8 +14,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import copy
 import json
+import logging
 import math
 import numbers
+import os
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
@@ -265,6 +268,8 @@ class UnifiedPortfolioWFARunner:
             raise ValueError("rolling validation requires exactly one configured policy")
 
         for window_id, window in enumerate(windows, start=1):
+            timing = os.environ.get("LO2CIN4BT_WFA_TASK_TIMING") == "1"
+            preparation_started = time.perf_counter() if timing else 0.0
             train_warmup = self._required_warmup_sessions(window["train_start"])
             test_warmup = self._required_warmup_sessions(window["test_start"])
             self._warmup_projection_evidence.extend(
@@ -296,6 +301,10 @@ class UnifiedPortfolioWFARunner:
             oos_cache: Dict[str, Dict[str, Any]] = {}
             selected_is_cache: Dict[tuple, Any] = {}
 
+            if timing:
+                logging.getLogger("lo2cin4bt.wfa_timing").info("WFA_TASK_TIMING window=%s phase=window_preparation seconds=%.6f", window_id, time.perf_counter() - preparation_started)
+            train_started = time.perf_counter() if timing else 0.0
+
             train_results, train_backend = self._run_train_candidates(
                 candidates=candidates,
                 train_data=train_data,
@@ -306,6 +315,8 @@ class UnifiedPortfolioWFARunner:
                 evaluation_start=window["train_start"],
                 evaluation_end=window["train_end"],
             )
+            if timing:
+                logging.getLogger("lo2cin4bt.wfa_timing").info("WFA_TASK_TIMING window=%s phase=train_outer seconds=%.6f", window_id, time.perf_counter() - train_started)
             train_backend_counts[train_backend] = (
                 train_backend_counts.get(train_backend, 0) + 1
             )
@@ -384,6 +395,8 @@ class UnifiedPortfolioWFARunner:
                     self._derived_bar_cache_evidence.append(
                         copy.deepcopy(compact_cache)
                     )
+                oos_cache_hit = self._candidate_cache_key(selected["candidate"]) in oos_cache if timing else False
+                oos_started = time.perf_counter() if timing else 0.0
                 cached_oos = self._oos_result_for_candidate(
                     cache=oos_cache,
                     candidate=selected["candidate"],
@@ -391,6 +404,8 @@ class UnifiedPortfolioWFARunner:
                     evaluation_start=window["test_start"],
                     evaluation_end=window["test_end"],
                 )
+                if timing:
+                    logging.getLogger("lo2cin4bt.wfa_timing").info("WFA_TASK_TIMING window=%s phase=oos_outer cache_hit=%s seconds=%.6f", window_id, oos_cache_hit, time.perf_counter() - oos_started)
                 test_result = copy.deepcopy(cached_oos["result"])
                 backtest_id = self._window_backtest_id(
                     window_id=window_id,
