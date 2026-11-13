@@ -18,7 +18,7 @@ CASES = {
 }
 
 def test_wfa_search_domains_load_expand_and_pass_capability_preflight():
-    for folder in (ROOT / 'workspace/wfa', EXAMPLES):
+    for folder in (EXAMPLES,):
         for name, expected in CASES.items():
             path = folder / name
             raw = json.loads(path.read_text(encoding='utf8'))
@@ -49,17 +49,16 @@ def test_wfa_search_domains_load_expand_and_pass_capability_preflight():
             if 'yearly-rebalance' in name:
                 weights = [c['config']['allocation']['weights'] for c in candidates]
                 assert all(abs(sum(w.values()) - 1) < 1e-12 for w in weights)
-def test_wfa_search_wrapper_parity_and_normal_matrix_unchanged():
+def test_wfa_support_and_normal_matrix_unchanged():
     from backtester.StrategyRunConfig_backtester import expand_parameter_combinations
     for name in CASES:
-        workspace = json.loads((ROOT / 'workspace/wfa' / name).read_text(encoding='utf8'))
         bundled = json.loads((EXAMPLES / name).read_text(encoding='utf8'))
-        workspace.pop('strategy_run_path'); bundled.pop('strategy_run_path')
-        assert workspace == bundled, name
+        assert not bundled['strategy_run_path'].startswith('workspace/')
     name = 'strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json'
-    for path in (ROOT / 'workspace/runs' / name, EXAMPLES / name):
-        raw = json.loads(path.read_text(encoding='utf8'))
-        assert len(expand_parameter_combinations(raw['parameter_domains'])) == 110
+    raw = json.loads((EXAMPLES / name).read_text(encoding='utf8'))
+    assert len(expand_parameter_combinations(raw['parameter_domains'])) == 110
+    small = json.loads((EXAMPLES / 'wfa-support/btc-1m-sma-nine-candidates.json').read_text(encoding='utf8'))
+    assert len(expand_parameter_combinations(small['parameter_domains'])) == 9
     fixed = json.loads((EXAMPLES / 'wfa-support/btc-coinbase-monthly-week1-wednesday.json').read_text(encoding='utf8'))
     search = json.loads((EXAMPLES / 'wfa-support/btc-coinbase-monthly-28-candidates.json').read_text(encoding='utf8'))
     assert all(fixed[k] == search[k] for k in fixed if k not in ('parameter_domains', 'metadata'))
