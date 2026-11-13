@@ -293,6 +293,7 @@ class UnifiedPortfolioWFARunner:
             if self._control_frame(train_data).empty or self._control_frame(test_data).empty:
                 continue
             oos_cache: Dict[str, Dict[str, Any]] = {}
+            selected_is_cache: Dict[tuple, Any] = {}
 
             train_results, train_backend = self._run_train_candidates(
                 candidates=candidates,
@@ -338,16 +339,27 @@ class UnifiedPortfolioWFARunner:
                         continue
                     status = "selected"
                 selection_outcomes.append({"window_id":window_id, "objective":objective, "status":status, "reason":None})
-                selected = self._materialize_selected_train_result(
-                    selected=selected,
-                    train_data=train_data,
-                    train_size=self._evaluation_decision_bar_count(
-                        window["train_start"], window["train_end"]
-                    ),
-                    window_id=window_id,
-                    evaluation_start=window["train_start"],
-                    evaluation_end=window["train_end"],
-                )
+                child = selected.get("cash_child") or {}
+                request_hash = selected.get("_wfa_train_request_hash") or (child.get("native_request") or {}).get("request_hash")
+                cache_key = (selected["candidate"]["candidate_id"], id(selected["candidate"]),
+                             request_hash, self._train_retention(selected))
+                if cache_key not in selected_is_cache:
+                    materialized = self._materialize_selected_train_result(
+                        selected=selected,
+                        train_data=train_data,
+                        train_size=self._evaluation_decision_bar_count(
+                            window["train_start"], window["train_end"]
+                        ),
+                        window_id=window_id,
+                        evaluation_start=window["train_start"],
+                        evaluation_end=window["train_end"],
+                    )
+                    selected_is_cache[cache_key] = materialized
+                selection_metadata = selected.get("selection_pool_metadata")
+                materialized = selected_is_cache[cache_key]
+                selected = dict(materialized)
+                if selection_metadata is not None:
+                    selected["selection_pool_metadata"] = selection_metadata
                 validation = getattr(selected["train_result"], "validation_report", {})
                 cache = (
                     validation.get("derived_bar_cache")
@@ -616,6 +628,7 @@ class UnifiedPortfolioWFARunner:
                 market_data=train_data,
                 evaluation_start=evaluation_start,
                 evaluation_end=evaluation_end,
+                prepared_request=requests[0],
             )
             self._ensure_supported_effective_context_capacity(
                 supported=True,
@@ -662,6 +675,7 @@ class UnifiedPortfolioWFARunner:
             evaluation_start=evaluation_start,
             evaluation_end=evaluation_end,
             window_id=window_id,
+            prepared_requests=requests,
         )
         if compact_rows is not None:
             if supported:
@@ -680,6 +694,8 @@ class UnifiedPortfolioWFARunner:
                 )
                 for candidate, row in zip(candidates, compact_rows)
             ]
+            for item, request in zip(items, requests, strict=True):
+                item["_wfa_train_request_hash"] = request.get("request_hash")
             backends = {
                 str(row.get("accounting_fast_path") or "").strip()
                 for row in compact_rows
@@ -890,9 +906,17 @@ class UnifiedPortfolioWFARunner:
         evaluation_start: pd.Timestamp,
         evaluation_end: pd.Timestamp,
         window_id: int = 0,
+        prepared_requests: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[List[Dict[str, Any]]]:
         if not candidates:
             return None
+        requests = prepared_requests if prepared_requests is not None else [
+            self._candidate_engine_request(candidate, run_scope=run_scope, market_data=market_data,
+                evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+            for candidate in candidates
+        ]
+        if len(requests) != len(candidates):
+            raise ValueError("WFA prepared request count differs")
         variants = [
             {
                 "config": self._candidate_engine_config(
@@ -901,22 +925,17 @@ class UnifiedPortfolioWFARunner:
                     market_data=market_data,
                     evaluation_start=evaluation_start,
                     evaluation_end=evaluation_end,
+                    prepared_request=request,
                 ),
                 "suffix": self._semantic_combo_suffix(candidate.get("params", {})),
                 "candidate_id": validate_canonical_candidate_id(
                     candidate.get("candidate_id")
                 ),
             }
-            for candidate in candidates
+            for candidate, request in zip(candidates, requests, strict=True)
         ]
         first_config = dict(cast(Dict[str, Any], variants[0]["config"]))
-        base_request = self._candidate_engine_request(
-            candidates[0],
-            run_scope=run_scope,
-            market_data=market_data,
-            evaluation_start=evaluation_start,
-            evaluation_end=evaluation_end,
-        )
+        base_request = requests[0]
         if 'perpetual_execution_spec' in base_request.get('simulation', {}):
             preflight_execution_capability(base_request, candidate_count=len(candidates),
                 direct_artifacts_enabled=self.artifact_output_dir is not None,
@@ -939,8 +958,7 @@ class UnifiedPortfolioWFARunner:
             )
             owner = None
             if 'perpetual_execution_spec' in base_request.get('simulation', {}) and self.oos_artifact_owner_resolver:
-                owner_request = self._candidate_engine_request(candidates[start], run_scope=run_scope,
-                    market_data=market_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end)
+                owner_request = requests[start]
                 owner = self.oos_artifact_owner_resolver(owner_request)
                 chunk_output_dir = Path(owner['managed_root'])
             chunk_progress = _wfa_chunk_progress_callback(
@@ -951,7 +969,7 @@ class UnifiedPortfolioWFARunner:
                 variants=chunk,
                 market_data=market_data,
                 market_data_bundle=self.market_data_bundle,
-                engine_request=base_request,
+                engine_request=copy.deepcopy(base_request),
                 portfolio_config=chunk_config,
                 cache_dir=None,
                 export_config={
