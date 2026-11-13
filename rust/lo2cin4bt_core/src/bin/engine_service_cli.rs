@@ -12,6 +12,37 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+const ENGINE_WORKER_THREAD_NAME: &str = "engine-worker";
+
+fn spawn_worker<F>(job: F, inject_failure: bool) -> io::Result<thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    if inject_failure {
+        return Err(io::Error::other("injected worker spawn failure"));
+    }
+    thread::Builder::new()
+        .name(ENGINE_WORKER_THREAD_NAME.to_string())
+        .spawn(job)
+}
+
+fn worker_spawn_failure(
+    request_id: &str,
+    operation: Option<EngineOperation>,
+    error: io::Error,
+) -> EngineServiceResponse {
+    let mut response = failure_for_identity(
+        request_id,
+        operation,
+        "worker_spawn_failed",
+        format!("unable to spawn engine worker: {error}"),
+    );
+    if let Some(detail) = response.error.as_mut() {
+        detail.retryable = true;
+    }
+    response
+}
+
 const ENGINE_SERVICE_MAX_ACTIVE_OPERATIONS: usize = 64;
 const ENGINE_SERVICE_MAX_IN_FLIGHT_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
 
@@ -280,9 +311,9 @@ fn run_server() -> Result<(), String> {
                 let deadline_unix_ms = measured.request().deadline_unix_ms;
                 let cancellation_resources = Arc::clone(&resources);
                 let cancellation_request_id = request_id.clone();
-                thread::Builder::new()
-                    .name(format!("engine-{request_id}"))
-                    .spawn(move || {
+                let failure_id = request_id.clone();
+                let failure_operation = operation;
+                let worker = spawn_worker(move || {
                         let mut reservation = reservation;
                         let response = match catch_unwind(AssertUnwindSafe(|| {
                             handle_measured_engine_service_request_with_cancellation_and_progress(
@@ -330,8 +361,10 @@ fn run_server() -> Result<(), String> {
                             response
                         };
                         let _ = write_response(&worker_stdout, &final_response);
-                    })
-                    .map_err(|error| format!("unable to spawn engine worker: {error}"))?;
+                    }, false);
+                if let Err(error) = worker {
+                    write_response(&stdout, &worker_spawn_failure(&failure_id, failure_operation, error))?;
+                }
             }
             EngineServiceCommand::Cancel => {
                 let target = measured
@@ -481,6 +514,39 @@ fn write_response(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn spawn_failure_is_request_scoped() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        let other = ResourceReservation::acquire(Arc::clone(&resources), "other", 8, false).unwrap();
+        let failing = ResourceReservation::acquire(Arc::clone(&resources), "failed", 12, true).unwrap();
+        let error = spawn_worker(move || drop(failing), true).unwrap_err();
+        let response = worker_spawn_failure("failed", None, error);
+        assert_eq!(response.request_id, "failed");
+        assert_eq!(response.error.as_ref().unwrap().code, "worker_spawn_failed");
+        assert!(response.error.unwrap().retryable);
+        { let state = resources.lock().unwrap(); assert_eq!(state.active.len(), 1); assert_eq!(state.in_flight_payload_bytes, 8); assert_eq!(state.active_mdb_v3, 0); }
+        spawn_worker(move || drop(other), false).unwrap().join().unwrap();
+        let later = ResourceReservation::acquire(Arc::clone(&resources), "later", 4, false).unwrap();
+        spawn_worker(move || drop(later), false).unwrap().join().unwrap();
+        let state = resources.lock().unwrap();
+        assert!(state.active.is_empty());
+        assert_eq!(state.in_flight_payload_bytes, 0);
+        assert_eq!(state.active_mdb_v3, 0);
+    }
+
+    #[test]
+    fn thread_name_is_independent_of_request_id() {
+        let id = "bad\0id".to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = spawn_worker(move || {
+            tx.send((thread::current().name().unwrap().to_string(), id)).unwrap();
+        }, false).unwrap();
+        handle.join().unwrap();
+        let (name, protocol_id) = rx.recv().unwrap();
+        assert_eq!(name, "engine-worker");
+        assert_eq!(protocol_id, "bad\0id");
+    }
 
     #[test]
     fn bounded_reader_rejects_and_discards_one_oversized_frame() {
