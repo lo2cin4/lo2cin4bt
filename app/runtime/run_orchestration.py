@@ -4976,7 +4976,15 @@ class _RunOrchestrationMixin:
                 or event_dates.max() > result.window_end
             ):
                 raise ValueError("cash_valuation_artifact_invalid: mark window differs")
-        for row in frame.to_dict(orient="records"):
+        # Shared-wallet validation consumes the entire row. Ordinary rows only
+        # need these columns; avoid converting unrelated Arrow-backed values.
+        row_frame = frame
+        if "account_scope" not in frame.columns and frame.columns.is_unique:
+            row_columns = required_columns - {"event_time_ns"}
+            if "receivable_atoms" in frame.columns:
+                row_columns = row_columns | {"receivable_atoms"}
+            row_frame = frame.loc[:, frame.columns.isin(row_columns)]
+        for row in row_frame.to_dict(orient="records"):
             if row.get("account_scope") == "shared_candidate_wallet":
                 from runtime_contracts.cash_portfolio_projection import (
                     validate_portfolio_row,
