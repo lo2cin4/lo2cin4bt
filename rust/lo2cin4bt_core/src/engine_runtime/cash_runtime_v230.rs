@@ -352,21 +352,27 @@ pub(super) fn execute_retained_with_callbacks(
     let target = exact_target_weight(request)?;
     let target_enabled = target == 1;
     let asset = request.data_requirements.symbols[0].clone();
-    let mut collector = CashEvidenceCollector {
-        target_symbol: asset.clone(),
-        ..Default::default()
+    let (mut collector, captured_stock) = if let Some(snapshot) = captured {
+        let (collector, stock) = snapshot.into_single(&manifest.seal.content_hash, &asset)?;
+        (collector, Some(stock))
+    } else {
+        let mut collector = CashEvidenceCollector {
+            target_symbol: asset.clone(),
+            ..Default::default()
+        };
+        replay_market_data_bundle_v3_with_consumer(
+            MarketDataBundleV3ReplayInput {
+                manifest: manifest.clone(),
+                bundle_root: bundle_root.to_string(),
+                batch_rows: 1024,
+            },
+            &mut collector,
+        )
+        .map_err(|message| {
+            EngineRuntimeError::InvalidBundle(format!("cash evidence replay failed closed: {message}"))
+        })?;
+        (collector, None)
     };
-    replay_market_data_bundle_v3_with_consumer(
-        MarketDataBundleV3ReplayInput {
-            manifest: manifest.clone(),
-            bundle_root: bundle_root.to_string(),
-            batch_rows: 1024,
-        },
-        &mut collector,
-    )
-    .map_err(|message| {
-        EngineRuntimeError::InvalidBundle(format!("cash evidence replay failed closed: {message}"))
-    })?;
     if collector.rows.is_empty() {
         return unsupported(
             "sealed cash_execution_evidence has no row for the requested instrument",
@@ -400,8 +406,12 @@ pub(super) fn execute_retained_with_callbacks(
 
     let stock_basis_rows = if let Some(spec) = &manifest.tables.stock_basis_action_evidence {
         if capability.get("stock_price_basis_policy").is_none() { return unsupported("stock evidence requires explicit stock basis/action policy"); }
-        crate::market_data_kernel::read_stock_basis_rows(&Path::new(bundle_root).join(&spec.path))
-            .map_err(EngineRuntimeError::InvalidBundle)?
+        if let Some(stock) = captured_stock {
+            stock
+        } else {
+            crate::market_data_kernel::read_stock_basis_rows(&Path::new(bundle_root).join(&spec.path))
+                .map_err(EngineRuntimeError::InvalidBundle)?
+        }
     } else { BTreeMap::new() };
     let actions_enabled=crate::cash_quantity_contract::corporate_actions_enabled(capability).map_err(|e|EngineRuntimeError::InvalidRequest(e.to_string()))?;
     if actions_enabled {crate::market_data_kernel::require_stock_action_coverage(&stock_basis_rows).map_err(EngineRuntimeError::InvalidBundle)?;}

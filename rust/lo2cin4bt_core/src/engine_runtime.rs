@@ -719,7 +719,10 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     }));
     source_phase("sealed_source_replay", "started");
     let mut captured = input.engine_request.simulation.cash_quantity_capability.as_ref()
-        .filter(|cap| cap["schema_version"] == "cash_quantity_execution.v5")
+        .filter(|cap| cap["schema_version"] == "cash_quantity_execution.v5"
+            || (cap["schema_version"] == "cash_quantity_execution.v3"
+                && input.engine_request.data_requirements.symbols.len() == 1
+                && crate::runtime_route::is_single_asset_signal_request(&input.engine_request)))
         .map(|_| cash_runtime_v230::portfolio::PortfolioEvidenceSnapshot::new(&input.market_data_bundle, &input.engine_request.data_requirements.symbols, canceled));
     let control = crate::runtime_market_data_view::RuntimeReplayControl {
         canceled, progress: &source_progress, phase_progress: &source_phase,

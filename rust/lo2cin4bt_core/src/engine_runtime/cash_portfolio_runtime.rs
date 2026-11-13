@@ -25,6 +25,18 @@ impl<'a> PortfolioEvidenceSnapshot<'a> {
             stock: BTreeMap::new(),
         }
     }
+
+    pub(super) fn into_single(
+        mut self, content_hash: &str, symbol: &str,
+    ) -> Result<(CashEvidenceCollector, BTreeMap<String, crate::market_data_kernel::StockBasisRow>), EngineRuntimeError> {
+        if (self.canceled)() { return Err(EngineRuntimeError::Canceled); }
+        if self.content_hash != content_hash || self.collectors.len() != 1 {
+            return Err(error("single cash captured source identity differs"));
+        }
+        let collector = self.collectors.remove(symbol)
+            .ok_or_else(|| error("single cash captured source identity differs"))?;
+        Ok((collector, self.stock))
+    }
 }
 impl MarketDataBundleV3ReplayBatchConsumer for PortfolioEvidenceSnapshot<'_> {
     fn consume_validated_batch(&mut self, spec: &TableSpec, batch: &RecordBatch) -> Result<(), String> {
@@ -1032,6 +1044,26 @@ pub(super) fn execute_with_callbacks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_snapshot_rejects_wrong_identity_and_cancellation() {
+        fn snapshot<'a>(canceled: &'a dyn Fn() -> bool) -> PortfolioEvidenceSnapshot<'a> {
+            PortfolioEvidenceSnapshot {
+                canceled, content_hash: "sealed".into(),
+                collectors: BTreeMap::from([("QQQ".into(), CashEvidenceCollector {
+                    target_symbol: "QQQ".into(), ..Default::default()
+                })]), stock: BTreeMap::new(),
+            }
+        }
+        assert!(snapshot(&|| false).into_single("other", "QQQ").is_err());
+        assert!(snapshot(&|| false).into_single("sealed", "SPY").is_err());
+        let mut multiple = snapshot(&|| false);
+        multiple.collectors.insert("SPY".into(), CashEvidenceCollector {
+            target_symbol: "SPY".into(), ..Default::default()
+        });
+        assert!(multiple.into_single("sealed", "QQQ").is_err());
+        assert!(matches!(snapshot(&|| true).into_single("sealed", "QQQ"), Err(EngineRuntimeError::Canceled)));
+        assert!(snapshot(&|| false).into_single("sealed", "QQQ").is_ok());
+    }
     #[test]
     fn shared_wallet_mixed_dividend_policy_and_zero_target() {
         let cap = json!({"price_scale":2,"quantity_scale":0,"money_scale":2,"price_increment":1,"quantity_increment":1,"money_increment":1,
