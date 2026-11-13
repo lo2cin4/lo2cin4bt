@@ -23,6 +23,7 @@ import {
 
 type WfaRow = {
   window_id: number
+  objective?: string | null
   semantic_combo: Record<string, unknown>
   is_sharpe?: number | null
   is_calmar?: number | null
@@ -45,6 +46,7 @@ type WfaRow = {
   selection_rank?: number | null
   selection_metric?: string | number | null
   candidate_count?: number | null
+  rankable_count?: number | null
   wfa_row_type?: string | null
   linked_backtest?: { run_id: string; backtest_id: string } | null
   oos_portfolio?: WfaPortfolioSnapshot | null
@@ -352,8 +354,8 @@ export function WFAPage() {
           'This WFA result was generated before the new metadata existed. The system can infer IS/OOS lengths from the train/test dates in the artifact, but cannot know whether the run used auto sizing, input ratios, or input sizes.',
         )
     : wf(
-        '目前使用設定檔(config)內輸入的視窗(window)數字；系統只會做基本安全修正，例如避免樣本內(IS) + 樣本外(OOS)長度超出資料範圍。',
-        'This run uses the window numbers supplied by the config; the system only applies basic safety corrections, such as preventing IS + OOS from exceeding the available data.',
+        '手動設定的訓練及測試長度不會自動縮小；資料不足時會顯示原因。舊結果依當時規則產生。',
+        'Manual train and test lengths are not silently shortened; insufficient history is reported. Older results follow their original rules.',
       )
   const effectiveWindowText = wf(
     `樣本內(IS) ${windowingMetadata.effective_train_size ?? '-'} / 樣本外(OOS) ${windowingMetadata.effective_test_size ?? '-'} / 步長(step) ${windowingMetadata.effective_step_size ?? '-'}`,
@@ -539,7 +541,7 @@ export function WFAPage() {
   const meanIs = mean(isValues)
   const meanOosIsRatio = ratio(meanOos, meanIs)
   const mostSelectedShare = chartRows.length && mostSelectedCombo ? (mostSelectedCombo.selectedWindowCount ?? mostSelectedCombo.rows.length) / chartRows.length : null
-  const selectionOutcomes: Array<{ window_id: number; objective: string; status: string; reason?: string | null }> = Array.isArray(batchMetadata.selection_outcomes) ? batchMetadata.selection_outcomes : []
+  const selectionOutcomes: Array<{ window_id: number; objective: string; status: string; reason?: string | null; candidate_count?: number | null; rankable_count?: number | null; train_start?: string; train_end?: string; test_start?: string; test_end?: string }> = Array.isArray(batchMetadata.selection_outcomes) ? batchMetadata.selection_outcomes : []
   const notExecuted = selectionOutcomes.filter((item) => item.status === 'not_selected')
   const windowStatuses = new Map<number, 'pass' | 'review' | 'unknown'>()
   rows.forEach((row) => {
@@ -563,6 +565,11 @@ export function WFAPage() {
   const intervalMax = Math.max(...intervalRows.map(({ times }) => times[3]))
   const intervalSpan = intervalMax - intervalMin || 1
   const actualWindowCount = Number(batchMetadata.actual_window_count ?? new Set(rows.map((row) => row.window_id)).size)
+  const researchMode = String(batchMetadata.research_mode || 'unknown')
+  const modeLabel = researchMode === 'is_optimization' ? wf('IS 參數搜尋', 'IS parameter search')
+    : researchMode === 'fixed_parameter_validation' ? wf('固定參數驗證', 'Fixed parameter validation')
+    : researchMode === 'fixed_policy_validation' ? wf('固定策略驗證', 'Fixed policy validation') : wf('未記錄', 'Not recorded')
+  const rankingObjective = rows[0]?.selection_metric || rows[0]?.objective || null
   const verdictStatus = isReadmeDemoPayload ? wf('示範：未驗證', 'Demo: not validated')
     : !rows.length && notExecuted.length ? wf('沒有符合條件的參數', 'No eligible parameters')
     : notExecuted.length ? wf('部分視窗未執行', 'Some windows not executed')
@@ -626,9 +633,13 @@ export function WFAPage() {
       <SectionCard
         title={isRollingValidation ? t('wfa.rollingValidationTitle') : t('wfa.title')}
         subtitle={
-          isRollingValidation
+          researchMode === 'fixed_policy_validation'
             ? wf('每個視窗以固定策略在測試期驗證，不重新選擇參數。', 'Each window validates the fixed strategy in its test period without reselecting parameters.')
-            : wf('每個視窗在訓練期選擇參數，再於測試期驗證。', 'Each window selects parameters in its training period, then validates them in its test period.')
+            : researchMode === 'fixed_parameter_validation'
+              ? wf('每個視窗驗證同一組已設定參數。', 'Each window validates the single configured parameter set.')
+              : researchMode === 'is_optimization'
+                ? wf('每個視窗在訓練期選擇參數，再於測試期驗證。', 'Each window selects parameters in its training period, then validates them in its test period.')
+                : wf('此結果未記錄研究模式。', 'The research mode was not recorded for this result.')
         }
       >
         <div className="selector-shell">
@@ -657,6 +668,13 @@ export function WFAPage() {
           </div>
           <StrategyRulesPanel summary={strategySummary} loading={query.isLoading} className="wfa-strategy-summary" collapsible includeTime />
         </div>
+        <div className="wfa-secondary-line">
+          <span>{wf('研究模式', 'Research mode')}: {modeLabel}</span>
+          <span>{wf('實際視窗', 'Windows')}: {actualWindowCount}</span>
+          <span>{wf('每窗候選數', 'Candidates per window')}: {batchMetadata.search_candidate_count ?? wf('未記錄', 'Not recorded')}</span>
+          <span>{wf('已選參數種類', 'Selected parameter sets')}: {batchMetadata.selected_parameter_set_count ?? wf('未記錄', 'Not recorded')}</span>
+          <span>{wf('排名依據', 'Ranking objective')}: {isRollingValidation ? wf('固定策略', 'Fixed policy') : rankingObjective || wf('未記錄', 'Not recorded')}</span>
+        </div>
         {intervalRows.length > 0 && <div className="wfa-window-flow" aria-label={wf('各視窗訓練及測試日期', 'Train and test dates by window')}>
           <strong>{wf('訓練 / 測試期間', 'Train / test periods')} · {new Date(intervalMin).toISOString().slice(0, 10)} → {new Date(intervalMax).toISOString().slice(0, 10)}</strong>
           <div><span className="wfa-interval-train">　</span> {wf('訓練', 'Train')}　<span className="wfa-interval-test">　</span> {wf('測試', 'Test')}</div>
@@ -668,6 +686,25 @@ export function WFAPage() {
             </div></td>
           </tr>)}</tbody></table>
           {intervalRows.length < chartRows.length && <small>{wf('部分視窗缺少有效日期，未顯示。', 'Some windows lack valid dates and are omitted.')}</small>}
+        </div>}
+        {(chartRows.length > 0 || notExecuted.length > 0) && <div className="wfa-window-flow">
+          <strong>{wf('逐窗結果', 'Window results')}</strong>
+          <table className="data-table"><thead><tr>
+            <th>{wf('視窗', 'Window')}</th><th>{wf('訓練 → 測試', 'Train → test')}</th><th>{wf('已選參數', 'Selected parameters')}</th>
+            <th>IS / OOS {metricLabelEn}</th><th>{wf('搜尋 / 可排名', 'Searched / rankable')}</th><th>{wf('狀態', 'Status')}</th>
+          </tr></thead><tbody>
+            {chartRows.map((row) => <tr key={`selected-${row.window_id}-${row.objective || ''}`}>
+              <td>{row.window_id}</td><td>{row.train_start_date?.slice(0, 10) || '—'} → {row.train_end_date?.slice(0, 10) || '—'}<br />{row.test_start_date?.slice(0, 10) || '—'} → {row.test_end_date?.slice(0, 10) || '—'}</td>
+              <td>{comboLabel(row.semantic_combo || {}, language)}</td><td>{formatMetric(row[isKey])} / {formatMetric(row[oosKey])}</td>
+              <td>{row.candidate_count ?? '—'} / {row.rankable_count ?? '—'}</td>
+              <td>{row.oos_closed_trade_count === 0 ? wf('無平倉交易', 'No closed trades') : row[oosKey] == null ? wf('指標未定義', 'Metric unavailable') : row.review_status === 'Pass' ? t('wfa.pass') : row.review_status === 'Review' ? t('wfa.needsReview') : wf('未記錄', 'Not recorded')}</td>
+            </tr>)}
+            {notExecuted.map((item) => <tr key={`not-selected-${item.window_id}-${item.objective}`}>
+              <td>{item.window_id}</td><td>{item.train_start?.slice(0, 10) || '—'} → {item.train_end?.slice(0, 10) || '—'}<br />{item.test_start?.slice(0, 10) || '—'} → {item.test_end?.slice(0, 10) || '—'}</td>
+              <td>—</td><td>—</td><td>{item.candidate_count ?? '—'} / {item.rankable_count ?? '—'}</td>
+              <td>{item.reason === 'no_eligible_candidates' ? wf('沒有合格候選', 'No eligible candidate') : wf('指標不可排名', 'No rankable metric')} ({item.objective})</td>
+            </tr>)}
+          </tbody></table>
         </div>}
         {legacyGridDetected ? (
           <div className="research-feedback-banner" style={{ marginBottom: '0.75rem' }}>
@@ -697,7 +734,7 @@ export function WFAPage() {
         </>}
         {chartRows.length > 0 && <>
         <div className="section-subheading">
-          {isRollingValidation ? wf('視窗驗證時間線', 'Window Validation Timeline') : wf('視窗最佳參數時間線', 'Window Best-Parameter Timeline')}
+          {isRollingValidation ? wf('視窗驗證時間線', 'Window Validation Timeline') : wf('視窗已選參數時間線', 'Window Selected-Parameter Timeline')}
           <InfoHint label={wf('樣本內/樣本外(IS/OOS)指標', 'IS / OOS Metrics')} body={`${wfaFieldHelp('timeline')}\n\n${metricHelpBody}`} />
         </div>
         <Plot

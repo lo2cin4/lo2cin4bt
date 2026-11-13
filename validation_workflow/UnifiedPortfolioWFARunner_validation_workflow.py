@@ -65,8 +65,9 @@ class UnifiedPortfolioWFAResult:
 
 
 class _NoSelectionOutcome(Exception):
-    def __init__(self, reason):
+    def __init__(self, reason, rankable_count=0):
         self.reason = reason
+        self.rankable_count = rankable_count
         super().__init__(reason)
 
 
@@ -321,6 +322,9 @@ class UnifiedPortfolioWFARunner:
                 )
 
             for objective in self.objectives:
+                outcome_details = {"window_id": window_id, "objective": objective,
+                    "candidate_count": len(candidates),
+                    **{key: str(window[key]) for key in ("train_start", "train_end", "test_start", "test_end")}}
                 for diagnostic, train in zip(diagnostic_rows[-len(train_results):], train_results, strict=True):
                     if train.get('linked_backtest_run_id'):
                         diagnostic.update(linked_backtest_run_id=train['linked_backtest_run_id'],
@@ -335,10 +339,11 @@ class UnifiedPortfolioWFARunner:
                     try:
                         selected = self._select_candidate(train_results, objective)
                     except _NoSelectionOutcome as outcome:
-                        selection_outcomes.append({"window_id":window_id, "objective":objective, "status":"not_selected", "reason":outcome.reason})
+                        selection_outcomes.append({**outcome_details, "status":"not_selected", "reason":outcome.reason, "rankable_count":outcome.rankable_count})
                         continue
                     status = "selected"
-                selection_outcomes.append({"window_id":window_id, "objective":objective, "status":status, "reason":None})
+                selection_outcomes.append({**outcome_details, "status":status, "reason":None,
+                    "rankable_count": selected.get("selection_pool_metadata", {}).get("rankable_count")})
                 child = selected.get("cash_child") or {}
                 request_hash = selected.get("_wfa_train_request_hash") or (child.get("native_request") or {}).get("request_hash")
                 cache_key = (selected["candidate"]["candidate_id"], id(selected["candidate"]),
@@ -2112,6 +2117,7 @@ class UnifiedPortfolioWFARunner:
         ]
         if not selection_pool:
             raise _NoSelectionOutcome("no_rankable_candidates")
+        pool_metadata["rankable_count"] = len(selection_pool)
         ranked = sorted(
             selection_pool,
             key=lambda item: float(item["metrics"][metric_key]),
@@ -2211,6 +2217,7 @@ class UnifiedPortfolioWFARunner:
                 "candidate_budget_seed"
             ),
             "selection_pool_count": pool_metadata.get("pool_count"),
+            "rankable_count": pool_metadata.get("rankable_count"),
             "selection_pool_total_count": pool_metadata.get("total_count"),
             "selection_constraints_applied": pool_metadata.get(
                 "constraints_applied", False

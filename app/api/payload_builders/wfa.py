@@ -100,6 +100,30 @@ class _WfaPayloadMixin:
                 "selected_window_review_count": len({row.get("window_id") for row, status in zip(rows, statuses) if row.get("accepted") is False or status == "review"}),
                 "acceptance_reasons": sorted({str(row.get("acceptance_reasons")) for row in rows if row.get("acceptance_reasons")})}
 
+    @staticmethod
+    def _saved_research_summary(metadata, rows, selected_count):
+        def valid_count(value):
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0 and float(value).is_integer()
+        counts = [v for v in [metadata.get("candidate_count"), *(row.get("candidate_count") for row in rows)] if valid_count(v)]
+        count = counts[0] if counts and all(v == counts[0] for v in counts) else None
+        workflows = {str(v) for v in [metadata.get("workflow"), *(row.get("workflow") for row in rows)] if v}
+        inferred = "unknown"
+        if count is not None and count >= 1:
+            if workflows == {"rolling_validation"} and count == 1:
+                inferred = "fixed_policy_validation"
+            elif workflows and workflows <= {"walk_forward_analysis", "window_is_optimization"}:
+                inferred = "fixed_parameter_validation" if count == 1 else "is_optimization"
+        mode = metadata.get("research_mode")
+        if mode not in {"is_optimization", "fixed_parameter_validation", "fixed_policy_validation"}:
+            mode = inferred
+        elif ((counts and count is None)
+              or (count is not None and ((mode == "is_optimization" and count <= 1)
+                  or (mode in {"fixed_parameter_validation", "fixed_policy_validation"} and count != 1)))
+              or (workflows and (inferred == "unknown" or mode != inferred))):
+            mode = "unknown"
+        return {"research_mode": mode, "search_candidate_count": int(count) if valid_count(count) else None,
+                "selected_parameter_set_count": selected_count}
+
     def ensure_wfa_dashboard_payload(
         self,
         run_id: str,
@@ -112,7 +136,7 @@ class _WfaPayloadMixin:
             if (
                 isinstance(cached_payload, dict)
                 and cached_payload.get("schema_version") == WFA_DASHBOARD_SCHEMA_VERSION
-                and cached_payload.get("projection_revision") == "saved_window_verdict.v2"
+                and cached_payload.get("projection_revision") == "saved_window_verdict.v3"
                 and self._payload_source_refs_exist(cached_payload)
                 and all(str(source) in cached_payload.get('artifact_source_refs', [])
                     for source in self._artifact_paths(run_id, 'wfa_candidate_diagnostics_parquet'))
@@ -245,6 +269,7 @@ class _WfaPayloadMixin:
                     "selection_pool_count": self._as_float(
                         record.get("selection_pool_count")
                     ),
+                    "rankable_count": self._as_float(record.get("rankable_count")),
                     "selection_pool_total_count": self._as_float(
                         record.get("selection_pool_total_count")
                     ),
@@ -417,6 +442,7 @@ class _WfaPayloadMixin:
             "review_mode": "run_center_wfa",
             "pack_strategy": None,
             "candidate_count": len(grouped_rows),
+            **self._saved_research_summary(wfa_metadata, rows, len(grouped_rows)),
             "source_row_count": source_row_count,
             "selected_row_count": len(rows),
             "diagnostic_row_count": len(diagnostic_rows),
@@ -508,7 +534,7 @@ class _WfaPayloadMixin:
             }
         payload = {
             "schema_version": WFA_DASHBOARD_SCHEMA_VERSION,
-            "projection_revision": "saved_window_verdict.v2",
+            "projection_revision": "saved_window_verdict.v3",
             "contract_id": "lo2cin4bt-app-wfa-dashboard-payload-v1",
             "run_id": run_id,
             "objective": objective,
