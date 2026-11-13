@@ -56,4 +56,3 @@ def test_valuation_projection_preserves_checks_and_shared_rows(tmp_path: Path, m
     assert len(shared_rows) == 5
     assert all(row["unrelated_extra"] == "retained for shared wallet" for row in shared_rows)
 
-
