@@ -91,3 +91,151 @@ def test_stalled_backtest_still_terminates_the_service():
     finally:
         process.finish.set()
         client.close()
+
+class ControlledService(ConcurrentService):
+    def __init__(self):
+        super().__init__()
+        self.written = threading.Event()
+
+    def write(self, value):
+        result = super().write(value)
+        self.written.set()
+        return result
+
+
+def test_old_reader_eof_preserves_new_generation_pending():
+    old, new = ControlledService(), ControlledService()
+    client = EngineServiceClient(lambda: new, availability_check=lambda: True)
+    reader = threading.Thread(target=client._reader_loop, args=(old,))
+    reader.start()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(client.request, 'execute_engine_request', {}, request_id='new', timeout=2)
+            assert new.written.wait(1)
+            old.responses.put(None)
+            reader.join(1)
+            new.respond('new', {'generation': 'new'})
+            assert future.result(timeout=1) == {'generation': 'new'}
+    finally:
+        old.responses.put(None)
+        client.close()
+        reader.join(1)
+
+
+def test_invalid_old_reader_reaps_only_old_process():
+    old, new = ControlledService(), ControlledService()
+    client = EngineServiceClient(lambda: new, availability_check=lambda: True)
+    reader = threading.Thread(target=client._reader_loop, args=(old,))
+    reader.start()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(client.request, 'execute_engine_request', {}, request_id='new', timeout=2)
+            assert new.written.wait(1)
+            old.responses.put('not-json\n')
+            reader.join(1)
+            assert old.poll() is not None
+            assert new.poll() is None
+            new.respond('new', {'generation': 'new'})
+            assert future.result(timeout=1) == {'generation': 'new'}
+    finally:
+        old.responses.put(None)
+        client.close()
+        reader.join(1)
+
+
+def test_readiness_eof_wakes_without_lifecycle_lock_wait():
+    process = ControlledService()
+    client = EngineServiceClient(lambda: process, availability_check=lambda: True, readiness_timeout=5)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(client.start)
+        assert process.written.wait(1)
+        process.responses.put(None)
+        with pytest.raises(Exception) as error:
+            future.result(timeout=1)
+        assert getattr(error.value, 'code', None) == 'service_exited'
+
+
+def test_old_finally_preserves_new_generation_active_id():
+    old, new = ControlledService(), ControlledService()
+    client = EngineServiceClient(lambda: old, availability_check=lambda: True)
+    gate, release = threading.Event(), threading.Event()
+    original_write = client._write
+    def blocked_write(process, envelope, **kwargs):
+        if process is old:
+            gate.set()
+            assert release.wait(2)
+            raise RuntimeError('old write ended')
+        return original_write(process, envelope, **kwargs)
+    client._write = blocked_write
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(client.request, 'execute_engine_request', {}, request_id='same', timeout=2)
+            assert gate.wait(1)
+            with client._lifecycle_lock:
+                client._process = new
+                with client._pending_lock:
+                    client._pending.pop('same')
+                    client._active_worker_requests.discard('same')
+            second = pool.submit(client.request, 'execute_engine_request', {}, request_id='same', timeout=2)
+            assert new.written.wait(1)
+            release.set()
+            with pytest.raises(RuntimeError, match='old write ended'):
+                first.result(timeout=1)
+            with client._pending_lock:
+                assert 'same' in client._active_worker_requests
+            new.respond('same', {'generation': 'new'})
+            # new was inserted directly, so start its real reader here.
+            reader = threading.Thread(target=client._reader_loop, args=(new,))
+            reader.start()
+            assert second.result(timeout=1) == {'generation': 'new'}
+    finally:
+        release.set()
+        old.finish.set()
+        new.finish.set()
+        old.terminate()
+        client.close()
+        if "reader" in locals():
+            reader.join(1)
+
+
+def test_old_request_timeout_does_not_close_new_generation():
+    old, new = ControlledService(), ControlledService()
+    client = EngineServiceClient(lambda: old, availability_check=lambda: True)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(client.request, 'execute_engine_request', {}, request_id='old-timeout', timeout=1)
+            assert old.written.wait(1)
+            with client._lifecycle_lock:
+                client._process = new
+            reader = threading.Thread(target=client._reader_loop, args=(new,), daemon=True)
+            reader.start()
+            with pytest.raises(subprocess.TimeoutExpired):
+                future.result(timeout=3)
+            assert new.poll() is None
+            assert new.cancelled == []
+    finally:
+        old.terminate()
+        client.close()
+
+
+def test_old_timeout_does_not_restart_exited_generation():
+    old, replacement = ControlledService(), ControlledService()
+    factory_calls = []
+    def factory():
+        factory_calls.append(True)
+        return old if len(factory_calls) == 1 else replacement
+    client = EngineServiceClient(factory, availability_check=lambda: True)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(client.request, 'execute_engine_request', {}, request_id='old', timeout=1)
+            assert old.written.wait(1)
+            # Simulate process exit while deliberately withholding stdout EOF.
+            old.returncode = 0
+            with pytest.raises(subprocess.TimeoutExpired):
+                future.result(timeout=3)
+            assert len(factory_calls) == 1
+            assert replacement.poll() is None
+    finally:
+        old.finish.set()
+        old.responses.put(None)
+        client.close()

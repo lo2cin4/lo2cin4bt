@@ -78,7 +78,7 @@ class EngineServiceClient:
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._process: Optional[subprocess.Popen[str]] = None
-        self._pending: Dict[str, queue.Queue[Dict[str, Any]]] = {}
+        self._pending: Dict[str, tuple[subprocess.Popen[str], queue.Queue[Dict[str, Any]]]] = {}
         self._active_worker_requests: set[str] = set()
         self._recent_stderr: deque[str] = deque(maxlen=100)
         self._write_trace: deque[Dict[str, Any]] = deque(maxlen=100)
@@ -112,7 +112,7 @@ class EngineServiceClient:
                 return process
             if process is not None:
                 self._process = None
-                self._fail_pending("service_exited", "Rust engine service exited")
+                self._fail_pending(process, "service_exited", "Rust engine service exited")
             process = self._process_factory()
             if process.stdout is None or process.stdin is None:
                 self._terminate_process(process)
@@ -148,8 +148,7 @@ class EngineServiceClient:
         timeout_seconds = max(1, int(timeout))
         request_id = f"python-readiness-{uuid.uuid4().hex}"
         response_queue: queue.Queue[Dict[str, Any]] = queue.Queue()
-        with self._pending_lock:
-            self._pending[request_id] = response_queue
+        self._register_pending(process, request_id, response_queue)
         envelope = {
             "protocol_version": self.protocol_version,
             "request_id": request_id,
@@ -181,8 +180,7 @@ class EngineServiceClient:
                     f"Rust engine service readiness returned status={status or '<missing>'}"
                 )
         finally:
-            with self._pending_lock:
-                self._pending.pop(request_id, None)
+            self._remove_pending(process, request_id)
 
     def execute(
         self,
@@ -296,26 +294,21 @@ class EngineServiceClient:
         workload_context: Optional[Mapping[str, Any]] = None,
         idle_heartbeat_timeout: int | None = None,
         cancel_on_timeout: bool = True,
+        _expected_process: Optional[subprocess.Popen[str]] = None,
     ) -> Any:
-        process = self.start()
-        abort_timed_out_request = (
-            self._cancel_request_best_effort
-            if command == "execute" and operation in REQUEST_SCOPED_TIMEOUT_OPERATIONS
-            else self._abort_timed_out_request
-        )
+        process = self.start() if _expected_process is None else _expected_process
+        def abort_timed_out_request(request_id: str) -> None:
+            if command == "execute" and operation in REQUEST_SCOPED_TIMEOUT_OPERATIONS:
+                self._cancel_request_best_effort(request_id, process=process)
+            else:
+                self._abort_timed_out_request(request_id, process=process)
+
         resolved_request_id = request_id or f"python-{uuid.uuid4().hex}"
         response_queue: queue.Queue[Dict[str, Any]] = queue.Queue()
-        with self._pending_lock:
-            if resolved_request_id in self._pending:
-                raise ValueError(f"duplicate engine request_id: {resolved_request_id}")
-            self._pending[resolved_request_id] = response_queue
-            if command in {
-                "execute",
-                "execute_engine_request",
-                "execute_engine_request_batch",
-                "validate_engine_request",
-            }:
-                self._active_worker_requests.add(resolved_request_id)
+        self._register_pending(
+            process, resolved_request_id, response_queue,
+            worker=command in {"execute", "execute_engine_request", "execute_engine_request_batch", "validate_engine_request"},
+        )
 
         envelope = {
             "protocol_version": self.protocol_version,
@@ -428,11 +421,9 @@ class EngineServiceClient:
                     raise RuntimeError(f"unknown Rust engine service status: {status}")
                 return response.get("result")
         finally:
-            with self._pending_lock:
-                self._pending.pop(resolved_request_id, None)
-                self._active_worker_requests.discard(resolved_request_id)
+            self._remove_pending(process, resolved_request_id)
 
-    def cancel_request(self, request_id: str, *, timeout: int = 2) -> bool:
+    def cancel_request(self, request_id: str, *, timeout: int = 2, _expected_process=None) -> bool:
         target = str(request_id or "").strip()
         if not target:
             return False
@@ -442,19 +433,22 @@ class EngineServiceClient:
                 {"target_request_id": target},
                 timeout=timeout,
                 cancel_on_timeout=False,
+                _expected_process=_expected_process,
             )
         except Exception:
             return False
         return isinstance(result, dict) and bool(result.get("accepted"))
 
-    def _cancel_request_best_effort(self, request_id: str) -> None:
-        self.cancel_request(request_id, timeout=2)
+    def _cancel_request_best_effort(self, request_id: str, *, process=None) -> None:
+        self.cancel_request(request_id, timeout=2, _expected_process=process)
 
-    def _abort_timed_out_request(self, request_id: str) -> None:
-        """Prevent stalled execution from overlapping the next service request."""
-
-        self._cancel_request_best_effort(request_id)
-        self.close()
+    def _abort_timed_out_request(self, request_id: str, *, process) -> None:
+        """Cancel and terminate only the service that owned the stalled request."""
+        self._cancel_request_best_effort(request_id, process=process)
+        with self._lifecycle_lock:
+            if self._process is process:
+                self._process = None
+        self._terminate_process(process)
 
     def cancel_all(self, *, timeout: int = 2) -> list[str]:
         with self._pending_lock:
@@ -571,19 +565,24 @@ class EngineServiceClient:
         stdout = process.stdout
         if stdout is None:
             return
+        invalid_frame = False
         try:
             for line in stdout:
                 decode_started = time.perf_counter()
                 try:
                     response = json.loads(line)
                 except json.JSONDecodeError:
+                    invalid_frame = True
                     self._fail_pending(
+                        process,
                         "invalid_service_response",
                         "Rust engine service emitted invalid JSON",
                     )
                     break
                 if not isinstance(response, dict):
+                    invalid_frame = True
                     self._fail_pending(
+                        process,
                         "invalid_service_response",
                         "Rust engine service response must be a JSON object",
                     )
@@ -602,13 +601,15 @@ class EngineServiceClient:
                 request_id = str(response.get("request_id") or "")
                 with self._pending_lock:
                     target = self._pending.get(request_id)
-                if target is not None:
-                    target.put(response)
+                if target is not None and target[0] is process:
+                    target[1].put(response)
         finally:
-            self._fail_pending("service_exited", "Rust engine service exited")
+            self._fail_pending(process, "service_exited", "Rust engine service exited")
             with self._lifecycle_lock:
                 if self._process is process:
                     self._process = None
+            if invalid_frame and process.poll() is None:
+                self._terminate_process(process)
 
     def _stderr_loop(self, stderr: Any) -> None:
         try:
@@ -619,9 +620,27 @@ class EngineServiceClient:
         except (OSError, ValueError):
             return
 
-    def _fail_pending(self, code: str, message: str) -> None:
+    def _register_pending(self, process, request_id, response_queue, *, worker=False) -> None:
+        with self._lifecycle_lock:
+            if self._process is not process or process.poll() is not None:
+                raise EngineServiceError("service_exited", "Rust engine service exited", retryable=True)
+            with self._pending_lock:
+                if request_id in self._pending:
+                    raise ValueError(f"duplicate engine request_id: {request_id}")
+                self._pending[request_id] = (process, response_queue)
+                if worker:
+                    self._active_worker_requests.add(request_id)
+
+    def _remove_pending(self, process, request_id) -> None:
         with self._pending_lock:
-            targets = list(self._pending.values())
+            entry = self._pending.get(request_id)
+            if entry is not None and entry[0] is process:
+                self._pending.pop(request_id)
+                self._active_worker_requests.discard(request_id)
+
+    def _fail_pending(self, process, code: str, message: str) -> None:
+        with self._pending_lock:
+            targets = [target for owner, target in self._pending.values() if owner is process]
         frame = {
             "status": "error",
             "error": {"code": code, "message": message, "retryable": True},

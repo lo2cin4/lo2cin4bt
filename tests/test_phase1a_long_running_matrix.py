@@ -67,10 +67,11 @@ def test_missing_heartbeat_fails_closed_without_overall_deadline(monkeypatch: An
         availability_check=lambda: True,
     )
     process = Process()
+    client._process = process
     monkeypatch.setattr(client, "start", lambda: process)
     monkeypatch.setattr(client, "_write", lambda *_args, **_kwargs: None)
     aborted: list[str] = []
-    monkeypatch.setattr(client, "_abort_timed_out_request", aborted.append)
+    monkeypatch.setattr(client, "_abort_timed_out_request", lambda request_id, *, process: aborted.append(request_id))
 
     with pytest.raises(EngineServiceTimeoutError) as exc_info:
         client.request(

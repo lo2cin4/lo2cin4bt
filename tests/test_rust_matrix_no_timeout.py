@@ -46,12 +46,13 @@ def test_engine_request_without_timeout_waits_for_completion_without_deadline(
     )
     process = Process()
     envelope: dict[str, Any] = {}
+    client._process = process
     monkeypatch.setattr(client, "start", lambda: process)
 
     def write(_process: Process, value: dict[str, Any]) -> None:
         envelope.update(value)
         with client._pending_lock:
-            response_queue = client._pending[value["request_id"]]
+            _, response_queue = client._pending[value["request_id"]]
         response_queue.put({"status": "ok", "result": {"completed": True}})
 
     monkeypatch.setattr(client, "_write", write)
