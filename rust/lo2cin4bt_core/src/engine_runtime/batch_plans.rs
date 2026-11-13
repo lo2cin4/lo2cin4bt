@@ -417,6 +417,17 @@ pub(super) fn execute_cash_quantity_batch(
     }
     let total = input.engine_requests.len();
     let mut results = Vec::with_capacity(total);
+    let reuse_source = input.market_data_bundle.execution_stream.account_inputs.is_none()
+        && input.result_materialization == ResultMaterializationV1::Full
+        && input.engine_requests.iter().all(|request|
+            request.workflow.workflow_id == crate::config::WorkflowId::WalkForwardAnalysis
+            && request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow
+            && request.data_requirements.symbols.len() == 1
+            && crate::runtime_route::is_single_asset_signal_request(request)
+            && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c|
+                c["schema_version"] == "cash_quantity_execution.v3"
+                && c["execution_timing"]["mode"] == "next_bar_open_proxy"));
+    let mut prepared = None;
     for (index, request) in input.engine_requests.iter().enumerate() {
         if canceled() {
             return Err(EngineRuntimeError::Canceled);
@@ -424,7 +435,7 @@ pub(super) fn execute_cash_quantity_batch(
         progress(
             serde_json::json!({"request_id":request_id,"stage":"backtester","phase":"cash_candidate_started","candidate_completed":index,"candidate_total":total,"candidate_id":request.strategy.strategy_id,"last_heartbeat_at":chrono::Utc::now().to_rfc3339()}),
         );
-        let result = execute_engine_request_v3_retained_with_callbacks(
+        let result = execute_engine_request_v3_with_batch_source(
             EngineRequestExecutionV3Input {
                 engine_request: request.clone(),
                 market_data_bundle: input.market_data_bundle.clone(),
@@ -435,6 +446,7 @@ pub(super) fn execute_cash_quantity_batch(
             input.result_materialization,
             canceled,
             progress,
+            if reuse_source { Some(&mut prepared) } else { None },
         )?;
         results.push(result);
         progress(

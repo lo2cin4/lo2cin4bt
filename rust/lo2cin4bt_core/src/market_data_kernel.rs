@@ -46,6 +46,7 @@ use recovery::*;
 mod replay;
 pub use replay::replay_market_data_bundle_v3;
 pub(crate) use replay::{replay_market_data_bundle_v3_with_consumer, replay_market_data_bundle_v3_with_cancellation};
+pub(crate) use replay::{cash_batch_source_fingerprint, verify_cash_batch_source_fingerprint};
 use replay::*;
 pub(crate) use replay::cash_v3_price_matches_parent;
 mod seal;

@@ -608,11 +608,27 @@ pub fn execute_engine_request_v3_with_callbacks(
     )
 }
 
+struct CashBatchPreparedSource {
+    base: RuntimeMarketDataBundle,
+    evidence: cash_runtime_v230::SharedSingleCashEvidence,
+    fingerprint: Vec<(String, String)>,
+}
+
 pub fn execute_engine_request_v3_retained_with_callbacks(
     input: EngineRequestExecutionV3Input,
     materialization: ResultMaterializationV1,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
+    execute_engine_request_v3_with_batch_source(input, materialization, canceled, progress, None)
+}
+
+fn execute_engine_request_v3_with_batch_source(
+    input: EngineRequestExecutionV3Input,
+    materialization: ResultMaterializationV1,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+    mut prepared: Option<&mut Option<CashBatchPreparedSource>>,
 ) -> Result<Value, EngineRuntimeError> {
     if materialization == ResultMaterializationV1::SummaryOnly
         && (input
@@ -718,6 +734,21 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
         "state": state, "candidate_completed": 0, "candidate_total": 1,
     }));
     source_phase("sealed_source_replay", "started");
+    let fingerprint = if let Some(Some(shared)) = prepared.as_deref() {
+        source_phase("cash_batch_source_hash", "started");
+        crate::market_data_kernel::verify_cash_batch_source_fingerprint(
+            &input.market_data_bundle, &input.market_data_bundle_root, canceled, &shared.fingerprint,
+        ).map_err(|e| if canceled() { EngineRuntimeError::Canceled } else { EngineRuntimeError::InvalidBundle(e) })?;
+        source_phase("cash_batch_source_hash", "completed");
+        None
+    } else if prepared.is_some() {
+        source_phase("cash_batch_source_hash", "started");
+        let value = crate::market_data_kernel::cash_batch_source_fingerprint(
+            &input.market_data_bundle, &input.market_data_bundle_root, canceled,
+        ).map_err(|e| if canceled() { EngineRuntimeError::Canceled } else { EngineRuntimeError::InvalidBundle(e) })?;
+        source_phase("cash_batch_source_hash", "completed");
+        Some(value)
+    } else { None };
     let mut captured = input.engine_request.simulation.cash_quantity_capability.as_ref()
         .filter(|cap| cap["schema_version"] == "cash_quantity_execution.v5"
             || (cap["schema_version"] == "cash_quantity_execution.v3"
@@ -727,7 +758,13 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     let control = crate::runtime_market_data_view::RuntimeReplayControl {
         canceled, progress: &source_progress, phase_progress: &source_phase,
     };
-    let base_result = if let Some(snapshot) = captured.as_mut() {
+    let base_result = if let Some(Some(shared)) = prepared.as_deref() {
+        source_phase("cash_batch_source_reuse", "started");
+        RuntimeMarketDataBundle::validate_cash_batch_source_request(&input.engine_request, &input.market_data_bundle)
+            .map_err(EngineRuntimeError::InvalidBundle)?;
+        source_phase("cash_batch_source_reuse", "completed");
+        Ok(shared.base.clone())
+    } else if let Some(snapshot) = captured.as_mut() {
         RuntimeMarketDataBundle::from_v3_base_with_fanout(
             &input.engine_request, &input.market_data_bundle, &input.market_data_bundle_root,
             &mut operation_counts, control, snapshot,
@@ -743,6 +780,23 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     } else {
         EngineRuntimeError::SealedExecutionIdentityMismatch(message)
     })?;
+    if let Some(slot) = prepared.as_deref_mut() {
+        if slot.is_none() {
+            source_phase("cash_batch_source_hash", "started");
+            let after = crate::market_data_kernel::cash_batch_source_fingerprint(
+                &input.market_data_bundle, &input.market_data_bundle_root, canceled,
+            ).map_err(|e| if canceled() { EngineRuntimeError::Canceled } else { EngineRuntimeError::InvalidBundle(e) })?;
+            source_phase("cash_batch_source_hash", "completed");
+            if Some(&after) != fingerprint.as_ref() {
+                return Err(EngineRuntimeError::InvalidBundle("cash batch source bytes changed during replay".into()));
+            }
+            let evidence = cash_runtime_v230::SharedSingleCashEvidence::from_snapshot(
+                captured.take().ok_or_else(|| EngineRuntimeError::InvalidBundle("cash batch evidence missing".into()))?,
+                &sealed_content_hash, &input.engine_request.data_requirements.symbols[0],
+            )?;
+            *slot = Some(CashBatchPreparedSource { base: base_bundle.clone(), evidence, fingerprint: after });
+        }
+    }
     source_phase("sealed_source_replay", "completed");
     let admission = if projection_admission_required(&input.engine_request) {
         Some(
@@ -820,6 +874,7 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
             progress,
             captured,
             outside_window_next.as_ref(),
+            prepared.as_deref().and_then(|slot| slot.as_ref()).map(|value| &value.evidence),
         )?;
         attach_execution_identities(
             &mut result,

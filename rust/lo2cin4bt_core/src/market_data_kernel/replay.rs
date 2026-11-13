@@ -1,6 +1,41 @@
 use super::*;
 use arrow_array::Int64Array;
 
+/// Recheck the actual files behind one sealed cash batch snapshot.
+pub(crate) fn cash_batch_source_fingerprint(
+    manifest: &MarketDataBundleV3, bundle_root: &str, canceled: &dyn Fn() -> bool,
+) -> Result<Vec<(String, String)>, String> {
+    validate_manifest_contract(manifest)?;
+    if manifest.execution_stream.account_inputs.is_some() {
+        return Err("cash batch source reuse does not support account inputs".into());
+    }
+    let root = Path::new(bundle_root).canonicalize().map_err(|e| e.to_string())?;
+    if !root.is_dir() { return Err("bundle_root must be a directory".into()); }
+    let mut checkpoint = || if canceled() { Err("runtime_source_preparation_canceled".into()) } else { Ok(()) };
+    let mut fingerprints = Vec::new();
+    for spec in flattened_tables(manifest) {
+        checkpoint()?;
+        super::stock_share_units::verify_derivation_input_with_checkpoint(&root, spec, &mut checkpoint)?;
+        let path = safe_bundle_path(&root, &spec.path)?;
+        let digest = sha256_file_with_checkpoint(&path, &mut checkpoint)?;
+        fingerprints.push((spec.path.clone(), digest));
+    }
+    if recompute_seal_hash(manifest)? != manifest.seal.content_hash {
+        return Err("MarketDataBundle v3 canonical seal content_hash mismatch".into());
+    }
+    Ok(fingerprints)
+}
+
+pub(crate) fn verify_cash_batch_source_fingerprint(
+    manifest: &MarketDataBundleV3, bundle_root: &str, canceled: &dyn Fn() -> bool,
+    expected: &[(String, String)],
+) -> Result<(), String> {
+    if cash_batch_source_fingerprint(manifest, bundle_root, canceled)? != expected {
+        return Err("cash batch source bytes changed".into());
+    }
+    Ok(())
+}
+
 pub fn replay_market_data_bundle_v3(
     input: MarketDataBundleV3ReplayInput,
 ) -> Result<MarketDataBundleV3ReplayReport, String> {
@@ -1180,6 +1215,32 @@ mod cash_evidence_v3_tests {
 mod cancellation_tests {
     use super::*;
     use std::{cell::Cell, collections::BTreeSet};
+
+    #[test]
+    #[ignore = "requires LO2CIN4BT_REPLAY_TEST_MANIFEST sealed source; no financial run"]
+    fn cash_batch_fingerprint_rejects_source_change_and_cancellation() {
+        let manifest_path = PathBuf::from(std::env::var("LO2CIN4BT_REPLAY_TEST_MANIFEST").expect("explicit sealed fixture required"));
+        let source = manifest_path.parent().unwrap();
+        let manifest: MarketDataBundleV3 = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        for spec in flattened_tables(&manifest) {
+            let mut paths = vec![spec.path.as_str()];
+            if let Some(input) = &spec.source_derivation_input { paths.push(input.path.as_str()); }
+            for path in paths {
+                let dest = temp.path().join(path);
+                std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                std::fs::copy(source.join(path), dest).unwrap();
+            }
+        }
+        let root = temp.path().to_string_lossy().to_string();
+        let expected = cash_batch_source_fingerprint(&manifest, &root, &|| false).unwrap();
+        verify_cash_batch_source_fingerprint(&manifest, &root, &|| false, &expected).unwrap();
+        assert!(cash_batch_source_fingerprint(&manifest, &root, &|| true).unwrap_err().contains("canceled"));
+        let target = temp.path().join(&flattened_tables(&manifest)[0].path);
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(target).unwrap().write_all(b"changed").unwrap();
+        assert!(verify_cash_batch_source_fingerprint(&manifest, &root, &|| false, &expected).unwrap_err().contains("changed"));
+    }
 
     #[test]
     #[ignore = "requires LO2CIN4BT_REPLAY_TEST_MANIFEST sealed source; no financial run"]

@@ -393,6 +393,24 @@ impl RuntimeMarketDataBundle {
         Self::from_v3_base_for_account(request, manifest, bundle_root, counts, false, Some(control), None)
     }
 
+    pub(crate) fn validate_cash_batch_source_request(
+        request: &EngineRequestV2, manifest: &MarketDataBundleV3,
+    ) -> Result<(), String> {
+        validate_runtime_request_coverage(request, manifest)?;
+        validate_v3_reference_identity_binding(request, manifest)?;
+        let stream = request.data_requirements.bar_time.streams.iter()
+            .find(|stream| stream.stream_id == request.strategy.stream_binding.execution_stream_id)
+            .ok_or_else(|| "v3 runtime execution stream is missing from EngineRequest".to_string())?;
+        let session = &request.data_requirements.bar_time.session_model;
+        runtime_execution_stream_from_v3(ExecutionRequestIdentity {
+            stream, provider: &request.data_requirements.provider,
+            symbols: &request.data_requirements.symbols, calendar: &session.calendar_id,
+            timezone: &session.timezone, session_scope: session.session_scope,
+            price_basis: request.data_requirements.bar_time.price_model.price_basis,
+        }, &manifest.execution_stream)?;
+        Ok(())
+    }
+
     pub(crate) fn from_v3_base_with_fanout<'a>(
         request: &EngineRequestV2, manifest: &MarketDataBundleV3, bundle_root: &str,
         counts: &mut RuntimeMarketDataOperationCounts, control: RuntimeReplayControl<'a>,

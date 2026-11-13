@@ -92,6 +92,22 @@ pub(super) struct CashEvidenceCollector {
     seen_quotes: usize,
 }
 
+pub(super) struct SharedSingleCashEvidence {
+    collector: CashEvidenceCollector,
+    stock: BTreeMap<String, crate::market_data_kernel::StockBasisRow>,
+}
+
+impl SharedSingleCashEvidence {
+    pub(super) fn from_snapshot(
+        snapshot: portfolio::PortfolioEvidenceSnapshot<'_>, content_hash: &str, symbol: &str,
+    ) -> Result<Self, EngineRuntimeError> {
+        let (mut collector, stock) = snapshot.into_single(content_hash, symbol)?;
+        collector.rows.sort_by_key(|row| (row.event_ns, row.sequence));
+        collector.quotes.sort_by_key(|row| (row.event_ns, row.sequence));
+        Ok(Self { collector, stock })
+    }
+}
+
 impl MarketDataBundleV3ReplayBatchConsumer for CashEvidenceCollector {
     fn consume_validated_batch(
         &mut self,
@@ -264,7 +280,7 @@ pub(super) fn execute_retained(
     materialization: ResultMaterializationV1,
 ) -> Result<Value, EngineRuntimeError> {
     execute_retained_with_callbacks(request, bundle, manifest, bundle_root,
-        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {}, None, None)
+        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {}, None, None, None)
 }
 
 pub(super) fn execute_retained_with_callbacks(
@@ -275,6 +291,7 @@ pub(super) fn execute_retained_with_callbacks(
     canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value),
     captured: Option<portfolio::PortfolioEvidenceSnapshot<'_>>,
     outside_window_next: Option<&OutsideWindowNextBar>,
+    shared: Option<&SharedSingleCashEvidence>,
 ) -> Result<Value, EngineRuntimeError> {
     request.validate().map_err(runtime_request_error)?;
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap|cap["schema_version"]=="cash_quantity_execution.v5") {
@@ -352,9 +369,11 @@ pub(super) fn execute_retained_with_callbacks(
     let target = exact_target_weight(request)?;
     let target_enabled = target == 1;
     let asset = request.data_requirements.symbols[0].clone();
-    let (mut collector, captured_stock) = if let Some(snapshot) = captured {
+    let (mut owned_collector, owned_stock) = if shared.is_some() {
+        (None, None)
+    } else if let Some(snapshot) = captured {
         let (collector, stock) = snapshot.into_single(&manifest.seal.content_hash, &asset)?;
-        (collector, Some(stock))
+        (Some(collector), Some(stock))
     } else {
         let mut collector = CashEvidenceCollector {
             target_symbol: asset.clone(),
@@ -371,19 +390,20 @@ pub(super) fn execute_retained_with_callbacks(
         .map_err(|message| {
             EngineRuntimeError::InvalidBundle(format!("cash evidence replay failed closed: {message}"))
         })?;
-        (collector, None)
+        (Some(collector), None)
     };
+    if let Some(collector) = owned_collector.as_mut() {
+        collector.rows.sort_by_key(|row| (row.event_ns, row.sequence));
+        collector.quotes.sort_by_key(|row| (row.event_ns, row.sequence));
+    }
+    let collector = shared.map(|value| &value.collector)
+        .or(owned_collector.as_ref())
+        .ok_or_else(|| EngineRuntimeError::InvalidBundle("cash collector missing".into()))?;
     if collector.rows.is_empty() {
         return unsupported(
             "sealed cash_execution_evidence has no row for the requested instrument",
         );
     }
-    collector
-        .rows
-        .sort_by_key(|row| (row.event_ns, row.sequence));
-    collector
-        .quotes
-        .sort_by_key(|row| (row.event_ns, row.sequence));
     if quote_runtime {
         validate_v2_capacity_evidence(
             &collector.rows,
@@ -404,15 +424,20 @@ pub(super) fn execute_retained_with_callbacks(
         validate_evidence(&collector.rows, &asset, capability)?;
     }
 
-    let stock_basis_rows = if let Some(spec) = &manifest.tables.stock_basis_action_evidence {
-        if capability.get("stock_price_basis_policy").is_none() { return unsupported("stock evidence requires explicit stock basis/action policy"); }
-        if let Some(stock) = captured_stock {
-            stock
-        } else {
-            crate::market_data_kernel::read_stock_basis_rows(&Path::new(bundle_root).join(&spec.path))
-                .map_err(EngineRuntimeError::InvalidBundle)?
-        }
-    } else { BTreeMap::new() };
+    let stock_spec = manifest.tables.stock_basis_action_evidence.as_ref();
+    if stock_spec.is_some() && capability.get("stock_price_basis_policy").is_none() {
+        return unsupported("stock evidence requires explicit stock basis/action policy");
+    }
+    let captured_stock = shared.map(|value| &value.stock).or(owned_stock.as_ref());
+    let loaded_stock = if let Some(spec) = stock_spec.filter(|_| captured_stock.is_none()) {
+        Some(crate::market_data_kernel::read_stock_basis_rows(&Path::new(bundle_root).join(&spec.path))
+            .map_err(EngineRuntimeError::InvalidBundle)?)
+    } else { None };
+    let empty_stock = BTreeMap::new();
+    let stock_basis_rows = if stock_spec.is_none() { &empty_stock } else {
+        captured_stock.or(loaded_stock.as_ref())
+            .ok_or_else(|| EngineRuntimeError::InvalidBundle("cash stock evidence missing".into()))?
+    };
     let actions_enabled=crate::cash_quantity_contract::corporate_actions_enabled(capability).map_err(|e|EngineRuntimeError::InvalidRequest(e.to_string()))?;
     if actions_enabled {crate::market_data_kernel::require_stock_action_coverage(&stock_basis_rows).map_err(EngineRuntimeError::InvalidBundle)?;}
     super::cash_corporate_actions::validate_stock_action_sources(&stock_basis_rows,capability)?;
