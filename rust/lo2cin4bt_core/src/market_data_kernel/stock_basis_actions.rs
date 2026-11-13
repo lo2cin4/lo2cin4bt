@@ -8,14 +8,28 @@ pub(crate) struct StockBasisRow {
     pub quote_close: f64, pub quote_volume: f64, pub adj_close: Option<f64>, pub dividends: Option<f64>, pub stock_splits: Option<f64>, pub source_basis: String,
     pub basis_asof: String,
 }
+pub(crate) fn for_each_cancellable_batch<I, F>(mut reader: I, canceled: &dyn Fn() -> bool, mut visit: F) -> Result<(), String>
+where I: Iterator<Item = Result<RecordBatch, arrow_schema::ArrowError>>,
+      F: FnMut(&RecordBatch) -> Result<(), String> {
+    loop {
+        if canceled() { return Err("canceled".into()); }
+        let Some(batch) = reader.next() else { break; };
+        visit(&batch.map_err(|e| e.to_string())?)?;
+    }
+    if canceled() { return Err("canceled".into()); }
+    Ok(())
+}
+
 pub(crate) fn read_stock_basis_rows(path: &Path) -> Result<BTreeMap<String, StockBasisRow>, String> {
+    read_stock_basis_rows_with_cancellation(path, &|| false)
+}
+
+pub(crate) fn read_stock_basis_rows_with_cancellation(path: &Path, canceled: &dyn Fn() -> bool) -> Result<BTreeMap<String, StockBasisRow>, String> {
+    if canceled() { return Err("canceled".into()); }
     let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path).map_err(|e|e.to_string())?)
         .map_err(|e|e.to_string())?.with_batch_size(4096).build().map_err(|e|e.to_string())?;
     let mut rows = BTreeMap::new();
-    for batch in reader {
-        let batch = batch.map_err(|e|e.to_string())?;
-        append_stock_basis_batch(&mut rows, &batch)?;
-    }
+    for_each_cancellable_batch(reader, canceled, |batch| append_stock_basis_batch(&mut rows, batch))?;
     Ok(rows)
 }
 pub(crate) fn append_stock_basis_batch(rows: &mut BTreeMap<String, StockBasisRow>, batch: &RecordBatch) -> Result<(), String> {

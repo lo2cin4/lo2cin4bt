@@ -394,6 +394,12 @@ pub(super) fn verify_derivation_input(
     root: &Path,
     spec: &TableSpec,
 ) -> Result<Option<PathBuf>, String> {
+    verify_derivation_input_with_checkpoint(root, spec, &mut || Ok(()))
+}
+
+pub(super) fn verify_derivation_input_with_checkpoint(
+    root: &Path, spec: &TableSpec, checkpoint: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Option<PathBuf>, String> {
     let Some(input) = &spec.source_derivation_input else {
         return Ok(None);
     };
@@ -420,7 +426,7 @@ pub(super) fn verify_derivation_input(
         .map_err(|e| e.to_string())?
         .file_type()
         .is_symlink()
-        || sha256_file(&path)? != input.sha256
+        || super::ingress_validation::sha256_file_with_checkpoint(&path, checkpoint)? != input.sha256
     {
         return Err("original cash derivation input SHA differs".into());
     }

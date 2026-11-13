@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 mod stock_basis_actions;
 pub(crate) mod stock_share_units;
-pub(crate) use stock_basis_actions::{StockBasisRow, read_stock_basis_rows, append_stock_basis_batch, first_dividend_settlement_session, require_stock_action_coverage};
+pub(crate) use stock_basis_actions::{StockBasisRow, read_stock_basis_rows, read_stock_basis_rows_with_cancellation, for_each_cancellable_batch, append_stock_basis_batch, first_dividend_settlement_session, require_stock_action_coverage};
 mod contracts;
 pub use contracts::*;
 mod atomic_ingress;
@@ -45,7 +45,7 @@ mod recovery;
 use recovery::*;
 mod replay;
 pub use replay::replay_market_data_bundle_v3;
-pub(crate) use replay::replay_market_data_bundle_v3_with_consumer;
+pub(crate) use replay::{replay_market_data_bundle_v3_with_consumer, replay_market_data_bundle_v3_with_cancellation};
 use replay::*;
 pub(crate) use replay::cash_v3_price_matches_parent;
 mod seal;

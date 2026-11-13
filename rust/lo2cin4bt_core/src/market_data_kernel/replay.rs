@@ -8,6 +8,21 @@ pub fn replay_market_data_bundle_v3(
     replay_market_data_bundle_v3_with_consumer(input, &mut consumer)
 }
 
+pub(crate) fn replay_market_data_bundle_v3_with_cancellation(
+    input: MarketDataBundleV3ReplayInput, canceled: &dyn Fn() -> bool,
+) -> Result<MarketDataBundleV3ReplayReport, String> {
+    struct CancelConsumer<'a>(&'a dyn Fn() -> bool);
+    impl MarketDataBundleV3ReplayBatchConsumer for CancelConsumer<'_> {
+        fn checkpoint(&mut self) -> Result<(), String> {
+            if (self.0)() { Err("canceled".into()) } else { Ok(()) }
+        }
+        fn consume_validated_batch(&mut self, _: &TableSpec, _: &RecordBatch) -> Result<(), String> {
+            self.checkpoint()
+        }
+    }
+    replay_market_data_bundle_v3_with_consumer(input, &mut CancelConsumer(canceled))
+}
+
 pub(crate) fn replay_market_data_bundle_v3_with_consumer(
     input: MarketDataBundleV3ReplayInput,
     consumer: &mut dyn MarketDataBundleV3ReplayBatchConsumer,
@@ -24,11 +39,16 @@ pub(crate) fn replay_market_data_bundle_v3_with_consumer(
         return Err("bundle_root must be a directory".to_string());
     }
     if let Some(desc) = &input.manifest.execution_stream.account_inputs {
+        consumer.checkpoint()?;
         crate::perpetual_account_data::validate_artifact(&root, desc, &input.manifest.execution_stream.symbols)?;
+        consumer.checkpoint()?;
     }
 
     let canonical_specs = flattened_tables(&input.manifest);
-    for spec in &canonical_specs {super::stock_share_units::verify_derivation_input(&root,spec)?;}
+    for spec in &canonical_specs {
+        consumer.checkpoint()?;
+        super::stock_share_units::verify_derivation_input_with_checkpoint(&root, spec, &mut || consumer.checkpoint())?;
+    }
     let declared_rows = canonical_specs.iter().try_fold(0_usize, |sum, spec| {
         sum.checked_add(spec.row_count)
             .ok_or_else(|| "scratch_resource_limit: declared row count overflows".to_string())
@@ -143,6 +163,7 @@ pub(crate) fn replay_market_data_bundle_v3_with_consumer(
         return Err("MarketDataBundle v3 bundle_id does not match the full seal hash".to_string());
     }
 
+    consumer.checkpoint()?;
     Ok(MarketDataBundleV3ReplayReport {
         status: "pass".to_string(),
         policy: "non_circular_recompute".to_string(),
@@ -179,7 +200,7 @@ pub(super) fn replay_table(
     let row_group_count = builder.metadata().num_row_groups();
     validate_parquet_row_group_budgets(builder.metadata().row_groups(), spec)?;
     validate_arrow_schema(builder.schema().fields(), spec)?;
-    let reader = builder
+    let mut reader = builder
         .with_batch_size(batch_rows)
         .build()
         .map_err(|error| format!("{}: {error}", spec.table_id))?;
@@ -188,8 +209,9 @@ pub(super) fn replay_table(
     let mut row_count = 0usize;
     let mut batch_count = 0usize;
     let mut last_order_keys: BTreeMap<String, (i64, String)> = BTreeMap::new();
-    for batch in reader {
+    loop {
         consumer.checkpoint()?;
+        let Some(batch) = reader.next() else { break; };
         let batch = batch.map_err(|error| format!("{}: {error}", spec.table_id))?;
         if batch.num_rows() == 0 || batch.num_rows() > batch_rows {
             return Err(format!(
@@ -1151,5 +1173,47 @@ mod cash_evidence_v3_tests {
             1,
             exact_tick,
         ));
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::{cell::Cell, collections::BTreeSet};
+
+    #[test]
+    #[ignore = "requires LO2CIN4BT_REPLAY_TEST_MANIFEST sealed source; no financial run"]
+    fn replay_cancel_stops_after_first_batch() {
+        let manifest_path = PathBuf::from(std::env::var("LO2CIN4BT_REPLAY_TEST_MANIFEST").expect("explicit sealed fixture required"));
+        let root = manifest_path.parent().unwrap();
+        let manifest: MarketDataBundleV3 = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        let original_hash = manifest.seal.content_hash.clone();
+        let source_hashes: Vec<_> = flattened_tables(&manifest).iter().map(|spec| sha256_file(&root.join(&spec.path)).unwrap()).collect();
+        let input = || MarketDataBundleV3ReplayInput { manifest: manifest.clone(), bundle_root: root.to_string_lossy().into_owned(), batch_rows: 1 };
+        struct FirstBatch(Cell<usize>);
+        impl MarketDataBundleV3ReplayBatchConsumer for FirstBatch {
+            fn checkpoint(&mut self) -> Result<(), String> {
+                if self.0.get() > 0 { Err("canceled".into()) } else { Ok(()) }
+            }
+            fn consume_validated_batch(&mut self, _: &TableSpec, _: &RecordBatch) -> Result<(), String> {
+                self.0.set(self.0.get() + 1); Ok(())
+            }
+        }
+        fn scratch_paths() -> BTreeSet<PathBuf> {
+            std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with(SCRATCH_PREFIX))
+                .map(|e| e.path()).collect()
+        }
+        let before = scratch_paths();
+        let mut consumer = FirstBatch(Cell::new(0));
+        let error = replay_market_data_bundle_v3_with_consumer(input(), &mut consumer).err().expect("canceled replay cannot succeed");
+        assert_eq!(error, "canceled");
+        assert_eq!(consumer.0.get(), 1);
+        assert_eq!(scratch_paths(), before);
+        let report = replay_market_data_bundle_v3_with_cancellation(input(), &|| false).unwrap();
+        assert_eq!(report.content_hash, original_hash);
+        let after: Vec<_> = flattened_tables(&manifest).iter().map(|spec| sha256_file(&root.join(&spec.path)).unwrap()).collect();
+        assert_eq!(source_hashes, after);
+        assert_eq!(scratch_paths(), before);
     }
 }

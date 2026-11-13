@@ -654,11 +654,16 @@ pub(super) fn required_json_text<'a>(value: &'a Value, field: &str) -> Result<&'
 }
 
 pub(super) fn sha256_file(path: &Path) -> Result<String, String> {
+    sha256_file_with_checkpoint(path, &mut || Ok(()))
+}
+
+pub(super) fn sha256_file_with_checkpoint(path: &Path, checkpoint: &mut dyn FnMut() -> Result<(), String>) -> Result<String, String> {
     let mut file = File::open(path)
         .map_err(|error| format!("market_data_ingress_timeline_ingress_unavailable: {error}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        checkpoint()?;
         let read = file.read(&mut buffer).map_err(|error| {
             format!("market_data_ingress_timeline_ingress_read_failed: {error}")
         })?;

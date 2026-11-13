@@ -1391,7 +1391,7 @@ fn execute_operation_with_cancellation_and_progress(
             })
         }
         EngineOperation::CashPriceSource => {
-            parse_and_run::<crate::plot::CashPriceSourceInput, _, _>(payload, crate::plot::project_cash_price_source)
+            parse_and_run::<crate::plot::CashPriceSourceInput, _, _>(payload, |input| crate::plot::project_cash_price_source_with_cancellation(input, canceled))
         }
         EngineOperation::PlotBundle => {
             parse_and_run::<PlotProjectionInput, _, _>(payload, |input| {
@@ -1462,7 +1462,7 @@ fn execute_operation_with_cancellation_and_progress(
         }
         EngineOperation::MarketDataBundleV3Replay => {
             parse_and_run::<MarketDataBundleV3ReplayInput, _, _>(payload, |input| {
-                replay_market_data_bundle_v3(input)
+                crate::market_data_kernel::replay_market_data_bundle_v3_with_cancellation(input, canceled)
             })
         }
         EngineOperation::MarketDataBundleV3CoverageProbe => {

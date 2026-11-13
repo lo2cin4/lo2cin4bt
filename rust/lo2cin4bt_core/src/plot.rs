@@ -57,10 +57,15 @@ fn restored_price_bars(rows: &std::collections::BTreeMap<String, crate::market_d
 }
 
 pub fn project_cash_price_source(input: CashPriceSourceInput) -> Result<serde_json::Value, String> {
+    project_cash_price_source_with_cancellation(input, &|| false)
+}
+
+pub(crate) fn project_cash_price_source_with_cancellation(input: CashPriceSourceInput, canceled: &dyn Fn() -> bool) -> Result<serde_json::Value, String> {
     use arrow_array::{Array, Int64Array, StringArray, TimestampNanosecondArray};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use std::{collections::BTreeMap, fs::File, path::Path};
     use serde_json::json;
+    if canceled() { return Err("canceled".into()); }
     let request = &input.request;
     if request.request_hash != input.request_hash || request.computed_hash().map_err(|e| e.to_string())? != input.request_hash
         || !request.data_requirements.symbols.contains(&input.symbol) {
@@ -97,16 +102,15 @@ pub fn project_cash_price_source(input: CashPriceSourceInput) -> Result<serde_js
         money_increment: number("money_increment")?, price_increment: number("price_increment")?, quantity_increment: number("quantity_increment")?,
     };
     scales.validate().map_err(|e| e.to_string())?;
-    let replay = crate::market_data_kernel::replay_market_data_bundle_v3(crate::market_data_kernel::MarketDataBundleV3ReplayInput {
+    let replay = crate::market_data_kernel::replay_market_data_bundle_v3_with_cancellation(crate::market_data_kernel::MarketDataBundleV3ReplayInput {
         manifest: manifest.clone(), bundle_root: input.bundle_root.clone(), batch_rows: 200,
-    })?;
+    }, canceled)?;
     if replay.content_hash != input.source_content_hash || replay.status != "pass" { return Err("cash price replay differs".into()); }
     let root = Path::new(&input.bundle_root);
     let cash_spec = manifest.tables.cash_execution_evidence.as_ref().ok_or("cash source missing")?;
     let cash_reader = ParquetRecordBatchReaderBuilder::try_new(File::open(root.join(&cash_spec.path)).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?.with_batch_size(200).build().map_err(|e| e.to_string())?;
-    for batch in cash_reader {
-        let batch = batch.map_err(|e| e.to_string())?;
+    crate::market_data_kernel::for_each_cancellable_batch(cash_reader, canceled, |batch| {
         let symbols = batch.column_by_name("symbol").and_then(|a| a.as_any().downcast_ref::<StringArray>()).ok_or("cash source symbol missing")?;
         for (name, expected) in [("price_scale", i64::from(scales.price_scale)), ("price_increment", scales.price_increment)] {
             let values = batch.column_by_name(name).and_then(|a| a.as_any().downcast_ref::<Int64Array>()).ok_or("cash source scale missing")?;
@@ -114,14 +118,14 @@ pub fn project_cash_price_source(input: CashPriceSourceInput) -> Result<serde_js
                 return Err("cash price native/sealed scale differs".into());
             }
         }
-    }
-    let rows = crate::market_data_kernel::read_stock_basis_rows(&root.join(&stock.path))?.into_iter()
+        Ok(())
+    })?;
+    let rows = crate::market_data_kernel::read_stock_basis_rows_with_cancellation(&root.join(&stock.path), canceled)?.into_iter()
         .filter(|(_, row)| row.symbol == input.symbol).collect::<BTreeMap<_, _>>();
     let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(root.join(&manifest.tables.execution_rows.path)).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?.with_batch_size(200).build().map_err(|e| e.to_string())?;
     let mut observations = Vec::new();
-    for batch in reader {
-        let batch = batch.map_err(|e| e.to_string())?;
+    crate::market_data_kernel::for_each_cancellable_batch(reader, canceled, |batch| {
         let text = |name: &str, index: usize| -> Result<&str, String> {
             batch.column_by_name(name).and_then(|a| a.as_any().downcast_ref::<StringArray>())
                 .filter(|a| !a.is_null(index)).map(|a| a.value(index)).ok_or_else(|| format!("cash price source {name} missing"))
@@ -133,8 +137,11 @@ pub fn project_cash_price_source(input: CashPriceSourceInput) -> Result<serde_js
                 observations.push((text("source_row_id", i)?.into(), text("session_label", i)?.into(), times.value(i)));
             }
         }
-    }
+        Ok(())
+    })?;
+    if canceled() { return Err("canceled".into()); }
     let bars = restored_price_bars(&rows, policy, &scales, &observations, &input.window_start, &input.window_end)?;
+    if canceled() { return Err("canceled".into()); }
     Ok(json!({"schema_version":"cash_price_source.v1", "request_hash":input.request_hash,
         "source_bundle_id":manifest.bundle_id,"source_content_hash":input.source_content_hash,
         "symbol":input.symbol,"window_start":input.window_start,"window_end":input.window_end,
@@ -661,5 +668,45 @@ mod restored_cash_price_tests {
         assert!(cash_price_source_binding(&bundle,&hash,&"b".repeat(64),&policy,&policy).is_err());
         let mut wrong=policy.clone();wrong["execution_transform"]=json!("none");
         assert!(cash_price_source_binding(&bundle,&hash,&hash,&wrong,&policy).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cash_price_cancellation_tests {
+    use std::{cell::Cell, fs::File, sync::Arc};
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    use parquet::arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder};
+
+    #[test]
+    fn cash_price_source_cancel_stops_after_first_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("batches.parquet");
+        let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Int64, false)]));
+        let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1,2,3]))]).unwrap();
+        let mut writer = ArrowWriter::try_new(File::create(&path).unwrap(), schema, None).unwrap();
+        writer.write(&batch).unwrap(); writer.close().unwrap();
+        let reader = || ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().with_batch_size(1).build().unwrap();
+        let expected: Vec<i64> = reader().map(|batch| batch.unwrap().column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0)).collect();
+        for _route in ["cash", "stock", "execution"] {
+            let decoded = Cell::new(0);
+            let canceled = Cell::new(false);
+            let mut partial = Vec::new();
+            let counted = reader().inspect(|_| decoded.set(decoded.get()+1));
+            let result = crate::market_data_kernel::for_each_cancellable_batch(counted, &|| canceled.get(), |batch| {
+                partial.push(batch.column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0));
+                canceled.set(true); Ok(())
+            });
+            assert_eq!(result.unwrap_err(), "canceled");
+            assert_eq!(decoded.get(), 1);
+            assert_eq!(partial, vec![1]);
+            let mut complete = Vec::new();
+            crate::market_data_kernel::for_each_cancellable_batch(reader(), &|| false, |batch| {
+                complete.push(batch.column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0)); Ok(())
+            }).unwrap();
+            assert_eq!(complete, expected);
+        }
+        drop(reader);
+        dir.close().unwrap();
     }
 }
