@@ -202,12 +202,20 @@ class AppBatchScheduler:
                 raise KeyError(batch_id)
             return self._public_batch(batch, include_events=True)
 
-    def get_events_since(self, batch_id: str, offset: int) -> List[Dict[str, Any]]:
+    def get_events_since(self, batch_id: str, cursor: Optional[int]) -> Dict[str, Any]:
         with self._lock:
             batch = self._batches.get(batch_id)
             if batch is None:
-                return []
-            return batch["events"][offset:]
+                raise KeyError(batch_id)
+            high = batch.get("event_seq", 0)
+            events = batch["events"]
+            oldest = events[0]["seq"] if events else high + 1
+            resync = cursor is not None and (cursor < oldest - 1 or cursor > high)
+            if cursor is None or resync:
+                return {"events": [], "next_cursor": high, "resync": resync,
+                        "snapshot": self._public_batch(batch, include_events=False)}
+            return {"events": [event.copy() for event in events if event["seq"] > cursor],
+                    "next_cursor": high, "resync": False, "snapshot": None}
 
     def cancel_batch(self, batch_id: str) -> Dict[str, Any]:
         with self._condition:
@@ -722,11 +730,13 @@ class AppBatchScheduler:
         batch = self._batches.get(batch_id)
         if batch is None:
             return
+        batch["event_seq"] = batch.get("event_seq", 0) + 1
         batch["events"].append(
             {
                 "type": event_type,
                 "timestamp": self._now_iso(),
                 **payload,
+                "seq": batch["event_seq"],
             }
         )
         batch["updated_at"] = batch["events"][-1]["timestamp"]

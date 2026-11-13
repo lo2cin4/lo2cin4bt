@@ -300,13 +300,20 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
             return
         await websocket.accept()
         async def publish_events() -> None:
-            cursor = 0
+            cursor = None
             while True:
-                events = service.scheduler.get_events_since(batch_id, cursor)
-                if events:
-                    for event in events:
-                        await websocket.send_json(event)
-                    cursor += len(events)
+                try:
+                    page = service.scheduler.get_events_since(batch_id, cursor)
+                except KeyError:
+                    return
+                if page["snapshot"] is not None:
+                    await websocket.send_json({
+                        "type": "batch_resync" if page["resync"] else "batch_snapshot",
+                        "batch": page["snapshot"], "cursor": page["next_cursor"],
+                    })
+                for event in page["events"]:
+                    await websocket.send_json(event)
+                cursor = page["next_cursor"]
                 await asyncio.sleep(0.35)
 
         async def receive_disconnect() -> None:

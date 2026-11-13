@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '../routing'
 
 import { api, createBatchSocket, AppApiError } from '../api'
+import { subscribeBatchSocket } from './batchSocketSubscriptions'
 import { useCopy } from '../i18n'
 import { SectionCard } from '../components/SectionCard'
 import { StatusBadge } from '../components/StatusBadge'
@@ -604,7 +605,9 @@ export function RunCenterPage() {
   const [runCenterFeedback, setRunCenterFeedback] = useState('')
   const [lastDebugError, setLastDebugError] = useState<Record<string, unknown> | null>(null)
   const [pendingStopBatchId, setPendingStopBatchId] = useState<string | null>(null)
-  const socketsRef = useRef<Record<string, WebSocket>>({})
+  const socketsRef = useRef<Record<string, { dispose: () => void }>>({})
+  const trackedBatchIdsRef = useRef(trackedBatchIds)
+  trackedBatchIdsRef.current = trackedBatchIds
   const syncedCompletedRunIdsRef = useRef<Set<string>>(new Set())
 
   const configsQuery = useQuery({
@@ -785,7 +788,7 @@ export function RunCenterPage() {
       setServerSessionId(nextSession)
       setLiveBatches(Object.fromEntries(active.map((batch: any) => [String(batch?.batch_id || ''), batch]).filter((entry: any) => entry[0])))
       replaceBatchIds(activeIds)
-      Object.values(socketsRef.current).forEach(socket => socket.close())
+      Object.values(socketsRef.current).forEach(subscription => subscription.dispose())
       socketsRef.current = {}
       return
     }
@@ -810,22 +813,23 @@ export function RunCenterPage() {
 
   useEffect(() => {
     const trackedSet = new Set(trackedBatchIds)
-    Object.entries(socketsRef.current).forEach(([id, socket]) => {
-      if (!trackedSet.has(id)) { socket.close(); delete socketsRef.current[id] }
+    Object.entries(socketsRef.current).forEach(([id, subscription]) => {
+      if (!trackedSet.has(id)) { subscription.dispose(); delete socketsRef.current[id] }
     })
     trackedBatchIds.forEach(id => {
       if (socketsRef.current[id] || isTerminalBatchStatus(liveBatchesRef.current[id]?.status)) return
-      const socket = createBatchSocket(id)
-      socketsRef.current[id] = socket
-      socket.onmessage = () => { void refreshBatch(id) }
-      socket.onclose = () => { delete socketsRef.current[id] }
+      socketsRef.current[id] = subscribeBatchSocket({
+        create: () => createBatchSocket(id),
+        refresh: () => { void refreshBatch(id) },
+        shouldReconnect: () => trackedBatchIdsRef.current.includes(id) && !isTerminalBatchStatus(liveBatchesRef.current[id]?.status),
+      })
     })
-  }, [trackedBatchIds, refreshBatch])
+  }, [trackedBatchIds, refreshBatch, serverSessionId])
 
   useEffect(() => {
-    Object.entries(socketsRef.current).forEach(([id, socket]) => {
+    Object.entries(socketsRef.current).forEach(([id, subscription]) => {
       if (isTerminalBatchStatus(liveBatches[id]?.status)) {
-        socket.close()
+        subscription.dispose()
         delete socketsRef.current[id]
       }
     })
@@ -833,7 +837,7 @@ export function RunCenterPage() {
 
   useEffect(() => () => {
     sessionGeneration.current += 1
-    Object.values(socketsRef.current).forEach(socket => socket.close())
+    Object.values(socketsRef.current).forEach(subscription => subscription.dispose())
     socketsRef.current = {}
   }, [])
 

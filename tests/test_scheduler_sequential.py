@@ -296,3 +296,37 @@ def test_scheduler_composition_rejects_other_workspace_root(tmp_path: Path):
     moved.write_bytes(path.read_bytes())
     with pytest.raises(ValueError, match="batch config must be under"):
         scheduler._resolve_job_config("composition", str(moved))
+
+
+def test_event_cursor_resync_after_600_events():
+    from app.api.scheduler import AppBatchScheduler
+    scheduler = object.__new__(AppBatchScheduler)
+    scheduler._lock = threading.Lock()
+    scheduler.server_session_id = 'session'
+    scheduler._batches = {'b': {'batch_id':'b', 'module':'autorunner', 'status':'running',
+        'created_at':'start', 'updated_at':'start', 'completed_at':None, 'jobs':[{'job_id':'j', 'module':'autorunner', 'label':'job', 'status':'running', 'stage':'running', 'run_id':None, 'error':None, 'cancel_requested':False}], 'events':[]}}
+    with scheduler._lock:
+        scheduler._append_event('b', 'start', {'seq':9999})
+    initial = scheduler.get_events_since('b', None)
+    assert initial['next_cursor'] == 1 and initial['events'] == []
+    with scheduler._lock:
+        for _ in range(500): scheduler._append_event('b', 'progress', {})
+    first = scheduler.get_events_since('b', 1)
+    assert [e['seq'] for e in first['events']] == list(range(2, 502))
+    with scheduler._lock:
+        for _ in range(98): scheduler._append_event('b', 'progress', {})
+        scheduler._batches['b']['status'] = 'canceled'
+        scheduler._batches['b']['jobs'][0]['cancel_requested'] = True
+        scheduler._batches['b']['jobs'][0]['status'] = 'canceled'
+        scheduler._append_event('b', 'canceled', {})
+    next_page = scheduler.get_events_since('b', first['next_cursor'])
+    assert [e['seq'] for e in next_page['events']] == list(range(502, 601))
+    assert len(scheduler._batches['b']['events']) == 500
+    gap = scheduler.get_events_since('b', 0)
+    assert gap['resync'] and gap['snapshot']['status'] == 'canceled'
+    assert gap['snapshot']['jobs'][0]['cancel_requested'] is True
+    assert gap['snapshot']['jobs'][0]['status'] == 'canceled'
+    assert gap['next_cursor'] == 600 and gap['events'] == []
+    with scheduler._lock:
+        scheduler._append_event('b', 'after_snapshot', {})
+    assert [e['seq'] for e in scheduler.get_events_since('b', gap['next_cursor'])['events']] == [601]
