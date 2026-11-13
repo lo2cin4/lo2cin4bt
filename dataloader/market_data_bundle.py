@@ -10,7 +10,7 @@ import copy
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence, cast
@@ -29,6 +29,10 @@ TIMELINE_TABLE = "execution_timeline"
 _BARS = ("open", "high", "low", "close", "volume")
 _TABLE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 V3_SCHEMA_VERSION = "market_data_bundle.v3"
+_V3_MANIFEST_SCHEMA_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "backtester" / "contracts" / "runtime" / "market-data-bundle-v3.schema.json"
+)
 
 
 def _validate_availability_max_age(value: Any) -> None:
@@ -139,6 +143,7 @@ class MarketDataBundleV3:
     """
 
     manifest_path: Path
+    _manifest_cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @classmethod
     def open(cls, manifest_path: Path | str) -> "MarketDataBundleV3":
@@ -156,8 +161,19 @@ class MarketDataBundleV3:
 
     def read_manifest(self) -> Dict[str, Any]:
         try:
-            payload = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            content = self.manifest_path.read_bytes()
+        except OSError as exc:
+            raise ValueError(
+                f"Invalid MarketDataBundle v3 manifest: {self.manifest_path}"
+            ) from exc
+        cached = self._manifest_cache.get("entry")
+        if cached is not None and cached[0] == content:
+            schema = _V3_MANIFEST_SCHEMA_PATH.read_bytes()
+            if cached[1] == schema:
+                return copy.deepcopy(cached[2])
+        try:
+            payload = json.loads(content.decode("utf-8"))
+        except json.JSONDecodeError as exc:
             raise ValueError(
                 f"Invalid MarketDataBundle v3 manifest: {self.manifest_path}"
             ) from exc
@@ -165,7 +181,9 @@ class MarketDataBundleV3:
             raise ValueError(
                 "MarketDataBundle v3 manifest has an unexpected schema_version"
             )
-        validate_market_data_bundle_v3_manifest(payload)
+        schema = _V3_MANIFEST_SCHEMA_PATH.read_bytes()
+        validate_market_data_bundle_v3_manifest(payload, _schema_bytes=schema)
+        self._manifest_cache["entry"] = (content, schema, copy.deepcopy(payload))
         return payload
 
     def _table(
@@ -655,16 +673,11 @@ def _validate_v3_reference_requirements(
     require_bound_reference(matches[0], label=f"benchmark {benchmark_symbol}")
 
 
-def validate_market_data_bundle_v3_manifest(manifest: Mapping[str, Any]) -> None:
+def validate_market_data_bundle_v3_manifest(manifest: Mapping[str, Any], *, _schema_bytes: bytes | None = None) -> None:
     _validate_v3_reference_max_ages(manifest)
-    schema_path = (
-        Path(__file__).resolve().parents[1]
-        / "backtester"
-        / "contracts"
-        / "runtime"
-        / "market-data-bundle-v3.schema.json"
-    )
-    Draft202012Validator(json.loads(schema_path.read_text(encoding="utf-8"))).validate(
+    schema_text = (_schema_bytes.decode("utf-8") if _schema_bytes is not None
+                   else _V3_MANIFEST_SCHEMA_PATH.read_text(encoding="utf-8"))
+    Draft202012Validator(json.loads(schema_text)).validate(
         dict(manifest)
     )
 

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -3573,6 +3574,15 @@ class _RunOrchestrationMixin:
         if not isinstance(owner, dict) or not records:
             raise ValueError("cash WFA child owner and records required")
         first = records[0]["request"]
+        scope = first["workflow"].get("run_scope")
+        timing = os.environ.get("LO2CIN4BT_WFA_TASK_TIMING") == "1"
+        phase_started = time.perf_counter() if timing else 0.0
+        def mark_phase(phase):
+            nonlocal phase_started
+            if timing:
+                now = time.perf_counter()
+                self.logger.info("WFA_TASK_TIMING phase=%s scope=%s candidates=%s seconds=%.6f", phase, scope, len(records), now - phase_started)
+                phase_started = now
         if owner != self._wfa_oos_artifact_owner(parent_run_id, first):
             raise ValueError("cash WFA child ownership differs")
         child_id = owner["run_id"]
@@ -3596,7 +3606,6 @@ class _RunOrchestrationMixin:
             raise ValueError("cash WFA parent source identity differs")
         children, rows = [], []
         window = first["workflow"].get("window")
-        scope = first["workflow"].get("run_scope")
         for record in records:
             request = record["request"]
             validate_engine_request(request)
@@ -3633,6 +3642,7 @@ class _RunOrchestrationMixin:
             children.append(child)
             rows.append({**performance["metrics"], "strategy_id":cid, "backtest_id":cid, "result_type":"cash_spot",
                          "semantic_combo":request["workflow"].get("resolved_parameters") or {}})
+        mark_phase("child_validation")
         strategy = strategy_run_from_engine_request(first)
         self.registry.write_snapshot_file(child_id, "strategy_run.json", strategy)
         self.registry.write_snapshot_file(child_id, "run_config.json", strategy)
@@ -3681,19 +3691,24 @@ class _RunOrchestrationMixin:
         })
         self._write_backtest_result_index(child_id, payload)
         self._write_portfolio_matrix_summary(child_id, payload)
+        mark_phase("child_index")
         # The collector uses extended spelling for I/O internally and returns
         # the caller's canonical spelling, so package paths deduplicate with
         # the native references before the package owner validates them.
         artifacts = self._collect_directory_artifacts(self.registry.build_run_paths(child_id)["snapshot_dir"])
         manifest = self._build_artifact_manifest(child_id, artifacts)
+        mark_phase("child_artifacts")
         chart_artifacts = self._write_backtest_chart_payloads(child_id, artifacts)
+        mark_phase("child_chart")
         detail_artifacts = self._completion_backtest_detail_artifacts(
             child_id, artifacts, payload, strategy, None
         )
+        mark_phase("child_detail")
         manifest["artifacts"].extend([*chart_artifacts, *detail_artifacts])
         self._publish_result_package(run_id=child_id, workflow=first["workflow"]["workflow_id"], artifacts=artifacts, backtest_results=payload, artifact_manifest=manifest)
         self.registry.write_registry_entry({"run_id":child_id, "module":"backtester", "status":"completed", "parent_run_id":parent_run_id,
             "completed_at":self._now_iso(), "result_type":"cash_spot"})
+        mark_phase("child_package")
 
     def _publish_wfa_native_children(self, parent_run_id, results):
         from runtime_contracts.windows_path_io import read_text as read_native_text
@@ -3745,8 +3760,16 @@ class _RunOrchestrationMixin:
                 declaration = source_context.get("tradable_benchmark")
                 if declaration is not None:
                     from backtester.SavedBenchmark_backtester import prepare_saved_benchmark, produce_prepared
+                    timing = os.environ.get("LO2CIN4BT_WFA_TASK_TIMING") == "1"
+                    benchmark_started = time.perf_counter() if timing else 0.0
                     plan = prepare_saved_benchmark(self.registry, owner_id, result.strategy_id, declaration)
+                    if timing:
+                        now = time.perf_counter()
+                        self.logger.info("WFA_TASK_TIMING phase=benchmark_prepare scope=validation_test_window candidates=1 seconds=%.6f", now - benchmark_started)
+                        benchmark_started = now
                     child["benchmark_relation"] = produce_prepared(self.registry, plan)
+                    if timing:
+                        self.logger.info("WFA_TASK_TIMING phase=benchmark_produce scope=validation_test_window candidates=1 seconds=%.6f", time.perf_counter() - benchmark_started)
         for batch in results.get("metadata", {}).get("native_train_batches", []):
             owner = batch["owner"]
             child_id = owner["run_id"]
