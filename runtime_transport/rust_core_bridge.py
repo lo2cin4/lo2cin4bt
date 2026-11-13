@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import threading
 import time
+import tomllib
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -86,13 +87,52 @@ def rust_core_profile() -> str:
 
 
 def _rust_source_newer_than(binary: Path) -> bool:
-    if not binary.exists():
+    """Use Cargo when a tracked build input is newer or cannot be inspected."""
+    try:
+        if not binary.is_file():
+            return True
+        binary_mtime = binary.stat().st_mtime
+        manifest = _CRATE_DIR / "Cargo.toml"
+        with manifest.open("rb") as handle:
+            cargo = tomllib.load(handle)
+        source_paths = [manifest, _CRATE_DIR / "Cargo.lock", _CRATE_DIR / "src" / "lib.rs"]
+
+        def add_rust_sources(root: Path) -> None:
+            if not root.is_dir():
+                raise OSError(f"source directory unavailable: {root}")
+            def fail(error: OSError) -> None:
+                raise error
+            for directory, _, names in os.walk(root, onerror=fail):
+                source_paths.extend(Path(directory) / name for name in names if name.endswith(".rs"))
+
+        add_rust_sources(_CRATE_DIR / "src")
+        for patch in cargo.get("patch", {}).values():
+            for dependency in patch.values():
+                if not isinstance(dependency, dict) or "path" not in dependency:
+                    continue
+                patch_root = _CRATE_DIR / dependency["path"]
+                patch_manifest = patch_root / "Cargo.toml"
+                with patch_manifest.open("rb") as handle:
+                    patch_config = tomllib.load(handle)
+                source_paths.append(patch_manifest)
+                lib = patch_config.get("lib", {})
+                source_paths.append(patch_root / lib.get("path", "src/lib.rs"))
+                add_rust_sources(patch_root / "src")
+                build = patch_config.get("package", {}).get("build")
+                if isinstance(build, str):
+                    source_paths.append(patch_root / build)
+                elif build is True or (build is not False and (patch_root / "build.rs").exists()):
+                    source_paths.append(patch_root / "build.rs")
+        for path in source_paths:
+            if not path.is_file():
+                return True
+            with path.open("rb") as handle:
+                handle.read(1)
+            if path.stat().st_mtime > binary_mtime:
+                return True
+        return False
+    except (OSError, ValueError, TypeError, AttributeError, tomllib.TOMLDecodeError):
         return True
-    binary_mtime = binary.stat().st_mtime
-    source_paths = [_CRATE_DIR / "Cargo.toml", *_CRATE_DIR.glob("src/**/*.rs")]
-    return any(
-        path.exists() and path.stat().st_mtime > binary_mtime for path in source_paths
-    )
 
 
 def _rust_bin_command(

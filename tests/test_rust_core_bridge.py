@@ -1467,3 +1467,54 @@ def test_default_cargo_target_matches_app_and_bridge_without_build(monkeypatch):
     assert bridge._rust_target_root() == (bridge.rust_core_crate_dir() / 'custom-target').resolve()
     configure_app_cargo_target(_REPO_ROOT)
     assert os.environ['CARGO_TARGET_DIR'] == 'custom-target'
+
+
+def _freshness_fixture(tmp_path, monkeypatch):
+    bridge = importlib.import_module('runtime_transport.rust_core_bridge')
+    crate = tmp_path / 'crate'
+    vendor = crate / 'vendor' / 'patch-dynamic-name'
+    (crate / 'src').mkdir(parents=True)
+    (vendor / 'src').mkdir(parents=True)
+    manifest = crate / 'Cargo.toml'
+    manifest.write_text('[package]\nname="example"\nversion="0.1.0"\n[patch.crates-io]\nfoo={path="vendor/patch-dynamic-name"}\n', encoding='utf-8')
+    lock = crate / 'Cargo.lock'; lock.write_text('version = 3\n', encoding='utf-8')
+    source = crate / 'src' / 'lib.rs'; source.write_text('pub fn x() {}\n', encoding='utf-8')
+    vendor_manifest = vendor / 'Cargo.toml'; vendor_manifest.write_text('[package]\nname="foo"\nversion="0.1.0"\nbuild=false\n', encoding='utf-8')
+    vendor_source = vendor / 'src' / 'lib.rs'; vendor_source.write_text('pub fn v() {}\n', encoding='utf-8')
+    binary = tmp_path / 'engine_service_cli.exe'; binary.write_text('old binary', encoding='utf-8')
+    for path in (manifest, lock, source, vendor_manifest, vendor_source): os.utime(path, (1000000000, 1000000000))
+    os.utime(binary, (1000000100, 1000000100))
+    monkeypatch.setattr(bridge, '_CRATE_DIR', crate)
+    monkeypatch.setattr(bridge.shutil, 'which', lambda _: 'cargo')
+    return bridge, binary, lock, vendor_manifest, vendor_source, vendor
+
+
+@pytest.mark.parametrize('target', ['lock', 'manifest', 'source', 'missing_source', 'unreadable_source', 'missing_build'])
+def test_freshness_detects_lockfile_and_vendor_changes(tmp_path, monkeypatch, target):
+    bridge, binary, lock, vendor_manifest, vendor_source, _ = _freshness_fixture(tmp_path, monkeypatch)
+    assert bridge._rust_bin_command(binary, 'engine_service_cli')[0] == str(binary)
+    path = {'lock': lock, 'manifest': vendor_manifest, 'source': vendor_source, 'missing_source': vendor_source, 'unreadable_source': vendor_source, 'missing_build': vendor_manifest}[target]
+    if target == 'missing_source':
+        path.unlink()
+    elif target == 'missing_build':
+        path.write_text('[package]\nname="foo"\nversion="0.1.0"\nbuild=true\n', encoding='utf-8')
+        os.utime(path, (1000000000, 1000000000))
+    elif target == 'unreadable_source':
+        original_open = Path.open
+        def guarded_open(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError('fixture denied')
+            return original_open(self, *args, **kwargs)
+        monkeypatch.setattr(Path, 'open', guarded_open)
+    else:
+        path.write_text(path.read_text(encoding='utf-8') + ('\n// changed' if path.suffix == '.rs' else '\n# changed'), encoding='utf-8')
+        os.utime(path, (1000000200, 1000000200))
+    assert bridge._rust_bin_command(binary, 'engine_service_cli')[0] == 'cargo'
+
+
+def test_freshness_ignores_unrelated_file(tmp_path, monkeypatch):
+    bridge, binary, _, _, _, vendor = _freshness_fixture(tmp_path, monkeypatch)
+    assert bridge._rust_bin_command(binary, 'engine_service_cli')[0] == str(binary)
+    unrelated = vendor / 'README.md'; unrelated.write_text('unrelated docs', encoding='utf-8')
+    os.utime(unrelated, (1000000200, 1000000200))
+    assert bridge._rust_bin_command(binary, 'engine_service_cli')[0] == str(binary)
