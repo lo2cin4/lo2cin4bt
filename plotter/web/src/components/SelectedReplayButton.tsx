@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { api } from '../api'
+import { api, AppApiError } from '../api'
 
 export function SelectedReplayButton({ runId, candidateId, language, onComplete }: {
   runId: string; candidateId: string; language: 'en' | 'zh-Hant'; onComplete: () => void
@@ -18,13 +18,16 @@ export function SelectedReplayButton({ runId, candidateId, language, onComplete 
       return value
     }, enabled: Boolean(batchId), refetchInterval: query =>
       ['queued', 'running'].includes(query.state.data?.status ?? 'queued') ? 500 : false })
+  const cancel = useMutation({ mutationFn: () => api.cancelBatch(batchId!),
+    onSuccess: () => batch.refetch() })
   useEffect(() => { if (batch.data?.status === 'completed') onComplete() }, [batch.data?.status])
   const active = start.isPending || ['queued', 'running'].includes(batch.data?.status ?? (batchId ? 'queued' : ''))
   const job = batch.data?.jobs?.[0]
   return <div data-testid="selected-replay-control">
-    <button type="button" disabled={active} onClick={() => start.mutate()}>{zh ? '重播此參數組合，取得完整明細' : 'Replay this candidate for Full detail'}</button>
-    {active && batchId ? <button type="button" onClick={() => api.cancelBatch(batchId).then(() => batch.refetch())}>{zh ? '取消重播' : 'Cancel replay'}</button> : null}
+    <button type="button" disabled={active} onClick={() => { cancel.reset(); start.mutate() }}>{zh ? '重播此參數組合，取得完整明細' : 'Replay this candidate for Full detail'}</button>
+    {active && batchId ? <button type="button" disabled={cancel.isPending} onClick={() => cancel.mutate()}>{zh ? '取消重播' : 'Cancel replay'}</button> : null}
     {job ? <p role="status">{job.stage_message} {job.failure?.message ?? ''}</p> : saved.data?.status && saved.data.status !== 'active' ? <p role="status">{saved.data.status} {saved.data.diagnostic?.detail ?? ''}</p> : null}
     {start.error ? <p role="alert">{String(start.error)}</p> : null}
+    {cancel.error ? <p role="alert">{cancel.error instanceof AppApiError ? cancel.error.detail : String(cancel.error)}</p> : null}
   </div>
 }
