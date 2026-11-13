@@ -691,7 +691,7 @@ export function WFAPage() {
           <strong>{wf('逐窗結果', 'Window results')}</strong>
           <table className="data-table"><thead><tr>
             <th>{wf('視窗', 'Window')}</th><th>{wf('訓練 → 測試', 'Train → test')}</th><th>{wf('已選參數', 'Selected parameters')}</th>
-            <th>IS / OOS {metricLabelEn}</th><th>{wf('搜尋 / 可排名', 'Searched / rankable')}</th><th>{wf('狀態', 'Status')}</th>
+            <th>IS / OOS {metricLabelEn}</th><th>{wf('候選 / 可排名', 'Candidates / rankable')}<InfoHint label={wf('候選 / 可排名', 'Candidates / rankable')} body={wf('候選是本窗運算的組數；可排名是符合條件且排名指標有效的組數。固定策略沒有排名。', 'Candidates are the sets evaluated in this window; rankable sets meet the conditions and have a valid ranking metric. Fixed policies are not ranked.')} /></th><th>{wf('狀態', 'Status')}</th>
           </tr></thead><tbody>
             {chartRows.map((row) => <tr key={`selected-${row.window_id}-${row.objective || ''}`}>
               <td>{row.window_id}</td><td>{row.train_start_date?.slice(0, 10) || '—'} → {row.train_end_date?.slice(0, 10) || '—'}<br />{row.test_start_date?.slice(0, 10) || '—'} → {row.test_end_date?.slice(0, 10) || '—'}</td>
