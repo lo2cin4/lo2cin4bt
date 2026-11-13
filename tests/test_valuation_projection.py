@@ -55,4 +55,3 @@ def test_valuation_projection_preserves_checks_and_shared_rows(tmp_path: Path, m
     _validate_no_trade_flat_valuation(runtime, run_id="run", result=valuation, ledger_result=ledger)
     assert len(shared_rows) == 5
     assert all(row["unrelated_extra"] == "retained for shared wallet" for row in shared_rows)
-
