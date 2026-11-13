@@ -144,6 +144,12 @@ Teach the compute boundary this way:
   and multi-leg profiles are authoring shapes for one shared Rust runtime.
 - WFA explicitly reruns the referenced strategy config over isolated train/test
   windows; it does not introduce another strategy engine.
+- In each WFA window, rank eligible candidates using only the in-sample (IS)
+  objective, freeze the selected parameters, and evaluate them out of sample
+  (OOS). A single candidate is fixed-parameter validation; rolling validation
+  tests a fixed policy without parameter ranking. Each window starts its own
+  configured account; IS holdings are not carried into OOS. Warmup history is
+  available for signals but is excluded from scoring.
 - Metricstracker core math and result validation are Rust-backed. Python must
   not be described as a canonical strategy or performance fallback.
 - Public teaching describes one validated route from EngineRequest to
@@ -179,9 +185,11 @@ measures the largest peak-to-trough decline inside sessions.
   dashboard payloads must match the canonical candidate identity exactly.
   Missing or mismatched evidence is a contract error; never display a nearby or
   first-available result.
-- Parameter Matrix and WFA execute large candidate sets in bounded batches.
-  Every candidate retains summary/ranking evidence; only configured retained
-  top candidates are replayed for full equity, trade, and plot artifacts.
+- Parameter Matrix and WFA execute candidate sets in bounded batches. WFA
+  records the search count, selected parameter sets, and per-window evidence.
+  Materialization depends on the admitted route: cash WFA training currently
+  uses full artifacts, while supported perpetual training can use summaries.
+  Explain missing historical evidence as unrecorded, not as a zero count.
 
 ## Python Dependency Route
 

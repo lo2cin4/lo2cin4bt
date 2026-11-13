@@ -734,7 +734,7 @@ export function WFAPage() {
         </>}
         {chartRows.length > 0 && <>
         <div className="section-subheading">
-          {isRollingValidation ? wf('視窗驗證時間線', 'Window Validation Timeline') : wf('視窗已選參數時間線', 'Window Selected-Parameter Timeline')}
+          {wf('各視窗 IS／OOS 績效', 'IS / OOS performance by window')}
           <InfoHint label={wf('樣本內/樣本外(IS/OOS)指標', 'IS / OOS Metrics')} body={`${wfaFieldHelp('timeline')}\n\n${metricHelpBody}`} />
         </div>
         <Plot
@@ -1059,7 +1059,7 @@ export function WFAPage() {
         </SectionCard>
       ) : null}
 
-      {groupedCombos.length > 0 && <SectionCard title={isRollingValidation ? wf('固定策略', 'Fixed policy') : t('wfa.isParameterSets')} subtitle={isRollingValidation ? wf('各視窗使用同一個已設定策略進行驗證。', 'Each window validates the same configured policy.') : t('wfa.isParameterSetsSubtitle')}>
+      {groupedCombos.length > 0 && <SectionCard title={isRollingValidation ? wf('固定策略', 'Fixed policy') : t('wfa.isParameterSets')} subtitle={wf('列出各視窗實際使用的參數。可用「顯示視窗」查看對應結果。', 'Parameters used in each window. Select “Show windows” to view the corresponding results.')}>
         <div className="data-table-wrap wfa-table-wrap">
           <table className="data-table wfa-table">
             <thead>
