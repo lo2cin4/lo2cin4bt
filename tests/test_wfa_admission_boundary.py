@@ -228,3 +228,55 @@ def test_validation_input_is_not_execution_and_preserves_fold_guards():
     for name in names[:2]:
         config = ConfigLoader().load_config(str(ROOT / "workspace/wfa" / name))
         assert WalkForwardEngine.admission_request(config.backtester_config["strategy_run_config"], config.wfa_config)
+
+@pytest.mark.parametrize('field,value', [('max_drawdown_floor',-.2),('min_profit_factor',1.2),('min_win_rate',.5),('min_trade_count',3)])
+def test_wfa_contract_rejects_unsupported_before_load(field, value, monkeypatch):
+    raw = json.loads((ROOT / 'workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
+    raw['acceptance'][field] = value
+    monkeypatch.setattr(ConfigLoader, '_load_wfa_strategy_run', lambda *_: pytest.fail('strategy read before admission'))
+    with pytest.raises(ValueError, match=field):
+        ConfigLoader()._runtime_shell_from_wfa_run(raw, 'unused.json')
+
+@pytest.mark.parametrize('objectives', [['sortino'], ['sharp'], [''], []])
+def test_wfa_contract_rejects_unknown_before_load(objectives, monkeypatch):
+    raw = json.loads((ROOT / 'workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
+    raw['optimizer']['objectives'] = objectives
+    monkeypatch.setattr(ConfigLoader, '_load_wfa_strategy_run', lambda *_: pytest.fail('strategy read before admission'))
+    with pytest.raises(ValueError, match='objective'):
+        ConfigLoader()._runtime_shell_from_wfa_run(raw, 'unused.json')
+
+
+def test_wfa_contract_direct_engine_rejects_before_build(monkeypatch):
+    from validation_workflow.WalkForwardEngine_validation_workflow import WalkForwardEngine
+    monkeypatch.setattr('validation_workflow.WalkForwardEngine_validation_workflow.build_engine_request', lambda *a, **k: pytest.fail('built request before admission'))
+    with pytest.raises(ValueError, match='sharp'):
+        WalkForwardEngine.admission_request({}, {'optimizer': {'objectives':['sharp']}})
+
+
+def test_wfa_contract_saved_configs_admit_without_market_data():
+    from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+    paths = sorted((ROOT / 'workspace/wfa').glob('wfa-run-*.json'))
+    assert paths
+    for path in paths:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        normalized = ConfigLoader()._runtime_shell_from_wfa_run(raw, str(path))
+        objectives = validate_unified_wfa_config(normalized['wfa_config'])
+        from validation_workflow.UnifiedWFAConfig_validation_workflow import objective_identity
+        assert all(objective_identity(value)[0] == value for value in objectives)
+
+
+def test_wfa_contract_validator_and_runner_reject_before_data():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    raw = json.loads((ROOT / 'workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
+    raw['acceptance']['min_trade_count'] = 3
+    errors = ConfigValidator._check_wfa_run_errors(raw, config_file=ROOT / 'unused.json')
+    assert any('min_trade_count' in item and 'support' in item for item in errors)
+    with pytest.raises(ValueError, match='min_trade_count'):
+        UnifiedPortfolioWFARunner(market_data_bundle=None, strategy_config={}, wfa_config=raw)
+
+
+def test_wfa_contract_other_evaluator_keeps_supported_gate():
+    from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import WFAAcceptanceEvaluator
+    evaluator = WFAAcceptanceEvaluator({'min_trade_count': 3, 'min_oos_sharpe':None, 'min_oos_calmar':None, 'min_oos_is_ratio':None})
+    assert 'trade_count_below_threshold' in evaluator.evaluate({'trade_count': 2}).reasons
+    assert 'trade_count_below_threshold' not in evaluator.evaluate({'trade_count': 3}).reasons

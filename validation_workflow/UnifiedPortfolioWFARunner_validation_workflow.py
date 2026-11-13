@@ -100,6 +100,8 @@ class UnifiedPortfolioWFARunner:
         source_context: Optional[Dict[str, Any]] = None,
         progress_callback=None,
     ) -> None:
+        from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+        validate_unified_wfa_config(wfa_config or {})
         if not isinstance(market_data_bundle, MarketDataBundleV3):
             raise TypeError(
                 "UnifiedPortfolioWFARunner requires a sealed MarketDataBundleV3"
@@ -2624,24 +2626,20 @@ class UnifiedPortfolioWFARunner:
         }
 
     def _objectives(self) -> List[str]:
-        optimizer = (
-            self.wfa_config.get("optimizer", {})
-            if isinstance(self.wfa_config.get("optimizer"), dict)
-            else {}
-        )
-        objectives = optimizer.get(
-            "objectives", self.wfa_config.get("objectives", ["sharpe"])
-        )
-        if isinstance(objectives, str):
-            objectives = [objectives]
-        out = [str(item).strip().lower() for item in objectives if str(item).strip()]
-        return out or ["sharpe"]
+        from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+        return validate_unified_wfa_config(self.wfa_config)
 
     def _effective_acceptance_config(self):
-        from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import WFAAcceptanceEvaluator
         configured = self.wfa_config.get("acceptance")
-        return {**copy.deepcopy(WFAAcceptanceEvaluator.DEFAULTS), "require_positive_oos": True,
-                **copy.deepcopy(configured if isinstance(configured, dict) else {})}
+        configured = configured if isinstance(configured, dict) else {}
+        result = {"min_oos_is_ratio": configured.get("min_oos_is_ratio", 0.7)}
+        if "sharpe" in self.objectives:
+            result["min_oos_sharpe"] = configured.get("min_oos_sharpe", 0.0)
+        if "calmar" in self.objectives:
+            result["min_oos_calmar"] = configured.get("min_oos_calmar", 0.0)
+        if "total_return" in self.objectives:
+            result["require_positive_oos"] = self._bool_config(configured.get("require_positive_oos"), default=True)
+        return result
 
     def _acceptance(
         self,
@@ -2732,21 +2730,13 @@ class UnifiedPortfolioWFARunner:
 
     @staticmethod
     def _objective_metric_key(objective: str) -> str:
-        objective = str(objective).lower()
-        if "calmar" in objective:
-            return "calmar"
-        if "return" in objective:
-            return "total_return"
-        return "sharpe"
+        from validation_workflow.UnifiedWFAConfig_validation_workflow import objective_identity
+        return objective_identity(objective)[0]
 
     @staticmethod
     def _objective_label(objective: str) -> str:
-        objective = str(objective).lower()
-        if "calmar" in objective:
-            return "Calmar"
-        if "return" in objective:
-            return "Total Return"
-        return "Sharpe"
+        from validation_workflow.UnifiedWFAConfig_validation_workflow import objective_identity
+        return objective_identity(objective)[1]
 
     @staticmethod
     def _semantic_combo(params: Dict[str, Any]) -> str:

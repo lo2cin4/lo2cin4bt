@@ -2561,3 +2561,32 @@ def test_cash_native_summary_is_preserved_and_bound_to_projection(monkeypatch,tm
     ledger=CashLedgerOnlyResult.from_rust_result(bad,expected_candidate_id='candidate')
     with pytest.raises(RuntimeError,match='trade summary'):
         UnifiedBacktestRunnerBacktester._verify_cash_ledger_artifacts(result=ledger,output_root=tmp_path,expected_run_id='run')
+
+
+def test_wfa_contract_objectives_metadata_and_real_acceptance():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    cls = UnifiedPortfolioWFARunner
+    runner = object.__new__(cls)
+    runner.workflow_id = 'walk_forward_analysis'
+    runner.wfa_config = {'optimizer': {'objectives': [' Sharpe ', 'CALMAR', 'total_return']},
+        'acceptance': {'max_drawdown_floor':None, 'min_profit_factor':None, 'min_win_rate':None, 'min_trade_count':None,
+                       'min_oos_sharpe':.4, 'min_oos_calmar':.5, 'min_oos_is_ratio':.6}}
+    runner.objectives = runner._objectives()
+    assert runner.objectives == ['sharpe', 'calmar', 'total_return']
+    for name, label in [('sharpe','Sharpe'), ('calmar','Calmar'), ('total_return','Total Return')]:
+        assert cls._objective_metric_key(name) == name
+        assert cls._objective_label(name) == label
+    assert runner._acceptance(objective='sharpe', train_metrics={'sharpe':1}, oos_metrics={'sharpe':.8})['accepted']
+    assert not runner._acceptance(objective='sharpe', train_metrics={'sharpe':1}, oos_metrics={'sharpe':.3})['accepted']
+    assert not runner._acceptance(objective='calmar', train_metrics={'calmar':1}, oos_metrics={'calmar':.4})['accepted']
+    assert not runner._acceptance(objective='calmar', train_metrics={'calmar':1}, oos_metrics={'calmar':.55})['accepted']
+    assert runner._acceptance(objective='calmar', train_metrics={'calmar':1}, oos_metrics={'calmar':.8})['accepted']
+    runner.objectives = ['sharpe']
+    metadata = runner._effective_acceptance_config()
+    assert set(metadata) == {'min_oos_sharpe', 'min_oos_is_ratio'}
+
+
+def test_wfa_contract_unknown_metric_never_defaults_to_sharpe():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    with pytest.raises(ValueError, match='sortino'):
+        UnifiedPortfolioWFARunner._objective_metric_key('sortino')

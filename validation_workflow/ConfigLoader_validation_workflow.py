@@ -114,6 +114,8 @@ class ConfigLoader:
             config_dict,
             source_path=Path(config_file),
         )
+        from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+        validate_unified_wfa_config(normalized_wfa)
         strategy_path = self._resolve_wfa_strategy_run_path(
             str(normalized_wfa.get("strategy_run_path") or ""),
             config_file,

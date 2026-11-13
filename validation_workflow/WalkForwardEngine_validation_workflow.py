@@ -171,6 +171,8 @@ class WalkForwardEngine:
     @staticmethod
     def admission_request(strategy_config, workflow_config, *, request_id="validation_workflow:market_data"):
         from backtester.ExecutionCapabilityPreflight_backtester import validate_validation_input_capability
+        from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+        validate_unified_wfa_config(workflow_config)
         request = build_engine_request(strategy_config, request_id=request_id, run_scope="single")
         UnifiedPortfolioWFARunner.validate_input_admission(request, workflow_config)
         validate_validation_input_capability(request)

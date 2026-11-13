@@ -73,6 +73,11 @@ class ConfigValidator:
     ) -> List[str]:
         try:
             normalized = normalize_wfa_run_config(config)
+            from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+            try:
+                validate_unified_wfa_config(normalized)
+            except ValueError as exc:
+                return [str(exc)]
             strategy_path = str(normalized.get("strategy_run_path") or "").strip()
             resolved = cls._resolve_strategy_run_path(strategy_path, config_file)
             with resolved.open("r", encoding="utf-8-sig") as handle:
