@@ -2590,3 +2590,56 @@ def test_wfa_contract_unknown_metric_never_defaults_to_sharpe():
     from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
     with pytest.raises(ValueError, match='sortino'):
         UnifiedPortfolioWFARunner._objective_metric_key('sortino')
+
+@pytest.mark.parametrize("windowing", [
+    {"mode": "expanding"}, {"size_mode": "mystery"},
+    {"size_mode": "manual_size", "train_size": 10},
+    {"size_mode": "manual_ratio", "train_ratio": 0.5},
+])
+def test_wfa_invalid_windowing_rejected(windowing):
+    from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+    with pytest.raises(ValueError):
+        validate_unified_wfa_config({"windowing": windowing})
+
+@pytest.mark.parametrize("optimizer", [
+    {"type": "random"},
+    {"objectives": ["sharpe"], "primary_objective": "calmar"},
+])
+def test_wfa_invalid_optimizer_rejected(optimizer):
+    from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
+    with pytest.raises(ValueError):
+        validate_unified_wfa_config({"optimizer": optimizer})
+
+
+def test_wfa_manual_window_does_not_silently_shrink():
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    runner._evaluation_session_labels = pd.date_range("2023-01-01", periods=10).strftime("%Y-%m-%d").tolist()
+    runner.wfa_config = {"windowing": {"train_size": 9, "test_size": 3}}
+    runner.strategy_config = {}
+    with pytest.raises(ValueError, match="insufficient"):
+        runner._windows()
+
+
+def test_wfa_selects_from_is_not_oos(monkeypatch):
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    runner.workflow_id = "walk_forward_analysis"; runner.objectives = ["sharpe"]; runner.selection_constraints = {"enabled": False}; runner.wfa_config = {}
+    for attr, value in {"_warmup_projection_evidence": [], "_derived_bar_cache_evidence": [], "_last_windowing_metadata": {}, "_evaluation_interval_metadata": {}, "_metrics_annualization": {}, "_candidate_artifact_indexes": [], "_native_train_batches": [], "_cash_train_batches": [], "source_context": {}}.items(): setattr(runner, attr, value)
+    runner.market_data_bundle = SimpleNamespace(bundle_id="bundle", content_hash="seal", manifest_path="manifest")
+    candidates = [{"candidate_id": name, "params": {"name": name}, "config": {}} for name in ("A", "B")]
+    windows = [{"train_start": n, "train_end": n, "test_start": n, "test_end": n} for n in (1, 2)]
+    monkeypatch.setattr(runner, "_windows", lambda: windows); monkeypatch.setattr(runner, "_candidate_configs", lambda: candidates); monkeypatch.setattr(runner, "_candidate_budget_metadata", lambda *a: {})
+    monkeypatch.setattr(runner, "_required_warmup_sessions", lambda _: {"required_execution_sessions": 0}); monkeypatch.setattr(runner, "_slice_market_data", lambda *a, **k: {"close": pd.DataFrame({"x": [1]})}); monkeypatch.setattr(runner, "_evaluation_decision_bar_count", lambda *a: 1)
+    def train(**kw):
+        scores = (2, 1) if kw["window_id"] == 1 else (1, 2)
+        return ([{"candidate": c, "metrics": {"sharpe": score}, "viability": {"passed": True}, "train_result": SimpleNamespace(equity_curve=pd.DataFrame({"v": [1]}), validation_report={})} for c, score in zip(candidates, scores)], "mock")
+    monkeypatch.setattr(runner, "_run_train_candidates", train); monkeypatch.setattr(runner, "_candidate_row", lambda **k: {})
+    monkeypatch.setattr(runner, "_materialize_selected_train_result", lambda **k: k["selected"])
+    oos_sign = [1]
+    monkeypatch.setattr(runner, "_oos_result_for_candidate", lambda **kw: {"result": SimpleNamespace(equity_curve=pd.DataFrame({"v": [1]})), "metrics": {"sharpe": oos_sign[0] * (10 if kw["candidate"]["candidate_id"] == "B" else 1)}})
+    monkeypatch.setattr(runner, "_window_backtest_id", lambda **kw: "mock"); monkeypatch.setattr(runner, "_tag_window_backtest_result", lambda *a, **k: None); monkeypatch.setattr(runner, "_portfolio_snapshot", lambda _: {})
+    monkeypatch.setattr(runner, "_selected_row", lambda **kw: {"winner": kw["selected"]["candidate"]["candidate_id"]})
+    first = runner.run(); oos_sign[0] = -1; second = runner.run()
+    assert first.selected_optimum.winner.tolist() == second.selected_optimum.winner.tolist() == ["A", "B"]
+    assert first.metadata["research_mode"] == "is_optimization"

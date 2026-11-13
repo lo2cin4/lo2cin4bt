@@ -425,6 +425,7 @@ class UnifiedPortfolioWFARunner:
             metadata={
                 "schema_version": "unified_portfolio_wfa_result.v1",
                 "workflow": workflow,
+                "research_mode": ("fixed_policy_validation" if workflow == "rolling_validation" else "is_optimization" if len(all_candidates) > 1 else "fixed_parameter_validation"),
                 "row_contract": "selected_optimum_per_window",
                 "objectives": self.objectives,
                 "candidate_count": len(candidates),
@@ -1742,6 +1743,8 @@ class UnifiedPortfolioWFARunner:
                 "input" if step_size_input else "test_size"
             )
 
+        if train_size + test_size > total and sizing_mode != "auto":
+            raise ValueError(f"insufficient history for manual window: train_size={train_size}, test_size={test_size}, available={total}")
         if train_size + test_size > total and total >= 2:
             test_size = max(1, min(test_size, total // 4 or 1))
             train_size = max(1, total - test_size)
