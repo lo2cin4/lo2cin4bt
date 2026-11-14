@@ -470,8 +470,7 @@ class ResultPackageStore:
 
     def read_verified_json_bytes(self, run_id: str, path: Path) -> tuple[dict[str, Any], bytes]:
         """Read current committed JSON bytes, reusing successful proofs only in this scope."""
-        self._verified_entry(run_id)
-        commit_before = self.commit_path(run_id).read_bytes()
+        commit_before = self._verified_entry(run_id)["raw"]
         record = self.require_artifact_path(run_id, path)
         commit = self.commit_path(run_id).read_bytes()
         if commit != commit_before:
