@@ -64,44 +64,7 @@ class CashAnalysisContract:
         self.sources["equity"].append(canonical_record["content_hash"])
         self.refs["equity"].append(canonical_path.relative_to(self.snapshot).as_posix())
         canonical = self.json(canonical_path)
-        matches = [
-            n
-            for n in canonical.get("candidates", [])
-            if n.get("strategy_id") == candidate_id
-        ]
-        if (
-            canonical.get("artifact_type") != "cash_spot_bundle"
-            or canonical.get("validation", {}).get("status") != "valid"
-            or len(matches) != 1
-        ):
-            raise ValueError("cash canonical identity/validation differs")
-        self.native = matches[0]
-        report = self.native["run_validation"]["result_validation"]
-        if (
-            self.native.get("result_type") != "cash_spot"
-            or report.get("status") != "valid"
-            or report.get("result_hash") not in canonical["result_hashes"]
-            or not re.fullmatch("[a-f0-9]{64}", str(report.get("result_hash", "")))
-            or any(
-                not re.fullmatch("[a-f0-9]{64}", str(self.native.get(k, "")))
-                for k in ("request_hash", "source_content_hash")
-            )
-            or self.native["source_bundle_id"]
-            != "mdbv3-sha256-" + self.native["source_content_hash"]
-            or self.cash["validation"].get("run_id") != run_id
-            or self.cash["validation"].get("candidate_id") != candidate_id
-            or any(
-                self.native[k] != self.cash["validation"][k]
-                for k in ("source_bundle_id", "source_content_hash")
-            )
-        ):
-            raise ValueError("native/ledger result/source identity differs")
-        header = self.cash["candidate"].get("cash_valuation") or {}
-        if header and any(
-            header.get(k) != self.native[k]
-            for k in ("request_hash", "source_bundle_id", "source_content_hash")
-        ):
-            raise ValueError("candidate request/source differs")
+        self.native, report = self.validated_native(canonical, self.cash, run_id, candidate_id)
         equity, equity_reason = (None, "trade_only_view") if trade_only else self.equity()
         self.percentage_evidence = None
         self.position_intervals = None
@@ -189,6 +152,48 @@ class CashAnalysisContract:
         if len(json.dumps(response, allow_nan=False).encode()) > self.MAX_BYTES:
             raise ValueError("cash analysis output budget exceeded")
         return response
+
+    @staticmethod
+    def validated_native(canonical, cash, run_id, candidate_id):
+        matches = [
+            n
+            for n in canonical.get("candidates", [])
+            if n.get("strategy_id") == candidate_id
+        ]
+        if (
+            canonical.get("artifact_type") != "cash_spot_bundle"
+            or canonical.get("validation", {}).get("status") != "valid"
+            or len(matches) != 1
+        ):
+            raise ValueError("cash canonical identity/validation differs")
+        native = matches[0]
+        report = native["run_validation"]["result_validation"]
+        if (
+            native.get("result_type") != "cash_spot"
+            or report.get("status") != "valid"
+            or report.get("result_hash") not in canonical["result_hashes"]
+            or not re.fullmatch("[a-f0-9]{64}", str(report.get("result_hash", "")))
+            or any(
+                not re.fullmatch("[a-f0-9]{64}", str(native.get(k, "")))
+                for k in ("request_hash", "source_content_hash")
+            )
+            or native["source_bundle_id"]
+            != "mdbv3-sha256-" + native["source_content_hash"]
+            or cash["validation"].get("run_id") != run_id
+            or cash["validation"].get("candidate_id") != candidate_id
+            or any(
+                native[k] != cash["validation"][k]
+                for k in ("source_bundle_id", "source_content_hash")
+            )
+        ):
+            raise ValueError("native/ledger result/source identity differs")
+        header = cash["candidate"].get("cash_valuation") or {}
+        if header and any(
+            header.get(k) != native[k]
+            for k in ("request_hash", "source_bundle_id", "source_content_hash")
+        ):
+            raise ValueError("candidate request/source differs")
+        return native, report
 
     @staticmethod
     def summary(response):

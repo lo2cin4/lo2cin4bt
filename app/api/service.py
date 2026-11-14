@@ -2383,7 +2383,7 @@ class AppAPIService:
         if (canonical.get("artifact_type") != "cash_spot_bundle" or canonical.get("validation", {}).get("status") != "valid"
                 or len(native) != 1 or native[0].get("run_validation", {}).get("result_validation", {}).get("status") != "valid"):
             raise CashFinancialDetailError("cash_analysis_invalid", "cash canonical identity/validation differs")
-        def current_key():
+        def current_key(*, persistent=False):
             process = bridge._ENGINE_SERVICE_CLIENT.process
             if process is None or process.poll() is not None or not bridge._ENGINE_SERVICE_BIN.is_file():
                 return None
@@ -2394,7 +2394,12 @@ class AppAPIService:
             identity = {"method": "cash_summary.v1", "trade_only": trade_only, "run": run_id, "candidate": candidate_id,
                         "commit": hashlib.sha256(package.commit_path(run_id).read_bytes()).hexdigest(),
                         "canonical": canonical_record["content_hash"], "cash": cash, "indexes": files,
-                        "cli_sha256": _matrix_executable_hash(process, bridge._ENGINE_SERVICE_BIN), "cli_pid": process.pid}
+                        "cli_sha256": _matrix_executable_hash(process, bridge._ENGINE_SERVICE_BIN)}
+            if persistent:
+                from .trade_summary_cache import implementation_digest
+                identity["implementation"] = implementation_digest(CashAnalysisContract, type(self))
+            else:
+                identity["cli_pid"] = process.pid
             return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
         def verify_dependencies(summary):
             if summary["equity"].get("available"):
@@ -2422,6 +2427,51 @@ class AppAPIService:
                 verify_dependencies(summary)
                 cache.move_to_end(key)
                 return summary
+        persistent_key = current_key(persistent=True) if trade_only else None
+        if persistent_key is not None:
+            from . import trade_summary_cache
+            cached = trade_summary_cache.read(package, run_id, persistent_key)
+            if cached is not None:
+                try:
+                    validated_native, report = CashAnalysisContract.validated_native(canonical, cash, run_id, candidate_id)
+                except CashFinancialDetailError:
+                    raise
+                except Exception as exc:
+                    raise CashFinancialDetailError("cash_analysis_invalid", str(exc)) from exc
+                expected = [("canonical_result_bundle.json", canonical_record["content_hash"])]
+                for kind in ("cash_execution_projection.v1", "cash_execution_projection_manifest.v1", "cash_financial_events.v1"):
+                    record, path = package.require_candidate_artifact(run_id, candidate_id, (kind,))
+                    expected.append((path.relative_to(snapshot).as_posix(), record["content_hash"]))
+                try:
+                    refs, hashes = cached["artifact_source_refs"], cached["source_hashes"]
+                    if (cached.get("schema_version") != "cash_analysis.v1" or cached.get("delivery_view") != "summary"
+                            or cached.get("run_id") != run_id or cached.get("candidate_id") != candidate_id
+                            or cached.get("request_hash") != validated_native["request_hash"]
+                            or cached.get("native_result_hash") != report["result_hash"]
+                            or cached.get("source_bundle_id") != validated_native["source_bundle_id"]
+                            or cached.get("source_content_hash") != validated_native["source_content_hash"]
+                            or cached.get("result_type") != "cash_ledger_only" or cached.get("performance_claims") is not False
+                            or cached.get("trade", {}).get("available") is not True
+                            or cached.get("equity", {}).get("available") is not False
+                            or list(zip(refs["trade"], hashes["trade"])) != expected
+                            or list(zip(refs["equity"], hashes["equity"])) != expected[:1]
+                            or len(refs["trade"]) != len(hashes["trade"])
+                            or len(refs["equity"]) != len(hashes["equity"])):
+                        cached = None
+                except (KeyError, TypeError, ValueError):
+                    cached = None
+                if cached is not None:
+                    verify_dependencies(cached)
+                    if current_key(persistent=True) == persistent_key:
+                        encoded = json.dumps(cached, separators=(",", ":"), allow_nan=False).encode("utf-8")
+                        key = current_key()
+                        if key is not None and len(encoded) <= 2 * 1024 * 1024 and current_key(persistent=True) == persistent_key:
+                            with lock:
+                                cache[key] = encoded
+                                cache.move_to_end(key)
+                                while len(cache) > 64 or sum(map(len, cache.values())) > 2 * 1024 * 1024:
+                                    cache.popitem(last=False)
+                        return cached
         response = (CashAnalysisContract(self).load(run_id, candidate_id, trade_only=True)
                     if trade_only else CashAnalysisContract(self).load(run_id, candidate_id))
         summary = CashAnalysisContract.summary(response)
@@ -2429,6 +2479,9 @@ class AppAPIService:
         encoded = json.dumps(summary, separators=(",", ":"), allow_nan=False).encode("utf-8")
         key = current_key()
         available = summary["trade" if trade_only else "equity"].get("available")
+        if trade_only and available and persistent_key is not None and current_key(persistent=True) == persistent_key:
+            from . import trade_summary_cache
+            trade_summary_cache.write(package, run_id, persistent_key, summary)
         if key is not None and available and len(encoded) <= 2 * 1024 * 1024:
             with lock:
                 cache[key] = encoded
