@@ -852,6 +852,51 @@ def test_verified_json_uses_one_snapshot_and_rejects_later_commit_change(tmp_pat
         store.read_verified_json_bytes("run-1", path)
 
 
+def test_matrix_snapshot_rechecks_commit_artifact_and_isolates_records(tmp_path, monkeypatch):
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id": "c-1"}], artifacts=[artifact])
+    path = artifact["path"]
+    fresh = store._verified_entry_current
+    calls = []
+    def checked(run_id):
+        calls.append(run_id)
+        return fresh(run_id)
+    monkeypatch.setattr(store, "_verified_entry_current", checked)
+    with store.read_scope(), store.matrix_snapshot_scope():
+        first = store.require_artifact_path("run-1", path)
+        first["relative_path"] = "polluted"
+        assert store.require_artifact_path("run-1", path)["relative_path"] != "polluted"
+        store.verify_artifact_path("run-1", path)
+        assert len(calls) == 1
+        with pytest.raises(ResultPackageError, match="candidate"):
+            store.require_candidate("run-1", "wrong")
+    assert len(calls) == 2
+    original = path.read_bytes()
+    with pytest.raises(ResultPackageError, match="artifact_changed"):
+        with store.read_scope(), store.matrix_snapshot_scope():
+            store.verify_artifact_path("run-1", path)
+            path.write_bytes(b"X" + original[1:])
+    path.write_bytes(original)
+    resolve = store._resolve_record_path
+    calls_before_final = []
+    def redirected(record):
+        calls_before_final.append(1)
+        if len(calls_before_final) > 1:
+            raise ResultPackageError("artifact_path", "redirected")
+        return resolve(record)
+    with pytest.raises(ResultPackageError, match="artifact_path"):
+        with store.read_scope(), store.matrix_snapshot_scope():
+            monkeypatch.setattr(store, "_resolve_record_path", redirected)
+            store.verify_artifact_path("run-1", path)
+    monkeypatch.setattr(store, "_resolve_record_path", resolve)
+    commit = store.commit_path("run-1")
+    with pytest.raises(ResultPackageError, match="artifact_changed"):
+        with store.read_scope(), store.matrix_snapshot_scope():
+            store.require_candidate("run-1", "c-1")
+            commit.write_bytes(commit.read_bytes() + b" ")
+
+
 def test_selector_manifest_filters_only_after_validating_whole_commit(tmp_path):
     from app.runtime.registry import AppRegistry
     registry = AppRegistry(tmp_path)

@@ -320,7 +320,7 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
             raise ValueError('saved cash benchmark: sealed source differs')
         if common_inputs is not None:
             common_inputs[bundle_key] = (manifest_bytes, bundle, manifest)
-    collections = [a for a in store.load_committed(run_id)['artifacts'] if a['artifact_type'] == 'engine_request_collection.v2']
+    collections = store.matrix_artifacts_by_type(run_id, 'engine_request_collection.v2')
     local = [a for a in collections if (registry.app_paths['root'] / a['relative_path']).parent == Path(native_path).parent]
     chosen = local or collections
     if collections:

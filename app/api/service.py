@@ -1518,6 +1518,9 @@ class AppAPIService:
             raise ValueError("invalid matrix projection")
         from backtester.EngineRequest_backtester import matrix_request_validation_scope
         with self.registry.result_packages.read_scope(), matrix_request_validation_scope(), _matrix_executable_read_scope():
+            if projection == "full":
+                with self.registry.result_packages.matrix_snapshot_scope():
+                    return self._parameter_matrix_scoped(run_id, include_benchmark=include_benchmark, projection=projection)
             return self._parameter_matrix_scoped(run_id, include_benchmark=include_benchmark, projection=projection)
 
     def _parameter_matrix_scoped(self, run_id: str, *, include_benchmark: bool = True, projection: str = "full") -> Dict[str, Any]:

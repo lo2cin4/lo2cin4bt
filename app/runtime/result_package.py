@@ -32,6 +32,7 @@ from runtime_contracts.windows_path_io import (
 
 
 _read_scope_state = ContextVar("result_package_read_scope", default=None)
+_matrix_snapshot_state = ContextVar("result_package_matrix_snapshot", default=None)
 
 
 PACKAGE_SCHEMA = "result_package_manifest.v1"
@@ -75,6 +76,28 @@ class ResultPackageStore:
             yield
         finally:
             _read_scope_state.reset(token)
+
+    @contextmanager
+    def matrix_snapshot_scope(self):
+        """Opt-in committed-entry snapshot; recheck actual commit on success."""
+        entries, artifacts = {}, {}
+        token = _matrix_snapshot_state.set((self, entries, artifacts))
+        try:
+            yield
+            for path, (record, expected) in artifacts.items():
+                if self._resolve_record_path(record) != path or self._measure_file(path) != expected:
+                    raise ResultPackageError("artifact_changed", str(path))
+            for run_id, entry in entries.items():
+                if self._verified_entry_current(run_id)["raw"] != entry["raw"]:
+                    raise ResultPackageError("artifact_changed", run_id)
+        finally:
+            _matrix_snapshot_state.reset(token)
+
+    def matrix_artifacts_by_type(self, run_id: str, artifact_type: str) -> list[dict[str, Any]]:
+        """Return isolated matching records without copying the complete manifest."""
+        entry = self._verified_entry(run_id)
+        return [copy.deepcopy(row) for row in entry["payload"]["artifacts"]
+                if row["artifact_type"] == artifact_type]
 
     @staticmethod
     def _filesystem_path(value: Path | str) -> Path:
@@ -470,6 +493,9 @@ class ResultPackageStore:
             except (OSError, UnicodeError, json.JSONDecodeError) as exc:
                 raise ResultPackageError("artifact_schema", record["relative_path"]) from exc
             self._validate_json_payload_schema(record, payload)
+        snapshot = _matrix_snapshot_state.get()
+        if snapshot is not None and snapshot[0] is self:
+            snapshot[2][resolved] = (copy.deepcopy(record), (record["size_bytes"], record["content_hash"]))
         return record
 
     def read_verified_json_bytes(self, run_id: str, path: Path) -> tuple[dict[str, Any], bytes]:
@@ -512,6 +538,9 @@ class ResultPackageStore:
             self._validate_json_payload_schema(record, payload)
             if scope is not None:
                 scope[key] = True
+        snapshot = _matrix_snapshot_state.get()
+        if snapshot is not None and snapshot[0] is self:
+            snapshot[2][resolved] = (copy.deepcopy(record), (record["size_bytes"], record["content_hash"]))
         return record, content
 
     def require_candidate_artifact(
@@ -566,8 +595,17 @@ class ResultPackageStore:
     def _load_committed(self, run_id: str) -> dict[str, Any]:
         return copy.deepcopy(self._verified_entry(run_id)["payload"])
 
-    @serialized_package
     def _verified_entry(self, run_id: str) -> dict[str, Any]:
+        snapshot = _matrix_snapshot_state.get()
+        if snapshot is not None and snapshot[0] is self:
+            entries = snapshot[1]
+            if run_id not in entries:
+                entries[run_id] = self._verified_entry_current(run_id)
+            return entries[run_id]
+        return self._verified_entry_current(run_id)
+
+    @serialized_package
+    def _verified_entry_current(self, run_id: str) -> dict[str, Any]:
         self._require_managed_root()
         path = self.commit_path(run_id)
         if not path.exists():
