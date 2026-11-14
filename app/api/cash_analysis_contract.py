@@ -463,39 +463,44 @@ class CashAnalysisContract:
             0,
         )
         for batch in table.iter_batches(batch_size=200):
-            for row in batch.to_pylist():
-                size = len(row["canonical_payload"].encode())
+            columns = batch.to_pydict()
+            for event, event_order, fill_id, event_kind, effective_time, sequence, canonical_payload in zip(
+                *(columns[name] for name in (
+                    "stable_event_id", "event_order", "fill_id", "event_kind",
+                    "effective_time_decimal", "sequence_decimal", "canonical_payload",
+                ))
+            ):
+                size = len(canonical_payload.encode())
                 scanned += size
                 if size > 1024 * 1024 or scanned > 256 * 1024 * 1024:
                     raise OverflowError("financial event payload budget exceeded")
-                value = json.loads(row["canonical_payload"])
-                event = row["stable_event_id"]
+                value = json.loads(canonical_payload)
                 key = (
-                    self.exact(row["effective_time_decimal"]),
-                    self.exact(row["sequence_decimal"]),
+                    self.exact(effective_time),
+                    self.exact(sequence),
                 )
                 if (
                     not isinstance(event, str)
                     or not event
                     or event in seen
-                    or row["event_order"] != previous_order + 1
+                    or event_order != previous_order + 1
                     or previous_key is not None
                     and key <= previous_key
                     or value.get("schema") != "cash_financial_event.v1"
                     or value.get("event_id") != event
-                    or value.get("event_kind") != row["event_kind"]
-                    or value.get("fill_id") != row["fill_id"]
+                    or value.get("event_kind") != event_kind
+                    or value.get("fill_id") != fill_id
                     or value.get("effective_time_decimal")
-                    != row["effective_time_decimal"]
-                    or value.get("sequence_decimal") != row["sequence_decimal"]
+                    != effective_time
+                    or value.get("sequence_decimal") != sequence
                     or not value.get("scope_key")
                     or value.get("domain_key") != value["scope_key"] + ":event:" + event
                 ):
                     raise ValueError("financial event identity/order differs")
                 seen.add(event)
-                previous_order, previous_key = row["event_order"], key
-                if row["event_kind"] == "fill":
-                    fill = by_id.get(row["fill_id"])
+                previous_order, previous_key = event_order, key
+                if event_kind == "fill":
+                    fill = by_id.get(fill_id)
                     mapping = {
                         "event_id": "event_id",
                         "instrument": "instrument",
@@ -509,7 +514,7 @@ class CashAnalysisContract:
                     }
                     if (
                         fill is None
-                        or event != row["fill_id"]
+                        or event != fill_id
                         or event in bound
                         or any(fill.get(a) != value.get(b) for a, b in mapping.items())
                         or fill.get("record_order", previous_fill_order + 1)
@@ -520,12 +525,12 @@ class CashAnalysisContract:
                     previous_fill_order = fill.get(
                         "record_order", previous_fill_order + 1
                     )
-                    fill["financial_order"] = row["event_order"]
-                elif row["fill_id"] is not None:
+                    fill["financial_order"] = event_order
+                elif fill_id is not None:
                     raise ValueError("financial fill kind differs")
                 action = value.get("corporate_action") or {}
                 if (
-                    row["event_kind"] == "corporate_action"
+                    event_kind == "corporate_action"
                     and action.get("kind") == "split"
                 ):
                     split = {
@@ -541,8 +546,8 @@ class CashAnalysisContract:
                     split.update(
                         event_id=event,
                         instrument=value.get("instrument"),
-                        event_time_ns=row["effective_time_decimal"],
-                        financial_order=row["event_order"],
+                        event_time_ns=effective_time,
+                        financial_order=event_order,
                     )
                     retained += len(json.dumps(split).encode())
                     if len(splits) >= 80000 or retained > 32 * 1024 * 1024:

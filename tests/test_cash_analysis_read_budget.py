@@ -106,7 +106,8 @@ def test_cash_mark_is_strictly_bound_to_actual_request():
     assert not CashAnalysisContract._mark_matches_request(request + "x::valuation_mark:1:x", request)
 
 
-def test_financial_evidence_binds_fill_and_split_order(tmp_path):
+@pytest.mark.parametrize("reverse_columns", [False, True])
+def test_financial_evidence_binds_fill_and_split_order(tmp_path, reverse_columns):
     import pyarrow as pa
     import pyarrow.parquet as pq
     fill = dict(fill_id='f', event_id='f', instrument='A', order_id='o', event_time_ns='10',
@@ -121,7 +122,10 @@ def test_financial_evidence_binds_fill_and_split_order(tmp_path):
             row(2, 's', 'corporate_action', dict(corporate_action=dict(kind='split', source_action_id='s', source_row_id='raw',
                 eligible_quantity_atoms='2', split_numerator=1, split_denominator=2)))]
     path = tmp_path / 'financial.parquet'
-    pq.write_table(pa.Table.from_pylist(rows), path)
+    table = pa.Table.from_pylist(rows)
+    if reverse_columns:
+        table = table.select(list(reversed(table.column_names)))
+    pq.write_table(table, path)
     contract = CashAnalysisContract(None)
     splits = contract.financial_evidence(path, [fill])
     assert fill['financial_order'] == 1
