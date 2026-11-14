@@ -26,13 +26,17 @@ Release date: TBD.
 - 股票／現貨現金帳戶可按來源提供的資料處理公司事件；股息可保留為現金，或選擇模擬再投資。來源沒有股息資料時不補造股息。股息稅未建模，再投資也不等同券商的股息再投資服務或真實到帳日期。
 - 保留普通回測、參數矩陣及前向分析（WFA）入口。跨市場策略按來源資料的日期、可用時間及有效期限判斷能否使用訊號，避免提前使用尚未可用的資料；範例中的可用時間假設不代表已還原歷史當時的資料狀態。
 
+- 搜尋式 WFA 在每個樣本內窗口選參數，再於配對樣本外窗口測試所選參數；固定規則使用滾動驗證，不做搜尋。歷史執行不代表所有現行設定及參數範圍已完成最新驗收。
+
 #### 結果與圖表
 
 - 可在 CONFIG 啟用獨立的買入持有基準帳戶，支援現金、永續合約及多資產的已支援配置。已有結果可重用保存資料補建基準，無須重跑主策略。系統按商品、期間與設定檢查所需報價、成本及公司事件紀錄；資料不足會明示或停止，不會自動下載補齊。基準績效包含設定中的模擬成本，模擬下單會等到所需歷史報價可用後才執行；市場價格參考另外顯示。
 
 - 回測頁可查看訂單、實際模擬成交、完整交易週期、現金、持倉及成本，並檢視資金曲線、回撤、月度圖和逐筆紀錄。
 - 可從總覽、參數矩陣開啟所選候選的回測結果；已平倉週期勝率可用於篩選候選，零值與缺值分開顯示。沒有符合計算條件的數據時，相關指標標示未提供。
-- 參數矩陣及 WFA 訓練結果可先保存摘要（Summary），需要詳細紀錄時再使用同一來源補看所選候選；普通回測及選定的樣本外測試可查看完整結果。
+- 已支援的永續合約路由中，參數矩陣及 WFA 訓練結果可先保存摘要（Summary），需要詳細紀錄時再使用同一來源補看所選候選；現金帳戶 WFA 使用完整產物。已保存矩陣結果的讀取可重用已驗證的快照及摘要，仍須核對來源與新鮮度。
+
+- 選取候選的重播取消請求若失敗，介面會顯示錯誤並容許重試；取消成功後以後端狀態更新畫面。取消採協作檢查，不能保證立即中斷正在進行的單次操作。
 
 #### 使用限制
 
@@ -54,13 +58,17 @@ The 2.3.0 draft adds simulated-account backtests and optional dividend reinvestm
 - Stock/spot cash accounts handle corporate events when the source provides the corresponding data. Keep dividends as cash or choose simulated reinvestment. Missing dividend data is not invented. Dividend tax is not modeled; reinvestment does not reproduce a broker's dividend reinvestment service or actual payment dates.
 - Ordinary backtests, Parameter Matrix and walk-forward analysis (WFA) remain available. Cross-market strategies use source dates, availability times and age limits to decide whether a signal can be used, avoiding data that was not yet available. Availability assumptions in examples do not establish historical point-in-time correctness.
 
+- Search-based WFA selects parameters in each in-sample window and tests the selection in its paired out-of-sample window. Fixed rules use rolling validation without a search. Historical runs do not establish current acceptance of all configurations and parameter ranges.
+
 #### Results and charts
 
 - Enable an independent buy-and-hold benchmark account through CONFIG for supported cash, perpetual-contract and multi-asset configurations. Existing results can reuse saved data to add a benchmark without rerunning the primary strategy. The system checks the quotes, costs and corporate-action records required for the instruments, period and settings. Insufficient data is reported or stops execution; missing data is not downloaded automatically. Benchmark performance includes the configured simulated costs, and simulated orders wait until the required historical quotes are available. Market-price references are shown separately.
 
 - View orders, actual simulated fills, complete trade cycles, cash, positions and costs on the backtest page, alongside equity, drawdown, monthly charts and individual records.
 - Open the selected candidate's backtest from Overview or Parameter Matrix. Filter candidates by closed-cycle win rate, with zero values distinguished from missing values. Metrics are marked unavailable when their calculation requirements are not met.
-- Parameter Matrix and WFA training results can retain a Summary first; use the same source to inspect a selected candidate's detailed records when needed. Ordinary backtests and selected out-of-sample tests provide full results.
+- For supported perpetual-contract routes, Parameter Matrix and WFA training results can retain a Summary first; use the same source to inspect a selected candidate's detailed records when needed. Cash-account WFA uses full artifacts. Saved matrix reads can reuse verified snapshots and summaries while retaining source and freshness checks.
+
+- If a selected-candidate replay cancellation request fails, the interface shows the error and permits a retry; after success it refreshes the backend state. Cancellation is cooperative and cannot guarantee interruption of an operation already in progress.
 
 #### Limitations
 

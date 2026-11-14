@@ -147,8 +147,7 @@ WFA means:
 2. select one policy;
 3. test only that selected policy in the paired out-of-sample window.
 
-Fixed strategies without tunable parameters should use rolling validation
-instead of WFA optimization.
+The 11 ordinary example configurations each have a corresponding WFA configuration: six search candidates in IS before testing the selected parameters in the paired OOS window; five use fixed rules in rolling validation without parameter optimization. Historical runs do not establish current acceptance of every configuration or parameter grid. Data coverage and warmup can limit individual windows. Before using a fixed-rule example, initialize its referenced strategy CONFIG in the workspace.
 
 Read WFA in this order:
 
@@ -162,6 +161,12 @@ Read WFA in this order:
 
 Diagnostic candidate rows are useful for research, but they are not the official
 selected OOS evidence.
+
+## 6A. Combine Saved Strategies
+
+Composition allocates among compatible saved strategy equity curves. Initial-only weights drift; rebalancing adds the user-entered fees and estimated slippage. Source NAV already includes the original strategy costs, which are not charged again. The index starts at 100, does not automatically convert currencies, and is not a shared-account, order-by-order whole-share replay.
+
+A CONFIG can enable a separate buy-and-hold benchmark account. Its simulated performance is distinct from a market-price reference and depends on the available source data and configured costs.
 
 ## 7. Ask Codex To Review A Result
 
@@ -187,7 +192,7 @@ Missing fields mean not generated or unavailable, not zero.
 
 ## 8. Write A New Strategy
 
-Start with a supported family:
+Build a strategy CONFIG from supported data, signals, selection, allocation, execution, cost and risk building blocks. Start with a supported pattern:
 
 - single-asset signal;
 - calendar/session event;

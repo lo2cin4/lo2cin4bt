@@ -123,12 +123,15 @@ carry only within the causal cutoff and max age, preserving source identity/time
 it must never invent an execution price or publication evidence.
 
 Rust bounded-as-of and explicit evaluation policy are bounded capabilities.
-Python normal/matrix and WFA have not completed the
-`effective_scoring_context.v1` consumer binding, so do not teach this as full
-strategy-family or 2.3.0 support. `projection_admission.strict_coverage_status
-= unverified_expectations` remains unverified; unknown publication expectations
-cannot be upgraded to strict certification or rejected only because they are
-unknown.
+On the supported sealed-v3 as-of route, Python ordinary and matrix consumers
+validate and retain `effective_scoring_context.v1`; WFA validates the supported
+IS comparison set and selected OOS result separately. This is not full
+strategy-family or end-to-end UI support. WFA rejects mixed supported and legacy
+comparison sets and supported sets that would split across batches; cash WFA
+as-of effective context is not supported. Missing score-grid observations and
+`projection_admission.strict_coverage_status = unverified_expectations` remain
+unverified. Unknown publication expectations cannot be upgraded to strict
+certification or rejected only because they are unknown.
 
 Teach the boundary explicitly:
 

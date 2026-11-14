@@ -57,8 +57,13 @@ Teach only the current config expression and current compute model.
   automatically sweepable. Large jobs use bounded batches. Every candidate
   keeps summary/ranking evidence, while only retained top candidates require
   full equity/trade/plot artifacts. Matrix candidates retain candidate-local
-  Rust effective context; Python matrix/WFA consumer binding is still
-  incomplete, so do not teach an end-to-end ledger/UI operation.
+  Rust effective context. On the supported sealed-v3 as-of route, Python
+  validates and retains it for ordinary and matrix results, and validates WFA
+  IS comparison sets and selected OOS results separately. Do not generalize this
+  binding to every strategy or claim end-to-end ledger/UI validation. Supported
+  WFA comparison sets cannot mix legacy routes or split across batches; cash WFA
+  as-of effective context is not supported. Missing score-grid observations and
+  unknown publication expectations remain unverified.
 - Module 07: metricstracker uses Rust/Polars parquet reads plus Rust metric
   math. Explain `metricstracker.time_unit` and `metricstracker.risk_free_rate`.
 - Module 08: WFA runs selected strategy routes per window; it is not investment
