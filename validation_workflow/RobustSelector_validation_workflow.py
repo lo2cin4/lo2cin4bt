@@ -8,7 +8,7 @@ import math
 import json
 
 import numpy as np
-from sklearn.cluster import KMeans
+from validation_workflow._dense_kmeans import dense_kmeans_labels
 
 
 def _float_or_none(value: Any) -> Optional[float]:
@@ -67,10 +67,7 @@ class RobustSelector:
         if cluster_count == 1:
             labels = np.zeros(len(rows), dtype=int)
         else:
-            model = KMeans(
-                n_clusters=cluster_count, random_state=self.random_seed, n_init="auto"
-            )
-            labels = model.fit_predict(encoded)
+            labels = dense_kmeans_labels(encoded, cluster_count, self.random_seed)
 
         grouped: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
         for label, row in zip(labels.tolist(), rows):
