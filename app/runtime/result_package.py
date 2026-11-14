@@ -437,6 +437,10 @@ class ResultPackageStore:
         raise ResultPackageError("candidate_not_published", candidate_id)
 
     def require_artifact_path(self, run_id: str, path: Path) -> dict[str, Any]:
+        record, _ = self._artifact_path_snapshot(run_id, path)
+        return record
+
+    def _artifact_path_snapshot(self, run_id: str, path: Path) -> tuple[dict[str, Any], bytes]:
         entry = self._verified_entry(run_id)
         try:
             relative = self._filesystem_path(path).resolve().relative_to(self.app_root).as_posix()
@@ -444,7 +448,7 @@ class ResultPackageStore:
             raise ResultPackageError("artifact_path", str(path)) from exc
         row = entry["artifacts"].get(relative)
         if row is not None:
-            return copy.deepcopy(row)
+            return copy.deepcopy(row), entry["raw"]
         raise ResultPackageError("artifact_locator", relative)
 
     def verify_artifact_path(self, run_id: str, path: Path) -> dict[str, Any]:
@@ -470,8 +474,7 @@ class ResultPackageStore:
 
     def read_verified_json_bytes(self, run_id: str, path: Path) -> tuple[dict[str, Any], bytes]:
         """Read current committed JSON bytes, reusing successful proofs only in this scope."""
-        commit_before = self._verified_entry(run_id)["raw"]
-        record = self.require_artifact_path(run_id, path)
+        record, commit_before = self._artifact_path_snapshot(run_id, path)
         commit = self.commit_path(run_id).read_bytes()
         if commit != commit_before:
             raise ResultPackageError("artifact_changed", str(path))

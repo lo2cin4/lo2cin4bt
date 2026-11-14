@@ -819,6 +819,39 @@ def test_verified_json_bytes_reuses_only_successful_proof_within_read_scope(tmp_
         assert len(checks) == 3
 
 
+def test_verified_json_uses_one_snapshot_and_rejects_later_commit_change(tmp_path, monkeypatch):
+    store = ResultPackageStore(tmp_path)
+    artifact = _artifact(tmp_path / "managed", "candidate.json", candidate_id="c-1")
+    store.publish(run_id="run-1", workflow="matrix", candidates=[{"candidate_id": "c-1"}], artifacts=[artifact])
+    path = artifact["path"]
+    verified_entry = store._verified_entry
+    calls = []
+
+    def checked_entry(run_id):
+        calls.append(run_id)
+        return verified_entry(run_id)
+
+    monkeypatch.setattr(store, "_verified_entry", checked_entry)
+    with store.read_scope():
+        record, content = store.read_verified_json_bytes("run-1", path)
+        assert calls == ["run-1"]
+        record["relative_path"] = "changed"
+        assert store.read_verified_json_bytes("run-1", path)[1] == content
+        assert store.require_artifact_path("run-1", path)["relative_path"] != "changed"
+
+    snapshot = store._artifact_path_snapshot
+
+    def change_after_snapshot(run_id, artifact_path):
+        result = snapshot(run_id, artifact_path)
+        commit = store.commit_path(run_id)
+        commit.write_bytes(commit.read_bytes() + b" ")
+        return result
+
+    monkeypatch.setattr(store, "_artifact_path_snapshot", change_after_snapshot)
+    with pytest.raises(ResultPackageError, match="artifact_changed"):
+        store.read_verified_json_bytes("run-1", path)
+
+
 def test_selector_manifest_filters_only_after_validating_whole_commit(tmp_path):
     from app.runtime.registry import AppRegistry
     registry = AppRegistry(tmp_path)
