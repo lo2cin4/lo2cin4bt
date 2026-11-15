@@ -57,7 +57,10 @@ def test_event_stream_reconnect_after_trim(monkeypatch, tmp_path):
         class Browser:
             headers = {'host':'127.0.0.1:2424', 'origin':'http://127.0.0.1:2424'}
             client = SimpleNamespace(host='127.0.0.1')
-            def __init__(self, reconnect=False): self.sent=[]; self.done=asyncio.Event(); self.reconnect=reconnect
+            def __init__(self, reconnect=False):
+                self.sent=[]
+                self.done=asyncio.Event()
+                self.reconnect=reconnect
             async def accept(self): pass
             async def receive(self):
                 await self.done.wait()
@@ -65,13 +68,16 @@ def test_event_stream_reconnect_after_trim(monkeypatch, tmp_path):
             async def send_json(self, value):
                 self.sent.append(value)
                 if self.reconnect and len(self.sent)==1:
-                    with scheduler._lock: scheduler._append_event('b','next',{})
-                else: self.done.set()
+                    with scheduler._lock:
+                        scheduler._append_event('b','next',{})
+                else:
+                    self.done.set()
         first = Browser()
         await asyncio.wait_for(endpoint(first, 'b'), 1)
         assert first.sent[0]['type'] == 'batch_snapshot'
         with scheduler._lock:
-            for _ in range(600): scheduler._append_event('b','progress',{})
+            for _ in range(600):
+                scheduler._append_event('b','progress',{})
             scheduler._batches['b']['status']='canceled'
         second = Browser(reconnect=True)
         await asyncio.wait_for(endpoint(second, 'b'), 2)

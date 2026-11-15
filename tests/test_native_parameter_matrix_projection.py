@@ -64,7 +64,8 @@ def test_basic_projection_keeps_saved_metrics_and_marks_enrichment_pending(monke
 
 
 def test_basic_projection_preserves_guards_and_rejects_tampering(tmp_path, monkeypatch):
-    import hashlib, json
+    import hashlib
+    import json
     import pytest
     from types import SimpleNamespace
     from app.runtime.result_package import ResultPackageError
@@ -72,13 +73,17 @@ def test_basic_projection_preserves_guards_and_rejects_tampering(tmp_path, monke
     service = NativeService(rows)
     service.repo_root = tmp_path
     summary = {'rows': rows, 'domain_count': 20, 'selected_count': 2, 'executed_count': 2}
-    path = tmp_path / 'summary.json'; path.write_text(json.dumps(summary), encoding='utf8')
-    canonical = tmp_path / 'canonical_result_bundle.json'; canonical.write_text('{}', encoding='utf8')
+    path = tmp_path / 'summary.json'
+    path.write_text(json.dumps(summary), encoding='utf8')
+    canonical = tmp_path / 'canonical_result_bundle.json'
+    canonical.write_text('{}', encoding='utf8')
     hashes = {p: 'sha256:' + hashlib.sha256(p.read_bytes()).hexdigest() for p in (path, canonical)}
     class Package:
         def verify_artifact_path(self, _run, supplied):
-            supplied = Path(supplied); digest = 'sha256:' + hashlib.sha256(supplied.read_bytes()).hexdigest()
-            if digest != hashes[supplied]: raise ResultPackageError('artifact_hash', 'tampered')
+            supplied = Path(supplied)
+            digest = 'sha256:' + hashlib.sha256(supplied.read_bytes()).hexdigest()
+            if digest != hashes[supplied]:
+                raise ResultPackageError('artifact_hash', 'tampered')
             return {'content_hash': digest}
     service.registry = SimpleNamespace(result_packages=Package(), resolve_run_paths=lambda _: {'snapshot_dir': tmp_path})
     service.cash_trade_summary_reader = lambda *_: (_ for _ in ()).throw(AssertionError('trade join ran'))

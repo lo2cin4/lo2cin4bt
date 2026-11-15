@@ -1436,11 +1436,14 @@ def test_committed_cash_canonical_takes_precedence_over_ledger_projection(tmp_pa
         fixture.write_text('{}')
         records.append({"artifact_type": "cash_ledger_result.v2", "path": fixture, "schema_version": "cash_ledger_result.v2", "row_count": 1, "candidate_id": candidate})
     registry.publish_result_package(run_id=run_id, workflow="single_backtest", candidates=[{"candidate_id": candidate}], artifacts=records)
-    if case == "tampered": canonical.write_text('{}')
-    if case == "missing": canonical.unlink()
+    if case == "tampered":
+        canonical.write_text('{}')
+    if case == "missing":
+        canonical.unlink()
     payload = AppPayloadService(tmp_path, registry)
     if case in {"tampered", "missing"}:
-        with pytest.raises(ResultPackageError): payload._is_committed_cash_ledger_only_run(run_id)
+        with pytest.raises(ResultPackageError):
+            payload._is_committed_cash_ledger_only_run(run_id)
     else:
         assert payload._is_committed_cash_ledger_only_run(run_id) is (case == "ledger_only")
 
@@ -1476,27 +1479,39 @@ def test_wfa_saved_verdict_and_native_child_trade_dedup():
     summary=_WfaPayloadMixin._saved_window_group_summary(rows)
     assert summary['selected_window_count']==2 and summary['trade_count']==7 and summary['review_status']=='Pass'
     assert summary['profit_factor'] is None and summary['win_rate'] is None and summary['robust_score'] is None
-    rows[2]['review_status']='Review';rows[2]['accepted']=False
+    rows[2]['review_status']='Review'
+    rows[2]['accepted']=False
     assert _WfaPayloadMixin._saved_window_group_summary(rows)['review_status']=='Review'
-    rows[2]['oos_closed_trade_count']=None;rows[3]['oos_closed_trade_count']=None
+    rows[2]['oos_closed_trade_count']=None
+    rows[3]['oos_closed_trade_count']=None
     assert _WfaPayloadMixin._saved_window_group_summary(rows)['trade_count'] is None
 
 
 def test_wfa_dashboard_uses_saved_native_window_metrics_and_verdict(tmp_path,monkeypatch):
     monkeypatch.setattr(AppAPIService,'_prewarm_rust_batch_services',lambda self:{'status':'mocked'})
-    service=AppAPIService(tmp_path);run='c2_native_projection';snapshot=service.registry.build_run_paths(run)['snapshot_dir'];out=snapshot/'managed_artifacts'/VALIDATION_WORKFLOW_CANONICAL;out.mkdir(parents=True)
+    service=AppAPIService(tmp_path)
+    run='c2_native_projection'
+    snapshot=service.registry.build_run_paths(run)['snapshot_dir']
+    out=snapshot/'managed_artifacts'/VALIDATION_WORKFLOW_CANONICAL
+    out.mkdir(parents=True)
     rows=[]
     for window,count in [(1,3),(2,4)]:
         for objective in ('sharpe','calmar'):
             summary={'native_summary':{'performance':{'Max_drawdown':-.2},'trade_summary':{'available':True,'completed_count':count,'winning_count':1,'completed_cycle_win_rate':1/count,'profit_factor':1.25}}}
             rows.append({'window_id':window,'objective':objective,'semantic_combo':'{"fast":10}','wfa_row_type':'selected_optimum','workflow':'walk_forward_analysis','linked_backtest_run_id':f'child{window}','linked_backtest_id':'candidate','accepted':True,'review_status':'Pass','is_sharpe':.4,'oos_sharpe':.1,'oos_portfolio_json':json.dumps(summary)})
-    artifact=out/'wfa_selected_optimum_sharpe.parquet';pd.DataFrame(rows).to_parquet(artifact,index=False)
+    artifact=out/'wfa_selected_optimum_sharpe.parquet'
+    pd.DataFrame(rows).to_parquet(artifact,index=False)
     # The configured primary objective is the source contract for this selected artifact.
-    frame=pd.read_parquet(artifact);frame['objective']='sharpe';frame.to_parquet(artifact,index=False)
-    sidecar=out/'wfa_metadata.json';sidecar.write_text(json.dumps({'workflow':'walk_forward_analysis','row_contract':'selected_optimum_per_window','window_count':2,'acceptance_config':{'min_oos_sharpe':-1}}));(snapshot/'wfa_run.json').write_text(json.dumps({'optimizer':{'primary_objective':'sharpe'}}))
+    frame=pd.read_parquet(artifact)
+    frame['objective']='sharpe'
+    frame.to_parquet(artifact,index=False)
+    sidecar=out/'wfa_metadata.json'
+    sidecar.write_text(json.dumps({'workflow':'walk_forward_analysis','row_contract':'selected_optimum_per_window','window_count':2,'acceptance_config':{'min_oos_sharpe':-1}}))
+    (snapshot/'wfa_run.json').write_text(json.dumps({'optimizer':{'primary_objective':'sharpe'}}))
     service.registry.write_registry_entry({'run_id':run,'module':VALIDATION_WORKFLOW_CANONICAL,'status':'completed'})
     publish_test_result_package(service.registry,run,[{'artifact_type':'wfa_parquet','path':str(artifact)},{'artifact_type':'audit_sidecar','path':str(sidecar)}],workflow=VALIDATION_WORKFLOW_CANONICAL)
-    payload=service.wfa_dashboard(run);group=payload['combo_groups'][0]
+    payload=service.wfa_dashboard(run)
+    group=payload['combo_groups'][0]
     assert group['accepted'] is True and group['review_status']=='Pass'
     assert group['selected_window_count']==2 and group['trade_count']==7 and group['win_rate'] is None and group['profit_factor'] is None
     assert group['diagnostic_scope']=='mean_of_distinct_window_accounts' and group['max_drawdown']==-.2 and group['robust_score'] is not None and group['oos_is_ratio']==.25

@@ -479,7 +479,8 @@ class CompositionSources:
         projection = self._json(run_id,records["cash_execution_manifest"])
         valuation = self._json(run_id,records["cash_valuation_result"])
         valuation_manifest = self._json(run_id,records["cash_valuation_manifest"],body_schema="cash_valuation_series.v1")
-        digest = lambda role: _digest(records[role]["content_hash"])
+        def digest(role):
+            return _digest(records[role]["content_hash"])
         request_id, request_hash, source_hash = candidate.get("request_id"), candidate.get("request_hash"), candidate.get("source_content_hash")
         if (not isinstance(request_id,str) or not request_id or not re.fullmatch(r"[a-f0-9]{64}",str(request_hash or ""))
             or not re.fullmatch(r"[a-f0-9]{64}",str(source_hash or "")) or candidate.get("source_bundle_id") != identity["data_version"]
@@ -503,7 +504,9 @@ class CompositionSources:
             or performance.get("result_hash") != identity["result_hash"] or performance.get("currency") != currency
             or performance.get("dividend_withholding_tax") != "not_modeled"):
             _fail("source_not_validated", "Native cash report or evidence binding differs")
-        opening = performance.get("opening_cash_atoms"); final = valuation.get("final_nav_atoms"); money_scale = performance.get("money_scale")
+        opening = performance.get("opening_cash_atoms")
+        final = valuation.get("final_nav_atoms")
+        money_scale = performance.get("money_scale")
         if not isinstance(opening,str) or not opening.isdigit() or int(opening)<=0 or not isinstance(final,str) or not final.isdigit() or type(money_scale) is not int or not 0<=money_scale<=9:
             _fail("source_not_validated", "Native cash opening/final amount or scale is unavailable")
         tables = {role:self._table(run_id,row["relative_path"],row["row_count"]) for role,row in records.items()}

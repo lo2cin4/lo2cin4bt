@@ -19,30 +19,40 @@ def test_request_scope_manifest_index_and_canonical_isolation(tmp_path, monkeypa
             'backtest_id':cid, 'rows':[{'value':1}]}), encoding='utf8')
         paths.append({'path':path, 'artifact_type':'candidate_detail_json', 'schema_version':'candidate_detail_artifact.v1', 'row_count':1, 'candidate_id':cid})
     store.publish(run_id='run-1', workflow='matrix', candidates=[{'candidate_id':'c-1'}, {'candidate_id':'c-2'}], artifacts=paths)
-    commit = store.commit_path('run-1'); original_commit = commit.read_bytes(); stamp = commit.stat().st_mtime_ns
-    calls = []; validate = store._validate_manifest
+    commit = store.commit_path('run-1')
+    original_commit = commit.read_bytes()
+    stamp = commit.stat().st_mtime_ns
+    calls = []
+    validate = store._validate_manifest
     def counted(*args):
         calls.append(1)
         return validate(*args)
     monkeypatch.setattr(store, '_validate_manifest', counted)
     with store.read_scope(), _matrix_executable_read_scope():
-        first = store.require_candidate('run-1', 'c-1'); first['artifact_refs'].clear()
+        first = store.require_candidate('run-1', 'c-1')
+        first['artifact_refs'].clear()
         assert store.require_candidate('run-1', 'c-1')['artifact_refs']
         assert store.require_candidate('run-1', 'c-2')['candidate_id'] == 'c-2'
-        record = store.require_artifact_path('run-1', paths[0]['path']); record['content_hash'] = 'corrupt'
+        record = store.require_artifact_path('run-1', paths[0]['path'])
+        record['content_hash'] = 'corrupt'
         assert store.verify_artifact_path('run-1', paths[0]['path'])['content_hash'] != 'corrupt'
         _, parsed = _verified_matrix_canonical(store, 'run-1', paths[0]['path'])
         assert parsed['backtest_id'] == 'c-1'
-        original = paths[0]['path'].read_bytes(); art_stamp = paths[0]['path'].stat().st_mtime_ns
-        paths[0]['path'].write_bytes(b'X' + original[1:]); os.utime(paths[0]['path'], ns=(art_stamp, art_stamp))
+        original = paths[0]['path'].read_bytes()
+        art_stamp = paths[0]['path'].stat().st_mtime_ns
+        paths[0]['path'].write_bytes(b'X' + original[1:])
+        os.utime(paths[0]['path'], ns=(art_stamp, art_stamp))
         with pytest.raises(ResultPackageError, match='artifact_hash'):
             _verified_matrix_canonical(store, 'run-1', paths[0]['path'])
         paths[0]['path'].write_bytes(original)
-        commit.write_bytes(original_commit.replace(b'committed', b'corrupt!!', 1)); os.utime(commit, ns=(stamp, stamp))
-        with pytest.raises(ResultPackageError): store.require_candidate('run-1', 'c-1')
+        commit.write_bytes(original_commit.replace(b'committed', b'corrupt!!', 1))
+        os.utime(commit, ns=(stamp, stamp))
+        with pytest.raises(ResultPackageError):
+            store.require_candidate('run-1', 'c-1')
         commit.write_bytes(original_commit)
     assert _read_scope_state.get() is None and _matrix_canonical_scope.get() is None
-    paths[0]['path'].write_bytes(b'X' + original[1:]); os.utime(paths[0]['path'], ns=(art_stamp, art_stamp))
+    paths[0]['path'].write_bytes(b'X' + original[1:])
+    os.utime(paths[0]['path'], ns=(art_stamp, art_stamp))
     with store.read_scope(), _matrix_executable_read_scope():
         with pytest.raises(ResultPackageError, match='artifact_hash'):
             _verified_matrix_canonical(store, 'run-1', paths[0]['path'])
@@ -52,7 +62,8 @@ def test_request_scope_manifest_index_and_canonical_isolation(tmp_path, monkeypa
             raise RuntimeError('scope error')
     assert _read_scope_state.get() is None and _matrix_canonical_scope.get() is None
     before = len(calls)
-    with store.read_scope(): store.require_candidate('run-1', 'c-1')
+    with store.read_scope():
+        store.require_candidate('run-1', 'c-1')
     assert len(calls) == before + 1
 
 
@@ -188,7 +199,8 @@ def test_summary_cache_parity_and_dependency_invalidation(tmp_path, monkeypatch)
         def verify_artifact_path(self, _run, path):
             path = Path(path)
             digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-            if digest != expected[path]: raise ResultPackageError("artifact_hash", str(path))
+            if digest != expected[path]:
+                raise ResultPackageError("artifact_hash", str(path))
             return {"content_hash": digest}
         def read_verified_json_bytes(self, run, path):
             record = self.verify_artifact_path(run, path)

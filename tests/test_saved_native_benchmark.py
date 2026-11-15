@@ -561,10 +561,13 @@ def test_cash_prepare_reuses_shared_inputs_without_cross_candidate_leaks(tmp_pat
     assert len(opened) == 1
     requests[1]["workflow"]["window"]["end"] = "2021-01-01"
     request_path.write_text(json.dumps(requests))
-    with pytest.raises(ValueError, match="period differs"): prepare("two", common)
+    with pytest.raises(ValueError, match="period differs"):
+        prepare("two", common)
     manifest_path.write_text(json.dumps({"bundle_id": "source", "seal": {"content_hash": "tampered"}}))
-    with pytest.raises(ValueError, match="sealed source differs"): prepare("one", common)
-    with pytest.raises(ValueError, match="sealed source differs"): prepare("one", {})
+    with pytest.raises(ValueError, match="sealed source differs"):
+        prepare("one", common)
+    with pytest.raises(ValueError, match="sealed source differs"):
+        prepare("one", {})
 
 
 def test_matrix_route_asgi_defaults_and_deferred_query(tmp_path, monkeypatch):
@@ -597,10 +600,16 @@ def test_matrix_route_asgi_defaults_and_deferred_query(tmp_path, monkeypatch):
 def test_wfa_cash_parent_source_reference_is_owned_and_fail_closed(tmp_path):
     from types import SimpleNamespace
     from backtester.SavedBenchmark_backtester import _cash_wfa_parent_manifest
-    child=tmp_path/"child";parent=tmp_path/"parent";child.mkdir();parent.mkdir();(parent/"manifest.json").write_text("{}")
+    child=tmp_path/"child"
+    parent=tmp_path/"parent"
+    child.mkdir()
+    parent.mkdir()
+    (parent/"manifest.json").write_text("{}")
     record={"schema_version":"wfa_parent_source.v1","parent_run_id":"parent","manifest_relative_path":"manifest.json","bundle_id":"bundle","content_hash":"seal"}
-    ref=child/"wfa_parent_source.json";ref.write_text(json.dumps(record))
-    checked=[];store=SimpleNamespace(verify_artifact_path=lambda run,path:checked.append((run,path)))
+    ref=child/"wfa_parent_source.json"
+    ref.write_text(json.dumps(record))
+    checked=[]
+    store=SimpleNamespace(verify_artifact_path=lambda run,path:checked.append((run,path)))
     registry=SimpleNamespace(load_registry_entry=lambda _:{"parent_run_id":"parent"},resolve_run_paths=lambda _:{"snapshot_dir":parent})
     native={"source_bundle_id":"bundle","source_content_hash":"seal"}
     from runtime_contracts.windows_path_io import io_path
@@ -608,7 +617,8 @@ def test_wfa_cash_parent_source_reference_is_owned_and_fail_closed(tmp_path):
     assert checked==[("child",ref)]
     for change in ({"content_hash":"wrong"},{"parent_run_id":"other"},{"manifest_relative_path":"../outside"}):
         ref.write_text(json.dumps({**record,**change}))
-        with pytest.raises(ValueError):_cash_wfa_parent_manifest(registry,store,"child",native,child)
+        with pytest.raises(ValueError):
+            _cash_wfa_parent_manifest(registry,store,"child",native,child)
 
 
 def test_wfa_cash_baseline_keeps_true_oos_window_and_financial_terms():
@@ -616,13 +626,18 @@ def test_wfa_cash_baseline_keeps_true_oos_window_and_financial_terms():
     from backtester.SavedBenchmark_backtester import _validate_cash_baseline_window_terms
     window={"history_start":"2024-01-02","start":"2024-01-03","end":"2024-01-04"}
     primary={"workflow":{"workflow_id":"walk_forward_analysis","run_scope":"validation_test_window","window":window},"strategy":{"stream_binding":{}},"data_requirements":{"symbols":["QQQ"]},"simulation":{"cash_quantity_capability":{},"instrument_terms":[],"fill_model":{"fee":1},"account":{"starting_balance":1000000},"venue":{},"clock":{},"risk":{}}}
-    baseline=copy.deepcopy(primary);baseline["workflow"].update(workflow_id="single_backtest",run_scope="single")
+    baseline=copy.deepcopy(primary)
+    baseline["workflow"].update(workflow_id="single_backtest",run_scope="single")
     _validate_cash_baseline_window_terms(primary,baseline,window)
     assert primary["workflow"]["run_scope"]=="validation_test_window"
-    bad=copy.deepcopy(baseline);bad["workflow"]["window"]["start"]="2024-01-04"
-    with pytest.raises(ValueError,match="window"):_validate_cash_baseline_window_terms(primary,bad,window)
-    bad=copy.deepcopy(baseline);bad["simulation"]["account"]["starting_balance"]=1000
-    with pytest.raises(ValueError,match="financial terms"):_validate_cash_baseline_window_terms(primary,bad,window)
+    bad=copy.deepcopy(baseline)
+    bad["workflow"]["window"]["start"]="2024-01-04"
+    with pytest.raises(ValueError,match="window"):
+        _validate_cash_baseline_window_terms(primary,bad,window)
+    bad=copy.deepcopy(baseline)
+    bad["simulation"]["account"]["starting_balance"]=1000
+    with pytest.raises(ValueError,match="financial terms"):
+        _validate_cash_baseline_window_terms(primary,bad,window)
 
 def test_wfa_cash_baseline_restores_verified_acquisition_bounds():
     from backtester.SavedBenchmark_backtester import _restore_cash_acquisition_bounds
@@ -643,15 +658,20 @@ def test_wfa_cash_primary_rebuild_rejects_changed_source_terms(monkeypatch,tmp_p
     from backtester.EngineRequest_backtester import build_engine_request
     from backtester.SavedBenchmark_backtester import _validate_wfa_cash_primary_source
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
-    repo=Path(__file__).resolve().parents[1];loaded=ConfigLoader().load_config(str(repo/"workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
+    repo=Path(__file__).resolve().parents[1]
+    loaded=ConfigLoader().load_config(str(repo/"workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
     assert loaded is not None
-    effective=loaded.backtester_config["strategy_run_config"];context=loaded.source_context;window={"history_start":"2024-01-02","start":"2024-01-03","end":"2024-01-04"}
+    effective=loaded.backtester_config["strategy_run_config"]
+    context=loaded.source_context
+    window={"history_start":"2024-01-02","start":"2024-01-03","end":"2024-01-04"}
     primary=build_engine_request(effective,request_id="wfa-test",run_scope="validation_test_window",window=window,resolved_parameters={"short_ma":20,"long_ma":150})
     monkeypatch.setattr(basis,"bind_request_source",lambda *_:False)
     declaration=context["tradable_benchmark"]
     _validate_wfa_cash_primary_source(context,declaration,primary,tmp_path/"manifest.json")
-    bad=copy.deepcopy(primary);bad["simulation"]["account"]["starting_balance"]=1000
-    with pytest.raises(ValueError,match="differs"):_validate_wfa_cash_primary_source(context,declaration,bad,tmp_path/"manifest.json")
+    bad=copy.deepcopy(primary)
+    bad["simulation"]["account"]["starting_balance"]=1000
+    with pytest.raises(ValueError,match="differs"):
+        _validate_wfa_cash_primary_source(context,declaration,bad,tmp_path/"manifest.json")
 
 
 @pytest.mark.parametrize("profile", ["baseline", "equal_weight"])

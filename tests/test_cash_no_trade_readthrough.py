@@ -115,7 +115,8 @@ def test_cash_selected_summary_uses_own_committed_candidate_and_rejects_mismatch
     import json
     from types import SimpleNamespace
     from app.runtime.registry import AppRegistry
-    registry = AppRegistry(tmp_path); run_id = "selected-config"
+    registry = AppRegistry(tmp_path)
+    run_id = "selected-config"
     path = registry.build_run_paths(run_id)["snapshot_dir"] / "canonical_result_bundle.json"
     candidates = []
     for cid, weight in (("candidate-a", .3), ("candidate-b", .2)):
@@ -128,7 +129,8 @@ def test_cash_selected_summary_uses_own_committed_candidate_and_rejects_mismatch
     registry.result_packages.publish(run_id=run_id, workflow="walk_forward_analysis",
         candidates=[{"candidate_id": x["strategy_id"]} for x in candidates], artifacts=[{"path": path,
         "artifact_type": "canonical_result_bundle_json", "schema_version": "canonical_result_bundle.v1", "row_count": 1}])
-    api = AppAPIService.__new__(AppAPIService); api.registry = registry
+    api = AppAPIService.__new__(AppAPIService)
+    api.registry = registry
     api.metrics_contract_payload = SimpleNamespace(_strategy_summary=lambda *_: {"annualization": {"saved": True}})
     api.payloads = SimpleNamespace(_apply_normalized_strategy_summary=lambda summary, config: {**summary, "weights": config["allocation"]["weights"]})
     def cash(cid):
@@ -137,7 +139,8 @@ def test_cash_selected_summary_uses_own_committed_candidate_and_rejects_mismatch
     assert api._cash_selected_strategy_summary(run_id, "candidate-a", cash("candidate-a"))["weights"]["VTI"] == .3
     selected = api._cash_selected_strategy_summary(run_id, "candidate-b", cash("candidate-b"))
     assert selected["weights"]["VTI"] == .2 and selected["annualization"] == {"saved": True}
-    wrong = cash("candidate-b"); wrong["candidate"]["cash_valuation"]["request_hash"] = "wrong"
+    wrong = cash("candidate-b")
+    wrong["candidate"]["cash_valuation"]["request_hash"] = "wrong"
     with pytest.raises(ValueError, match="source identity differs"):
         api._cash_selected_strategy_summary(run_id, "candidate-b", wrong)
     with pytest.raises(ValueError, match="ambiguous or missing"):

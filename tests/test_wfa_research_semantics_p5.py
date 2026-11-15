@@ -41,7 +41,8 @@ def test_wfa_builder_preserves_saved_search_and_primary_artifact(tmp_path, monke
     from app.runtime.module_identity import VALIDATION_WORKFLOW_CANONICAL
     from tests.support.app_api_contract_fixtures import publish_test_result_package
     monkeypatch.setattr(AppAPIService, '_prewarm_rust_batch_services', lambda self: {'status': 'mocked'})
-    service = AppAPIService(tmp_path); run = 'wfa_p5_saved'
+    service = AppAPIService(tmp_path)
+    run = 'wfa_p5_saved'
     snapshot = service.registry.build_run_paths(run)['snapshot_dir']
     out = snapshot / 'managed_artifacts' / VALIDATION_WORKFLOW_CANONICAL
     out.mkdir(parents=True)
@@ -72,16 +73,25 @@ def test_unselected_window_retains_dates_and_rankable_count(monkeypatch, score, 
     import pandas as pd
     from types import SimpleNamespace
     runner = object.__new__(UnifiedPortfolioWFARunner)
-    runner.workflow_id='walk_forward_analysis'; runner.objectives=['sharpe']; runner.selection_constraints={'enabled':True}; runner.wfa_config={}
-    for key,value in {'_warmup_projection_evidence':[],'_derived_bar_cache_evidence':[],'_last_windowing_metadata':{},'_evaluation_interval_metadata':{},'_metrics_annualization':{},'_candidate_artifact_indexes':[],'_native_train_batches':[],'_cash_train_batches':[],'source_context':{}}.items(): setattr(runner,key,value)
+    runner.workflow_id='walk_forward_analysis'
+    runner.objectives=['sharpe']
+    runner.selection_constraints={'enabled':True}
+    runner.wfa_config={}
+    for key,value in {'_warmup_projection_evidence':[],'_derived_bar_cache_evidence':[],'_last_windowing_metadata':{},'_evaluation_interval_metadata':{},'_metrics_annualization':{},'_candidate_artifact_indexes':[],'_native_train_batches':[],'_cash_train_batches':[],'source_context':{}}.items():
+        setattr(runner,key,value)
     runner.market_data_bundle=SimpleNamespace(bundle_id='b',content_hash='h',manifest_path='m')
     dates={'train_start':pd.Timestamp('2020-01-01'),'train_end':pd.Timestamp('2020-06-01'),'test_start':pd.Timestamp('2020-06-02'),'test_end':pd.Timestamp('2020-07-01')}
     candidate={'candidate_id':'test:walk_forward_analysis:fixed','params':{},'config':{}}
     viability={'passed':passing,'reasons':[],'active_rebalance_count':1,'exposure_ratio':.1,'nonzero_return_days':1,'max_lookback':1}
-    monkeypatch.setattr(runner,'_windows',lambda:[dates]); monkeypatch.setattr(runner,'_candidate_configs',lambda:[candidate]); monkeypatch.setattr(runner,'_candidate_budget_metadata',lambda *a:{})
-    monkeypatch.setattr(runner,'_required_warmup_sessions',lambda _: {'required_execution_sessions':0}); monkeypatch.setattr(runner,'_slice_market_data',lambda *a,**k:{'close':pd.DataFrame({'x':[1]})}); monkeypatch.setattr(runner,'_evaluation_decision_bar_count',lambda *a:1)
+    monkeypatch.setattr(runner,'_windows',lambda:[dates])
+    monkeypatch.setattr(runner,'_candidate_configs',lambda:[candidate])
+    monkeypatch.setattr(runner,'_candidate_budget_metadata',lambda *a:{})
+    monkeypatch.setattr(runner,'_required_warmup_sessions',lambda _: {'required_execution_sessions':0})
+    monkeypatch.setattr(runner,'_slice_market_data',lambda *a,**k:{'close':pd.DataFrame({'x':[1]})})
+    monkeypatch.setattr(runner,'_evaluation_decision_bar_count',lambda *a:1)
     monkeypatch.setattr(runner,'_run_train_candidates',lambda **k: ([{'candidate':candidate,'metrics':{'sharpe':score},'viability':viability}], 'mock'))
     monkeypatch.setattr(runner,'_candidate_row',lambda **k:{'window_id':1})
-    result=runner.run(); outcome=result.metadata['selection_outcomes'][0]
+    result=runner.run()
+    outcome=result.metadata['selection_outcomes'][0]
     assert result.selected_optimum.empty and outcome['reason']==reason and outcome['rankable_count']==0 and outcome['candidate_count']==1
     assert outcome['train_start'].startswith('2020-01-01') and outcome['test_end'].startswith('2020-07-01')

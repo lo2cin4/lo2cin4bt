@@ -766,14 +766,17 @@ def test_read_scope_revalidates_changed_commit_and_current_artifacts(tmp_path, m
             store.verify_artifact_path("run-1", artifact["path"])
         artifact["path"].write_bytes(original_artifact)
         commit.write_text('{"status":"bad"}', encoding="utf8")
-        with pytest.raises(ResultPackageError): store.load_committed("run-1")
-        with pytest.raises(ResultPackageError): store.load_committed("run-1")
+        with pytest.raises(ResultPackageError):
+            store.load_committed("run-1")
+        with pytest.raises(ResultPackageError):
+            store.load_committed("run-1")
         commit.write_bytes(original_commit)
         with store.read_scope():
             assert store.load_committed("run-1")["run_id"] == "run-1"
         assert store.load_committed("run-1")["run_id"] == "run-1"
     before = len(calls)
-    with store.read_scope(): store.load_committed("run-1")
+    with store.read_scope():
+        store.load_committed("run-1")
     assert len(calls) == before + 1
 
 

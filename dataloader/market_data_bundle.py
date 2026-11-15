@@ -285,10 +285,10 @@ class MarketDataBundleV3:
                 "MarketDataBundle v3 execution symbols do not match sealed identity"
             )
         frames: Dict[str, pd.DataFrame] = {}
-        for field in _BARS:
+        for bar_field in _BARS:
             frame = (
-                table[["symbol", field]].assign(_index=index)
-                .pivot(index="_index", columns="symbol", values=field)
+                table[["symbol", bar_field]].assign(_index=index)
+                .pivot(index="_index", columns="symbol", values=bar_field)
                 .rename_axis(index=TIME_COLUMN, columns=None)
                 .reindex(columns=declared_symbols)
             )
@@ -296,7 +296,7 @@ class MarketDataBundleV3:
                 raise ValueError(
                     "MarketDataBundle v3 execution rows are incomplete across symbols"
                 )
-            frames[field] = frame
+            frames[bar_field] = frame
         return frames
 
     def load_reference_rows(self, feature_id: str) -> pd.DataFrame:
@@ -792,10 +792,10 @@ class ExecutionStreamSpec:
             "available_time_column": "available_timestamp",
             "session_label_column": "session_label",
         }
-        for field, expected in expected_columns.items():
-            if self.timestamp_semantics.get(field) != expected:
+        for semantic_field, expected in expected_columns.items():
+            if self.timestamp_semantics.get(semantic_field) != expected:
                 raise ValueError(
-                    f"execution_stream.timestamp_semantics.{field} must be {expected}"
+                    f"execution_stream.timestamp_semantics.{semantic_field} must be {expected}"
                 )
 
     def to_manifest(self) -> Dict[str, Any]:

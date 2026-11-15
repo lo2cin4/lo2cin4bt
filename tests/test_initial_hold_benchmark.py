@@ -307,7 +307,8 @@ def test_prepare_initial_source_policies_are_authoritative(monkeypatch, policy_c
     from backtester import EngineRequest_backtester as engine
 
     root = Path("backtester/contracts/strategy/examples")
-    read = lambda p: json.loads(p.read_text(encoding="utf-8-sig"))
+    def read(p):
+        return json.loads(p.read_text(encoding="utf-8-sig"))
     primary_config = read(root / "strategy-run-us-etf-yfinance-daily-selection-timing-momentum-sma-example.json")
     source_config = read(root / "strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json")
     primary = engine.build_engine_request(primary_config)
@@ -366,9 +367,12 @@ def test_prepare_initial_wfa_acquisition_bounds(monkeypatch, case):
     monkeypatch.setattr(initial, "resolve_source", lambda *args: source)
     monkeypatch.setattr(initial, "registry_config", lambda *args: config)
     context = {"normalized_strategy_run": {"data": {"start_date": "2015-01-01", "end_date": "2026-08-01"}}}
-    if case == "ordinary": context = None
-    if case == "bad_context": context["normalized_strategy_run"]["data"].pop("end_date")
-    class ReachedBuild(Exception): pass
+    if case == "ordinary":
+        context = None
+    if case == "bad_context":
+        context["normalized_strategy_run"]["data"].pop("end_date")
+    class ReachedBuild(Exception):
+        pass
     def check_build(actual, **kwargs):
         expected = ("2015-01-01", "2026-08-01") if case == "matching" else ("2020-10-12", "2024-01-01")
         assert (actual["data"]["start_date"], actual["data"]["end_date"]) == expected

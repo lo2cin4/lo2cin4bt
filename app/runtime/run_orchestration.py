@@ -3598,7 +3598,8 @@ class _RunOrchestrationMixin:
         if relative.is_absolute() or ".." in relative.parts:
             raise ValueError("cash WFA parent source path invalid")
         manifest_path = parent_root / relative
-        if manifest_path.is_symlink(): raise ValueError("cash WFA parent source symlink")
+        if manifest_path.is_symlink():
+            raise ValueError("cash WFA parent source symlink")
         manifest_path = manifest_path.resolve(strict=True)
         manifest_path.relative_to(parent_root)
         source_bundle = MarketDataBundleV3.open(manifest_path)
@@ -3614,8 +3615,10 @@ class _RunOrchestrationMixin:
                 raise ValueError("cash WFA child window differs")
             ledger = record["cash_ledger_result"]
             valuation = record["cash_valuation_result"]
-            if isinstance(ledger, dict): ledger = CashLedgerOnlyResult(**ledger)
-            if isinstance(valuation, dict): valuation = CashValuationResult(**valuation)
+            if isinstance(ledger, dict):
+                ledger = CashLedgerOnlyResult(**ledger)
+            if isinstance(valuation, dict):
+                valuation = CashValuationResult(**valuation)
             performance, report = record["cash_performance"], record["cash_native_validation"]
             cid = request["strategy"]["strategy_id"]
             if (ledger.strategy_id != cid or valuation.strategy_id != cid
@@ -3728,7 +3731,8 @@ class _RunOrchestrationMixin:
             from dataloader.market_data_bundle import MarketDataBundleV3
             parent_root = Path(io_path(self.registry.resolve_run_paths(parent_run_id)["snapshot_dir"])).resolve(strict=True)
             manifest_path = Path(io_path(str(metadata.get("market_data_bundle_manifest") or "")))
-            if manifest_path.is_symlink(): raise ValueError("cash WFA source manifest is a symlink")
+            if manifest_path.is_symlink():
+                raise ValueError("cash WFA source manifest is a symlink")
             manifest_path = manifest_path.resolve(strict=True)
             relative = manifest_path.relative_to(parent_root)
             bundle = MarketDataBundleV3.open(manifest_path)

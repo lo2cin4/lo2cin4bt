@@ -1477,12 +1477,18 @@ def _freshness_fixture(tmp_path, monkeypatch):
     (vendor / 'src').mkdir(parents=True)
     manifest = crate / 'Cargo.toml'
     manifest.write_text('[package]\nname="example"\nversion="0.1.0"\n[patch.crates-io]\nfoo={path="vendor/patch-dynamic-name"}\n', encoding='utf-8')
-    lock = crate / 'Cargo.lock'; lock.write_text('version = 3\n', encoding='utf-8')
-    source = crate / 'src' / 'lib.rs'; source.write_text('pub fn x() {}\n', encoding='utf-8')
-    vendor_manifest = vendor / 'Cargo.toml'; vendor_manifest.write_text('[package]\nname="foo"\nversion="0.1.0"\nbuild=false\n', encoding='utf-8')
-    vendor_source = vendor / 'src' / 'lib.rs'; vendor_source.write_text('pub fn v() {}\n', encoding='utf-8')
-    binary = tmp_path / 'engine_service_cli.exe'; binary.write_text('old binary', encoding='utf-8')
-    for path in (manifest, lock, source, vendor_manifest, vendor_source): os.utime(path, (1000000000, 1000000000))
+    lock = crate / 'Cargo.lock'
+    lock.write_text('version = 3\n', encoding='utf-8')
+    source = crate / 'src' / 'lib.rs'
+    source.write_text('pub fn x() {}\n', encoding='utf-8')
+    vendor_manifest = vendor / 'Cargo.toml'
+    vendor_manifest.write_text('[package]\nname="foo"\nversion="0.1.0"\nbuild=false\n', encoding='utf-8')
+    vendor_source = vendor / 'src' / 'lib.rs'
+    vendor_source.write_text('pub fn v() {}\n', encoding='utf-8')
+    binary = tmp_path / 'engine_service_cli.exe'
+    binary.write_text('old binary', encoding='utf-8')
+    for path in (manifest, lock, source, vendor_manifest, vendor_source):
+        os.utime(path, (1000000000, 1000000000))
     os.utime(binary, (1000000100, 1000000100))
     monkeypatch.setattr(bridge, '_CRATE_DIR', crate)
     monkeypatch.setattr(bridge.shutil, 'which', lambda _: 'cargo')
@@ -1515,6 +1521,7 @@ def test_freshness_detects_lockfile_and_vendor_changes(tmp_path, monkeypatch, ta
 def test_freshness_ignores_unrelated_file(tmp_path, monkeypatch):
     bridge, binary, _, _, _, vendor = _freshness_fixture(tmp_path, monkeypatch)
     assert bridge._rust_bin_command(binary, 'engine_service_cli')[0] == str(binary)
-    unrelated = vendor / 'README.md'; unrelated.write_text('unrelated docs', encoding='utf-8')
+    unrelated = vendor / 'README.md'
+    unrelated.write_text('unrelated docs', encoding='utf-8')
     os.utime(unrelated, (1000000200, 1000000200))
     assert bridge._rust_bin_command(binary, 'engine_service_cli')[0] == str(binary)

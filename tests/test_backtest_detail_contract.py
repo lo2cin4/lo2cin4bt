@@ -627,14 +627,20 @@ def test_wfa_perpetual_parent_source_requires_exact_child_request(monkeypatch,tm
     import backtester.SavedBenchmark_backtester as saved
     from dataloader.market_data_bundle import MarketDataBundleV3
     from app.api.perpetual_detail_contract import PerpetualDetailContractService
-    snapshot=tmp_path/'child';snapshot.mkdir();collection=snapshot/'requests.json';source=tmp_path/'manifest.json';source.write_text('{}')
+    snapshot=tmp_path/'child'
+    snapshot.mkdir()
+    collection=snapshot/'requests.json'
+    source=tmp_path/'manifest.json'
+    source.write_text('{}')
     req={'strategy':{'strategy_id':'candidate'},'request_hash':'hash','simulation':{'perpetual_execution_spec':{'account':'same'}},'workflow':{'run_scope':'validation_test_window','window':{'history_start':'a','start':'b','end':'c'}}}
-    collection.write_text(json.dumps([req])); native={'candidate_id':'candidate','request_hash':'hash','execution_spec':{'account':'same'},'source_bundle_id':'bundle','source_content_hash':'seal','summary':{'display_timing':{'history_start':'a','effective_score_start':'b','effective_score_end':'c'}}}
+    collection.write_text(json.dumps([req]))
+    native={'candidate_id':'candidate','request_hash':'hash','execution_spec':{'account':'same'},'source_bundle_id':'bundle','source_content_hash':'seal','summary':{'display_timing':{'history_start':'a','effective_score_start':'b','effective_score_end':'c'}}}
     class Store:
         def load_committed(self,run):return {'artifacts':[{'artifact_type':'engine_request_collection.v2','relative_path':'child/requests.json'}]}
         def verify_artifact_path(self,*args):return {}
     class Registry:
-        result_packages=Store();app_paths={'root':tmp_path}
+        result_packages=Store()
+        app_paths={'root':tmp_path}
         def resolve_run_paths(self,run):return {'snapshot_dir':snapshot}
         def load_registry_entry(self,run):return {'parent_run_id':'parent'}
     monkeypatch.setattr(saved,'_cash_wfa_parent_manifest',lambda *args:source)
@@ -642,8 +648,11 @@ def test_wfa_perpetual_parent_source_requires_exact_child_request(monkeypatch,tm
     import utils.filename_utils as filenames
     monkeypatch.setattr(filenames,'artifact_run_id_from_canonical_id',lambda _: 'child')
     monkeypatch.setattr(MarketDataBundleV3,'open',lambda _:SimpleNamespace(bundle_id='bundle',content_hash='seal',validate_against_engine_request=lambda _:None))
-    contract=PerpetualDetailContractService(Registry());bound=contract._verified_wfa_parent_source('child','candidate',native)
+    contract=PerpetualDetailContractService(Registry())
+    bound=contract._verified_wfa_parent_source('child','candidate',native)
     assert bound['manifest_path']==source and bound['parent_run_id']=='parent'
-    bad=copy.deepcopy(req);bad['request_hash']='wrong';collection.write_text(json.dumps([bad]))
+    bad=copy.deepcopy(req)
+    bad['request_hash']='wrong'
+    collection.write_text(json.dumps([bad]))
     with pytest.raises(ValueError,match='request identity'):
         contract._verified_wfa_parent_source('child','candidate',native)

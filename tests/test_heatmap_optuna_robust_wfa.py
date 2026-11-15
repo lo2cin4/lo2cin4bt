@@ -389,7 +389,10 @@ def test_optuna_search_engine_runs_tpe_study(tmp_path) -> None:
 
 
 def test_cluster_categorical_encoding_repeatable_across_hash_seeds():
-    import json, os, subprocess, sys
+    import json
+    import os
+    import subprocess
+    import sys
     code = """
 import json
 from validation_workflow.RobustSelector_validation_workflow import RobustSelector

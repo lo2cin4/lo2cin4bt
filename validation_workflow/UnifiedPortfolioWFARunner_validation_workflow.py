@@ -788,15 +788,20 @@ class UnifiedPortfolioWFARunner:
         constraints = self.selection_constraints
         reasons = []
         if constraints.get("enabled"):
-            if calendar_incomplete: reasons.append("calendar_month_end_lookback_unavailable")
+            if calendar_incomplete:
+                reasons.append("calendar_month_end_lookback_unavailable")
             min_active = int(constraints.get("min_is_active_rebalances") or 0)
             min_exposure = float(constraints.get("min_is_exposure_ratio") or 0)
             min_nonzero = int(constraints.get("min_is_nonzero_return_days") or 0)
             max_fraction = float(constraints.get("max_lookback_fraction_of_train") or 0)
-            if active < min_active: reasons.append(f"is_active_rebalances_below_{min_active}")
-            if exposure < min_exposure: reasons.append(f"is_exposure_ratio_below_{min_exposure:g}")
-            if nonzero < min_nonzero: reasons.append(f"is_nonzero_return_days_below_{min_nonzero}")
-            if max_fraction > 0 and max_lookback / gate_train_size > max_fraction: reasons.append(f"lookback_fraction_above_{max_fraction:g}")
+            if active < min_active:
+                reasons.append(f"is_active_rebalances_below_{min_active}")
+            if exposure < min_exposure:
+                reasons.append(f"is_exposure_ratio_below_{min_exposure:g}")
+            if nonzero < min_nonzero:
+                reasons.append(f"is_nonzero_return_days_below_{min_nonzero}")
+            if max_fraction > 0 and max_lookback / gate_train_size > max_fraction:
+                reasons.append(f"lookback_fraction_above_{max_fraction:g}")
         viability = {"passed": not reasons, "reasons": reasons or (["meets_selection_constraints"] if constraints.get("enabled") else ["selection_constraints_disabled"]),
                      "active_rebalance_count": active, "exposure_ratio": exposure, "nonzero_return_days": nonzero, "max_lookback": max_lookback,
                      "activity_semantics": evidence["activity_semantics"]}
@@ -831,7 +836,8 @@ class UnifiedPortfolioWFARunner:
                     raise ValueError("cash WFA train request identity differs")
                 child["native_request"] = request
                 item = self._cash_train_item(candidate, child, train_size)
-                if owner: item["linked_backtest_run_id"] = owner["run_id"]
+                if owner:
+                    item["linked_backtest_run_id"] = owner["run_id"]
                 items.append(item)
                 saved_children.append({"request":request, "cash_performance":child["cash_performance"],
                     "cash_native_validation":child["cash_native_validation"],
@@ -1228,7 +1234,8 @@ class UnifiedPortfolioWFARunner:
                     child["native_request"] = request
                     child["exported_files"] = list(dict.fromkeys([*(child.get("exported_files") or []), *_exported]))
                     result = self._cash_result_adapter(child)
-                    if owner: result.app_artifact_owner = dict(owner)
+                    if owner:
+                        result.app_artifact_owner = dict(owner)
                     converted.append(result)
                 chunk_results = converted
             results.extend(chunk_results)

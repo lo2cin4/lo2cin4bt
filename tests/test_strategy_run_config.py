@@ -2417,10 +2417,15 @@ def test_wfa_projection_rejects_invalid_original_source(tmp_path, monkeypatch, i
     workflow=json.loads(wfa.read_text(encoding="utf-8-sig"))
     source=_REPO_ROOT / workflow["strategy_run_path"]
     config=json.loads(source.read_text(encoding="utf-8-sig"))
-    if invalid == "selection": config["combo_limits"]["execution_selection"][0]["short_ma"]=999999
-    elif invalid == "domain": config["parameter_domains"]["short_ma"]={"type":"set","values":[]}
-    else: config["data"]["tradable_benchmark"]={"invalid":True}
-    bad=tmp_path / "bad.json";bad.write_text(json.dumps(config),encoding="utf-8")
-    loader=ConfigLoader();monkeypatch.setattr(loader,"_resolve_wfa_strategy_run_path",lambda *_: bad)
+    if invalid == "selection":
+        config["combo_limits"]["execution_selection"][0]["short_ma"]=999999
+    elif invalid == "domain":
+        config["parameter_domains"]["short_ma"]={"type":"set","values":[]}
+    else:
+        config["data"]["tradable_benchmark"]={"invalid":True}
+    bad=tmp_path / "bad.json"
+    bad.write_text(json.dumps(config),encoding="utf-8")
+    loader=ConfigLoader()
+    monkeypatch.setattr(loader,"_resolve_wfa_strategy_run_path",lambda *_: bad)
     assert loader.load_config(str(wfa)) is None
     assert loader.last_error

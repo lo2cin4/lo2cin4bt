@@ -4222,7 +4222,8 @@ def test_committed_cash_report_resume_preserves_primary(tmp_path, monkeypatch, c
         def load_committed(self, _): return package
         def verify_artifact_path(self, _, path):
             record = next(a for a in records if (app_root / a["relative_path"]) == path)
-            if digest(path) != record["content_hash"]: raise ValueError("artifact tampered")
+            if digest(path) != record["content_hash"]:
+                raise ValueError("artifact tampered")
     runtime.registry.result_packages = Store()
     monkeypatch.setattr(runtime.registry, "load_registry_entry", lambda _: registry)
     monkeypatch.setattr(runtime.registry, "load_stage_status", lambda _: stages)
@@ -4567,11 +4568,15 @@ def test_sealed_reuse_v5_financial_window_retains_raw_coverage(tmp_path, monkeyp
         "calendars": {"XNYS": {"calendar_id": "XNYS"}}}
     rows = [("2020-01-01", "A"), ("2020-01-02", "A"), ("2020-01-02", "B"),
             ("2020-01-03", "A"), ("2020-01-03", "B")]
-    if case == "financial_gap": rows.remove(("2020-01-03", "B"))
-    if case == "missing_prior": rows = rows[1:]
-    if case == "extra_end": rows += [("2020-01-04", "A"), ("2020-01-04", "B")]
+    if case == "financial_gap":
+        rows.remove(("2020-01-03", "B"))
+    if case == "missing_prior":
+        rows = rows[1:]
+    if case == "extra_end":
+        rows += [("2020-01-04", "A"), ("2020-01-04", "B")]
     table = pd.DataFrame(rows, columns=["session_label", "symbol"])
-    for field in ("open", "high", "low", "close", "volume"): table[field] = 1.0
+    for field in ("open", "high", "low", "close", "volume"):
+        table[field] = 1.0
     bundle = orchestration.MarketDataBundleV3(manifest_path)
     monkeypatch.setattr(orchestration.MarketDataBundleV3, "read_manifest", lambda self: manifest)
     monkeypatch.setattr(orchestration.MarketDataBundleV3, "validate_against_engine_request", lambda self, request: None)
@@ -4639,8 +4644,10 @@ def test_committed_stock_source_policy_rejects_mismatch_or_ambiguity(tmp_path, m
                 for name in ("one", "two")]
     candidates = [{"strategy_id": q["strategy"]["strategy_id"], "request_id": q["request_id"], "request_hash": q["request_hash"],
                    "source_bundle_id": "bundle", "source_content_hash": "hash", "run_validation": {"result_validation": {"status": "valid"}}} for q in requests]
-    if defect == "candidate_hash": candidates[0]["request_hash"] = "wrong"
-    else: requests[1]["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"]["value"] = 2
+    if defect == "candidate_hash":
+        candidates[0]["request_hash"] = "wrong"
+    else:
+        requests[1]["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"]["value"] = 2
     class Store:
         def __init__(self, root): self.app_root = Path(root)
         def load_committed(self, run_id): return {"artifacts": [{"artifact_type": kind, "relative_path": kind} for kind in ("engine_request_collection.v2", "canonical_result_bundle_json")]}
@@ -4676,7 +4683,8 @@ def test_sealed_reuse_stock_authoring_binds_existing_receipt(tmp_path, monkeypat
     calls = []
     def binder(req, binding, path):
         calls.append(binding)
-        if case == "binder_reject": raise ValueError("receipt mismatch")
+        if case == "binder_reject":
+            raise ValueError("receipt mismatch")
         req["request_hash"] = "bound-hash"
         req["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"] = binding
         return True
@@ -4705,7 +4713,8 @@ def test_wfa_config_failure_closes_registry_with_identity(tmp_path, monkeypatch,
     monkeypatch.setattr(runtime, '_new_run_id', lambda: 'wfa-fail')
     class Validator:
         def validate_config(self, _):
-            if case == 'validator_exception': raise ValueError('validator original failure')
+            if case == 'validator_exception':
+                raise ValueError('validator original failure')
             return True
     class Loader:
         last_error = 'loader original failure'
@@ -4724,12 +4733,14 @@ def test_wfa_config_failure_closes_registry_with_identity(tmp_path, monkeypatch,
     assert next(x for x in stage['stages'] if x['stage'] == 'config_validation')['status'] == 'failed'
     expected = {'loader_none':'loader original failure','validator_exception':'validator original failure','admission_reject':'admission original failure'}[case]
     assert expected in json.dumps(result)
-    if case == 'admission_reject': assert result['failure']['error_code'] == 'cash_output_not_admitted'
+    if case == 'admission_reject':
+        assert result['failure']['error_code'] == 'cash_output_not_admitted'
 
 
 def test_wfa_loader_resets_last_error_per_call(tmp_path, monkeypatch):
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
-    path = tmp_path / 'wfa.json'; path.write_text(json.dumps({'schema_version':'wfa_run'}))
+    path = tmp_path / 'wfa.json'
+    path.write_text(json.dumps({'schema_version':'wfa_run'}))
     loader = ConfigLoader()
     def fail(*_): raise ValueError('specific source failure')
     monkeypatch.setattr(loader, '_runtime_shell_from_wfa_run', fail)
@@ -4758,12 +4769,14 @@ def test_wfa_publisher_checks_extended_source_ownership(tmp_path, monkeypatch, c
         runtime._publish_wfa_native_children("parent", payload)
         assert calls and calls[0][-1]["manifest_relative_path"] == "manifest.json"
     else:
-        with pytest.raises(ValueError): runtime._publish_wfa_native_children("parent", payload)
+        with pytest.raises(ValueError):
+            runtime._publish_wfa_native_children("parent", payload)
         assert not calls
 
 def test_wfa_post_native_publication_failure_closes_parent(tmp_path, monkeypatch):
     runtime = AppRuntimeService(tmp_path)
-    config = tmp_path / "wfa.json"; config.write_text('{"schema_version":"wfa_run"}')
+    config = tmp_path / "wfa.json"
+    config.write_text('{"schema_version":"wfa_run"}')
     monkeypatch.setattr(runtime, "_new_run_id", lambda: "wfa-publish-failure")
     class Validator:
         def validate_config(self, _): return True
@@ -4815,8 +4828,10 @@ def test_sealed_reuse_continuous_minute_coverage(tmp_path, monkeypatch, case):
         "calendars": {"CRYPTO_24_7": {"calendar_id": "CRYPTO_24_7", "timezone": "UTC"}}}
     start = pd.Timestamp("2026-09-15T00:00:00Z")
     index = pd.date_range(start, periods=3, freq="min") if case == "open" else pd.date_range(start + pd.Timedelta(minutes=1), periods=3, freq="min")
-    if case == "gap": index = index.delete(1)
-    if case == "extra": index = index.insert(0, start)
+    if case == "gap":
+        index = index.delete(1)
+    if case == "extra":
+        index = index.insert(0, start)
     frame = pd.DataFrame({"BTCUSDT": [1.] * len(index)}, index=index)
     calls = []
     bundle = SimpleNamespace(manifest_path=manifest_path, content_hash="a" * 64,

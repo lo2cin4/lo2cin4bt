@@ -62,12 +62,18 @@ def test_cash_wfa_admission_uses_bounded_full_and_rejects_unsupported():
     for change in ("summary", "schema", "scope", "asof", "profile", "timing"):
         altered = deepcopy(request)
         kwargs = {}
-        if change == "summary": kwargs["requested_materialization"] = "summary_only"
-        if change == "schema": altered["simulation"]["cash_quantity_capability"]["schema_version"] = "cash_quantity_execution.v99"
-        if change == "scope": altered["workflow"]["run_scope"] = "statistics"
-        if change == "asof": altered["data_requirements"]["external_features"] = [{"alignment": {"policy_version": "asof_available.v1"}}]
-        if change == "profile": altered["strategy"]["strategy_profile_id"] = "pair_spread_portfolio"
-        if change == "timing": altered["simulation"]["cash_quantity_capability"]["execution_timing"]["mode"] = "scheduled_bar_proxy"
+        if change == "summary":
+            kwargs["requested_materialization"] = "summary_only"
+        if change == "schema":
+            altered["simulation"]["cash_quantity_capability"]["schema_version"] = "cash_quantity_execution.v99"
+        if change == "scope":
+            altered["workflow"]["run_scope"] = "statistics"
+        if change == "asof":
+            altered["data_requirements"]["external_features"] = [{"alignment": {"policy_version": "asof_available.v1"}}]
+        if change == "profile":
+            altered["strategy"]["strategy_profile_id"] = "pair_spread_portfolio"
+        if change == "timing":
+            altered["simulation"]["cash_quantity_capability"]["execution_timing"]["mode"] = "scheduled_bar_proxy"
         with pytest.raises(ExecutionCapabilityPreflightError):
             _preflight(engine_request=altered, **kwargs)
 

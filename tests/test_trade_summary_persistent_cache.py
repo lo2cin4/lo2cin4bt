@@ -26,8 +26,10 @@ def test_persistent_cache_fresh_service_and_invalidation(tmp_path, monkeypatch):
     canonical_path.write_text("canonical")
     kinds = ("cash_execution_projection.v1", "cash_execution_projection_manifest.v1", "cash_financial_events.v1")
     paths = {kind: snapshot / (kind + ".json") for kind in kinds}
-    for path in paths.values(): path.write_text(path.name)
-    digest = lambda path: "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in paths.values():
+        path.write_text(path.name)
+    def digest(path):
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
     class Package:
         app_root = tmp_path
         def require_candidate(self, *_): return {}
@@ -47,7 +49,8 @@ def test_persistent_cache_fresh_service_and_invalidation(tmp_path, monkeypatch):
     monkeypatch.setattr(service_mod, "_verified_matrix_canonical", lambda *_: ({"content_hash": digest(canonical_path)}, canonical))
     identity_failure = []
     def validated_native(*_):
-        if identity_failure: raise ValueError("invalid native identity")
+        if identity_failure:
+            raise ValueError("invalid native identity")
         return native, report
     monkeypatch.setattr(CashAnalysisContract, "validated_native", staticmethod(validated_native))
     expected_paths = [canonical_path, *paths.values()]
@@ -59,7 +62,9 @@ def test_persistent_cache_fresh_service_and_invalidation(tmp_path, monkeypatch):
             "trade": {"schema_version": "cash_trade_report.v1", "available": True, "statistics": {}},
             "artifact_source_refs": {"equity": refs[:1], "trade": refs}, "source_hashes": {"equity": hashes[:1], "trade": hashes}}
     calls = []
-    def load(*_args, **_kwargs): calls.append(1); return full
+    def load(*_args, **_kwargs):
+        calls.append(1)
+        return full
     monkeypatch.setattr(CashAnalysisContract, "load", load)
     def make_service():
         obj = AppAPIService.__new__(AppAPIService)
@@ -113,9 +118,11 @@ def test_cache_bounded_corruption_and_loaded_code_fingerprint(tmp_path):
     path.write_text('{"bad":')
     assert cache.read(package, "run", key) is None
     class First:
-        MAX_BYTES = 1; MAX_INPUT_BYTES = 2
+        MAX_BYTES = 1
+        MAX_INPUT_BYTES = 2
         def method(self): return 1
     class Second:
-        MAX_BYTES = 1; MAX_INPUT_BYTES = 2
+        MAX_BYTES = 1
+        MAX_INPUT_BYTES = 2
         def method(self): return 2
     assert cache.implementation_digest(First, AppAPIService) != cache.implementation_digest(Second, AppAPIService)

@@ -68,7 +68,10 @@ def test_cash_validation_variants_preserve_scope_window_and_binding(workflow, sc
 def test_cash_variant_rejects_incompatible_workflow_scope(workflow, scope):
     from backtester.EngineRequest_backtester import engine_request_hash
     base=build_engine_request(_wfa_config("walk_forward_analysis"),run_scope="validation_train_window",window={"history_start":"2024-01-02","start":"2024-01-03","end":"2024-01-04"})
-    base=copy.deepcopy(base);base["workflow"]["workflow_id"]=workflow;base["workflow"]["run_scope"]=scope;base["request_hash"]=engine_request_hash(base)
+    base=copy.deepcopy(base)
+    base["workflow"]["workflow_id"]=workflow
+    base["workflow"]["run_scope"]=scope
+    base["request_hash"]=engine_request_hash(base)
     with pytest.raises(ValueError):
         UnifiedBacktestRunnerBacktester()._resolved_engine_requests_for_variants(engine_request=base,variants=[{"config":{"resolved_params":{"short_ma":20,"long_ma":120}}}])
 
@@ -80,23 +83,30 @@ def test_cash_wfa_batch_uses_verified_full_native_children(monkeypatch,tmp_path,
     config=_wfa_config("walk_forward_analysis")
     base=build_engine_request(config,run_scope="validation_train_window",window={"history_start":"2024-01-02","start":"2024-01-03","end":"2024-01-04"})
     variants=[{"config":{"resolved_params":{"short_ma":v,"long_ma":120}}} for v in (20,30)]
-    runner=UnifiedBacktestRunnerBacktester();calls=[]
+    runner=UnifiedBacktestRunnerBacktester()
+    calls=[]
     monkeypatch.setattr(runner,"_try_run_portfolio_rust_batch",lambda **_: (_ for _ in ()).throw(RuntimeError("legacy path must not run")))
     bundle=SimpleNamespace(bundle_id="bundle",content_hash="seal",manifest_path=tmp_path/"manifest.json",read_manifest=lambda:{"seal":{"content_hash":"seal"}})
     def batch(requests,manifest,**kw):
         calls.append(("batch",kw["result_materialization"],len(requests)))
         results=[{"candidate_id":r["strategy"]["strategy_id"]} for r in requests]
-        if defect=="count":results.pop()
-        if defect=="candidate":results[0]["candidate_id"]="wrong"
+        if defect=="count":
+            results.pop()
+        if defect=="candidate":
+            results[0]["candidate_id"]="wrong"
         return {"schema_version":"cash_engine_batch.v1","cash_results":results,"executed_count":len(requests),"source_content_hash":"seal"}
     monkeypatch.setattr(rust_core_bridge,"_ENGINE_SERVICE_CLIENT",SimpleNamespace(execute_engine_request_batch=batch))
     monkeypatch.setattr(runner,"_persist_replay_inputs",lambda requests,bundle,root:{"request_collection_path":str(root/"replay.json")})
     def projection(**kw):
-        children=[];rows=[]
+        children=[]
+        rows=[]
         for req,summary in zip(kw["requests"],kw["summaries"],strict=True):
-            if summary["candidate_id"]!=req["strategy"]["strategy_id"]:raise ValueError("candidate identity differs")
-            candidate_root=tmp_path / str(len(children)); candidate_root.mkdir(exist_ok=True)
-            curve=candidate_root / "curve.parquet"; curve.write_bytes(b"fixture")
+            if summary["candidate_id"]!=req["strategy"]["strategy_id"]:
+                raise ValueError("candidate identity differs")
+            candidate_root=tmp_path / str(len(children))
+            candidate_root.mkdir(exist_ok=True)
+            curve=candidate_root / "curve.parquet"
+            curve.write_bytes(b"fixture")
             perf={"candidate_id":summary["candidate_id"],"request_hash":req["request_hash"],"source_bundle_id":"wrong" if defect=="source" else "bundle","source_content_hash":"seal","metrics":{"Sharpe":1.2},"equity_curve":{"path":str(curve)}}
             children.append({"Backtest_id":summary["candidate_id"],"cash_performance":perf,"cash_native_validation":{"status":"invalid" if defect=="validation" else "valid","errors":[]},"cash_ledger_result":{"marker":"ledger"},"cash_valuation_result":{"marker":"valuation"},"exported_files":[]})
             rows.append({"strategy_id":summary["candidate_id"],"result_materialization":"full"})
@@ -105,7 +115,8 @@ def test_cash_wfa_batch_uses_verified_full_native_children(monkeypatch,tmp_path,
     monkeypatch.setattr(writer,"export_cash_metrics_artifacts",lambda *a,**k: calls.append(("verify",a[0]["candidate_id"])) or {"parquet_path":"verified.parquet","metadata_path":"verified.json"})
     kwargs=dict(variants=variants,market_data={},market_data_bundle=bundle,engine_request=base,portfolio_config=config,cache_dir=None,export_config={"output_dir":str(tmp_path)},run_id_base="wfa-batch",result_materialization="summary_only")
     if defect:
-        with pytest.raises(ValueError):runner.try_run_rust_matrix_batch(**kwargs)
+        with pytest.raises(ValueError):
+            runner.try_run_rust_matrix_batch(**kwargs)
     else:
         children,rows,exported=runner.try_run_rust_matrix_batch(**kwargs)
         assert calls[0]==("batch","full",2)
@@ -122,7 +133,8 @@ def test_cash_wfa_batch_uses_verified_full_native_children(monkeypatch,tmp_path,
 
 
 def test_cash_wfa_projection_passes_existing_native_summaries_once(monkeypatch,tmp_path):
-    runner=UnifiedBacktestRunnerBacktester();seen=[]
+    runner=UnifiedBacktestRunnerBacktester()
+    seen=[]
     request={"strategy":{"strategy_id":"test:walk_forward_analysis:a_1"},"workflow":{"resolved_parameters":{"a":1},"combo_guard":{"domain_count":1}}}
     summary={"sentinel":"native-summary"}
     monkeypatch.setattr("backtester.UnifiedBacktestRunner_backtester.strategy_run_from_engine_request",lambda req:{"metadata":{"strategy_id":req["strategy"]["strategy_id"]}})
@@ -182,12 +194,14 @@ def test_cash_checkpoint_interrupted_reentry_reuses_verified_candidate(tmp_path,
     from runtime_transport import rust_core_bridge as bridge
     execute = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request_batch
     def interrupt(reqs, manifest, **kwargs):
-        if reqs[0]["strategy"]["strategy_id"] == "two": raise RuntimeError("interrupted")
+        if reqs[0]["strategy"]["strategy_id"] == "two":
+            raise RuntimeError("interrupted")
         return execute(reqs, manifest, **kwargs)
     monkeypatch.setattr(bridge._ENGINE_SERVICE_CLIENT, "execute_engine_request_batch", interrupt)
     args = dict(requests=requests, market_data_bundle=bundle, output_root=tmp_path.resolve(), storage=storage,
                 timeout=600, replay=replay, progress_callback=None)
-    with pytest.raises(RuntimeError, match="interrupted"): runner._execute_cash_matrix_checkpointed(**args)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        runner._execute_cash_matrix_checkpointed(**args)
     monkeypatch.setattr(bridge._ENGINE_SERVICE_CLIENT, "execute_engine_request_batch", execute)
     assert len(runner._execute_cash_matrix_checkpointed(**args)) == 2
     assert calls == ["one", "two"]

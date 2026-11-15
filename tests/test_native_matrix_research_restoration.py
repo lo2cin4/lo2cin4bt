@@ -99,7 +99,8 @@ def test_research_reuse_identity_force_and_copy_isolation(tmp_path, monkeypatch)
 
 
 def test_research_cache_seam_rechecks_summary_and_canonical(tmp_path, monkeypatch):
-    import hashlib, json
+    import hashlib
+    import json
     from types import SimpleNamespace
     from app.runtime.result_package import ResultPackageError
     class Harness(_ParameterMatrixMixin):
@@ -115,7 +116,8 @@ def test_research_cache_seam_rechecks_summary_and_canonical(tmp_path, monkeypatc
     class Package:
         def verify_artifact_path(self, _run, supplied):
             digest = "sha256:" + hashlib.sha256(Path(supplied).read_bytes()).hexdigest()
-            if digest != expected: raise ResultPackageError("artifact_hash", "tampered")
+            if digest != expected:
+                raise ResultPackageError("artifact_hash", "tampered")
             return {"content_hash": digest}
     service.registry = SimpleNamespace(result_packages=Package(), resolve_run_paths=lambda _: {"snapshot_dir": tmp_path})
     (tmp_path / "canonical_result_bundle.json").write_bytes(path.read_bytes())

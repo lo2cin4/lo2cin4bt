@@ -134,13 +134,21 @@ def test_summary_uses_prepared_requests_without_rebinding(monkeypatch, tmp_path)
 def test_same_is_winner_materialized_once_and_oos_configs_isolated(monkeypatch):
     import pandas as pd
     runner = object.__new__(mod.UnifiedPortfolioWFARunner)
-    runner.workflow_id = "walk_forward_analysis"; runner.objectives = ["sharpe", "calmar"]; runner.selection_constraints = {"enabled": False}; runner.wfa_config = {}
-    for attr, value in {"_warmup_projection_evidence": [], "_derived_bar_cache_evidence": [], "_last_windowing_metadata": {}, "_evaluation_interval_metadata": {}, "_metrics_annualization": {}, "_candidate_artifact_indexes": [], "_native_train_batches": [], "_cash_train_batches": [], "source_context": {}}.items(): setattr(runner, attr, value)
+    runner.workflow_id = "walk_forward_analysis"
+    runner.objectives = ["sharpe", "calmar"]
+    runner.selection_constraints = {"enabled": False}
+    runner.wfa_config = {}
+    for attr, value in {"_warmup_projection_evidence": [], "_derived_bar_cache_evidence": [], "_last_windowing_metadata": {}, "_evaluation_interval_metadata": {}, "_metrics_annualization": {}, "_candidate_artifact_indexes": [], "_native_train_batches": [], "_cash_train_batches": [], "source_context": {}}.items():
+        setattr(runner, attr, value)
     runner.market_data_bundle = SimpleNamespace(bundle_id="b", content_hash="h", manifest_path="m")
     candidate = {"candidate_id": "test:walk_forward_analysis:p_1", "params": {"p": 1}, "config": {}}
     window = {"train_start": 1, "train_end": 1, "test_start": 2, "test_end": 2}
-    monkeypatch.setattr(runner, "_windows", lambda: [window]); monkeypatch.setattr(runner, "_candidate_configs", lambda: [candidate]); monkeypatch.setattr(runner, "_candidate_budget_metadata", lambda *a: {})
-    monkeypatch.setattr(runner, "_required_warmup_sessions", lambda _: {"required_execution_sessions": 0}); monkeypatch.setattr(runner, "_slice_market_data", lambda *a, **k: {"close": pd.DataFrame({"x": [1]})}); monkeypatch.setattr(runner, "_evaluation_decision_bar_count", lambda *a: 1)
+    monkeypatch.setattr(runner, "_windows", lambda: [window])
+    monkeypatch.setattr(runner, "_candidate_configs", lambda: [candidate])
+    monkeypatch.setattr(runner, "_candidate_budget_metadata", lambda *a: {})
+    monkeypatch.setattr(runner, "_required_warmup_sessions", lambda _: {"required_execution_sessions": 0})
+    monkeypatch.setattr(runner, "_slice_market_data", lambda *a, **k: {"close": pd.DataFrame({"x": [1]})})
+    monkeypatch.setattr(runner, "_evaluation_decision_bar_count", lambda *a: 1)
     child = {"native_request": {"request_hash": "train-hash"}}
     monkeypatch.setattr(runner, "_run_train_candidates", lambda **k: ([{"candidate": candidate, "metrics": {"sharpe": 2, "calmar": 3}, "viability": {"passed": True}, "cash_child": child}], "mock"))
     monkeypatch.setattr(runner, "_candidate_row", lambda **k: {})

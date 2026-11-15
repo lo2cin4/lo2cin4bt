@@ -24,31 +24,43 @@ def test_wfa_cached_summary_verified_projection(tmp_path, case):
         search = context['allocation_search']
         if case.startswith('action'):
             search['target'] = 'action'
-            if case != 'action_missing': search['action_index'] = {'action': 0, 'action_bool': True, 'action_negative': -1}[case]
-        elif case == 'unknown_target': search['target'] = 'other'
-        elif case == 'null_target': search['target'] = None
-        elif case == 'allocation_index': search['action_index'] = 0
+            if case != 'action_missing':
+                search['action_index'] = {'action': 0, 'action_bool': True, 'action_negative': -1}[case]
+        elif case == 'unknown_target':
+            search['target'] = 'other'
+        elif case == 'null_target':
+            search['target'] = None
+        elif case == 'allocation_index':
+            search['action_index'] = 0
     sidecar = {'workflow': 'walk_forward_analysis', 'row_contract': 'selected_optimum_per_window', 'source_context': context}
-    side = tmp_path / 'result_metadata.json'; side.write_text(json.dumps(sidecar), encoding='utf8')
+    side = tmp_path / 'result_metadata.json'
+    side.write_text(json.dumps(sidecar), encoding='utf8')
     (tmp_path / 'unrelated.json').write_text('{}', encoding='utf8')
-    cache = tmp_path / 'cache.json'; original = {'strategy_summary': {'workflow_id': 'single_backtest', 'annualization': {'value': 252}}, 'rows': [{'x': 1}]}; cache.write_text(json.dumps(original), encoding='utf8')
+    cache = tmp_path / 'cache.json'
+    original = {'strategy_summary': {'workflow_id': 'single_backtest', 'annualization': {'value': 252}}, 'rows': [{'x': 1}]}
+    cache.write_text(json.dumps(original), encoding='utf8')
     class Store:
         def load_committed(self, run):
             return {'artifacts': [] if case == 'legacy' else [{'artifact_type': 'wfa_parquet', 'relative_path': 'result.parquet'}, {'artifact_type': 'audit_sidecar', 'relative_path': 'result_metadata.json'}] + ([{'artifact_type': 'audit_sidecar', 'relative_path': 'unrelated.json'}] if case == 'extra_audit' else [])}
         def verify_artifact_path(self, run, path):
-            if case == 'tampered': raise ValueError('tampered')
+            if case == 'tampered':
+                raise ValueError('tampered')
     payloads = AppPayloadService.__new__(AppPayloadService)
     payloads.registry = SimpleNamespace(result_packages=Store(), app_paths={'root': tmp_path})
     payloads.ensure_wfa_dashboard_payload = lambda run: cache
     payloads._wfa_dashboard_artifact_path = lambda run: tmp_path / 'result.parquet'
-    api = AppAPIService.__new__(AppAPIService); api.payloads = payloads
+    api = AppAPIService.__new__(AppAPIService)
+    api.payloads = payloads
     if case in ('bad_ids', 'tampered', 'action_bool', 'action_negative', 'action_missing', 'unknown_target', 'null_target', 'allocation_index'):
-        with pytest.raises(ValueError): api.wfa_dashboard('run')
+        with pytest.raises(ValueError):
+            api.wfa_dashboard('run')
         return
     result = api.wfa_dashboard('run')
     assert json.loads(cache.read_text(encoding='utf8')) == original
     assert result['rows'] == original['rows'] and result['strategy_summary']['annualization'] == {'value': 252}
-    if case == 'legacy': assert result == original; return
+    if case == 'legacy':
+        assert result == original
+        return
     assert result['strategy_summary']['workflow_id'] == 'walk_forward_analysis'
     assert result['strategy_summary']['parameter_domains'] == (context['allocation_search_template']['parameter_domains'] if case in ('named', 'extra_audit', 'action') else domains)
 
@@ -84,7 +96,8 @@ def test_cash_wfa_canonical_writer_uses_each_validated_request(tmp_path):
         config = materialize_wfa_allocation_candidate(template, checked, name)
         request = build_engine_request(config, run_scope="validation_train_window", resolved_parameters={"allocation_profile": name},
             window={"history_start": "2020-01-01", "start": "2021-01-01", "end": "2021-12-31"})
-        cid = request["strategy"]["strategy_id"]; ledger = Ledger(cid, request["request_id"], request["request_hash"])
+        cid = request["strategy"]["strategy_id"]
+        ledger = Ledger(cid, request["request_id"], request["request_hash"])
         valuation = Valuation(cid, request["request_id"], request["request_hash"], artifacts={"valuation_series": {"path": "valuation"}})
         performance = {"candidate_id": cid, "request_hash": request["request_hash"], "source_bundle_id": "bundle", "source_content_hash": "source", "result_hash": "a" * 64, "equity_curve": {"path": "curve"}}
         report = {"schema_version": "result_validation_report.v1", "status": "valid", "result_hash": "a" * 64, "errors": [], "table_row_counts": {}}
@@ -98,7 +111,8 @@ def test_cash_wfa_canonical_writer_uses_each_validated_request(tmp_path):
     rows = captured["canonical_result_bundle.json"]["candidates"]
     assert rows[0]["config"]["allocation"]["weights"]["VTI"] == .3
     assert rows[1]["config"]["allocation"]["weights"]["VTI"] == .2
-    bad = copy.deepcopy(children); bad[1]["cash_ledger_result"].request_hash = "wrong"
+    bad = copy.deepcopy(children)
+    bad[1]["cash_ledger_result"].request_hash = "wrong"
     with pytest.raises(ValueError, match="identity differs"):
         service._write_cash_canonical_bundle("run", {"cash_matrix_results": bad, "execution_counts": {}})
 
@@ -1371,14 +1385,16 @@ def test_cash_wfa_publication_keeps_native_identity_and_rejects_mismatch(monkeyp
     from dataloader.market_data_bundle import MarketDataBundleV3
     monkeypatch.setattr(request_mod,"validate_engine_request",lambda _:None)
     monkeypatch.setattr(orchestration,"strategy_run_from_engine_request",lambda _:{"metadata":{},"data":{}})
-    runtime=object.__new__(_RunOrchestrationMixin); events=[]
+    runtime=object.__new__(_RunOrchestrationMixin)
+    events=[]
     owner={"run_id":"child","managed_root":str(tmp_path/"managed_artifacts"),"request_hash":"hash"}
     class Registry:
         def build_run_paths(self,_):return {"snapshot_dir":tmp_path}
         def resolve_run_paths(self,_):return {"snapshot_dir":tmp_path}
         def write_snapshot_file(self,run,name,value):events.append(("snapshot",name))
         def write_registry_entry(self,value):events.append(("registry",value["run_id"]))
-    runtime.registry=Registry();monkeypatch.setattr(runtime,"_wfa_oos_artifact_owner",lambda *_:owner)
+    runtime.registry=Registry()
+    monkeypatch.setattr(runtime,"_wfa_oos_artifact_owner",lambda *_:owner)
     (tmp_path/"manifest.json").write_text("{}")
     bundle=SimpleNamespace(bundle_id="bundle",content_hash="seal",validate_against_engine_request=lambda _:None)
     monkeypatch.setattr(MarketDataBundleV3,"open",lambda _:bundle)
@@ -1427,9 +1443,11 @@ def test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context(tm
     from backtester.BacktestResult_backtester import CashLedgerOnlyResult, CashValuationResult
     source=Path(__file__).resolve().parents[1]/"outputs/app/run_snapshots/20261104_1210cb583f16"
     context_path=source/"cash_reporting_context.json"
-    if not context_path.is_file(): pytest.skip("requires explicitly retained saved 1210cb context")
+    if not context_path.is_file():
+        pytest.skip("requires explicitly retained saved 1210cb context")
     saved=json.loads(context_path.read_text(encoding="utf-8"))
-    runtime=AppRuntimeService(tmp_path);run_id="wfa-canonical-writer-check"
+    runtime=AppRuntimeService(tmp_path)
+    run_id="wfa-canonical-writer-check"
     runtime.registry.write_snapshot_file(run_id,"strategy_run.json",json.loads((source/"strategy_run.json").read_text(encoding="utf-8")))
     child={**saved,"Backtest_id":saved["cash_ledger_result"]["strategy_id"],"cash_ledger_result":CashLedgerOnlyResult(**saved["cash_ledger_result"]),"cash_valuation_result":CashValuationResult(**saved["cash_valuation_result"])}
     counts={"domain_count":1,"selected_count":1,"executed_count":1}
@@ -1441,7 +1459,8 @@ def test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context(tm
     assert record["execution_counts"]==counts and context["execution_counts"]==counts and context["replay_inputs"]==replay
     store=runtime.registry.result_packages
     store.publish(run_id=run_id,workflow="walk_forward_analysis",candidates=[{"candidate_id":child["Backtest_id"]}],artifacts=[{"path":str(canonical),"artifact_type":"canonical_result_bundle","schema_version":record["schema_version"],"row_count":1}])
-    committed=store.load_committed(run_id);verified=store.verify_artifact_path(run_id,canonical)
+    committed=store.load_committed(run_id)
+    verified=store.verify_artifact_path(run_id,canonical)
     assert committed["run_id"]==run_id and verified["artifact_type"]=="canonical_result_bundle"
 
 
@@ -1492,7 +1511,8 @@ def test_perpetual_wfa_two_objectives_publish_once_and_reject_collision(monkeypa
     assert list(rows.linked_backtest_run_id) == ["child", "child"]
     assert list(rows.linked_backtest_id) == ["candidate", "candidate"]
     assert all(("snapshot", name) in events for name in ("run_config.json", "wfa_source_context.json", "wfa_parent_source.json"))
-    other = SimpleNamespace(**vars(result)); other.native_request = {**request, "request_hash":"different"}
+    other = SimpleNamespace(**vars(result))
+    other.native_request = {**request, "request_hash":"different"}
     items[1]["oos_result"] = other
     with pytest.raises(ValueError, match="duplicate child identity"):
         runtime._publish_wfa_native_children("parent", {"selected_optimum":rows,"window_backtests":items,"metadata":metadata})

@@ -1,4 +1,3 @@
-import copy
 import pytest
 from app.api.payload_builders.parameter_matrix import _ParameterMatrixMixin
 from app.runtime.result_package import ResultPackageError
@@ -18,9 +17,11 @@ def test_verified_trade_join_feeds_classifier_and_rejects_wrong_identity():
     assert (joined[0]['trade_count'],joined[0]['win_rate'],joined[0]['profit_factor'])==(4,0.75,2.0)
     assert HeatmapMatrixBuilder()._classify_acceptance(joined[0],{'min_trade_count':99999})['pre_review_status']=='pre_review_fail'
     assert HeatmapMatrixBuilder()._classify_acceptance(joined[0],{'min_trade_count':3,'min_win_rate':0.5,'min_profit_factor':1})['pre_review_status']=='pre_review_pass'
-    with pytest.raises(ResultPackageError): obj._join_verified_cash_trade_metrics('run',[row],{'a':native},lambda *_:summary('other'))
+    with pytest.raises(ResultPackageError):
+        obj._join_verified_cash_trade_metrics('run',[row],{'a':native},lambda *_:summary('other'))
 
-    unavailable=summary(); unavailable['trade']={'available':False,'reason':'missing'}
+    unavailable=summary()
+    unavailable['trade']={'available':False,'reason':'missing'}
     assert obj._join_verified_cash_trade_metrics('run',[row],{'a':native},lambda *_:unavailable)[0]['trade_count'] is None
     zero=summary(count=0,win=None,pf=None)
     zero['trade']['statistics']['profit_factor_reason']='no_loss'
@@ -31,9 +32,12 @@ def test_verified_trade_join_feeds_classifier_and_rejects_wrong_identity():
     all_winning['trade']['statistics']['profit_factor_reason']='no_loss'
     all_winning['trade']['cycle_metrics']['completed_cycle_win_fraction']['winning_count']=4
     assert obj._join_verified_cash_trade_metrics('run',[row],{'a':native},lambda *_:all_winning)[0]['profit_factor'] is None
-    bad=summary();bad['trade']['cycle_metrics']['sample_count']=5
-    with pytest.raises(ResultPackageError): obj._join_verified_cash_trade_metrics('run',[row],{'a':native},lambda *_:bad)
-    with pytest.raises(ResultPackageError): obj._join_verified_cash_trade_metrics('run',[{**row,'trade_count':9}],{'a':native},lambda *_:summary())
+    bad=summary()
+    bad['trade']['cycle_metrics']['sample_count']=5
+    with pytest.raises(ResultPackageError):
+        obj._join_verified_cash_trade_metrics('run',[row],{'a':native},lambda *_:bad)
+    with pytest.raises(ResultPackageError):
+        obj._join_verified_cash_trade_metrics('run',[{**row,'trade_count':9}],{'a':native},lambda *_:summary())
     def must_not_read(*_): raise AssertionError('summary-only candidate has no retained details')
     item=obj._join_verified_cash_trade_metrics('run',[{**row,'result_materialization':'summary_only'}],{'a':native},must_not_read)[0]
     assert item['trade_count'] is None

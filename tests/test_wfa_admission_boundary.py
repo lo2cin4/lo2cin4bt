@@ -41,7 +41,8 @@ def test_perpetual_v2_wfa_native_output_admission(name, window, params, count):
         preflight_execution_capability(test_request, candidate_count=1, direct_artifacts_enabled=True, requested_materialization='summary_only')
     with pytest.raises(ExecutionCapabilityPreflightError):
         preflight_execution_capability(request, candidate_count=count, direct_artifacts_enabled=False, requested_materialization='summary_only')
-    matrix = json.loads(json.dumps(strategy)); matrix['platform']['workflow_id'] = 'parameter_matrix'
+    matrix = json.loads(json.dumps(strategy))
+    matrix['platform']['workflow_id'] = 'parameter_matrix'
     matrix_request = build_engine_request(matrix, run_scope='matrix_batch', resolved_parameters=params)
     with pytest.raises(ExecutionCapabilityPreflightError):
         preflight_execution_capability(matrix_request, candidate_count=count, direct_artifacts_enabled=True, requested_materialization='summary_only')
@@ -106,20 +107,26 @@ def test_pair_allocation_search_risk_and_identity_rejections():
     assert materialize_wfa_allocation_candidate(template, checked, "half")["fill_model"]["actions"][0]["weights"] == {"SPY": .5, "QQQ": -.5}
     invalids = []
     for weights in ({"SPY": .5}, {"SPY": 1.5, "QQQ": -1.5}, {"SPY": .5, "QQQ": -.4}, {"SPY": True, "QQQ": -1}, {"SPY": 1, "QQQ": -1}):
-        item = deepcopy(search); item["candidates"][1]["weights"] = weights; invalids.append(item)
+        item = deepcopy(search)
+        item["candidates"][1]["weights"] = weights
+        invalids.append(item)
     for ident in ("full", "FULL", "bad id"):
-        item = deepcopy(search); item["candidates"][1]["id"] = ident; invalids.append(item)
+        item = deepcopy(search)
+        item["candidates"][1]["id"] = ident
+        invalids.append(item)
     for bad in invalids:
         with pytest.raises(ValueError):
             prepare_wfa_allocation_search(base, bad)
-    no_short = deepcopy(base); no_short["risk"]["allow_short"] = False
+    no_short = deepcopy(base)
+    no_short["risk"]["allow_short"] = False
     with pytest.raises(ValueError):
         prepare_wfa_allocation_search(no_short, search)
 
 
 def test_allocation_search_loader_validator_share_predata_admission(tmp_path, monkeypatch):
     source = ROOT / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
-    destination = tmp_path / "workspace/runs/base.json"; destination.parent.mkdir(parents=True)
+    destination = tmp_path / "workspace/runs/base.json"
+    destination.parent.mkdir(parents=True)
     shutil.copy2(source, destination)
     wrapper = json.loads((ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json").read_text(encoding="utf-8"))
     wrapper["strategy_run_path"] = "workspace/runs/base.json"
@@ -129,7 +136,9 @@ def test_allocation_search_loader_validator_share_predata_admission(tmp_path, mo
     from jsonschema import Draft202012Validator
     schema = json.loads((ROOT / "backtester/contracts/strategy/wfa-run.schema.json").read_text(encoding="utf-8"))
     assert not list(Draft202012Validator(schema).iter_errors(wrapper))
-    file = tmp_path / "workspace/wfa/wfa.json"; file.parent.mkdir(parents=True); file.write_text(json.dumps(wrapper))
+    file = tmp_path / "workspace/wfa/wfa.json"
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps(wrapper))
     monkeypatch.setattr(ConfigValidator, "_resolve_strategy_run_path", lambda *_args: destination)
     assert ConfigValidator().validate_config(str(file))
     packet = ConfigLoader().load_config(str(file))
@@ -219,7 +228,8 @@ def test_validation_input_is_not_execution_and_preserves_fold_guards():
         assert validate_validation_input_capability(request) is None
         with pytest.raises(ExecutionCapabilityPreflightError):
             preflight_execution_capability(request)
-        bad = deepcopy(request); bad["strategy"]["strategy_profile_id"] = "missing_profile"
+        bad = deepcopy(request)
+        bad["strategy"]["strategy_profile_id"] = "missing_profile"
         with pytest.raises(ExecutionCapabilityPreflightError):
             validate_validation_input_capability(bad)
         with pytest.raises(ValueError):

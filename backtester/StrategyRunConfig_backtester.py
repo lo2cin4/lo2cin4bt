@@ -2168,7 +2168,8 @@ def prepare_wfa_allocation_search(base: Mapping[str, Any], search: Mapping[str, 
         suffix = canonical_parameter_suffix({"allocation_profile": ident})
         if ident in ids or suffix in suffixes:
             raise StrategyRunConfigError("allocation_search profile id collision")
-        ids.add(ident); suffixes.add(suffix)
+        ids.add(ident)
+        suffixes.add(suffix)
         if set(raw) != set(symbols):
             raise StrategyRunConfigError("allocation_search vector symbols differ")
         try:
