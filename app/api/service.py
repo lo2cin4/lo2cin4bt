@@ -132,6 +132,7 @@ class AppAPIService:
         )
         self.payloads = AppPayloadService(self.repo_root, self.registry)
         self.payloads.cash_trade_summary_reader = self._matrix_cash_trade_summary
+        self.payloads.complete_matrix_projection = self._complete_matrix_projection
         # Load the existing research builder before advertising API readiness.
         _ = self.payloads.heatmap_builder
         self.metrics_contract_payload = MetricsContractPayloadService(self.registry)
@@ -1516,12 +1517,23 @@ class AppAPIService:
     def parameter_matrix(self, run_id: str, *, include_benchmark: bool = True, projection: str = "full") -> Dict[str, Any]:
         if projection not in {"basic", "full"}:
             raise ValueError("invalid matrix projection")
+        cash_matrix_marker = self.registry.resolve_run_paths(run_id)['snapshot_dir'] / 'cash_matrix_validation.json'
+        if projection == "full" and include_benchmark and cash_matrix_marker.is_file():
+            try:
+                return self._complete_matrix_projection(run_id)
+            except ResultPackageError as exc:
+                if not exc.is_preverification_absence:
+                    raise
         from backtester.EngineRequest_backtester import matrix_request_validation_scope
         with self.registry.result_packages.read_scope(), matrix_request_validation_scope(), _matrix_executable_read_scope():
             if projection == "full":
                 with self.registry.result_packages.matrix_snapshot_scope():
                     return self._parameter_matrix_scoped(run_id, include_benchmark=include_benchmark, projection=projection)
             return self._parameter_matrix_scoped(run_id, include_benchmark=include_benchmark, projection=projection)
+
+    def _complete_matrix_projection(self, run_id: str) -> Dict[str, Any]:
+        from .matrix_projection import default_projection
+        return default_projection(self, run_id)
 
     def _parameter_matrix_scoped(self, run_id: str, *, include_benchmark: bool = True, projection: str = "full") -> Dict[str, Any]:
         default_overrides = self._default_parameter_review_overrides()

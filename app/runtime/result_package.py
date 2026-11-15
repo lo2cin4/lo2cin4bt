@@ -83,8 +83,8 @@ class ResultPackageStore:
         entries, artifacts = {}, {}
         token = _matrix_snapshot_state.set((self, entries, artifacts))
         try:
-            yield
-            for path, (record, expected) in artifacts.items():
+            yield entries, artifacts
+            for path, (record, expected, _owner) in artifacts.items():
                 if self._resolve_record_path(record) != path or self._measure_file(path) != expected:
                     raise ResultPackageError("artifact_changed", str(path))
             for run_id, entry in entries.items():
@@ -495,7 +495,7 @@ class ResultPackageStore:
             self._validate_json_payload_schema(record, payload)
         snapshot = _matrix_snapshot_state.get()
         if snapshot is not None and snapshot[0] is self:
-            snapshot[2][resolved] = (copy.deepcopy(record), (record["size_bytes"], record["content_hash"]))
+            snapshot[2][resolved] = (copy.deepcopy(record), (record["size_bytes"], record["content_hash"]), run_id)
         return record
 
     def read_verified_json_bytes(self, run_id: str, path: Path) -> tuple[dict[str, Any], bytes]:
@@ -540,7 +540,7 @@ class ResultPackageStore:
                 scope[key] = True
         snapshot = _matrix_snapshot_state.get()
         if snapshot is not None and snapshot[0] is self:
-            snapshot[2][resolved] = (copy.deepcopy(record), (record["size_bytes"], record["content_hash"]))
+            snapshot[2][resolved] = (copy.deepcopy(record), (record["size_bytes"], record["content_hash"]), run_id)
         return record, content
 
     def require_candidate_artifact(
@@ -588,6 +588,9 @@ class ResultPackageStore:
         actual_rows = self._count_rows(path, content=content)
         if actual_rows is not None and actual_rows != record["row_count"]:
             raise ResultPackageError("row_count", record["relative_path"])
+        snapshot = _matrix_snapshot_state.get()
+        if snapshot is not None and snapshot[0] is self:
+            snapshot[2][path] = (copy.deepcopy(record), (record["size_bytes"], record["content_hash"]), run_id)
         if path.suffix.lower() == ".json":
             return result
         return {"path": str(path), "metadata": record}

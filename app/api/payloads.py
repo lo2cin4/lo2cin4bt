@@ -133,9 +133,15 @@ class AppPayloadService(
                 report("metrics_overview_complete", "Metrics overview completed")
                 try:
                     report("parameter_matrix_start", "Building parameter matrix")
-                    created["parameter_matrix"] = str(
-                        self.ensure_parameter_matrix_payload(run_id)
-                    )
+                    config = self._load_json(snapshot / 'run_config.json', {})
+                    callback = getattr(self, 'complete_matrix_projection', None)
+                    if (callable(callback) and (config.get('platform') or {}).get('workflow_id') == 'parameter_matrix'
+                            and (snapshot / 'cash_matrix_validation.json').is_file()):
+                        matrix_path = self._chart_path(run_id, 'parameter_heatmap_payload.json')
+                        self._write_json(matrix_path, callback(run_id))
+                        created["parameter_matrix"] = str(matrix_path)
+                    else:
+                        created["parameter_matrix"] = str(self.ensure_parameter_matrix_payload(run_id))
                     report("parameter_matrix_complete", "Parameter matrix completed")
                 except FileNotFoundError as exc:
                     message = str(exc)
