@@ -483,8 +483,6 @@ export function WFAPage() {
   )
   const wfaFieldHelp = (key: string) => {
     const copy: Record<string, string> = {
-      oos_window_quality: wf('被選中視窗的樣本外(OOS)指標整體品質。這是穩健性線索，不是獲利承諾。', 'Overall quality of the selected windows by OOS metric. This is robustness context, not a profit claim.'),
-      positive_oos_share: wf('樣本外(OOS)指標大於 0 的被選中視窗比例。比例高代表結果較不集中在少數視窗，但仍要看平均、最差視窗和參數穩定度。', 'Share of selected windows whose OOS metric is above 0. Higher is better distributed, but still read it with average, worst window, and parameter stability.'),
       median_oos: wf('被選中視窗樣本外(OOS)指標的中位數，比平均值較不容易被單一極端視窗扭曲。', 'Median OOS metric across selected windows; less sensitive to one extreme window than the average.'),
       worst_oos: wf('被選中視窗中最差的樣本外(OOS)指標，用來檢查弱視窗或市場狀態轉變(regime shift)。', 'Worst OOS metric among selected windows; use it to spot weak windows or regime shifts.'),
       average_oos_is: wf('平均樣本外(OOS)指標除以平均樣本內(IS)指標。過低可能代表過度擬合；過高也可能代表樣本或市場狀態(regime)不穩。', 'Average OOS divided by average IS. Low values may suggest overfit; very high values can also signal unstable samples or regimes.'),
@@ -494,7 +492,6 @@ export function WFAPage() {
       selected_windows: wf('前向分析(WFA)中實際有「被選中最佳組合(selected optimum)」或固定策略驗證結果的視窗數。不是月份數，也不是交易次數。', 'Number of WFA windows with selected-optimum or fixed-policy validation rows. It is not months or trades.'),
       unique_sets: wf('不同的參數組或固定策略組數。數量太多可能代表參數不穩。', 'Number of distinct parameter or policy sets. Too many can indicate unstable selection.'),
       most_selected_set: wf('最多視窗選中的參數組。它代表穩定性線索，不代表一定是最佳或可實盤。', 'The set selected by the most windows. It is a stability clue, not proof that it is best or tradable.'),
-      passing_sets: wf('逐個參數組按目前前向分析(WFA)的「被選中最佳組合(selected-optimum)」門檻統計的通過數量，不等於整份前向分析(WFA)通過。', 'Count of parameter sets passing the current selected-optimum gates. It is not the overall WFA pass verdict.'),
       timeline: wf('逐視窗比較樣本內(IS)選參數表現與樣本外(OOS)驗證表現。重點是樣本外(OOS)是否穩定，而不是樣本內(IS)是否漂亮。', 'Compares IS selection performance and OOS validation performance window by window. The focus is OOS stability, not attractive IS numbers.'),
       parameter_drift: wf('顯示每個視窗選出的參數如何變動。大幅漂移可能代表策略對資料區間敏感。', 'Shows how selected parameters change across windows. Large drift can mean the strategy is sensitive to the sample period.'),
       oos_allocation: wf('每個樣本外(OOS)視窗內的平均資產權重。權重是持倉狀態，不等於該資產貢獻。', 'Average asset weights inside each OOS window. Weight is exposure state, not the asset contribution.'),
