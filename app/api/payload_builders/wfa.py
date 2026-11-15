@@ -136,7 +136,7 @@ class _WfaPayloadMixin:
             if (
                 isinstance(cached_payload, dict)
                 and cached_payload.get("schema_version") == WFA_DASHBOARD_SCHEMA_VERSION
-                and cached_payload.get("projection_revision") == "saved_window_verdict.v3"
+                and cached_payload.get("projection_revision") == "saved_window_verdict.v4"
                 and self._payload_source_refs_exist(cached_payload)
                 and all(str(source) in cached_payload.get('artifact_source_refs', [])
                     for source in self._artifact_paths(run_id, 'wfa_candidate_diagnostics_parquet'))
@@ -449,6 +449,7 @@ class _WfaPayloadMixin:
             "diagnostic_artifacts": diagnostic_artifacts,
             "legacy_grid_detected": False,
             "windowing": windowing_metadata,
+            "warmup_projection": copy.deepcopy(wfa_metadata.get("warmup_projection")),
             "selection_outcomes": copy.deepcopy(wfa_metadata.get("selection_outcomes") or []),
             "acceptance_config": copy.deepcopy(wfa_metadata.get("acceptance_config")),
             "actual_window_count": wfa_metadata.get("window_count"),
@@ -534,7 +535,7 @@ class _WfaPayloadMixin:
             }
         payload = {
             "schema_version": WFA_DASHBOARD_SCHEMA_VERSION,
-            "projection_revision": "saved_window_verdict.v3",
+            "projection_revision": "saved_window_verdict.v4",
             "contract_id": "lo2cin4bt-app-wfa-dashboard-payload-v1",
             "run_id": run_id,
             "objective": objective,

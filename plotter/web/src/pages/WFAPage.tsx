@@ -556,6 +556,22 @@ export function WFAPage() {
   const unknownCount = [...windowStatuses.values()].filter((status) => status === 'unknown').length
   const skippedWindowCount = new Set(notExecuted.map((item) => item.window_id)).size
   const noEligibleCount = notExecuted.filter((item) => item.reason === 'no_eligible_candidates').length
+  const warmupProjection: Array<{ window_id: number; scope: string; complete?: boolean | null }> = Array.isArray(batchMetadata.warmup_projection) ? batchMetadata.warmup_projection : []
+  const warmupWindowIds = Array.from(new Set([...rows.map((row) => row.window_id), ...selectionOutcomes.map((item) => item.window_id), ...warmupProjection.map((item) => item.window_id)])).filter((id) => id != null).sort((a, b) => a - b)
+  const warmupComplete = (windowId: number, scope: string): boolean | null => {
+    const matches = warmupProjection.filter((item) => item.window_id === windowId && item.scope === scope)
+    const complete = matches.length === 1 ? matches[0].complete : null
+    return complete === true ? true : complete === false ? false : null
+  }
+  const warmupStatus = (windowId: number, scope: string) => {
+    const complete = warmupComplete(windowId, scope)
+    return complete === true ? wf('完整', 'Complete') : complete === false ? wf('不足', 'Incomplete') : wf('未記錄', 'Not recorded')
+  }
+  const warmupSummary = (scope: string) => {
+    const incomplete = warmupWindowIds.filter((id) => warmupComplete(id, scope) === false).length
+    const unknown = warmupWindowIds.filter((id) => warmupComplete(id, scope) === null).length
+    return `${wf('不足', 'Incomplete')} ${incomplete}/${warmupWindowIds.length}${unknown ? ` · ${wf('未記錄', 'Not recorded')} ${unknown}` : ''}`
+  }
   const intervalRows = chartRows.map((row) => {
     const dates = [row.train_start_date, row.train_end_date, row.test_start_date, row.test_end_date]
     const times = dates.map((date) => date && /^\d{4}-\d{2}-\d{2}/.test(date) ? Date.parse(date.slice(0, 10)) : NaN)
@@ -571,7 +587,7 @@ export function WFAPage() {
     : researchMode === 'fixed_policy_validation' ? wf('固定策略驗證', 'Fixed policy validation') : wf('未記錄', 'Not recorded')
   const rankingObjective = rows[0]?.selection_metric || rows[0]?.objective || null
   const verdictStatus = isReadmeDemoPayload ? wf('示範：未驗證', 'Demo: not validated')
-    : !rows.length && notExecuted.length ? wf('沒有符合條件的參數', 'No eligible parameters')
+    : !rows.length && notExecuted.length ? wf('沒有選取參數', 'No parameters selected')
     : notExecuted.length ? wf('部分視窗未執行', 'Some windows not executed')
     : reviewCount ? wf('需檢視', 'Needs Review')
     : unknownCount || !rows.length ? wf('未知', 'Unknown')
@@ -716,6 +732,10 @@ export function WFAPage() {
           <InfoHint label={wf('摘要檢查', 'Summary check')} body={verdictReasonSummary} />
           {actualWindowCount === 1 && <span>{wf('單一視窗不足以判斷跨時期可靠性。', 'One window cannot establish reliability across periods.')}</span>}
         </div>
+        <details className="research-feedback-banner"><summary>{wf('區間前暖機歷史', 'Pre-window warmup history')} · IS: {warmupWindowIds.length ? warmupSummary('train') : wf('未記錄', 'Not recorded')} · OOS: {warmupWindowIds.length ? warmupSummary('test') : wf('未記錄', 'Not recorded')}</summary>
+          <p>{wf('分別顯示樣本內（IS）與樣本外（OOS）開始前的歷史是否足夠；不足不代表整段沒有交易。', 'Shows whether there is enough history before each in-sample (IS) and out-of-sample (OOS) interval; insufficient history does not mean there were no trades throughout the interval.')}</p>
+          {warmupWindowIds.length ? warmupWindowIds.map((id) => <div key={`warmup-${id}`}>{wf('視窗', 'Window')} {id} · IS: {warmupStatus(id, 'train')} · OOS: {warmupStatus(id, 'test')}</div>) : <div>{wf('未記錄', 'Not recorded')}</div>}
+        </details>
         {notExecuted.length > 0 && <details className="research-feedback-banner"><summary>{wf(`${skippedWindowCount} 個視窗有 ${notExecuted.length} 項排名目標未選取`, `${notExecuted.length} objectives not selected across ${skippedWindowCount} windows`)} · {wf('沒有合格候選', 'No eligible candidate')} {noEligibleCount} · {wf('其他原因', 'Other reasons')} {notExecuted.length - noEligibleCount}</summary>{notExecuted.map((item) => `${item.window_id} / ${item.objective}: ${item.reason === 'no_eligible_candidates' ? wf('沒有符合條件的參數', 'no eligible candidate') : wf('目標指標不可排名', 'objective unavailable')}`).join('； ')}</details>}
         {rows.length > 0 && <><div className="shortlist-summary-strip wfa-primary-strip">
           <div className="shortlist-summary-card"><div className="summary-chip-label">{wfaLabelWithHelp(wf('視窗數', 'Windows'), 'selected_windows')}</div><div className="summary-chip-value">{actualWindowCount}</div></div>
