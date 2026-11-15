@@ -40,7 +40,6 @@ def test_default_hit_returns_persisted_payload_without_builder(monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from app.api import matrix_projection as m
-    from app.runtime import result_package as rp
     from backtester import EngineRequest_backtester as request
     from app.api import service as service_module
 
@@ -64,9 +63,7 @@ def test_default_hit_returns_persisted_payload_without_builder(monkeypatch):
 
 
 def test_saved_projection_lifecycle_and_source_failure(tmp_path, monkeypatch):
-    import json
     from contextlib import nullcontext
-    from types import SimpleNamespace
     import pytest
     from app.api import matrix_projection as m
     from app.api import service as service_module
