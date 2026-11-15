@@ -234,3 +234,64 @@ def test_ai_postprocessing_registry_updates_do_not_invalidate_matrix(tmp_path):
     assert direct_sources(service, 'run') == before
     entry['display_label'] = 'new label'
     assert direct_sources(service, 'run') != before
+
+
+def test_deferred_saved_view_copy_miss_and_corruption(monkeypatch):
+    import copy
+    import pytest
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from app.api import matrix_projection as m, service as sm
+    from app.runtime.result_package import ResultPackageError
+    from backtester import EngineRequest_backtester as request
+
+    payload = {'result_type':'cash_spot', 'rows':[{'Benchmark_available':True, 'value':2}],
+               'shortlist_rows':[{'Benchmark_available':False, 'value':3}]}
+    original = copy.deepcopy(payload)
+    class Package:
+        def read_scope(self): return nullcontext()
+        def matrix_snapshot_scope(self): return nullcontext()
+    service = SimpleNamespace(registry=SimpleNamespace(result_packages=Package()))
+    monkeypatch.setattr(request, 'matrix_request_validation_scope', lambda: nullcontext())
+    monkeypatch.setattr(sm, '_matrix_executable_read_scope', lambda: nullcontext())
+    monkeypatch.setattr(m, 'runtime_identity', lambda _: {'engine':'v1'})
+    envelope = {'identity':{'engine':'v1'}, 'dependencies':{}, 'direct_sources':{'sealed':{}, 'rebuildable':{}}, 'payload':payload}
+    monkeypatch.setattr(m, '_existing', lambda *_: envelope)
+    monkeypatch.setattr(m, 'verify_dependencies', lambda *_: True)
+    monkeypatch.setattr(m, 'direct_sources', lambda *_: {'sealed':{}, 'rebuildable':{}})
+    result = m.deferred_saved_projection(service, 'run')
+    assert result['rows'][0]['Benchmark_available'] is None
+    assert result['shortlist_rows'][0]['Benchmark_available'] is None
+    assert result['benchmark_verification'] == 'deferred'
+    assert payload == original
+    envelope['identity'] = {'engine':'old'}
+    assert m.deferred_saved_projection(service, 'run') is None
+    envelope['identity'] = {'engine':'v1'}
+    monkeypatch.setattr(m, 'verify_dependencies', lambda *_: (_ for _ in ()).throw(ResultPackageError('artifact_hash','source')))
+    with pytest.raises(ResultPackageError, match='artifact_hash'):
+        m.deferred_saved_projection(service, 'run')
+
+
+def test_false_full_route_hit_miss_and_corruption(tmp_path, monkeypatch):
+    import pytest
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from app.api import matrix_projection as m, service as sm
+    from app.runtime.result_package import ResultPackageError
+    from backtester import EngineRequest_backtester as request
+    (tmp_path / 'cash_matrix_validation.json').write_text('{}', encoding='utf8')
+    class Service:
+        registry = SimpleNamespace(resolve_run_paths=lambda _: {'snapshot_dir':tmp_path},
+            result_packages=SimpleNamespace(read_scope=lambda: nullcontext(), matrix_snapshot_scope=lambda: nullcontext()))
+        def _parameter_matrix_scoped(self, *args, **kwargs):
+            assert kwargs == {'include_benchmark':False, 'projection':'full'}
+            return {'old':True}
+    monkeypatch.setattr(request, 'matrix_request_validation_scope', lambda: nullcontext())
+    monkeypatch.setattr(sm, '_matrix_executable_read_scope', lambda: nullcontext())
+    monkeypatch.setattr(m, 'deferred_saved_projection', lambda *_: {'hit':True})
+    assert sm.AppAPIService.parameter_matrix(Service(), 'run', include_benchmark=False) == {'hit':True}
+    monkeypatch.setattr(m, 'deferred_saved_projection', lambda *_: None)
+    assert sm.AppAPIService.parameter_matrix(Service(), 'run', include_benchmark=False) == {'old':True}
+    monkeypatch.setattr(m, 'deferred_saved_projection', lambda *_: (_ for _ in ()).throw(ResultPackageError('artifact_hash','source')))
+    with pytest.raises(ResultPackageError, match='artifact_hash'):
+        sm.AppAPIService.parameter_matrix(Service(), 'run', include_benchmark=False)

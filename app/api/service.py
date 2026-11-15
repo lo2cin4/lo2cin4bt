@@ -1518,9 +1518,14 @@ class AppAPIService:
         if projection not in {"basic", "full"}:
             raise ValueError("invalid matrix projection")
         cash_matrix_marker = self.registry.resolve_run_paths(run_id)['snapshot_dir'] / 'cash_matrix_validation.json'
-        if projection == "full" and include_benchmark and cash_matrix_marker.is_file():
+        if projection == "full" and cash_matrix_marker.is_file():
             try:
-                return self._complete_matrix_projection(run_id)
+                if include_benchmark:
+                    return self._complete_matrix_projection(run_id)
+                from .matrix_projection import deferred_saved_projection
+                saved = deferred_saved_projection(self, run_id)
+                if saved is not None:
+                    return saved
             except ResultPackageError as exc:
                 if not exc.is_preverification_absence:
                     raise

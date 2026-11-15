@@ -194,6 +194,43 @@ def _publish(package, run_id, envelope):
         'schema_version': SCHEMA, 'row_count': 1}], replace_artifact_types=[ARTIFACT_TYPE])
 
 
+def _verified_existing(service, run_id, identity):
+    package = service.registry.result_packages
+    if identity is None:
+        return None
+    existing = _existing(package, run_id)
+    if existing is None or existing.get('identity') != identity:
+        return None
+    with package.matrix_snapshot_scope():
+        if not verify_dependencies(package, existing['dependencies']):
+            return None
+        current = direct_sources(service, run_id)
+        if current['sealed'] != existing['direct_sources']['sealed']:
+            raise ResultPackageError('artifact_hash', 'sealed matrix source changed')
+        if current != existing['direct_sources']:
+            return None
+        if runtime_identity(service) != identity:
+            raise ResultPackageError('artifact_changed', 'matrix runtime identity changed during read')
+        return existing['payload']
+
+
+def deferred_saved_projection(service, run_id):
+    """Return a verified, deferred view; a miss must never build benchmarks."""
+    from backtester.EngineRequest_backtester import matrix_request_validation_scope
+    from .service import _matrix_executable_read_scope
+    package = service.registry.result_packages
+    with package.read_scope(), matrix_request_validation_scope(), _matrix_executable_read_scope():
+        payload = _verified_existing(service, run_id, runtime_identity(service))
+        if payload is None:
+            return None
+        result = dict(payload)
+        for key in ('rows', 'shortlist_rows'):
+            if key in payload:
+                result[key] = [{**row, 'Benchmark_available': None} for row in payload[key]]
+        result['benchmark_verification'] = 'deferred'
+        return result
+
+
 def default_projection(service, run_id):
     """Read verified persisted default or build once from saved result inputs."""
     from backtester.EngineRequest_backtester import matrix_request_validation_scope
@@ -204,17 +241,9 @@ def default_projection(service, run_id):
             if identity is None:
                 with package.matrix_snapshot_scope():
                     return service._parameter_matrix_scoped(run_id, include_benchmark=True, projection='full')
-            existing = _existing(package, run_id)
-            if existing is not None and existing.get('identity') == identity:
-                with package.matrix_snapshot_scope():
-                    if verify_dependencies(package, existing['dependencies']):
-                        current = direct_sources(service, run_id)
-                        if current['sealed'] != existing['direct_sources']['sealed']:
-                            raise ResultPackageError('artifact_hash', 'sealed matrix source changed')
-                        if current == existing['direct_sources']:
-                            if runtime_identity(service) != identity:
-                                raise ResultPackageError('artifact_changed', 'matrix runtime identity changed during read')
-                            return existing['payload']
+            existing_payload = _verified_existing(service, run_id, identity)
+            if existing_payload is not None:
+                return existing_payload
             from .metrics_contract_payload import MetricsContractPayloadService
             MetricsContractPayloadService(service.registry).ensure(run_id)
             with package.matrix_snapshot_scope() as (entries, artifacts):
