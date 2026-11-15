@@ -1,20 +1,38 @@
 import { expect, test, type Page } from '@playwright/test'
 
 test('unlisted child result names use only matching saved identity', async ({ page }) => {
-  await page.goto('/')
-  const values = await page.evaluate(async () => {
-    const load = new Function('path', 'return import(path)')
-    const { unlistedRunLabel } = await load('/src/router.tsx')
-    const base = { runId: '20261104_child123', language: 'zh-Hant', detailMatches: true,
-      overviewMatches: false, detailSummary: { strategy_id: 'saved_strategy', asset_label: 'QQQ' },
-      overviewSummary: {}, pending: false }
-    return [unlistedRunLabel(base), unlistedRunLabel({...base, detailMatches:false, pending:true}),
-      unlistedRunLabel({...base, detailMatches:false, pending:false})]
+  const candidateId = 'saved:candidate:fixed'
+  let releaseHeader!: () => void
+  const headerGate = new Promise<void>((resolve) => { releaseHeader = resolve })
+  await page.route('**/api/app/**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() !== 'GET') return route.abort()
+    if (url.pathname.endsWith('/metrics/runs')) return route.fulfill({ json: [] })
+    if (url.pathname.endsWith('/overview')) {
+      if (url.pathname.includes('pending-match')) await headerGate
+      const runId = url.pathname.split('/')[4]
+      return route.fulfill({ json: { run_id: runId, strategy_summary: {}, candidates: [{ backtest_id: candidateId, parameters: {} }] } })
+    }
+    if (url.pathname.includes('/backtests/')) {
+      if (url.pathname.includes('pending-match')) await headerGate
+      const mismatch = url.pathname.includes('identity-mismatch')
+      const runId = url.pathname.split('/')[4]
+      return route.fulfill({ json: { run_id: runId, backtest_id: mismatch ? 'other-candidate' : candidateId, candidate_id: mismatch ? 'other-candidate' : candidateId, result_type: 'cash_ledger_only', performance_claims: false,
+        strategy_summary: { strategy_id: mismatch ? 'wrong_strategy' : 'saved_strategy', asset_label: 'QQQ' } } })
+    }
+    return route.fulfill({ status: 404, json: { detail: 'fixture unavailable' } })
   })
-  expect(values[0]).toContain('saved_strategy')
-  expect(values[0]).toContain('QQQ')
-  expect(values[1]).toBe('載入結果名稱…')
-  expect(values[2]).toBe('結果名稱未提供')
+  const backtestsUrl = (runId: string) => `/metrics/backtests?runId=${runId}&backtestId=${encodeURIComponent(candidateId)}`
+  await page.goto(backtestsUrl('pending-match'))
+  const selector = page.locator('.metrics-header-select').first()
+  await expect(selector).toContainText('載入結果名稱…')
+  releaseHeader()
+  await expect(selector).toContainText('saved_strategy')
+  await expect(selector).toContainText('QQQ')
+  await page.goto(backtestsUrl('identity-mismatch'))
+  await expect(selector).toContainText('結果名稱未提供')
+  await expect(selector).not.toContainText('wrong_strategy')
 })
 
 const ROUTES = [

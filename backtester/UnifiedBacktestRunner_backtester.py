@@ -444,8 +444,6 @@ class UnifiedBacktestRunnerBacktester:
         export_config,
         progress_callback=None
     ):
-        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
-
         enabled, output = self._direct_artifacts_request(export_config)
         if not enabled:
             raise ValueError("cash matrix requires managed direct artifacts")
@@ -523,7 +521,8 @@ class UnifiedBacktestRunnerBacktester:
                 raise ValueError("cash checkpoint requests do not share source/window binding")
         replay_hash = hashlib.sha256(json.dumps(replay["immutable_inputs"], sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         checkpoint_root = output_root / "cash_matrix_checkpoints"
-        if is_symlink(checkpoint_root): raise ValueError("cash checkpoint root is a symlink")
+        if is_symlink(checkpoint_root):
+            raise ValueError("cash checkpoint root is a symlink")
         checkpoint_root.mkdir(parents=True, exist_ok=True)
 
         def atomic_create(path, value):
@@ -535,8 +534,10 @@ class UnifiedBacktestRunnerBacktester:
                 os.fsync(stream.fileno())
             # Windows rename fails if the destination exists. On other systems a hard link
             # creates the final name exclusively; the temporary name remains recoverable.
-            if os.name == "nt": os.rename(io_path(temporary), io_path(path))
-            else: os.link(io_path(temporary), io_path(path))
+            if os.name == "nt":
+                os.rename(io_path(temporary), io_path(path))
+            else:
+                os.link(io_path(temporary), io_path(path))
             return hashlib.sha256(payload).hexdigest()
 
         def file_hash(path):
@@ -544,7 +545,8 @@ class UnifiedBacktestRunnerBacktester:
             raw_path.relative_to(output_root)
             current = raw_path
             while current != output_root:
-                if is_symlink(current): raise ValueError("cash checkpoint artifact symlink")
+                if is_symlink(current):
+                    raise ValueError("cash checkpoint artifact symlink")
                 current = current.parent
             managed_io_root = Path(io_path(output_root)).resolve(strict=True)
             target = Path(io_path(raw_path)).resolve(strict=True)
@@ -555,7 +557,8 @@ class UnifiedBacktestRunnerBacktester:
             found = {}
             def visit(node):
                 if isinstance(node, list):
-                    for item in node: visit(item)
+                    for item in node:
+                        visit(item)
                 elif isinstance(node, dict):
                     for path_key, digest_key in (("path", "sha256"), ("manifest_path", "manifest_sha256")):
                         path = node.get(path_key)
@@ -565,12 +568,14 @@ class UnifiedBacktestRunnerBacktester:
                             if expected and digest != str(expected).removeprefix("sha256:"):
                                 raise ValueError("cash checkpoint native artifact hash differs")
                             found[str(Path(path).absolute())] = digest
-                    for item in node.values(): visit(item)
+                    for item in node.values():
+                        visit(item)
             visit(value.get("cash_ledger_result", {}).get("artifacts", {}))
             visit(value.get("cash_valuation_result", {}).get("artifacts", {}))
             visit(value.get("cash_performance", {}).get("equity_curve", {}))
             native_path = value.get("cash_performance", {}).get("metrics", {}).get("Native_result_path")
-            if native_path: found[str(Path(native_path).absolute())] = file_hash(native_path)
+            if native_path:
+                found[str(Path(native_path).absolute())] = file_hash(native_path)
             return found
 
         results = []
@@ -582,11 +587,13 @@ class UnifiedBacktestRunnerBacktester:
                         "request_hash": request["request_hash"], "source_bundle_id": source_id,
                         "source_content_hash": source_hash, "native_sha256": replay["native_sha256"],
                         "replay_inputs_sha256": replay_hash}
-            if is_symlink(raw_path) or is_symlink(receipt_path): raise ValueError("cash checkpoint is a symlink")
+            if is_symlink(raw_path) or is_symlink(receipt_path):
+                raise ValueError("cash checkpoint is a symlink")
             if raw_path.exists():
                 raw_bytes = io_read_bytes(raw_path)
                 raw = json.loads(raw_bytes)
-                if any(raw.get(k) != v for k, v in identity.items()): raise ValueError("cash checkpoint identity differs")
+                if any(raw.get(k) != v for k, v in identity.items()):
+                    raise ValueError("cash checkpoint identity differs")
                 batch = raw.get("native_batch")
                 raw_hash = hashlib.sha256(raw_bytes).hexdigest()
             else:
@@ -604,13 +611,15 @@ class UnifiedBacktestRunnerBacktester:
                 )
                 # Preserve the untouched original response before any artifact, typing or report work.
                 raw_hash = atomic_create(raw_path, {**identity, "native_batch": batch})
-            if not isinstance(batch, dict): raise ValueError("cash checkpoint native response missing")
+            if not isinstance(batch, dict):
+                raise ValueError("cash checkpoint native response missing")
             summaries = batch.get("cash_results")
             if (batch.get("schema_version") != "cash_engine_batch.v1" or batch.get("executed_count") != 1
                     or batch.get("source_content_hash") != source_hash or not isinstance(summaries, list) or len(summaries) != 1):
                 raise ValueError("cash checkpoint native response differs")
             summary = summaries[0]
-            if not isinstance(summary, dict): raise ValueError("cash checkpoint native summary missing")
+            if not isinstance(summary, dict):
+                raise ValueError("cash checkpoint native summary missing")
             native_validation, performance = summary.get("cash_native_validation"), summary.get("cash_performance")
             if (not isinstance(native_validation, dict) or native_validation.get("status") != "valid"
                     or not isinstance(performance, dict) or performance.get("candidate_id") != cid
@@ -2772,7 +2781,8 @@ class UnifiedBacktestRunnerBacktester:
                     raise ValueError("allocation search candidate request differs beyond weights")
                 before, after = copy.deepcopy(engine_request), copy.deepcopy(exact)
                 for item in (before, after):
-                    item.pop("request_id", None); item.pop("request_hash", None)
+                    item.pop("request_id", None)
+                    item.pop("request_hash", None)
                     item["strategy"].pop("strategy_id", None)
                     item["lineage"].pop("source_config_hash", None)
                     item["workflow"].pop("resolved_parameters", None)

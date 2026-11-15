@@ -205,19 +205,19 @@ class RobustSelector:
         columns = []
         for key in param_keys:
             values = [(row.get("params") or {}).get(key) for row in rows]
-            numeric = [float(v) for v in values if type(v) in (int, float) and math.isfinite(v)]
+            numeric = [float(cast(float, v)) for v in values if type(v) in (int, float) and math.isfinite(cast(float, v))]
             low, high = (min(numeric), max(numeric)) if numeric else (0.0, 0.0)
             if numeric:
                 scale = max(abs(low), abs(high), 1.0)
                 span = high / scale - low / scale
-                columns.append([((float(v) / scale - low / scale) / span if span else 0.0)
-                                if type(v) in (int, float) and math.isfinite(v) else 0.0 for v in values])
+                columns.append([((float(cast(float, v)) / scale - low / scale) / span if span else 0.0)
+                                if type(v) in (int, float) and math.isfinite(cast(float, v)) else 0.0 for v in values])
             categories = sorted({json.dumps(v, sort_keys=True, ensure_ascii=False)
                                  for v in values if isinstance(v, (str, bool))})
             for category in categories:
                 columns.append([float(isinstance(v, (str, bool)) and
                                       json.dumps(v, sort_keys=True, ensure_ascii=False) == category) for v in values])
-            columns.append([float(v is None or (type(v) in (int, float) and not math.isfinite(v)) or
+            columns.append([float(v is None or (type(v) in (int, float) and not math.isfinite(cast(float, v))) or
                                   not isinstance(v, (str, bool, int, float))) for v in values])
         return np.asarray(columns, dtype=float).T
 
