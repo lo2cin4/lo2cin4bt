@@ -11,6 +11,7 @@ def cash_calendar_config():
     root = Path(__file__).resolve().parents[1]
     config = json.loads((root / "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json").read_text())
     config["platform"]["workflow_id"] = "single_backtest"
+    config.get("combo_limits", {}).pop("execution_selection", None)
     config["signals"]["entry"]["ordinal"] = 1
     config["signals"]["entry"]["weekday"] = "monday"
     config["simulation"] = deepcopy(_cash_v3_config()["simulation"])

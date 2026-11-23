@@ -25,7 +25,9 @@ Source:
 
 Look first:
 
-- Config list for Backtests and WFA.
+- Config list for Backtests and WFA. The eight accepted source-bound internal
+  inputs are hidden from the ordinary list; general strategy/config version
+  grouping is not yet implemented.
 - Batch status.
 - Stage/status messages.
 - Buttons to open config or output folders.
@@ -106,7 +108,7 @@ Source:
 
 ## Strategy Allocation / 策略資金組合
 
-The development route `/compositions` selects committed backtests and exact
+The unreleased 2.3.0 route `/compositions` selects committed backtests and exact
 candidate parameters, including candidates outside the overview top 20.
 
 - Choose sources, enter positive percentages totaling 100%, then select initial
@@ -183,7 +185,10 @@ they are not a claim that every historical user result has been accepted.
 Look first:
 
 - Whether it is WFA optimization or rolling validation.
-- IS/OOS window sizing.
+- IS/OOS window sizing. Check pre-window warmup separately for IS and OOS:
+  complete, incomplete, and not recorded are distinct states.
+- Unselected objectives and their recorded reasons, including no eligible
+  candidate or an unavailable ranking objective; display does not change eligibility.
 - Selected optimum per window.
 - Average OOS metric, OOS positive window share, OOS/IS ratio, parameter stability.
 - Portfolio allocation/contribution by window when available.

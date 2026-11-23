@@ -17,7 +17,7 @@ impl SingleAssetCheckpointContext {
         Self {asset,dates:Arc::new(dates),returns,order}
     }
     pub fn position(&self,config:Arc<TimelineAccountingConfig>,entry:Vec<bool>,targets:Vec<f64>,
-        hold_same_direction:bool,next_open:bool,canceled:&dyn Fn()->bool)
+        hold_same_direction:bool,next_open:bool,flatten_at_close:bool,canceled:&dyn Fn()->bool)
         ->Result<TimelineExecutionInput,SignalTimelineError> {
         // Suppression follows the original input row order, before financial
         // sorting. Replaying in sorted order must not recompute this state.
@@ -27,28 +27,28 @@ impl SingleAssetCheckpointContext {
             let target=if next_open {row.checked_sub(1).filter(|previous|entry[*previous]).map(|previous|targets[previous])}
                 else {entry[row].then_some(targets[row])};
             let target=target.filter(|target|target.is_finite()).filter(|target| {
-                if !next_open || !hold_same_direction {return true;}
-                let direction=target.signum() as i8;
+                if flatten_at_close || !hold_same_direction {return true;}
+                let direction=if *target > 0.0 {1} else if *target < 0.0 {-1} else {0};
                 if last_direction==Some(direction) {false} else {last_direction=Some(direction);true}
             });
             apply.push(target.is_some());
         }
         Ok(TimelineExecutionInput::Sequential {config,source:Box::new(PositionCheckpoints {
             asset:self.asset.clone(),dates:self.dates.clone(),returns:self.returns.clone(),order:self.order.clone(),
-            targets,apply,next_open,
+            targets,apply,next_open,flatten_at_close,
         })})
     }
 }
 struct PositionCheckpoints {
     asset:String,dates:Arc<Vec<String>>,returns:Arc<SessionReturnSeries>,order:Arc<Vec<usize>>,
-    targets:Vec<f64>,apply:Vec<bool>,next_open:bool,
+    targets:Vec<f64>,apply:Vec<bool>,next_open:bool,flatten_at_close:bool,
 }
 impl OrderedCheckpointSource for PositionCheckpoints {
     fn len(&self)->usize {self.order.len()}
     fn iter(&self)->Box<dyn Iterator<Item=Result<TimelineCheckpointInput,TimelineAccountingError>>+'_> {
         Box::new(self.order.iter().map(|index| {
             let row=*index/2;let open=*index%2==0;let mut actions=Vec::new();
-            if self.apply[row] && (open || !self.next_open) {
+            if self.apply[row] && (open || self.flatten_at_close) {
                 if open {
                     let target=self.targets[if self.next_open {row-1} else {row}];
                     let reason=if !self.next_open {"sealed pre-session dynamic target"} else if target>0.0 {

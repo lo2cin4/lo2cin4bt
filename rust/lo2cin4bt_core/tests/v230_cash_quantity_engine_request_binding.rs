@@ -15,7 +15,18 @@ const MARKET_DATA_BUNDLE_V3_FIXTURE: &str = include_str!(
 
 fn legacy_fixture_request() -> Value {
     let fixtures: Value = serde_json::from_str(ENGINE_REQUEST_FIXTURES).expect("request fixtures");
-    fixtures["requests"][0].clone()
+    let mut request = fixtures["requests"][0].clone();
+    if let Some(simulation) = request["simulation"].as_object_mut() {
+        simulation.remove("cash_quantity_capability");
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.remove("starting_balance_atoms");
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
+    let typed = rehash_engine_request(request);
+    serde_json::to_value(&typed).expect("rehashed legacy fixture")
 }
 
 fn valid_cash_quantity_capability() -> Value {
@@ -84,6 +95,7 @@ fn rehash_engine_request(mut request: Value) -> EngineRequestV2 {
 fn opted_in_request() -> EngineRequestV2 {
     let mut request = legacy_fixture_request();
     request["simulation"]["cash_quantity_capability"] = valid_cash_quantity_capability();
+    request["simulation"]["account"]["starting_balance"] = json!(100.0);
     request["simulation"]["account"]["starting_balance_atoms"] = json!("10000");
     rehash_engine_request(request)
 }
@@ -165,6 +177,7 @@ fn mixed_batch_rejects_opted_in_candidate_before_bundle_or_accounting_preparatio
                 artifact_run_id: None,
                 result_materialization: ResultMaterializationV1::SummaryOnly,
                 workload_plan: None,
+                candidate_artifact_run_ids: None,
             },
             "cash-binding-red",
             &|| false,

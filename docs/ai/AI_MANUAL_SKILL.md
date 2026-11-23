@@ -77,11 +77,14 @@ The current mental model is simple:
 
 - Runnable configs express timestamp and bar semantics through typed
   `data.bar_time` plus execution/decision stream bindings. Do not teach the
-  retired flat `frequency`, `calendar`, or `timezone` fields. For matrix
-  execution, `admission_budget_seconds` and `rust_timeout_seconds` are
-  informational estimates only: an estimate cannot reject or terminate healthy
-  work. The shared Rust request has no overall wall-clock deadline; manual
-  cancel, idle-heartbeat/stall fail-closed detection, crash recovery, and
+  retired flat `frequency`, `interval`, or `timezone` fields. The optional
+  `data.calendar`, `data.asset_calendars`, and `data.calendar_overrides`
+  control how `indicator.calendar_return` recognizes the final month's
+  last trading day. Execution sessions continue to use `data.bar_time`. For matrix
+  execution, `admission_budget_seconds` is an informational estimate. On the
+  cash matrix route, an explicitly configured `rust_timeout_seconds` sets a
+  deadline for each engine request; without it, that overall deadline is absent.
+  Manual cancel, idle-heartbeat/stall fail-closed detection, crash recovery, and
   bounded logs and retention remain required. Run Center shows elapsed time,
   stage, latest progress/heartbeat, and estimate/budget when available, with
   neutral copy such as “運行較久但仍正常”.
@@ -101,6 +104,31 @@ start may not precede `2006-09-11`; return
 `calendar_window_start_before_first_session` instead of clamping or
 backfilling. Preserve declared warm-up, availability, session alignment,
 carry, and fill timing.
+
+For a daily external feature that requires the immediately preceding source
+session, use alignment version `asof_available.v1` with
+`session_relation: previous_source_session` and `carry_policy: forbidden`.
+Supply an independent source calendar with a preceding session and a schedule
+that covers the execution dates. The sealed engine selects only that source
+session and checks the order cutoff. A missing or late row fails instead of
+carrying an older row. `availability.max_age` remains part of the availability
+identity but does not gate this mode. Calendars inferred from the feature's
+observed rows are ineligible. Existing latest-available alignment still uses
+its declared maximum age.
+
+Register a calendar in [calendar_registry.json](../../runtime_contracts/calendar_registry.json).
+Record its source, IANA timezone, resolver, allowed versions, and whether it is
+independent and eligible for execution. The last version in the list is used for
+new preparations. Keep historical versions in the list for sealed replay.
+For a file-backed schedule, use the `session_csv` resolver. Put the source
+file under `workspace/datasets/` and register its relative `path`, SHA-256,
+`coverage_start`, and `coverage_end_exclusive`. The CSV has exactly
+`session_label,open_timestamp,close_timestamp`, in ascending session-label
+order, with timezone-aware timestamps. The coverage dates describe the period
+in which an unlisted day is known to be closed. For previous-source selection
+the resolved schedule needs a session on or after the final execution label
+to establish the upper boundary. Only set `independent` when the schedule
+comes from evidence independent of the feature observations.
 
 ### Requested, effective, and history windows
 

@@ -222,12 +222,19 @@ fn parse_request(input: &Value) -> IngressResult<Request> {
             "ownership_token is too short",
         ));
     }
+    let expected_request_id = text(input, "expected_request_id")?.to_string();
+    if !is_plain_name(&expected_request_id) {
+        return Err(PythonConnectorIngressError::new(
+            "python_connector_request_invalid",
+            "expected_request_id must be a plain filename without path separators or drive prefixes",
+        ));
+    }
     Ok(Request {
         manifest_relative: text(input, "transport_manifest")?.to_string(),
         expected_provider_id: text(input, "expected_provider_id")?.to_string(),
         expected_connector_id: text(input, "expected_connector_id")?.to_string(),
         expected_stream_role: text(input, "expected_stream_role")?.to_string(),
-        expected_request_id: text(input, "expected_request_id")?.to_string(),
+        expected_request_id,
         canonical_source_id,
         expected_transport_hash: lower_hash(input, "expected_transport_content_hash")?,
         expected_manifest_hash: lower_hash(input, "expected_manifest_content_hash")?,
@@ -308,8 +315,8 @@ where
 
     let mut execution_rows = Vec::new();
     let mut reference_rows = Vec::new();
-    let mut previous_execution: BTreeMap<String, (String, i64, NaiveDate)> = BTreeMap::new();
-    let mut previous_reference: BTreeMap<String, String> = BTreeMap::new();
+    let mut previous_execution: BTreeMap<String, (i64, NaiveDate)> = BTreeMap::new();
+    let mut previous_reference: BTreeMap<String, i64> = BTreeMap::new();
     let mut progress_events = Vec::new();
     let mut peak_live = 1usize;
     let mut peak_pending_merge_rows = 1usize;
@@ -341,7 +348,12 @@ where
                 "native Arrow transport contains a null value",
             ));
         }
-        peak_live = peak_live.max(batch.get_array_memory_size());
+        let batch_bytes = batch.get_array_memory_size();
+        if batch_bytes > FILE_INGRESS_MAX_DECODED_BATCH_BYTES {
+            return Err(resource_error(
+                "Rust live bytes exceed the fixed 64MiB ceiling",
+            ));
+        }
         let (through_ns, through_unit) = if request.expected_stream_role == "execution" {
             decode_execution_batch(
                 &batch,
@@ -363,6 +375,20 @@ where
             peak_pending_merge_rows = peak_pending_merge_rows.max(result.2);
             (result.0, result.1)
         };
+        let accumulated_bytes = if request.expected_stream_role == "execution" {
+            canonical_execution_rows_live_bytes(&execution_rows)
+        } else {
+            canonical_reference_rows_live_bytes(&reference_rows)
+        };
+        let current_live = batch_bytes
+            .checked_add(accumulated_bytes)
+            .ok_or_else(|| resource_error("Rust live-byte accounting overflow"))?;
+        peak_live = peak_live.max(current_live);
+        if current_live > FILE_INGRESS_MAX_DECODED_BATCH_BYTES {
+            return Err(resource_error(
+                "Rust live bytes exceed the fixed 64MiB ceiling",
+            ));
+        }
         decoded_batches += 1;
         validated_rows += batch.num_rows();
         let progress = json!({
@@ -421,18 +447,17 @@ where
                 ))
         });
     }
-    let canonical_batch = if request.expected_stream_role == "execution" {
+    let (canonical_batch, rows_memory) = if request.expected_stream_role == "execution" {
         let memory = canonical_execution_rows_live_bytes(&execution_rows);
-        peak_live = peak_live.max(memory);
-        execution_record_batch(&execution_rows).map_err(publish_error)?
+        (execution_record_batch(&execution_rows).map_err(publish_error)?, memory)
     } else {
         let memory = canonical_reference_rows_live_bytes(&reference_rows);
-        peak_live = peak_live.max(memory);
-        reference_record_batch(&reference_rows).map_err(publish_error)?
+        (reference_record_batch(&reference_rows).map_err(publish_error)?, memory)
     };
-    peak_live = peak_live
+    let final_live = rows_memory
         .checked_add(canonical_batch.get_array_memory_size())
         .ok_or_else(|| resource_error("Rust live-byte accounting overflow"))?;
+    peak_live = peak_live.max(final_live);
     if peak_live > FILE_INGRESS_MAX_DECODED_BATCH_BYTES {
         return Err(resource_error(
             "Rust live bytes exceed the fixed 64MiB ceiling",
@@ -944,6 +969,17 @@ fn validate_materialized_coverage(value: &Value, window: &Value) -> IngressResul
     Ok(())
 }
 
+fn parse_window_boundary_date(raw: &str) -> Option<NaiveDate> {
+    if raw.len() == 10 && raw.is_ascii() {
+        if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+            return Some(date);
+        }
+    }
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc).date_naive())
+}
+
 fn validate_coverage_label(
     label: &str,
     window: &serde_json::Map<String, Value>,
@@ -962,13 +998,13 @@ fn validate_coverage_label(
         .get("end_exclusive")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let start = NaiveDate::parse_from_str(&start_text[..10], "%Y-%m-%d").map_err(|_| {
+    let start = parse_window_boundary_date(start_text).ok_or_else(|| {
         PythonConnectorIngressError::new(
             "python_connector_request_coverage_invalid",
             "coverage window start is invalid",
         )
     })?;
-    let end = NaiveDate::parse_from_str(&end_text[..10], "%Y-%m-%d").map_err(|_| {
+    let end = parse_window_boundary_date(end_text).ok_or_else(|| {
         PythonConnectorIngressError::new(
             "python_connector_request_coverage_invalid",
             "coverage window end is invalid",
@@ -1224,7 +1260,7 @@ fn decode_execution_batch(
     request: &Request,
     calendar: &str,
     manifest: &Value,
-    previous: &mut BTreeMap<String, (String, i64, NaiveDate)>,
+    previous: &mut BTreeMap<String, (i64, NaiveDate)>,
     rows: &mut Vec<CanonicalExecutionRow>,
 ) -> IngressResult<(i64, u64)> {
     let unit_ids = strings(batch, 0)?;
@@ -1300,14 +1336,14 @@ fn decode_execution_batch(
             let date = timestamp.with_timezone(&Utc).date_naive();
             (event_ns, date, date.to_string())
         };
-        if let Some((prior_key, prior_ns, prior_date)) = previous.get(symbol) {
-            if key == prior_key {
+        if let Some((prior_ns, prior_date)) = previous.get(symbol) {
+            if event_ns == *prior_ns {
                 return Err(PythonConnectorIngressError::new(
                     "duplicate_timestamp",
                     "duplicate event timestamp for symbol",
                 ));
             }
-            if key < prior_key.as_str() {
+            if event_ns < *prior_ns {
                 return Err(PythonConnectorIngressError::new(
                     "out_of_order",
                     "event timestamps are out of order for symbol",
@@ -1358,7 +1394,7 @@ fn decode_execution_batch(
             close: c,
             volume: v,
         });
-        previous.insert(symbol.to_string(), (key.to_string(), event_ns, date));
+        previous.insert(symbol.to_string(), (event_ns, date));
     }
     Ok((through, through_unit))
 }
@@ -1368,7 +1404,7 @@ fn decode_reference_batch(
     calendar: &str,
     manifest: &Value,
     availability: ReferenceAvailability,
-    previous: &mut BTreeMap<String, String>,
+    previous: &mut BTreeMap<String, i64>,
     rows: &mut Vec<CanonicalReferenceRow>,
 ) -> IngressResult<(i64, u64, usize)> {
     let unit_ids = strings(batch, 0)?;
@@ -1390,20 +1426,6 @@ fn decode_reference_batch(
     for row in 0..batch.num_rows() {
         let symbol = symbols.value(row);
         let key = keys.value(row);
-        if let Some(prior) = previous.get(symbol) {
-            if key == prior {
-                return Err(PythonConnectorIngressError::new(
-                    "duplicate_timestamp",
-                    "duplicate reference timestamp for symbol",
-                ));
-            }
-            if key < prior.as_str() {
-                return Err(PythonConnectorIngressError::new(
-                    "out_of_order",
-                    "reference timestamps are out of order for symbol",
-                ));
-            }
-        }
         let expected_evidence = match availability {
             ReferenceAvailability::ExplicitColumn => "explicit_available_time",
             ReferenceAvailability::SourceSessionClosePlusLag(_) => "source_session_close",
@@ -1437,6 +1459,20 @@ fn decode_reference_batch(
             let date = timestamp.with_timezone(&Utc).date_naive();
             (event_ns, date.to_string())
         };
+        if let Some(prior_ns) = previous.get(symbol) {
+            if event_ns == *prior_ns {
+                return Err(PythonConnectorIngressError::new(
+                    "duplicate_timestamp",
+                    "duplicate reference timestamp for symbol",
+                ));
+            }
+            if event_ns < *prior_ns {
+                return Err(PythonConnectorIngressError::new(
+                    "out_of_order",
+                    "reference timestamps are out of order for symbol",
+                ));
+            }
+        }
         let available_ns = match availability {
             ReferenceAvailability::SourceSessionClosePlusLag(lag_ns)
             | ReferenceAvailability::SourceBarClosePlusLag(lag_ns) => {
@@ -1476,7 +1512,7 @@ fn decode_reference_batch(
             source_session_label: session_label,
             source_row_id: format!("{}:{}", unit_ids.value(row), ordinals.value(row)),
         });
-        previous.insert(symbol.to_string(), key.to_string());
+        previous.insert(symbol.to_string(), event_ns);
     }
     Ok((through, through_unit, pending_symbols.len()))
 }
@@ -1869,9 +1905,19 @@ fn lower_hash(value: &Value, field: &str) -> IngressResult<String> {
 }
 
 fn is_plain_name(value: &str) -> bool {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains(':')
+        || value.contains('\0')
+        || value.contains("..")
+    {
+        return false;
+    }
     let path = Path::new(value);
-    !value.is_empty()
-        && !path.is_absolute()
+    !path.is_absolute()
         && path.components().count() == 1
         && matches!(path.components().next(), Some(Component::Normal(_)))
 }
@@ -1895,4 +1941,258 @@ fn publish_error(message: impl Into<String>) -> PythonConnectorIngressError {
 
 fn resource_error(message: impl Into<String>) -> PythonConnectorIngressError {
     PythonConnectorIngressError::new("python_connector_resource_limit_exceeded", message)
+}
+
+#[cfg(test)]
+mod wave2a_tests {
+    use super::*;
+    use arrow_ipc::writer::StreamWriter;
+    use std::sync::Arc;
+
+    #[test]
+    fn h10_parse_request_rejects_path_traversal_expected_request_id() {
+        let base_req = |req_id: &str| {
+            json!({
+                "schema_version": REQUEST_SCHEMA,
+                "resource_limits": {
+                    "batch_rows": FILE_INGRESS_MAX_BATCH_ROWS,
+                    "rust_live_bytes": FILE_INGRESS_MAX_DECODED_BATCH_BYTES
+                },
+                "cancellation": {
+                    "checkpoint": "between_batches_and_source_units",
+                    "token_id": "tok-1"
+                },
+                "expected_canonical_source_id": "src-1",
+                "destination_name": "out.parquet",
+                "ownership_token": "a".repeat(32),
+                "transport_manifest": "run/manifest.json",
+                "expected_provider_id": "yfinance",
+                "expected_connector_id": "yfinance_python_v1",
+                "expected_stream_role": "execution",
+                "expected_request_id": req_id,
+                "expected_transport_content_hash": "a".repeat(64),
+                "expected_manifest_content_hash": "b".repeat(64),
+                "scratch_root": "/tmp/scratch",
+                "output_root": "/tmp/out"
+            })
+        };
+        assert!(parse_request(&base_req("req_001")).is_ok());
+        for bad in ["../escape", "a/b", "a\\b", "C:evil", "..", ""] {
+            assert!(
+                parse_request(&base_req(bad)).is_err(),
+                "expected_request_id {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn h10_validate_coverage_label_handles_short_and_non_ascii_dates_without_panic() {
+        let mut window = serde_json::Map::new();
+        window.insert("start".to_string(), json!("2024-1-1"));
+        window.insert("end_exclusive".to_string(), json!("2024-1-5"));
+        assert!(validate_coverage_label("2024-01-02", &window).is_err());
+
+        window.insert("start".to_string(), json!("日本語日期"));
+        window.insert("end_exclusive".to_string(), json!("2024-01-10"));
+        assert!(validate_coverage_label("2024-01-02", &window).is_err());
+
+        window.insert("start".to_string(), json!("2024-01-01T00:00:00Z"));
+        window.insert("end_exclusive".to_string(), json!("2024-01-10T00:00:00Z"));
+        assert!(validate_coverage_label("2024-01-02", &window).is_ok());
+    }
+
+    #[test]
+    fn h10_incremental_memory_cap_rejects_oversized_batch_before_full_accumulation() {
+        // Construct a single Arrow IPC batch whose StringArray exceeds 64MiB
+        // (via wide string rows) and verify run_python_connector_ingress
+        // rejects it immediately during streaming ingestion.
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch_root = tmp.path().join("scratch");
+        let owner_dir = scratch_root.join("owned");
+        let output_root = tmp.path().join("out");
+        fs::create_dir_all(&owner_dir).unwrap();
+        fs::create_dir_all(&output_root).unwrap();
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("source_unit_id", DataType::Utf8, false),
+            Field::new("source_unit_ordinal", DataType::UInt64, false),
+            Field::new("feature_id", DataType::Utf8, false),
+            Field::new("symbol", DataType::Utf8, false),
+            Field::new("native_event_key", DataType::Utf8, false),
+            Field::new("value", DataType::Float64, false),
+            Field::new("availability_evidence", DataType::Utf8, false),
+            Field::new("native_row_ordinal", DataType::UInt64, false),
+        ]));
+        // 40 rows x 1 MiB string = 40 MiB per batch; 2 batches = 80 MiB > 64 MiB ceiling!
+        let big_unit = "u".repeat(1024 * 1024);
+        let make_batch = |start_idx: u64| {
+            let n = 40usize;
+            let unit_ids: Vec<&str> = vec![big_unit.as_str(); n];
+            let units: Vec<u64> = (start_idx..start_idx + n as u64).collect();
+            let features = vec!["f1"; n];
+            let symbols = vec!["SYM"; n];
+            let keys: Vec<String> = (0..n)
+                .map(|i| {
+                    let secs = 1_704_067_200 + (start_idx as i64 + i as i64) * 60;
+                    DateTime::<Utc>::from_timestamp(secs, 0)
+                        .unwrap()
+                        .to_rfc3339_opts(SecondsFormat::Secs, true)
+                })
+                .collect();
+            let values = vec![1.0; n];
+            let evidence = vec!["source_bar_close"; n];
+            let ordinals: Vec<u64> = (start_idx..start_idx + n as u64).collect();
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    Arc::new(StringArray::from(unit_ids)),
+                    Arc::new(UInt64Array::from(units)),
+                    Arc::new(StringArray::from(features)),
+                    Arc::new(StringArray::from(symbols)),
+                    Arc::new(StringArray::from(keys)),
+                    Arc::new(Float64Array::from(values)),
+                    Arc::new(StringArray::from(evidence)),
+                    Arc::new(UInt64Array::from(ordinals)),
+                ],
+            )
+            .unwrap()
+        };
+        let transport_path = owner_dir.join("transport.arrows");
+        {
+            let file = File::create(&transport_path).unwrap();
+            let mut writer = StreamWriter::try_new(file, &schema).unwrap();
+            writer.write(&make_batch(1)).unwrap();
+            writer.write(&make_batch(41)).unwrap();
+            writer.finish().unwrap();
+        }
+        let transport_hash = hash_file(&transport_path).unwrap();
+        let token = "t".repeat(32);
+        let physical_schema = transport_schema_value(&schema);
+        let schema_hash = sha256(&serde_jcs::to_vec(&physical_schema).unwrap());
+        let manifest = json!({
+            "schema_version": "python_connector_transport.v1",
+            "contract_id": "lo2cin4bt.python_connector_transport.v1",
+            "trust_state": "untrusted_python_transport",
+            "transport": "arrow_ipc_stream",
+            "provider_id": "yfinance",
+            "connector_id": "yfinance_python_v1",
+            "stream_role": "reference",
+            "transport_content_hash": transport_hash,
+            "scratch": {
+                "ownership_token_hash": sha256(token.as_bytes()),
+                "contained_relative_path": "owned/transport.arrows",
+                "manifest_schema_hash": schema_hash
+            },
+            "native_payload": {
+                "physical_schema": physical_schema
+            },
+            "request_identity": {
+                "request_id": "req_mem_cap",
+                "source_calendar_id": "CRYPTO_24_7",
+                "native_timezone": "UTC",
+                "window": {
+                    "start": "2024-01-01T00:00:00Z",
+                    "end_exclusive": "2024-01-03T00:00:00Z"
+                },
+                "session_windows": [{
+                    "session_label": "2024-01-01",
+                    "open_timestamp": "2024-01-01T00:00:00Z",
+                    "close_timestamp": "2024-01-02T00:00:00Z"
+                }],
+                "availability_assumption": {
+                    "model": "source_bar_close_plus_lag",
+                    "lag_semantics": "elapsed_after_source_bar_close",
+                    "lag": {"value": 0, "unit": "second"}
+                }
+            }
+        });
+        let manifest_path = owner_dir.join("manifest.json");
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        fs::write(&manifest_path, &manifest_bytes).unwrap();
+        let manifest_hash = sha256(&manifest_bytes);
+
+        let mut observed_batches = 0usize;
+        let err = run_python_connector_ingress_with_observer(
+            json!({
+                "schema_version": REQUEST_SCHEMA,
+                "resource_limits": {
+                    "batch_rows": FILE_INGRESS_MAX_BATCH_ROWS,
+                    "rust_live_bytes": FILE_INGRESS_MAX_DECODED_BATCH_BYTES
+                },
+                "cancellation": {
+                    "checkpoint": "between_batches_and_source_units",
+                    "token_id": "tok-1"
+                },
+                "expected_canonical_source_id": "src-1",
+                "destination_name": "out.parquet",
+                "ownership_token": token,
+                "transport_manifest": "owned/manifest.json",
+                "expected_provider_id": "yfinance",
+                "expected_connector_id": "yfinance_python_v1",
+                "expected_stream_role": "reference",
+                "expected_request_id": "req_mem_cap",
+                "expected_transport_content_hash": transport_hash,
+                "expected_manifest_content_hash": manifest_hash,
+                "scratch_root": scratch_root.to_string_lossy(),
+                "output_root": output_root.to_string_lossy()
+            }),
+            |_| observed_batches += 1,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "python_connector_resource_limit_exceeded");
+        // Rejected on batch 1 (immediately on accumulation exceeding 64MiB) before batch 2 completes!
+        assert!(observed_batches <= 1);
+    }
+
+    #[test]
+    fn m9_decode_reference_batch_orders_by_utc_epoch_nanos() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("source_unit_id", DataType::Utf8, false),
+            Field::new("source_unit_ordinal", DataType::UInt64, false),
+            Field::new("feature_id", DataType::Utf8, false),
+            Field::new("symbol", DataType::Utf8, false),
+            Field::new("native_event_key", DataType::Utf8, false),
+            Field::new("value", DataType::Float64, false),
+            Field::new("availability_evidence", DataType::Utf8, false),
+            Field::new("native_row_ordinal", DataType::UInt64, false),
+        ]));
+        // 10:00+02:00 (08:00Z) < 09:00:00Z < 09:00:00.5Z (all strictly ascending in UTC nanos,
+        // even though lexicographically "10:00+02:00" > "09:00:00Z" and "09:00:00.5Z" < "09:00:00Z"!)
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec!["u1", "u1", "u1"])),
+                Arc::new(UInt64Array::from(vec![1, 1, 1])),
+                Arc::new(StringArray::from(vec!["f1", "f1", "f1"])),
+                Arc::new(StringArray::from(vec!["SYM", "SYM", "SYM"])),
+                Arc::new(StringArray::from(vec![
+                    "2024-01-02T10:00:00+02:00",
+                    "2024-01-02T09:00:00Z",
+                    "2024-01-02T09:00:00.5Z",
+                ])),
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])),
+                Arc::new(StringArray::from(vec![
+                    "source_bar_close",
+                    "source_bar_close",
+                    "source_bar_close",
+                ])),
+                Arc::new(UInt64Array::from(vec![1, 2, 3])),
+            ],
+        )
+        .unwrap();
+        let manifest = json!({"request_identity": {"session_windows": []}});
+        let mut previous = BTreeMap::new();
+        let mut rows = Vec::new();
+        decode_reference_batch(
+            &batch,
+            "CRYPTO_24_7",
+            &manifest,
+            ReferenceAvailability::SourceBarClosePlusLag(0),
+            &mut previous,
+            &mut rows,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].event_ns < rows[1].event_ns && rows[1].event_ns < rows[2].event_ns);
+    }
 }

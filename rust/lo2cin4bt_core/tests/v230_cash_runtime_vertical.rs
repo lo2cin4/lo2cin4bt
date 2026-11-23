@@ -264,6 +264,13 @@ fn request(target: Option<Value>) -> EngineRequestV2 {
     value["simulation"]["cash_quantity_capability"] = json!({"schema_version":"cash_quantity_execution.v1","model":"cash_spot_quantity","account_scope":"cash","position_scope":"long_only_netting","settlement_scope":"single_currency","base_currency":"USD","order_type":"market","time_in_force":"ioc","price_basis":"raw_tradable","price_scale":2,"quantity_scale":0,"money_scale":2,"price_increment":1,"quantity_increment":1,"money_increment":1,"rounding":"round_half_even","sizing_rounding":"floor_to_quantity_increment","fee_model":{"kind":"fixed_plus_notional_bps","fixed_fee_atoms":"0","notional_bps":0,"fee_currency":"USD"},"slippage_model":{"kind":"basis_points","bps":0},"settlement_currency_source":{"provider":"market-data","connector":"sealed-currency-v1","canonical_source_id":"instrument_currency","instrument":"SNDK","currency_field":"settlement_currency","source_identity":"resolver:fixture:SNDK:USD"},"raw_price_source":{"basis":"raw_tradable","instrument_price_field":"close","execution_price_field":"open","provider":"market-data","connector":"sealed-raw-v1","canonical_source_id":"execution_daily","source_identity":"provider:fixture:SNDK:raw","corporate_action_policy":"reject_if_unresolved"},"capacity_policy":{"kind":"prior_completed_bar","quantity_field":"volume","completed_at_field":"close_timestamp","source_id_field":"source_id","identity_field":"source_identity","max_fills_per_order":1}});
     value["simulation"]["account"]["starting_balance"] = json!(60.0);
     value["simulation"]["account"]["starting_balance_atoms"] = json!("6000");
+    if let Some(simulation) = value["simulation"].as_object_mut() {
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = value["simulation"]["account"].as_object_mut() {
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     value["request_hash"] = json!("");
     let mut typed: EngineRequestV2 =
         serde_json::from_value(value).expect("single-candidate cash EngineRequest");

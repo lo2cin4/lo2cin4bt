@@ -380,30 +380,40 @@ async function requestJson<T>(path: string, method: string, payload?: unknown, h
   return response.json() as Promise<T>
 }
 
+const enc = encodeURIComponent
+const qs = (p: Record<string, string>) => new URLSearchParams(p)
+const btPath = (runId: string, id: string, suffix = '') => `/backtests/${enc(runId)}/${enc(id)}${suffix}`
+const mPath = (runId: string, suffix: string) => `/metrics/${enc(runId)}${suffix}`
+const compPath = (runId: string, suffix = '') => `/compositions/${enc(runId)}${suffix}`
+const cPath = (suffix: string) => `/compositions/${suffix}`
+const batchPath = (id: string, suffix = '') => `/batches/${enc(id)}${suffix}`
+const CFG = '/run-center/strategy-config'
+const TPL = '/parameter-review/templates'
+
 export const api = {
   perpetualPriceChart: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<PerpetualPriceChart>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-price-chart`, signal),
+    getJson<PerpetualPriceChart>(btPath(runId, candidateId, '/perpetual-price-chart'), signal),
   cashPriceChart: (runId: string, candidateId: string, signal?: AbortSignal, symbol?: string) =>
-    getJson<CashPriceChart>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-price-chart${symbol?'?'+new URLSearchParams({symbol}):''}`, signal),
-  cashAnalysis: (runId:string,candidateId:string,signal?:AbortSignal) =>
-    getJson<CashAnalysis>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-analysis`,signal),
-  cashAnalysisSummary: (runId:string,candidateId:string,signal?:AbortSignal) =>
-    getJson<CashAnalysis>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/cash-analysis?view=summary`,signal),
+    getJson<CashPriceChart>(btPath(runId, candidateId, `/cash-price-chart${symbol ? '?' + qs({ symbol }) : ''}`), signal),
+  cashAnalysis: (runId: string, candidateId: string, signal?: AbortSignal) =>
+    getJson<CashAnalysis>(btPath(runId, candidateId, '/cash-analysis'), signal),
+  cashAnalysisSummary: (runId: string, candidateId: string, signal?: AbortSignal) =>
+    getJson<CashAnalysis>(btPath(runId, candidateId, '/cash-analysis?view=summary'), signal),
   perpetualTradeReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<PerpetualTradeReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-trade-report`, signal),
+    getJson<PerpetualTradeReport>(btPath(runId, candidateId, '/perpetual-trade-report'), signal),
   accountBenchmarkReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<PerpetualBenchmarkReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/account-benchmark-report`, signal),
+    getJson<PerpetualBenchmarkReport>(btPath(runId, candidateId, '/account-benchmark-report'), signal),
   perpetualEquityReport: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<PerpetualEquityReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/perpetual-equity-report`, signal),
+    getJson<PerpetualEquityReport>(btPath(runId, candidateId, '/perpetual-equity-report'), signal),
   marketPriceReference: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<MarketPriceReferenceReport>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/market-price-reference`, signal),
+    getJson<MarketPriceReferenceReport>(btPath(runId, candidateId, '/market-price-reference'), signal),
   selectedReplay: (runId: string, candidateId: string) =>
-    postJson<any>(`/runs/${encodeURIComponent(runId)}/candidates/${encodeURIComponent(candidateId)}/selected-replay`, {}),
-  selectedReplayStatus: (runId: string, candidateId: string) =>
-    getJson<any>(`/runs/${encodeURIComponent(runId)}/candidates/${encodeURIComponent(candidateId)}/selected-replay`),
+    postJson<any>(`/runs/${enc(runId)}/candidates/${enc(candidateId)}/selected-replay`, {}),
+  selectedReplayStatus: (runId: string, candidateId: string, signal?: AbortSignal) =>
+    getJson<any>(`/runs/${enc(runId)}/candidates/${enc(candidateId)}/selected-replay`, signal),
   perpetualDetailPage: (runId: string, candidateId: string, section: PerpetualSection,
     options: { cursor?: string; pageSize?: number; orderId?: string; cycleId?: string; fillId?: string; timeNs?: string; signal?: AbortSignal } & PerpetualCycleQuery = {}) => {
-    const params = new URLSearchParams({ page_size: String(options.pageSize ?? 50) })
+    const params = qs({ page_size: String(options.pageSize ?? 50) })
     if (options.cursor) params.set('cursor', options.cursor)
     if (options.orderId) params.set('order_id', options.orderId)
     if (options.cycleId) params.set('cycle_id', options.cycleId)
@@ -414,93 +424,100 @@ export const api = {
         if (options[key] !== undefined) params.set(key, String(options[key]))
       }
     }
-    return getJson<PerpetualPage>(`/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/sections/${section}?${params}`, options.signal)
+    return getJson<PerpetualPage>(btPath(runId, candidateId, `/sections/${section}?${params}`), options.signal)
   },
   compositionCatalog: (kind: string, q: string, page: number, signal?: AbortSignal, includeHistory = false) =>
-    getJson<Paged<CatalogRun>>(`/compositions/catalog?${new URLSearchParams({ kind, q, page: String(page), include_history: String(includeHistory) })}`, signal),
+    getJson<Paged<CatalogRun>>(cPath(`catalog?${qs({ kind, q, page: String(page), include_history: String(includeHistory) })}`), signal),
   compositionCandidates: (runId: string, q: string, page: number, signal?: AbortSignal) =>
-    getJson<Paged<Candidate>>(`/compositions/sources/${encodeURIComponent(runId)}/candidates?${new URLSearchParams({ q, page: String(page) })}`, signal),
+    getJson<Paged<Candidate>>(cPath(`sources/${enc(runId)}/candidates?${qs({ q, page: String(page) })}`), signal),
   compositionSelection: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<Selection>(`/compositions/sources/${encodeURIComponent(runId)}/selection?${new URLSearchParams({ candidate_id: candidateId })}`, signal),
+    getJson<Selection>(cPath(`sources/${enc(runId)}/selection?${qs({ candidate_id: candidateId })}`), signal),
   createComposition: (job: CompositionJob, key: string) => requestJson<{ batch_id: string; status: string }>('/compositions', 'POST', job, { 'Idempotency-Key': key }),
   compositionAnalysisSelection: (runId: string, signal?: AbortSignal) =>
-    getJson<CompositionAnalysisSelection>(`/compositions/analysis/sources/${encodeURIComponent(runId)}/selection`, signal),
+    getJson<CompositionAnalysisSelection>(cPath(`analysis/sources/${enc(runId)}/selection`), signal),
   compositionBenchmarkCatalog: (signal?: AbortSignal) =>
-    getJson<CompositionBenchmarkCatalog>('/compositions/benchmarks/catalog', signal),
+    getJson<CompositionBenchmarkCatalog>(cPath('benchmarks/catalog'), signal),
   compositionBenchmarkSavedSelection: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<CompositionBenchmarkSelection>(`/compositions/benchmarks/sources/${encodeURIComponent(runId)}/selection?${new URLSearchParams({ candidate_id: candidateId })}`, signal),
+    getJson<CompositionBenchmarkSelection>(cPath(`benchmarks/sources/${enc(runId)}/selection?${qs({ candidate_id: candidateId })}`), signal),
   compositionBenchmarkSelection: (benchmarkId: string, signal?: AbortSignal) =>
-    getJson<CompositionBenchmarkSelection>(`/compositions/benchmarks/${encodeURIComponent(benchmarkId)}/selection`, signal),
+    getJson<CompositionBenchmarkSelection>(cPath(`benchmarks/${enc(benchmarkId)}/selection`), signal),
   createCompositionAnalysis: (job: CompositionAnalysisJob, key: string) =>
-    requestJson<{ batch_id: string; status: string }>('/compositions/analysis', 'POST', job, { 'Idempotency-Key': key }),
-  compositionResult: (runId: string, signal?: AbortSignal) => getJson<CompositionPublicResult>(`/compositions/${encodeURIComponent(runId)}`, signal),
+    requestJson<{ batch_id: string; status: string }>(cPath('analysis'), 'POST', job, { 'Idempotency-Key': key }),
+  compositionResult: (runId: string, signal?: AbortSignal) => getJson<CompositionPublicResult>(compPath(runId), signal),
   compositionMetricExport: (runId: string, surface: 'export' | 'ai-readable', signal?: AbortSignal) =>
-    getJson<Record<string, unknown>>(`/compositions/${encodeURIComponent(runId)}/${surface}`, signal),
-  compositionSavedProjection: (runId: string, signal?: AbortSignal) => getJson<CompositionSavedProjection>(`/compositions/${encodeURIComponent(runId)}/saved-projection`, signal),
-  compositionCharts: (runId: string, signal?: AbortSignal) => getJson<CompositionCharts>(`/compositions/${encodeURIComponent(runId)}/charts`, signal),
+    getJson<Record<string, unknown>>(compPath(runId, `/${surface}`), signal),
+  compositionSavedProjection: (runId: string, signal?: AbortSignal) => getJson<CompositionSavedProjection>(compPath(runId, '/saved-projection'), signal),
+  compositionCharts: (runId: string, signal?: AbortSignal) => getJson<CompositionCharts>(compPath(runId, '/charts'), signal),
   compositionTable: (runId: string, role: string, page: number, pageSize: number, signal?: AbortSignal) =>
-    getJson<TablePage>(`/compositions/${encodeURIComponent(runId)}/tables/${encodeURIComponent(role)}?page=${page}&page_size=${pageSize}`, signal),
-  compositionDownload: (runId: string, role: string) => `${API_BASE}/compositions/${encodeURIComponent(runId)}/tables/${encodeURIComponent(role)}/download`,
-  commandCenter: () => getJson<any>('/command-center'),
+    getJson<TablePage>(compPath(runId, `/tables/${enc(role)}?page=${page}&page_size=${pageSize}`), signal),
+  compositionDownload: (runId: string, role: string) => `${API_BASE}${compPath(runId, `/tables/${enc(role)}/download`)}`,
+  liveStatus: () => getJson<any>('/live-status'),
+  commandCenter: (signal?: AbortSignal) => getJson<any>('/command-center', signal),
   runCenterConfigs: () => getJson<any>('/run-center/configs'),
+  readStrategyConfig: (configPath: string) =>
+    getJson<{ config_path: string; content: string; content_sha256: string }>(`${CFG}?${qs({ config_path: configPath })}`),
+  preflightStrategyConfig: (payload: { config_path: string; content: string }) =>
+    postJson<{ status: string; request_hash: string; content_sha256: string; window: unknown }>(`${CFG}/preflight`, payload),
+  saveStrategyConfig: (payload: { config_path: string; content: string; expected_current_sha256: string }) =>
+    postJson<{ status: string; content_sha256: string; backup_path: string | null }>(`${CFG}/save`, payload),
   openFolder: (payload: { target: string }) =>
     postJson<any>('/folders/open', payload),
   openWorkspace: (payload: { target: string }) =>
     postJson<any>('/workspace/open', payload),
   createBatch: (payload: { module: string; config_paths: string[] }) =>
     postJson<any>('/batches', payload),
-  getBatch: (batchId: string) => getJson<any>(`/batches/${batchId}`),
-  cancelBatch: (batchId: string) => postJson<any>(`/batches/${batchId}/cancel`, {}),
+  getBatch: (batchId: string, signal?: AbortSignal) => getJson<any>(batchPath(batchId), signal),
+  cancelBatch: (batchId: string) => postJson<any>(batchPath(batchId, '/cancel'), {}),
   metricsRuns: () => getJson<any[]>('/metrics/runs'),
   captureScreenshotBundle: (payload: { run_id: string; backtest_id: string; mosaic: boolean }) =>
     postJson<any>('/screenshots', payload),
   wfaRuns: () => getJson<any[]>('/wfa/runs'),
   statRuns: () => getJson<any[]>('/statanalyser/runs'),
   metricsOverview: (runId: string, signal?: AbortSignal) =>
-    getJson<MetricsOverviewPayloadV1>(`/metrics/${runId}/overview`, signal),
+    getJson<MetricsOverviewPayloadV1>(mPath(runId, '/overview'), signal),
   metricsHeader: (runId: string, signal?: AbortSignal) =>
-    getJson<MetricsNavigationHeader>(`/metrics/${encodeURIComponent(runId)}/overview?projection=header`, signal),
+    getJson<MetricsNavigationHeader>(mPath(runId, '/overview?projection=header'), signal),
   metricsPortfolioRun: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<any>(`/metrics/${runId}/portfolio-runs/${encodeURIComponent(candidateId)}`, signal),
+    getJson<any>(mPath(runId, `/portfolio-runs/${enc(candidateId)}`), signal),
   metricsSeries: async (runId: string, candidateIds: string[], signal?: AbortSignal) => {
     const payloads = []
     const batches = chunkMetricsSeriesIds(candidateIds)
     for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
       const batch = batches[batchIndex]
       payloads.push(await getJson<any>(
-        `/metrics/${runId}/series?candidate_ids=${batch.map((value) => encodeURIComponent(value)).join(',')}&include_benchmark=${batchIndex === 0}`,
+        mPath(runId, `/series?candidate_ids=${batch.map(enc).join(',')}&include_benchmark=${batchIndex === 0}`),
         signal,
       ))
     }
     return mergeMetricsSeriesPayloads(payloads)
   },
-  parameterMatrix: (runId: string, projection: 'basic' | 'full' = 'full') =>
-    getJson<any>(`/metrics/${runId}/parameter-matrix?include_benchmark=false&projection=${projection}`),
+  parameterMatrix: (runId: string, projection: 'basic' | 'full' = 'full', signal?: AbortSignal) =>
+    getJson<any>(mPath(runId, `/parameter-matrix?include_benchmark=false&projection=${enc(projection)}`), signal),
   parameterMatrixCandidateDetail: (runId: string, candidateId: string, signal?: AbortSignal) =>
-    getJson<any>(`/metrics/${runId}/parameter-matrix/candidates/${encodeURIComponent(candidateId)}/detail`, signal),
+    getJson<any>(mPath(runId, `/parameter-matrix/candidates/${enc(candidateId)}/detail`), signal),
   parameterMatrixCandidateDetailRawUrl: (runId: string, candidateId: string) =>
-    `${API_BASE}/metrics/${runId}/parameter-matrix/candidates/${encodeURIComponent(candidateId)}/detail/raw`,
+    `${API_BASE}${mPath(runId, `/parameter-matrix/candidates/${enc(candidateId)}/detail/raw`)}`,
   parameterMatrixReviewPreview: (
     runId: string,
     payload: {
       acceptance?: Record<string, unknown>
       ranking?: Record<string, unknown>
     },
-  ) => postJson<any>(`/metrics/${runId}/parameter-matrix/review-preview`, payload),
+  ) => postJson<any>(mPath(runId, '/parameter-matrix/review-preview'), payload),
   listParameterReviewTemplates: () =>
-    getJson<any>('/parameter-review/templates'),
+    getJson<any>(TPL),
   saveParameterReviewTemplate: (payload: {
     name: string
     acceptance?: Record<string, unknown>
     ranking?: Record<string, unknown>
-  }) => postJson<any>('/parameter-review/templates', payload),
+  }) => postJson<any>(TPL, payload),
   deleteParameterReviewTemplate: (name: string) =>
-    requestJson<any>('/parameter-review/templates', 'DELETE', { name }),
+    requestJson<any>(TPL, 'DELETE', { name }),
   setDefaultParameterReviewTemplate: (name: string) =>
-    requestJson<any>('/parameter-review/templates/default', 'PUT', { name }),
-  wfaDashboard: (runId: string) => getJson<any>(`/wfa/${runId}/dashboard`),
-  backtestDetail: (runId: string, backtestId: string, signal?: AbortSignal) =>
-    getJson<any>(`/backtests/${runId}/${backtestId}`, signal),
+    requestJson<any>(`${TPL}/default`, 'PUT', { name }),
+  wfaDashboard: (runId: string, signal?: AbortSignal) => getJson<any>(`/wfa/${enc(runId)}/dashboard`, signal),
+  backtestDetail: (runId: string, backtestId: string, signal?: AbortSignal, projection?: 'summary') =>
+    getJson<any>(btPath(runId, backtestId, projection ? '?projection=summary' : ''), signal),
   backtestDetailSection: (
     runId: string,
     backtestId: string,
@@ -509,29 +526,23 @@ export const api = {
     pageSize = 50,
     signal?: AbortSignal,
   ) => getJson<any>(
-    `/backtests/${runId}/${backtestId}/sections/${encodeURIComponent(section)}?page=${page}&page_size=${pageSize}`,
+    btPath(runId, backtestId, `/sections/${enc(section)}?page=${page}&page_size=${pageSize}`),
     signal,
   ),
-  cashNativeProjection: (runId: string, candidateId: string, family: 'orders' | 'fills' | 'trade_cycles', page = 1, pageSize = 50) =>
+  cashNativeProjection: (runId: string, candidateId: string, family: 'orders' | 'fills' | 'trade_cycles', page = 1, pageSize = 50, signal?: AbortSignal) =>
     getJson<{ available: boolean; reason?: string; rows: Record<string, unknown>[]; pagination?: { offset: number; row_count: number; has_next: boolean } }>(
-      `/backtests/${encodeURIComponent(runId)}/${encodeURIComponent(candidateId)}/sections/cash_${family}?page=${page}&page_size=${pageSize}`),
+      btPath(runId, candidateId, `/sections/cash_${family}?page=${page}&page_size=${pageSize}`),
+      signal,
+    ),
   cashFinancialDetail: (
     runId: string,
     candidateId: string,
     options: CashFinancialDetailOptions = {},
   ) => {
-    const params = new URLSearchParams({
-      page: '1',
-      page_size: String(options.pageSize ?? 50),
-    })
+    const params = qs({ page: '1', page_size: String(options.pageSize ?? 50) })
     if (options.cursor) params.set('cursor', options.cursor)
     return getJson<CashFinancialDetailPayload>(
-      '/backtests/'
-        + encodeURIComponent(runId)
-        + '/'
-        + encodeURIComponent(candidateId)
-        + '/sections/cash_financial_events?'
-        + params.toString(),
+      btPath(runId, candidateId, `/sections/cash_financial_events?${params}`),
       options.signal,
     )
   },
@@ -540,27 +551,20 @@ export const api = {
     candidateId: string,
     options: CashValuationDetailOptions = {},
   ) => {
-    const params = new URLSearchParams({
-      page_size: String(options.pageSize ?? 50),
-    })
+    const params = qs({ page_size: String(options.pageSize ?? 50) })
     if (options.cursor) params.set('cursor', options.cursor)
     return getJson<CashValuationDetailPayload>(
-      '/backtests/'
-        + encodeURIComponent(runId)
-        + '/'
-        + encodeURIComponent(candidateId)
-        + '/sections/cash_valuation?'
-        + params.toString(),
+      btPath(runId, candidateId, `/sections/cash_valuation?${params}`),
       options.signal,
     )
   },
   backtestCsvUrl: (runId: string, backtestId: string) =>
-    `${API_BASE}/backtests/${runId}/${backtestId}/export.csv`,
+    `${API_BASE}${btPath(runId, backtestId, '/export.csv')}`,
   backtestRawUrl: (runId: string, backtestId: string) =>
-    `${API_BASE}/backtests/${runId}/${backtestId}/export.raw`,
-  statanalyserSummary: (runId: string) =>
-    getJson<any>(`/statanalyser/${runId}`),
+    `${API_BASE}${btPath(runId, backtestId, '/export.raw')}`,
+  statanalyserSummary: (runId: string, signal?: AbortSignal) =>
+    getJson<any>(`/statanalyser/${enc(runId)}`, signal),
 }
 
 export const createBatchSocket = (batchId: string): WebSocket =>
-  new WebSocket(`${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}${API_BASE}/batches/${batchId}/stream`)
+  new WebSocket(`${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}${API_BASE}${batchPath(batchId, '/stream')}`)

@@ -208,8 +208,28 @@ pub(super) fn execute_reset_timer_request_batch(
     })?;
     let reset_spec = reset_timer_spec(first_request)?;
     let features_started = Instant::now();
-    let feature_values = if reset_spec.signal_field.is_empty() {
-        None
+    enum ResetTimerFeatureSource {
+        Calendar,
+        Shared(Vec<f64>),
+        PerCandidate {
+            unique_series: Vec<Vec<f64>>,
+            candidate_indices: Vec<usize>,
+        },
+    }
+    impl ResetTimerFeatureSource {
+        fn for_candidate(&self, index: usize) -> Option<&[f64]> {
+            match self {
+                Self::Calendar => None,
+                Self::Shared(values) => Some(values.as_slice()),
+                Self::PerCandidate {
+                    unique_series,
+                    candidate_indices,
+                } => Some(unique_series[candidate_indices[index]].as_slice()),
+            }
+        }
+    }
+    let feature_source = if reset_spec.signal_field.is_empty() {
+        ResetTimerFeatureSource::Calendar
     } else if input
         .market_data_bundle
         .tables
@@ -237,7 +257,7 @@ pub(super) fn execute_reset_timer_request_batch(
                 "reset-timer feature timestamps are not aligned with price tables".to_string(),
             ));
         }
-        Some(match feature_table_kind {
+        ResetTimerFeatureSource::Shared(match feature_table_kind {
             RuntimeMarketDataTableKind::ReferenceBase
             | RuntimeMarketDataTableKind::ReferenceDerived => table_reference_numeric_column(
                 &feature_frame,
@@ -251,46 +271,77 @@ pub(super) fn execute_reset_timer_request_batch(
             )?,
         })
     } else {
-        // Computed fields are a Rust-owned part of the decision plan.  When a
+        // Computed fields are a Rust-owned part of the decision plan. When a
         // reset-timer signal names a field that is not materialized as a bundle
-        // table, calculate it from the canonical close series instead of
-        // requiring Python to precompute or silently inventing a fallback.
-        let first_request = input.engine_requests.first().ok_or_else(|| {
-            EngineRuntimeError::InvalidRequest("engine_requests must not be empty".to_string())
-        })?;
+        // table, compute and cache per candidate feature_specs (sharing work
+        // via canonical Merkle DAG keys for identical specs/subgraphs).
         let close_values = input
             .market_data_bundle
             .symbols
             .first()
-            .map(|symbol| {
-                let close_frame = read_bundle_table(&input.market_data_bundle, "close")?;
-                table_price_column(&close_frame, symbol)
-            })
+            .map(|symbol| table_price_column(&close_frame, symbol))
             .transpose()?
             .ok_or_else(|| {
                 EngineRuntimeError::InvalidBundle(
                     "reset-timer computed field requires a non-empty symbol universe".to_string(),
                 )
             })?;
-        let computed = compute_feature_fields_with_market_fields(
-            &close_values,
-            &BTreeMap::new(),
-            dates.len(),
-            1,
-            &feature_specs(first_request)?,
-        )
-        .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
-        Some(
-            computed
-                .get(&reset_spec.signal_field)
-                .map(|values| values.as_slice().to_vec())
-                .ok_or_else(|| {
-                    EngineRuntimeError::InvalidBundle(format!(
-                        "computed field {} was not produced by the Rust feature runtime",
-                        reset_spec.signal_field
-                    ))
-                })?,
-        )
+        let required_market_fields = required_market_field_names(input.engine_requests.iter());
+        let market_fields = if required_market_fields.is_empty() {
+            BTreeMap::new()
+        } else {
+            feature_market_fields(&input.market_data_bundle, &close_frame, required_market_fields)?
+        };
+        let signal_field_key = reset_spec.signal_field.trim().to_lowercase();
+        let mut computed_field_cache = BTreeMap::new();
+        let mut unique_series: Vec<Vec<f64>> = Vec::new();
+        let mut series_index_by_specs: BTreeMap<String, usize> = BTreeMap::new();
+        let mut candidate_indices = Vec::with_capacity(input.engine_requests.len());
+        for request in &input.engine_requests {
+            control.check_canceled()?;
+            let specs = feature_specs(request)?;
+            let asset_calendars =
+                crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements)
+                    .map_err(EngineRuntimeError::InvalidRequest)?;
+            let calendar_key =
+                crate::exchange_calendar::canonical_calendars_cache_key(Some(&asset_calendars));
+            let specs_key = format!(
+                "{}|{}",
+                calendar_key,
+                serde_json::to_string(&specs)
+                    .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?
+            );
+            let series_index = if let Some(&existing) = series_index_by_specs.get(&specs_key) {
+                existing
+            } else {
+                let computed = cached_feature_fields_with_calendars(
+                    &close_values,
+                    &market_fields,
+                    &crate::computed_fields::DateView::Chunked(dates),
+                    &specs,
+                    &mut computed_field_cache,
+                    Some(&asset_calendars),
+                )?;
+                let values = computed
+                    .get(&signal_field_key)
+                    .map(|values| values.as_slice().to_vec())
+                    .ok_or_else(|| {
+                        EngineRuntimeError::InvalidBundle(format!(
+                            "computed field {} was not produced by the Rust feature runtime",
+                            reset_spec.signal_field
+                        ))
+                    })?;
+                let index = unique_series.len();
+                unique_series.push(values);
+                series_index_by_specs.insert(specs_key, index);
+                index
+            };
+            candidate_indices.push(series_index);
+        }
+        ResetTimerFeatureSource::PerCandidate {
+            unique_series,
+            candidate_indices,
+        }
     };
     control.emit_phase_timing("financial_features", features_started);
     // Timer/accounting state is born at evaluation start, so strict
@@ -299,17 +350,29 @@ pub(super) fn execute_reset_timer_request_batch(
     let (evaluation_start, evaluation_rows) =
         evaluation_row_range(first_request, &input.market_data_bundle, &close_frame)?;
     // Validate every small request before creating the output writer, while
-    // retaining no candidate signal arrays. The common feature view is reused
-    // for readiness checks instead of copied once per request.
+    // retaining no candidate signal arrays. Common feature views are reused
+    // per unique signal series instead of copied once per request.
     let readiness_started = Instant::now();
     let hold_bars_by_candidate = {
-        let readiness_fields = feature_values.as_ref().map(|values| {
-            BTreeMap::from([(reset_spec.signal_field.to_lowercase(), values.clone())])
-        });
+        let signal_key = reset_spec.signal_field.trim().to_lowercase();
+        let shared_readiness_fields = match &feature_source {
+            ResetTimerFeatureSource::Shared(values) => {
+                Some(BTreeMap::from([(signal_key.clone(), values.clone())]))
+            }
+            _ => None,
+        };
+        let per_series_readiness_fields = match &feature_source {
+            ResetTimerFeatureSource::PerCandidate { unique_series, .. } => unique_series
+                .iter()
+                .map(|values| BTreeMap::from([(signal_key.clone(), values.clone())]))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
         input
             .engine_requests
             .iter()
-            .map(|request| {
+            .enumerate()
+            .map(|(index, request)| {
                 control.check_canceled()?;
                 let spec = reset_timer_spec(request)?;
                 if spec.baseline_weights != reset_spec.baseline_weights
@@ -325,8 +388,19 @@ pub(super) fn execute_reset_timer_request_batch(
                             .to_string(),
                     ));
                 }
-                if let Some(fields) = readiness_fields.as_ref() {
-                    dependency_readiness::admit_signal(request, fields, evaluation_start)?;
+                match &feature_source {
+                    ResetTimerFeatureSource::Calendar => {}
+                    ResetTimerFeatureSource::Shared(_) => {
+                        if let Some(fields) = shared_readiness_fields.as_ref() {
+                            dependency_readiness::admit_signal(request, fields, evaluation_start)?;
+                        }
+                    }
+                    ResetTimerFeatureSource::PerCandidate {
+                        candidate_indices, ..
+                    } => {
+                        let fields = &per_series_readiness_fields[candidate_indices[index]];
+                        dependency_readiness::admit_signal(request, fields, evaluation_start)?;
+                    }
                 }
                 Ok(spec.hold_bars)
             })
@@ -344,7 +418,7 @@ pub(super) fn execute_reset_timer_request_batch(
                 control.check_canceled()?;
                 let mut candidate = reset_timer_candidate(
                     request,
-                    feature_values.as_deref(),
+                    feature_source.for_candidate(index),
                     dates,
                     request.strategy.strategy_id.clone(),
                     hold_bars_by_candidate[index],

@@ -300,7 +300,10 @@ impl ExecutionMatcher {
     /// Shared non-mutating shape checks for both individual activations and
     /// a complete period's preflight. Journal/capital checks remain at execution.
     fn validate_matching_event_shape(&self, event: &MatchingEvent) -> Result<(), MatcherError> {
-        if event.event_id.is_empty() || event.key.effective_time < 0 {
+        if event.event_id.is_empty()
+            || (matches!(&self.account, AccountPolicy::Perpetual(_))
+                && event.key.effective_time < 0)
+        {
             return Err(MatcherError::InvalidValue);
         }
         self.validate_identity(&event.identity)?;
@@ -562,8 +565,8 @@ impl ExecutionMatcher {
             return Err(MatcherError::UnsupportedTimeInForce);
         }
         self.validate_identity(&intent.reference.identity)?;
-        if intent.submitted_at.effective_time < 0
-            || intent.activation.effective_time < 0
+        if (matches!(&self.account, AccountPolicy::Perpetual(_))
+            && (intent.submitted_at.effective_time < 0 || intent.activation.effective_time < 0))
             || intent.activation < intent.submitted_at
         {
             return Err(MatcherError::NotNextEligibleEvent);
@@ -752,8 +755,8 @@ impl ExecutionMatcher {
             return Err(MatcherError::UnsupportedTimeInForce);
         }
         self.validate_identity(&intent.reference.identity)?;
-        if intent.submitted_at.effective_time < 0
-            || intent.activation.effective_time < 0
+        if (matches!(&self.account, AccountPolicy::Perpetual(_))
+            && (intent.submitted_at.effective_time < 0 || intent.activation.effective_time < 0))
             || intent.activation < intent.submitted_at
         {
             return Err(MatcherError::NotNextEligibleEvent);
@@ -1219,12 +1222,11 @@ impl ExecutionMatcher {
                 .checked_sub(order.reserved_margin)
                 .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
             // Every eligible IOC order completes or cancels its remainder here.
-            // Later orders can use all cash released by that terminal transition.
-            if order.side == Side::Buy {
-                planning_reserved_buy_cash = planning_reserved_buy_cash
-                    .checked_sub(order.reserved_buy_cash)
-                    .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
-            }
+            // Later orders can use all cash released by that terminal transition,
+            // including stock-margin short-opening sells that reserve fees in reserved_buy_cash.
+            planning_reserved_buy_cash = planning_reserved_buy_cash
+                .checked_sub(order.reserved_buy_cash)
+                .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
             capacity_left = capacity_left
                 .checked_sub(quantity)
                 .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
@@ -1744,6 +1746,7 @@ impl ExecutionMatcher {
 mod r3_historical_raw_price_guard {
  use super::*;
  #[test]
+ #[ignore = "requires env var R3_GRID_REQUESTS"]
  fn exact_saved_case01_first_open_grid_guard() {
   let request:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(std::env::var("R3_GRID_REQUESTS").unwrap()).unwrap()).unwrap();
   let cfg=crate::perpetual_request_contract::decode(&request[0]["simulation"]["perpetual_execution_spec"]).unwrap().account;
@@ -1758,5 +1761,154 @@ mod r3_historical_raw_price_guard {
   exact.validate_matching_event_shape(&event).unwrap();
   let mut malformed=event;malformed.raw_price+=1;
   assert_eq!(exact.validate_matching_event_shape(&malformed),Err(MatcherError::InvalidValue));
+ }
+
+ #[test]
+ fn stock_margin_short_sell_releases_fee_reservation_for_subsequent_buy_in_same_event() {
+  let identity = ReducerIdentity {
+   execution_id: "exec-sm".into(),
+   candidate_id: "cand-sm".into(),
+   account_id: "acct-sm".into(),
+   strategy_id: "strat-sm".into(),
+   base_currency: "USD".into(),
+   instrument: "AAA".into(),
+  };
+  let scales = ScaleSpec {
+   money_scale: 2,
+   price_scale: 2,
+   quantity_scale: 0,
+   money_increment: 1,
+   price_increment: 1,
+   quantity_increment: 1,
+  };
+  // Initial cash = $30.00 (3_000 atoms); fixed fee = $10.00 (1_000 atoms), slippage = 100 bps.
+  // Order 1: short-open Sell 1 @ raw $10.00 (effective $9.90, fee $10.00) -> reserves $10.00 fee in reserved_buy_cash.
+  // Order 2: Buy 1 @ raw $10.00 (effective $10.10, fee $10.00) -> reserves $20.00 in reserved_buy_cash.
+  // After Order 1 fills: cash = 3_000 + 990 - 1_000 = 2_990, restricted = 990.
+  // For Order 2: cash_after = 2_990 - 1_010 - 1_000 = 980, restricted = 0.
+  // With Order 1's $10.00 fee reservation properly released, other_cash = 0 -> 980 >= 0 (FILLS).
+  // Without release, stale other_cash = 1_000 -> 980 - 1_000 = -20 < 0 (spurious cash exhaustion!).
+  let config = ReducerConfig {
+   scales: scales.clone(),
+   initial_cash: 3_010,
+   identity: identity.clone(),
+  };
+  let cost = DeterministicExecutionCost {
+   fee: DeterministicFeeModel {
+    fixed_fee: 1_000,
+    notional_bps: 0,
+   },
+   slippage: DeterministicSlippageModel { bps: 100 },
+   max_fills_per_order: 1,
+  };
+  let wallet = crate::cash_wallet::CashWallet::new(3_010, "USD".into(), &scales).unwrap();
+  let policy = crate::stock_margin::StockMarginPolicy::parse(&serde_json::json!({
+   "schema_version": "stock_margin_policy.v1",
+   "initial_margin_ratio": 0.25,
+   "maintenance_margin_ratio": 0.25,
+   "short_sale_proceeds": "restricted",
+   "short_borrow_rate_annual": 0.0,
+   "borrow_day_count": 252,
+   "borrow_clock": "held_short_each_financial_session_close",
+   "borrow_availability": "assumed_available",
+   "borrow_cost_status": "not_modeled_zero_input"
+  }))
+  .unwrap();
+  wallet.enable_stock_margin(policy).unwrap();
+  let mut matcher = ExecutionMatcher::new_with_cost(config, cost).unwrap();
+  matcher.attach_shared_account(wallet, None).unwrap();
+  matcher
+   .apply_mark(
+    "init-mark",
+    EventKey {
+     effective_time: 1,
+     sequence: 1,
+    },
+    Some(1_000),
+   )
+   .unwrap();
+
+  let ref_quote = ReferenceQuote {
+   price: 1_000,
+   available_at: EventKey {
+    effective_time: 1,
+    sequence: 1,
+   },
+   identity: identity.clone(),
+  };
+  let sell_ack = matcher
+   .admit(ExplicitOrderIntent {
+    event_id: "admit-sell".into(),
+    order_id: "ord-sell".into(),
+    side: Side::Sell,
+    quantity: 1,
+    submitted_at: EventKey {
+     effective_time: 2,
+     sequence: 2,
+    },
+    activation: EventKey {
+     effective_time: 10,
+     sequence: 10,
+    },
+    reference: ref_quote.clone(),
+    time_in_force: TimeInForce::IocMarket,
+    cash_budget_limit_atoms: None,
+    order_metadata: None,
+   })
+   .unwrap();
+  assert_eq!(sell_ack.reserved_buy_cash, 1_000);
+
+  let buy_ack = matcher
+   .admit(ExplicitOrderIntent {
+    event_id: "admit-buy".into(),
+    order_id: "ord-buy".into(),
+    side: Side::Buy,
+    quantity: 1,
+    submitted_at: EventKey {
+     effective_time: 3,
+     sequence: 3,
+    },
+    activation: EventKey {
+     effective_time: 10,
+     sequence: 10,
+    },
+    reference: ref_quote,
+    time_in_force: TimeInForce::IocMarket,
+    cash_budget_limit_atoms: None,
+    order_metadata: None,
+   })
+   .unwrap();
+  assert_eq!(buy_ack.reserved_buy_cash, 2_010);
+
+  let activation = matcher
+   .activate(MatchingEvent {
+    event_id: "match-11".into(),
+    key: EventKey {
+     effective_time: 11,
+     sequence: 11,
+    },
+    raw_price: 1_000,
+    capacity: Some(PriorCompletedCapacity {
+     quantity: 10,
+     completed_at: EventKey {
+      effective_time: 9,
+      sequence: 9,
+     },
+     source_id: "prior-bar".into(),
+     identity: identity.clone(),
+    }),
+    identity,
+   })
+   .unwrap();
+  assert_eq!(activation.fills.len(), 2, "both sell and buy must fill");
+  assert_eq!(activation.fills[0].order_id, "ord-sell");
+  assert_eq!(activation.fills[0].quantity, 1);
+  assert_eq!(activation.fills[1].order_id, "ord-buy");
+  assert_eq!(activation.fills[1].quantity, 1);
+  assert!(activation.cancellations.is_empty());
+  let snap = matcher.snapshot().unwrap();
+  assert_eq!(snap.reserved_buy_cash, 0);
+  assert_eq!(snap.reducer.cash, 990);
+  assert_eq!(snap.reducer.position.quantity, 0);
  }
 }

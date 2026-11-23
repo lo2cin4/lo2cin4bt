@@ -422,7 +422,7 @@ where
     let mut peak_batch_rows = 0usize;
     let mut batches = Vec::new();
     let mut rows_completed = 0usize;
-    let mut previous_key: Option<String> = None;
+    let mut previous_key_ns: Option<i64> = None;
     let mut source_row_ordinal = 0usize;
 
     loop {
@@ -445,6 +445,12 @@ where
             ));
         }
         let row_key = records[0].get(0).unwrap_or_default().to_string();
+        if row_key.trim().is_empty() {
+            return Err(CsvMarketDataIngressError::new(
+                "csv_row_key_invalid",
+                "CSV row key is empty",
+            ));
+        }
         for record in &records[1..] {
             if record.get(0) != Some(row_key.as_str()) {
                 return Err(CsvMarketDataIngressError::new(
@@ -453,12 +459,12 @@ where
                 ));
             }
         }
-        validate_row_key_order(previous_key.as_deref(), &row_key)?;
         let (raw_session_label, raw_event_ns) = parse_execution_row_key(row_key_kind, &row_key)?;
+        validate_row_key_order_ns(previous_key_ns, raw_event_ns)?;
         let resolved_time = time_resolver
             .resolve(&raw_session_label, raw_event_ns)
             .map_err(|error| CsvMarketDataIngressError::new("csv_execution_time_invalid", error))?;
-        previous_key = Some(row_key);
+        previous_key_ns = Some(raw_event_ns);
         source_row_ordinal += 1;
 
         if !pending.is_empty()
@@ -693,9 +699,16 @@ where
                 "one reference CSV row exceeds 64MiB",
             ));
         }
+        let raw_event = record_value(&record, event_index)?;
+        let event_ns = parse_reference_timestamp(raw_event)?;
+        if let Some((start, end)) = source_window {
+            if event_ns < start || event_ns >= end {
+                continue;
+            }
+        }
         if !pending.is_empty()
             && (pending.len() == input.batch_rows
-                || pending_decoded_bytes + decoded_bytes > MAX_DECODED_BATCH_BYTES)
+                || pending_decoded_bytes.saturating_add(decoded_bytes) > MAX_DECODED_BATCH_BYTES)
         {
             flush_reference_batch(
                 &mut writer,
@@ -713,14 +726,14 @@ where
             )?;
             pending_decoded_bytes = 0;
         }
-        pending_decoded_bytes += decoded_bytes;
-        let raw_event = record_value(&record, event_index)?;
-        let event_ns = parse_reference_timestamp(raw_event)?;
-        if let Some((start, end)) = source_window {
-            if event_ns < start || event_ns >= end {
-                continue;
-            }
-        }
+        pending_decoded_bytes = pending_decoded_bytes
+            .checked_add(decoded_bytes)
+            .ok_or_else(|| {
+                CsvMarketDataIngressError::new(
+                    "csv_decoded_batch_limit_exceeded",
+                    "decoded CSV byte accounting overflow",
+                )
+            })?;
         let available_ns = parse_reference_timestamp(record_value(&record, available_index)?)?;
         if available_ns < event_ns {
             return Err(CsvMarketDataIngressError::new(
@@ -898,7 +911,14 @@ fn field_values(
 ) -> CsvResult<[f64; 5]> {
     let mut values = [0.0; 5];
     for (index, (source, record)) in sources.iter().zip(records).enumerate() {
-        values[index] = parse_number(record_value(record, column)?, &source.field)?;
+        let value = parse_number(record_value(record, column)?, &source.field)?;
+        if index < 4 && value <= 0.0 {
+            return Err(CsvMarketDataIngressError::new(
+                "csv_numeric_invalid",
+                format!("{} price must be positive and finite", source.field),
+            ));
+        }
+        values[index] = value;
     }
     Ok(values)
 }
@@ -1262,36 +1282,37 @@ fn reference_header_index(headers: &StringRecord, name: &str) -> CsvResult<usize
 }
 
 fn parse_number(raw: &str, field: &str) -> CsvResult<f64> {
-    raw.parse::<f64>().map_err(|_| {
+    let value = raw.parse::<f64>().map_err(|_| {
         CsvMarketDataIngressError::new("csv_numeric_invalid", format!("{field} is not numeric"))
-    })
+    })?;
+    if !value.is_finite() {
+        return Err(CsvMarketDataIngressError::new(
+            "csv_numeric_invalid",
+            format!("{field} must be finite"),
+        ));
+    }
+    Ok(value)
 }
 
 fn parse_volume(raw: f64) -> CsvResult<f64> {
-    if !raw.is_finite() {
+    if !raw.is_finite() || raw < 0.0 {
         return Err(CsvMarketDataIngressError::new(
             "csv_volume_invalid",
-            "volume must be finite",
+            "volume must be finite and non-negative",
         ));
     }
     Ok(raw)
 }
 
-fn validate_row_key_order(previous: Option<&str>, current: &str) -> CsvResult<()> {
-    if current.trim().is_empty() {
-        return Err(CsvMarketDataIngressError::new(
-            "csv_row_key_invalid",
-            "CSV row key is empty",
-        ));
-    }
-    if let Some(previous) = previous {
-        if current == previous {
+fn validate_row_key_order_ns(previous_ns: Option<i64>, current_ns: i64) -> CsvResult<()> {
+    if let Some(previous) = previous_ns {
+        if current_ns == previous {
             return Err(CsvMarketDataIngressError::new(
                 "csv_duplicate_row_key",
                 "CSV row key is duplicated",
             ));
         }
-        if current < previous {
+        if current_ns < previous {
             return Err(CsvMarketDataIngressError::new(
                 "csv_out_of_order_row_key",
                 "CSV row keys are out of order",
@@ -1310,8 +1331,16 @@ fn parse_execution_row_key(kind: &str, raw: &str) -> CsvResult<(String, i64)> {
                     "session_label row keys must use YYYY-MM-DD",
                 )
             })?;
-            let event = date.and_hms_opt(0, 0, 0).unwrap().and_utc();
-            Ok((raw.to_string(), event.timestamp_nanos_opt().unwrap()))
+            let event_ns = date
+                .and_hms_opt(0, 0, 0)
+                .and_then(|dt| dt.and_utc().timestamp_nanos_opt())
+                .ok_or_else(|| {
+                    CsvMarketDataIngressError::new(
+                        "csv_row_key_invalid",
+                        "session_label timestamp is out of nanosecond range",
+                    )
+                })?;
+            Ok((raw.to_string(), event_ns))
         }
         "event_timestamp" => {
             let event_ns = parse_timestamp(raw)?;
@@ -1373,4 +1402,149 @@ fn format_timestamp(ns: i64) -> String {
     )
     .unwrap()
     .to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
+
+#[cfg(test)]
+mod wave2a_tests {
+    use super::*;
+
+    #[test]
+    fn h11_rejects_nan_inf_nonpositive_prices_negative_volume_and_out_of_range_date() {
+        assert!(parse_number("NaN", "open").is_err());
+        assert!(parse_number("inf", "value").is_err());
+        assert!(parse_number("-inf", "close").is_err());
+        assert!(parse_volume(-0.1).is_err());
+        assert!(parse_volume(f64::NAN).is_err());
+        assert_eq!(parse_volume(0.0).unwrap(), 0.0);
+
+        // Out-of-range date 1600-01-01 must return Err, not panic on timestamp_nanos_opt().unwrap()!
+        let err = parse_execution_row_key("session_label", "1600-01-01").unwrap_err();
+        assert_eq!(err.code, "csv_row_key_invalid");
+
+        // Negative / zero price rejected in field_values (indices 0..4).
+        let tmp = tempfile::tempdir().unwrap();
+        let make_src = |name: &str, body: &str| {
+            let p = tmp.path().join(name);
+            fs::write(&p, body).unwrap();
+            WideSource {
+                field: name.trim_end_matches(".csv").to_string(),
+                reader: ReaderBuilder::new().from_path(&p).unwrap(),
+            }
+        };
+        let sources = vec![
+            make_src("open.csv", "date,A\n2024-01-02,-1.0\n"),
+            make_src("high.csv", "date,A\n2024-01-02,10.0\n"),
+            make_src("low.csv", "date,A\n2024-01-02,1.0\n"),
+            make_src("close.csv", "date,A\n2024-01-02,5.0\n"),
+            make_src("volume.csv", "date,A\n2024-01-02,100.0\n"),
+        ];
+        let records = vec![
+            StringRecord::from(vec!["2024-01-02", "-1.0"]),
+            StringRecord::from(vec!["2024-01-02", "10.0"]),
+            StringRecord::from(vec!["2024-01-02", "1.0"]),
+            StringRecord::from(vec!["2024-01-02", "5.0"]),
+            StringRecord::from(vec!["2024-01-02", "100.0"]),
+        ];
+        assert_eq!(
+            field_values(&sources, &records, 1).unwrap_err().code,
+            "csv_numeric_invalid"
+        );
+    }
+
+    #[test]
+    fn m9_row_key_order_compares_parsed_utc_nanos_for_mixed_offsets_and_fractional_seconds() {
+        let (_, t0) =
+            parse_execution_row_key("event_timestamp", "2024-01-02T10:00:00+02:00").unwrap();
+        let (_, t1) = parse_execution_row_key("event_timestamp", "2024-01-02T09:00:00Z").unwrap();
+        let (_, t2) =
+            parse_execution_row_key("event_timestamp", "2024-01-02T09:00:00.5Z").unwrap();
+        validate_row_key_order_ns(None, t0).unwrap();
+        validate_row_key_order_ns(Some(t0), t1).unwrap();
+        validate_row_key_order_ns(Some(t1), t2).unwrap();
+        assert_eq!(
+            validate_row_key_order_ns(Some(t2), t1).unwrap_err().code,
+            "csv_out_of_order_row_key"
+        );
+        // Same UTC instant written with different offsets is a duplicate!
+        let (_, t0_z) = parse_execution_row_key("event_timestamp", "2024-01-02T08:00:00Z").unwrap();
+        assert_eq!(
+            validate_row_key_order_ns(Some(t0), t0_z).unwrap_err().code,
+            "csv_duplicate_row_key"
+        );
+    }
+
+    #[test]
+    fn m10_csv_reference_window_filter_excludes_skipped_rows_from_decoded_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("ref.csv");
+        let padding = "x".repeat(500);
+        let mut csv = String::from("event_timestamp,available_timestamp,symbol,value,source_session_label,source_row_id\n");
+        for i in 0..20 {
+            csv.push_str(&format!(
+                "2023-01-{:02}T00:00:00Z,2023-01-{:02}T00:00:00Z,SYM,1.0,2023-01-{:02},skip-{i}-{padding}\n",
+                i + 1,
+                i + 1,
+                i + 1
+            ));
+        }
+        csv.push_str("2024-01-02T00:00:00Z,2024-01-02T00:00:00Z,SYM,42.0,2024-01-02,keep-1\n");
+        fs::write(&src, &csv).unwrap();
+        let out = tmp.path().join("out.parquet");
+        let result = run_csv_market_data_ingress(CsvMarketDataIngressInput {
+            schema_version: CSV_REQUEST_SCHEMA.to_string(),
+            connector_id: CSV_CONNECTOR_ID.to_string(),
+            stream_role: "reference".to_string(),
+            mode: "reference_table".to_string(),
+            source_identity: CsvSourceIdentity {
+                source_id: "f1".to_string(),
+                provider_id: "csv".to_string(),
+                connector_id: CSV_CONNECTOR_ID.to_string(),
+            },
+            symbols: vec![],
+            field_paths: BTreeMap::new(),
+            execution_stream: Value::Null,
+            session_model: Value::Null,
+            session_window_authority: None,
+            source_path: Some(src.to_string_lossy().into_owned()),
+            reference: Some(CsvReferenceSpec {
+                feature_id: "f1".to_string(),
+                source_calendar_id: "XNYS".to_string(),
+                timezone: "UTC".to_string(),
+                columns: CsvReferenceColumns {
+                    event_timestamp: "event_timestamp".to_string(),
+                    available_timestamp: "available_timestamp".to_string(),
+                    symbol: "symbol".to_string(),
+                    value: "value".to_string(),
+                    source_session_label: "source_session_label".to_string(),
+                    source_row_id: "source_row_id".to_string(),
+                },
+                availability_identity: CsvAvailabilityIdentity {
+                    model: "explicit_column".to_string(),
+                    lag: "PT0S".to_string(),
+                    lag_semantics: "not_applicable_explicit_column".to_string(),
+                    identity_component: "explicit_available_time".to_string(),
+                    event_time_field: "event_timestamp".to_string(),
+                    available_time_field: "available_timestamp".to_string(),
+                    max_age: "P7D".to_string(),
+                },
+            }),
+            window: Some(CsvReferenceWindow {
+                start: "2024-01-01T00:00:00Z".to_string(),
+                end_exclusive: "2024-01-10T00:00:00Z".to_string(),
+                boundary: "left_closed_right_open".to_string(),
+            }),
+            ingress_path: out.to_string_lossy().into_owned(),
+            batch_rows: 10,
+            max_decoded_batch_bytes: MAX_DECODED_BATCH_BYTES,
+            cancellation: CsvCancellation {
+                token_id: "tok".to_string(),
+                checkpoint: "between_batches".to_string(),
+            },
+        })
+        .unwrap();
+        assert_eq!(result.row_count, 1);
+        // The 20 skipped rows had >10,000 bytes of padding; peak decoded bytes
+        // for the single kept row must be well below 10,000 bytes.
+        assert!(result.peak_decoded_batch_bytes < 5_000);
+    }
 }

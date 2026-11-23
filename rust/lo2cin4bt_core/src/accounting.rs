@@ -281,13 +281,13 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
     let mut drawdown_recovery = DrawdownRecoveryState::default();
     let mut settlement_ledger = SettlementLedger::default();
     let mut session_progress = SessionProgress::default();
-    let result_contexts = input
+    let mut result_contexts = input
         .checkpoints
         .iter()
         .map(AccountingResultContext::from_checkpoint)
         .collect::<Vec<_>>();
 
-    for checkpoint in input.checkpoints {
+    for (checkpoint_index, checkpoint) in input.checkpoints.into_iter().enumerate() {
         let session = session_progress
             .observe(&checkpoint.time, &input.config.session_label_by_event_time)
             .map_err(AccountingError::InvalidSessionProgress)?;
@@ -305,7 +305,7 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
         let equity_before_return = equity;
         let mut asset_values: BTreeMap<String, f64> = BTreeMap::new();
         let mut contribution = BTreeMap::new();
-        let mut pre_trade_equity = equity_before_return * previous_cash_weight;
+        let mut raw_pre_trade_equity = equity_before_return * previous_cash_weight;
         for asset in &assets {
             let previous_weight = *previous_weights.get(asset).unwrap_or(&0.0);
             let asset_return = *checkpoint.returns.get(asset).unwrap_or(&0.0);
@@ -313,32 +313,47 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
             let value_after = value_before * (1.0 + asset_return);
             asset_values.insert(asset.clone(), value_after);
             contribution.insert(asset.clone(), previous_weight * asset_return);
-            pre_trade_equity += value_after;
+            raw_pre_trade_equity += value_after;
         }
 
-        let portfolio_return = if equity_before_return > 0.0 {
-            simple_return(pre_trade_equity, equity_before_return)
-        } else {
-            0.0
-        };
         let short_gross = previous_weights
             .values()
             .filter(|weight| **weight < 0.0)
             .map(|weight| weight.abs())
             .sum::<f64>();
-        let borrow_cost =
-            if session.advanced && short_gross > 0.0 && input.config.short_borrow_rate_annual > 0.0
-            {
-                pre_trade_equity * short_gross * input.config.short_borrow_rate_annual
-                    / input.config.borrow_day_count as f64
-            } else {
-                0.0
-            };
-        pre_trade_equity = (pre_trade_equity - borrow_cost).max(0.0);
-        let pnl = contribution
+        let borrow_cost = if session.advanced
+            && short_gross > 0.0
+            && input.config.short_borrow_rate_annual > 0.0
+            && raw_pre_trade_equity > 0.0
+        {
+            (raw_pre_trade_equity * short_gross * input.config.short_borrow_rate_annual
+                / input.config.borrow_day_count as f64)
+                .min(raw_pre_trade_equity)
+        } else {
+            0.0
+        };
+        let pre_trade_equity = (raw_pre_trade_equity - borrow_cost).max(0.0);
+        let portfolio_return = if equity_before_return > 0.0 {
+            simple_return(raw_pre_trade_equity.max(0.0), equity_before_return)
+        } else {
+            0.0
+        };
+        let mut pnl: BTreeMap<String, f64> = contribution
             .iter()
             .map(|(asset, value)| (asset.clone(), equity_before_return * value))
             .collect();
+        if raw_pre_trade_equity < 0.0 && equity_before_return > 0.0 {
+            let pos_sum: f64 = pnl.values().filter(|value| **value > 0.0).sum();
+            let neg_sum: f64 = pnl.values().filter(|value| **value < 0.0).sum();
+            if neg_sum < 0.0 {
+                let scale = (equity_before_return + pos_sum) / (-neg_sum);
+                for value in pnl.values_mut() {
+                    if *value < 0.0 {
+                        *value *= scale;
+                    }
+                }
+            }
+        }
         trade_ledger.accrue(
             &pnl,
             &short_costs(&previous_weights, borrow_cost)?,
@@ -349,6 +364,7 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
             equity_peak = pre_trade_equity;
         }
 
+        let bankrupt = pre_trade_equity <= 0.0;
         let drift_weights = if pre_trade_equity > 0.0 {
             asset_values
                 .iter()
@@ -374,8 +390,8 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
             }
         }
 
-        let maintenance_liquidation =
-            maintenance_margin_breached(&drift_weights, &input.config.simulated_account);
+        let maintenance_liquidation = !bankrupt
+            && maintenance_margin_breached(&drift_weights, &input.config.simulated_account);
         if maintenance_liquidation {
             risk_gate_events.push(risk_gate_event(
                 &checkpoint.time,
@@ -388,8 +404,11 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
                 &BTreeMap::new(),
             ));
         }
-        let execute_rebalance = checkpoint.rebalance || maintenance_liquidation;
-        let requested_target_weights = if maintenance_liquidation {
+        let execute_rebalance = !bankrupt && (checkpoint.rebalance || maintenance_liquidation);
+        let bankrupt_closeout =
+            bankrupt && previous_weights.values().any(|weight| weight.abs() > 1e-12);
+        result_contexts[checkpoint_index].rebalance = execute_rebalance || bankrupt_closeout;
+        let requested_target_weights = if bankrupt || maintenance_liquidation {
             BTreeMap::new()
         } else if checkpoint.rebalance {
             normalized_target_weights(&checkpoint.target_weights, &input.config)?
@@ -406,7 +425,7 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
                 .collect::<BTreeMap<_, _>>()
         };
         let mut target_weights = requested_target_weights.clone();
-        if execute_rebalance {
+        if execute_rebalance && !maintenance_liquidation {
             if !drawdown_recovery.control.live_orders_allowed() {
                 if drawdown_recovery.control.is_shadow()
                     && drawdown_recovery.control.recovery_armed()
@@ -461,7 +480,27 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
                 risk_gate_events.append(&mut events);
             }
         }
-        let (target_weights, turnover, orders, settlements) = if execute_rebalance {
+        let (target_weights, turnover, orders, settlements) = if bankrupt_closeout {
+            let close_orders = previous_weights
+                .iter()
+                .filter(|(_, weight)| weight.abs() > 1e-12)
+                .map(|(asset, weight)| SimulatedOrderEvent {
+                    order_id: format!("{}:bankruptcy_close:{asset}", checkpoint.time),
+                    asset: asset.clone(),
+                    requested_delta: -*weight,
+                    filled_delta: -*weight,
+                    remaining_delta: 0.0,
+                    status: crate::simulation::OrderStatus::Filled,
+                    transitions: vec![
+                        crate::simulation::OrderStatus::Submitted,
+                        crate::simulation::OrderStatus::Accepted,
+                        crate::simulation::OrderStatus::Filled,
+                    ],
+                    rejection_reason: None,
+                })
+                .collect::<Vec<_>>();
+            (BTreeMap::new(), 0.0, close_orders, Vec::new())
+        } else if execute_rebalance {
             let execution = execute_target_weight_orders(
                 &format!("{}:rebalance", checkpoint.time),
                 &drift_weights,
@@ -488,13 +527,18 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
             0.0
         };
         let cost_drag = trade_cost_drag + borrow_cost_drag;
-        let equity_after_trade = pre_trade_equity * (1.0 - trade_cost_drag);
+        let equity_after_trade = (pre_trade_equity * (1.0 - trade_cost_drag)).max(0.0);
+        let ledger_before_weights = if bankrupt_closeout {
+            &previous_weights
+        } else {
+            &drift_weights
+        };
         trade_ledger.execute(
             &checkpoint.time,
             "rebalance",
             pre_trade_equity,
             equity_after_trade,
-            &drift_weights,
+            ledger_before_weights,
             &target_weights,
             &orders,
         )?;
@@ -515,6 +559,11 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
         gross_sum += gross_exposure;
 
         trade_ledger.checkpoint(&checkpoint.time, equity_after_trade)?;
+        let event_drift_weights = if bankrupt_closeout {
+            previous_weights.clone()
+        } else {
+            drift_weights
+        };
         events.push(AccountingEvent {
             time: checkpoint.time,
             session_label: session.label,
@@ -528,7 +577,7 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
             gross_exposure,
             active_positions,
             target_weights: target_weights.clone(),
-            drift_weights,
+            drift_weights: event_drift_weights,
             contribution,
             orders,
             settlements,
@@ -665,7 +714,7 @@ fn build_settlement_rows(events: &[SettlementEvent]) -> Vec<BTreeMap<String, Val
         .collect()
 }
 
-fn build_equity_rows(events: &[AccountingEvent], cost_rate: f64) -> Vec<BTreeMap<String, Value>> {
+fn build_equity_rows(events: &[AccountingEvent], _cost_rate: f64) -> Vec<BTreeMap<String, Value>> {
     let assets = events
         .iter()
         .flat_map(|event| {
@@ -693,7 +742,7 @@ fn build_equity_rows(events: &[AccountingEvent], cost_rate: f64) -> Vec<BTreeMap
             row.insert("Turnover".to_string(), json_f64(event.turnover));
             row.insert(
                 "Trade_cost".to_string(),
-                json_f64(event.equity_before_trade * event.turnover * cost_rate),
+                json_f64((event.equity_before_trade - event.equity_after_trade).max(0.0)),
             );
             row.insert("Borrow_cost".to_string(), json_f64(event.borrow_cost));
             row.insert("Cost_drag".to_string(), json_f64(event.cost_drag));
@@ -788,7 +837,7 @@ fn build_rebalance_rows(
         row.insert("Cost_rate".to_string(), json_f64(cost_rate));
         row.insert(
             "Trade_cost".to_string(),
-            json_f64(event.equity_before_trade * event.turnover * cost_rate),
+            json_f64((event.equity_before_trade - event.equity_after_trade).max(0.0)),
         );
         row.insert("Borrow_cost".to_string(), json_f64(event.borrow_cost));
         row.insert(
@@ -803,7 +852,7 @@ fn build_rebalance_rows(
 fn build_trade_rows(
     events: &[AccountingEvent],
     contexts: &[AccountingResultContext],
-    cost_rate: f64,
+    _cost_rate: f64,
 ) -> Vec<BTreeMap<String, Value>> {
     let mut rows = Vec::new();
     for (idx, event) in events.iter().enumerate() {
@@ -820,7 +869,7 @@ fn build_trade_rows(
             .collect::<BTreeMap<_, _>>();
         let assets =
             asset_union_for_result(&event.drift_weights, &event.target_weights, &ranked_assets);
-        let trade_cost = event.equity_before_trade * event.turnover * cost_rate;
+        let trade_cost = (event.equity_before_trade - event.equity_after_trade).max(0.0);
         for asset in assets {
             let before = *event.drift_weights.get(&asset).unwrap_or(&0.0);
             let target = *event.target_weights.get(&asset).unwrap_or(&0.0);
@@ -1454,6 +1503,16 @@ fn effective_gate_action(gates: &AccountingRiskGateConfig) -> String {
     }
 }
 
+pub(crate) fn clamp_block_new_orders_weight(before_value: f64, target_value: f64) -> f64 {
+    if before_value.abs() <= 1e-12 {
+        0.0
+    } else if before_value > 0.0 {
+        target_value.clamp(0.0, before_value)
+    } else {
+        target_value.clamp(before_value, 0.0)
+    }
+}
+
 fn apply_gate_action(
     gates: &AccountingRiskGateConfig,
     target: &BTreeMap<String, f64>,
@@ -1483,14 +1542,11 @@ fn apply_gate_action(
             for asset in symbols {
                 let target_value = *target.get(asset).unwrap_or(&0.0);
                 let before_value = *before.get(asset).unwrap_or(&0.0);
-                let same_direction =
-                    before_value == 0.0 || target_value.signum() == before_value.signum();
-                if target_value.abs() > before_value.abs() && same_direction {
-                    if before_value.abs() > 1e-12 {
-                        adjusted.insert(asset.clone(), before_value);
-                    } else {
-                        adjusted.remove(asset);
-                    }
+                let clamped = clamp_block_new_orders_weight(before_value, target_value);
+                if clamped.abs() <= 1e-12 {
+                    adjusted.remove(asset);
+                } else {
+                    adjusted.insert(asset.clone(), clamped);
                 }
             }
             adjusted
@@ -1997,5 +2053,291 @@ mod tests {
         );
         assert_eq!(summary.risk_gate_events[0].gate, "maintenance_margin");
         assert_eq!(summary.risk_gate_events[0].action, "margin_liquidation");
+        // [H4a] Non-rebalance-bar maintenance liquidation must be visible in all result tables.
+        assert!(
+            summary
+                .result_tables
+                .holdings
+                .iter()
+                .any(|row| row["Time"] == json!("2024-01-03")),
+            "holdings table must include maintenance liquidation bar"
+        );
+        assert!(
+            summary
+                .result_tables
+                .rebalance_audit
+                .iter()
+                .any(|row| row["Time"] == json!("2024-01-03")),
+            "rebalance_audit table must include maintenance liquidation bar"
+        );
+        assert!(
+            summary
+                .result_tables
+                .rebalance_trades
+                .iter()
+                .any(|row| row["Time"] == json!("2024-01-03") && row["Asset"] == json!("AAA")),
+            "rebalance_trades table must include maintenance liquidation bar"
+        );
+    }
+
+    #[test]
+    fn block_new_orders_clamps_zero_crossing_reversals_to_flat() {
+        let symbols = BTreeSet::from(["LONG_TO_SHORT".to_string(), "SHORT_TO_LONG".to_string(), "FLAT_TO_NEW".to_string()]);
+        let gates = AccountingRiskGateConfig {
+            max_daily_loss: Some(0.05),
+            gate_action: Some("block_new_orders".to_string()),
+            ..AccountingRiskGateConfig::default()
+        };
+        let before = weights(&[("LONG_TO_SHORT", 0.2), ("SHORT_TO_LONG", -0.2)]);
+        let target = weights(&[
+            ("LONG_TO_SHORT", -0.8),
+            ("SHORT_TO_LONG", 0.5),
+            ("FLAT_TO_NEW", -0.4),
+        ]);
+        let (adjusted, events) = apply_risk_gates(
+            &gates,
+            &symbols,
+            &before,
+            &target,
+            90.0,
+            100.0,
+            -0.10,
+            "2024-01-03",
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "block_new_orders");
+        assert!(
+            adjusted.is_empty(),
+            "zero-crossing reversals and fresh entries must clamp to 0.0 under block_new_orders, got {adjusted:?}"
+        );
+
+        // Partial reduction toward zero remains permitted, while same-side increase is capped at before.
+        let target_partial = weights(&[("LONG_TO_SHORT", 0.1), ("SHORT_TO_LONG", -0.5)]);
+        let (adjusted_partial, _) = apply_risk_gates(
+            &gates,
+            &symbols,
+            &before,
+            &target_partial,
+            90.0,
+            100.0,
+            -0.10,
+            "2024-01-03",
+        );
+        assert_abs_diff_eq!(adjusted_partial["LONG_TO_SHORT"], 0.1, epsilon = 1e-12);
+        assert_abs_diff_eq!(adjusted_partial["SHORT_TO_LONG"], -0.2, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn leveraged_short_bankruptcy_with_borrow_rate_completes_with_nonnegative_equity_and_valid_ledger()
+    {
+        let summary = run_accounting(AccountingInput {
+            config: AccountingConfig {
+                starting_equity: 100.0,
+                cost_rate: 0.0,
+                max_gross_exposure: 2.0,
+                allow_short: true,
+                short_borrow_rate_annual: 0.10,
+                borrow_day_count: 252,
+                simulated_account: SimulatedAccountConfig {
+                    account_type: crate::simulation::SimulatedAccountType::Margin,
+                    leverage_limit: 2.0,
+                    initial_margin_ratio: 0.5,
+                    maintenance_margin_ratio: 0.25,
+                    allow_short_borrow: true,
+                    settlement_days: 0,
+                },
+                ..AccountingConfig::default()
+            },
+            checkpoints: vec![
+                CheckpointInput {
+                    time: "2024-01-02".to_string(),
+                    rebalance: true,
+                    target_weights: weights(&[("AAA", -1.5)]),
+                    ..CheckpointInput::default()
+                },
+                CheckpointInput {
+                    time: "2024-01-03".to_string(),
+                    rebalance: false,
+                    returns: weights(&[("AAA", 1.0)]),
+                    ..CheckpointInput::default()
+                },
+                CheckpointInput {
+                    time: "2024-01-04".to_string(),
+                    rebalance: true,
+                    returns: weights(&[("AAA", -0.2)]),
+                    target_weights: weights(&[("AAA", 0.5)]),
+                    ..CheckpointInput::default()
+                },
+            ],
+            artifact_output_dir: None,
+            artifact_run_id: None,
+        })
+        .expect("leveraged >100% short loss must not crash on negative borrow or ledger reconciliation");
+
+        assert_eq!(summary.result_validation.status, "valid");
+        assert!(summary.result_validation.errors.is_empty());
+        assert_abs_diff_eq!(summary.events[1].borrow_cost, 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(summary.events[1].equity_before_trade, 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(summary.events[1].equity_after_trade, 0.0, epsilon = 1e-12);
+        assert!(summary.events[1].target_weights.is_empty());
+        assert_abs_diff_eq!(summary.events[1].drift_weights["AAA"], -1.5, epsilon = 1e-12);
+        assert_abs_diff_eq!(summary.final_equity, 0.0, epsilon = 1e-12);
+        assert!(summary.events[2].target_weights.is_empty());
+
+        // [H4 BLOCKER-2B] Exact consistency across rebalance_audit, rebalance_trades,
+        // holdings, asset_fill_ledger, and asset_trade_ledger on the bankruptcy bar.
+        let bankrupt_audit: Vec<_> = summary
+            .result_tables
+            .rebalance_audit
+            .iter()
+            .filter(|row| row["Time"] == json!("2024-01-03"))
+            .collect();
+        assert_eq!(bankrupt_audit.len(), 1);
+        assert_eq!(bankrupt_audit[0]["Selected_count"], json!(0));
+
+        let bankrupt_holdings: Vec<_> = summary
+            .result_tables
+            .holdings
+            .iter()
+            .filter(|row| row["Time"] == json!("2024-01-03"))
+            .collect();
+        assert_eq!(bankrupt_holdings.len(), 1);
+        assert_eq!(bankrupt_holdings[0]["Asset"], json!("AAA"));
+        assert_eq!(bankrupt_holdings[0]["Selected"], json!(false));
+        assert_abs_diff_eq!(
+            bankrupt_holdings[0]["Target_weight"].as_f64().unwrap(),
+            0.0,
+            epsilon = 1e-12
+        );
+
+        let bankrupt_rebalance_trades: Vec<_> = summary
+            .result_tables
+            .rebalance_trades
+            .iter()
+            .filter(|row| row["Time"] == json!("2024-01-03"))
+            .collect();
+        assert_eq!(
+            bankrupt_rebalance_trades.len(),
+            1,
+            "rebalance_trades must record bankruptcy closeout matching asset_fill_ledger"
+        );
+        assert_eq!(bankrupt_rebalance_trades[0]["Asset"], json!("AAA"));
+        assert_eq!(bankrupt_rebalance_trades[0]["Action"], json!("close_short"));
+        assert_abs_diff_eq!(
+            bankrupt_rebalance_trades[0]["Before_weight"].as_f64().unwrap(),
+            -1.5,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            bankrupt_rebalance_trades[0]["Target_weight"].as_f64().unwrap(),
+            0.0,
+            epsilon = 1e-12
+        );
+
+        let bankrupt_fills: Vec<_> = summary
+            .result_tables
+            .asset_fill_ledger
+            .iter()
+            .filter(|row| row["Time"] == json!("2024-01-03"))
+            .collect();
+        assert_eq!(bankrupt_fills.len(), 1);
+        assert_eq!(bankrupt_fills[0]["Asset"], json!("AAA"));
+        assert_abs_diff_eq!(
+            bankrupt_fills[0]["Before_weight"].as_f64().unwrap(),
+            -1.5,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            bankrupt_fills[0]["Target_weight"].as_f64().unwrap(),
+            0.0,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            bankrupt_fills[0]["Filled_delta"].as_f64().unwrap(),
+            1.5,
+            epsilon = 1e-12
+        );
+        assert_eq!(bankrupt_fills[0]["Closed_trade_id"], json!("position_1"));
+        assert_eq!(bankrupt_fills[0]["Opened_trade_id"], Value::Null);
+
+        assert_eq!(summary.result_tables.asset_trade_ledger.len(), 1);
+        assert_eq!(
+            summary.result_tables.asset_trade_ledger[0]["Asset"],
+            json!("AAA")
+        );
+        assert_eq!(
+            summary.result_tables.asset_trade_ledger[0]["Exit_time"],
+            json!("2024-01-03")
+        );
+        assert_eq!(
+            summary.result_tables.asset_trade_ledger[0]["Status"],
+            json!("closed")
+        );
+    }
+
+    #[test]
+    fn maintenance_liquidation_bypasses_max_order_size_and_risk_gates() {
+        let mut checkpoints = (1..=8)
+            .map(|step| CheckpointInput {
+                time: format!("2024-01-{:02}", step + 1),
+                rebalance: true,
+                returns: if step == 1 {
+                    BTreeMap::new()
+                } else {
+                    weights(&[("AAA", 0.0)])
+                },
+                target_weights: weights(&[("AAA", 0.25 * step as f64)]),
+                ..CheckpointInput::default()
+            })
+            .collect::<Vec<_>>();
+        checkpoints.push(CheckpointInput {
+            time: "2024-01-10".to_string(),
+            rebalance: false,
+            returns: weights(&[("AAA", -0.25)]),
+            ..CheckpointInput::default()
+        });
+
+        let summary = run_accounting(AccountingInput {
+            config: AccountingConfig {
+                starting_equity: 100.0,
+                cost_rate: 0.0,
+                max_gross_exposure: 2.0,
+                allow_short: false,
+                risk_gates: AccountingRiskGateConfig {
+                    max_order_size: Some(0.25),
+                    max_daily_loss: Some(0.05),
+                    gate_action: Some("block_new_orders".to_string()),
+                    ..AccountingRiskGateConfig::default()
+                },
+                simulated_account: SimulatedAccountConfig {
+                    account_type: crate::simulation::SimulatedAccountType::Margin,
+                    leverage_limit: 3.0,
+                    initial_margin_ratio: 0.4,
+                    maintenance_margin_ratio: 0.35,
+                    allow_short_borrow: false,
+                    settlement_days: 0,
+                },
+                ..AccountingConfig::default()
+            },
+            checkpoints,
+            artifact_output_dir: None,
+            artifact_run_id: None,
+        })
+        .unwrap();
+
+        assert_abs_diff_eq!(summary.events[7].target_weights["AAA"], 2.0, epsilon = 1e-12);
+        assert!(
+            summary.events[8].target_weights.is_empty(),
+            "forced maintenance liquidation must completely flatten to {{}} despite max_order_size = 0.25, got {:?}",
+            summary.events[8].target_weights
+        );
+        let day9_gates: Vec<_> = summary
+            .risk_gate_events
+            .iter()
+            .filter(|event| event.time == "2024-01-10")
+            .collect();
+        assert_eq!(day9_gates.len(), 1);
+        assert_eq!(day9_gates[0].gate, "maintenance_margin");
+        assert_eq!(day9_gates[0].action, "margin_liquidation");
     }
 }

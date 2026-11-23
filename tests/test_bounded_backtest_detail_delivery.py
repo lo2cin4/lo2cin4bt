@@ -179,7 +179,10 @@ def test_detail_routes_are_selected_and_raw_download_is_file_response(
     monkeypatch.setattr(
         service,
         "backtest_detail_initial",
-        lambda run_id, backtest_id: {"run_id": run_id, "backtest_id": backtest_id},
+        lambda run_id, backtest_id, **_kwargs: {
+            "run_id": run_id,
+            "backtest_id": backtest_id,
+        },
     )
     monkeypatch.setattr(
         service,

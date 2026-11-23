@@ -34,6 +34,13 @@ def _transport_manifest(scratch_root: Path, token: str) -> tuple[Path, dict]:
         "price_basis": "split_dividend_adjusted",
         "source_calendar_id": "XNYS",
         "native_timezone": "America/New_York",
+        "session_windows": [
+            {
+                "session_label": "2024-01-02",
+                "open_timestamp": "2024-01-02T14:30:00Z",
+                "close_timestamp": "2024-01-02T21:00:00Z",
+            }
+        ],
     }
     transport_hash = hashlib.sha256(transport_path.read_bytes()).hexdigest()
     manifest = {
@@ -340,6 +347,13 @@ def _request_payload_for_runtime() -> dict:
         "price_basis": "split_dividend_adjusted",
         "source_calendar_id": "XNYS",
         "native_timezone": "America/New_York",
+        "session_windows": [
+            {
+                "session_label": "2024-01-02",
+                "open_timestamp": "2024-01-02T14:30:00Z",
+                "close_timestamp": "2024-01-02T21:00:00Z",
+            }
+        ],
     }
 
 

@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -81,20 +82,22 @@ export function BrowserRouter({ children }: PropsWithChildren) {
     return () => window.removeEventListener('popstate', syncLocation)
   }, [])
 
+  const navigate = useCallback(({ to, search, replace }: NavigateOptions) => {
+    const nextPath = buildPath(to, search)
+    if (replace) {
+      window.history.replaceState(null, '', nextPath)
+    } else {
+      window.history.pushState(null, '', nextPath)
+    }
+    setState(readRouterState())
+  }, [])
+
   const value = useMemo<RouterContextValue>(
     () => ({
       state,
-      navigate: ({ to, search, replace }) => {
-        const nextPath = buildPath(to, search)
-        if (replace) {
-          window.history.replaceState(null, '', nextPath)
-        } else {
-          window.history.pushState(null, '', nextPath)
-        }
-        setState(readRouterState())
-      },
+      navigate,
     }),
-    [state],
+    [state, navigate],
   )
 
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>

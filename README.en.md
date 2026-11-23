@@ -273,7 +273,7 @@ Broker or exchange accounts, when used, are for read-only market data only.
 
 lo2cin4bt aims to keep strategy ideas inside a documented, checkable research workflow instead of letting AI create one-off scripts that cannot be reviewed. The current development focus is user-facing research capability:
 
-- Combined multi-strategy performance views.
+- Improve the saved-strategy composition performance view.
 - Clearer teaching and display around per-strategy annualization days and risk-free-rate assumptions.
 - Stronger parameter-matrix, WFA, and stress-test workflows.
 - Clearer ways to share strategy configs and completed result bundles.
@@ -281,7 +281,7 @@ lo2cin4bt aims to keep strategy ideas inside a documented, checkable research wo
 
 ## 🎯 Future Goals
 
-- Maintain Golden regression coverage across all nine public strategies, WFA, Rust metrics, and plot payloads.
+- Maintain the original nine-strategy Golden regression coverage target and continue checking WFA, Rust metrics, and plot payloads. The current catalogue has eleven examples; that count does not establish Golden coverage for all eleven.
 - Raise core module coverage.
 - Improve first-time installation and startup checks.
 - Simplify custom indicator onboarding.

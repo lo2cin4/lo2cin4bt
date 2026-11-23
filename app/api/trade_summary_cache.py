@@ -13,11 +13,13 @@ from runtime_contracts.windows_path_io import io_path
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ENTRIES = 64
+ACF_CHRONOLOGY_REVISION = "cash-acf-attested-close-order-v1"
 
 
 def implementation_digest(contract, service_type):
     """Fingerprint loaded code, rather than newer source files on disk."""
     digest = hashlib.sha256()
+    digest.update(ACF_CHRONOLOGY_REVISION.encode())
     for cls, names in ((contract, sorted(contract.__dict__)),
                        (service_type, ("_cash_analysis_summary", "_cash_ledger_projection"))):
         for name in names:

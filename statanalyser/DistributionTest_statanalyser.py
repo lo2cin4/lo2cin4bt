@@ -44,17 +44,35 @@ flowchart TD
 - 專案 README
 """
 
-from typing import Dict
+import math
+from typing import Any, Dict
 
 import pandas as pd
 from rich.table import Table
-from scipy.stats import anderson, kstest
+from scipy.stats import anderson, kstest, kurtosis, norm, skew
 
 from .Base_statanalyser import BaseStatAnalyser
 
 
 class DistributionTest(BaseStatAnalyser):
     """分佈檢驗模組，評估數據是否符合正態分佈"""
+
+    @staticmethod
+    def _format_metric_cell(value: Any) -> str:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = float(value)
+            if math.isfinite(number) and number != 0.0 and (abs(number) < 1e-3 or abs(number) > 1e3):
+                return f"[#1e90ff]{number:.3e}[/#1e90ff]"
+            return f"[#1e90ff]{number:.3f}[/#1e90ff]"
+        if isinstance(value, str) and value.replace(".", "", 1).isdigit():
+            try:
+                number = float(value)
+                if math.isfinite(number) and number != 0.0 and (abs(number) < 1e-3 or abs(number) > 1e3):
+                    return f"[#1e90ff]{number:.3e}[/#1e90ff]"
+                return f"[#1e90ff]{number:.3f}[/#1e90ff]"
+            except Exception:
+                return str(value)
+        return str(value)
 
     def analyze(self) -> Dict:
         from utils import get_console, show_info, show_step_panel
@@ -78,106 +96,130 @@ class DistributionTest(BaseStatAnalyser):
             "- 偏度、峰度在合理範圍內（偏度約-1~1，峰度約2.5~3.5）"
         )
         show_step_panel("STATANALYSER", 1, ["分布檢驗[自動]"], panel_content)
-        # NOTE: translated to English.
-        from scipy.stats import kurtosis, skew
 
-        series = self.data[self.predictor_col].dropna()
-        diagnostic_errors = []
+        series = pd.to_numeric(self.data[self.predictor_col], errors="coerce").dropna()
+        diagnostic_errors: list[str] = []
+        skewness: Any = "N/A"
+        kurt: Any = "N/A"
+        ks_stat: Any = "N/A"
+        ks_p: Any = "N/A"
+        ad_stat: Any = "N/A"
+        ad_critical: Any = "N/A"
+        ad_p: Any = None
+        is_normal: bool | None = None
+
         if len(series) > 1:
-            try:
-                skewness = skew(series)
-            except Exception as exc:
-                skewness = "N/A"
-                diagnostic_errors.append(f"skewness:{type(exc).__name__}: {exc}")
-            try:
-                kurt = kurtosis(series)
-            except Exception as exc:
-                kurt = "N/A"
-                diagnostic_errors.append(f"kurtosis:{type(exc).__name__}: {exc}")
-        else:
-            skewness = "N/A"
-            kurt = "N/A"
+            mean = float(series.mean())
+            std = float(series.std(ddof=1))
+            if not math.isfinite(mean) or not math.isfinite(std) or std <= 0.0:
+                diagnostic_errors.append(
+                    "zero_variance: constant or non-finite series cannot be tested for normality"
+                )
+            else:
+                try:
+                    skew_val = float(skew(series))
+                    skewness = skew_val if math.isfinite(skew_val) else "N/A"
+                except Exception as exc:
+                    diagnostic_errors.append(f"skewness:{type(exc).__name__}: {exc}")
+                try:
+                    # Pearson kurtosis (normal = 3.0) to match documented [2.5, 3.5] range
+                    kurt_val = float(kurtosis(series, fisher=False))
+                    kurt = kurt_val if math.isfinite(kurt_val) else "N/A"
+                except Exception as exc:
+                    diagnostic_errors.append(f"kurtosis:{type(exc).__name__}: {exc}")
+                try:
+                    ks_res = kstest(series, norm.cdf, args=(mean, std))
+                    ks_stat = float(ks_res.statistic)
+                    ks_p = float(ks_res.pvalue)
+                except Exception as exc:
+                    diagnostic_errors.append(f"kstest:{type(exc).__name__}: {exc}")
+                try:
+                    try:
+                        ad_result = anderson(series, "norm", method="interpolate")
+                        ad_stat = float(ad_result.statistic)
+                        ad_p = float(ad_result.pvalue)
+                        n_obs = len(series)
+                        # Stephens (1974) 5% normal critical value consistent with SciPy table
+                        ad_critical = float(
+                            0.752 / (1.0 + 0.75 / n_obs + 2.25 / (n_obs * n_obs))
+                        )
+                    except TypeError:
+                        ad_result = anderson(series, "norm")
+                        ad_stat = float(ad_result.statistic)
+                        ad_critical = float(ad_result.critical_values[2])
+                except Exception as exc:
+                    ad_stat, ad_critical, ad_p = "N/A", "N/A", None
+                    diagnostic_errors.append(f"anderson:{type(exc).__name__}: {exc}")
+
+                numeric_metrics = (ks_p, ad_stat, ad_critical, skewness, kurt)
+                if all(
+                    isinstance(m, (int, float)) and not isinstance(m, bool) and math.isfinite(float(m))
+                    for m in numeric_metrics
+                ):
+                    ad_passed = (
+                        (float(ad_p) > 0.05)
+                        if isinstance(ad_p, (int, float)) and math.isfinite(float(ad_p))
+                        else (float(ad_stat) < float(ad_critical))
+                    )
+                    is_normal = bool(
+                        float(ks_p) > 0.05
+                        and ad_passed
+                        and abs(float(skewness)) <= 1.0
+                        and 2.5 <= float(kurt) <= 3.5
+                    )
+
         self.results["skewness"] = skewness
         self.results["kurtosis"] = kurt
-        # NOTE: translated to English.
-        if len(series) > 1:
-            try:
-                ks_stat, ks_p = kstest(series, "norm")
-            except Exception as exc:
-                ks_stat, ks_p = "N/A", "N/A"
-                diagnostic_errors.append(f"kstest:{type(exc).__name__}: {exc}")
-            try:
-                try:
-                    ad_result = anderson(series, "norm", method="interpolated")
-                except TypeError:
-                    ad_result = anderson(series, "norm")
-                ad_stat = ad_result.statistic
-                ad_critical = ad_result.critical_values[
-                    2
-                ]  # NOTE: translated to English.
-            except Exception as exc:
-                ad_stat, ad_critical = "N/A", "N/A"
-                diagnostic_errors.append(f"anderson:{type(exc).__name__}: {exc}")
-        else:
-            ks_stat, ks_p, ad_stat, ad_critical = "N/A", "N/A", "N/A", "N/A"
         self.results["ks_stat"] = ks_stat
         self.results["ks_p"] = ks_p
         self.results["ad_stat"] = ad_stat
         self.results["ad_critical"] = ad_critical
+        if ad_p is not None:
+            self.results["ad_p"] = ad_p
+        self.results["is_normal"] = is_normal
         self.results["diagnostic_errors"] = diagnostic_errors
-        # NOTE: translated to English.
-        ks_stat = self.results.get("ks_stat", "N/A")
-        ks_p = self.results.get("ks_p", "N/A")
-        ad_stat = self.results.get("ad_stat", "N/A")
-        ad_critical = self.results.get("ad_critical", "N/A")
-        skewness = self.results.get("skewness", "N/A")
-        kurtosis = self.results.get("kurtosis", "N/A")
+
         df = pd.DataFrame(
             {
                 "指標": ["KS統計量", "KS p值", "AD統計量", "AD臨界值", "偏度", "峰度"],
-                "數值": [ks_stat, ks_p, ad_stat, ad_critical, skewness, kurtosis],
+                "數值": [ks_stat, ks_p, ad_stat, ad_critical, skewness, kurt],
             }
         )
         table = Table(title="分布檢驗結果", border_style="#dbac30", show_lines=True)
         for col in df.columns:
             table.add_column(str(col), style="bold white")
         for _, row in df.iterrows():
-            row_cells = []
-            for v in row:
-                # NOTE: translated to English.
-                if isinstance(v, (int, float)):
-                    row_cells.append(f"[#1e90ff]{v:.3f}[/#1e90ff]")
-                elif isinstance(v, str) and v.replace(".", "", 1).isdigit():
-                    try:
-                        row_cells.append(f"[#1e90ff]{float(v):.3f}[/#1e90ff]")
-                    except Exception:
-                        row_cells.append(str(v))
-                elif isinstance(v, float) and (abs(v) < 1e-3 or abs(v) > 1e3):
-                    row_cells.append(f"[#1e90ff]{v:.3e}[/#1e90ff]")
-                else:
-                    row_cells.append(str(v))
-            table.add_row(*row_cells)
+            table.add_row(*(self._format_metric_cell(v) for v in row))
         console.print(table)
-        # NOTE: translated to English.
-        is_normal = self.results.get("is_normal", False)
-        summary = f"是否近似常態分布：{'是' if is_normal else '否'}\n"
+
+        if is_normal is True:
+            normality_label = "是"
+        elif is_normal is False:
+            normality_label = "否"
+        else:
+            normality_label = "無法判斷（資料不足或檢定失敗）"
+        summary = f"是否近似常態分布：{normality_label}\n"
         suggestions = []
-        if is_normal:
+        if is_normal is True:
             suggestions.append(
                 "[bold green]資料近似常態分布，適合使用 Z-Score、標準化等方法進行分析。[/bold green]\n你可以直接用均值、標準差等統計量來描述資料，或用 Z-Score 進行異常值檢測。"
+            )
+        elif is_normal is None:
+            suggestions.append(
+                "[bold yellow]資料不足或變異數為零，無法完成常態性檢定。[/bold yellow]"
             )
         else:
             if isinstance(skewness, (int, float)) and abs(skewness) > 1:
                 suggestions.append(
                     f"[bold yellow]資料偏度較高（偏度={skewness:.2f}），分布不對稱。這在金融數據中常見。\n建議：\n- 可嘗試對數轉換、分位數分析，或觀察資料分布圖。[/bold yellow]"
                 )
-            if isinstance(kurtosis, (int, float)) and kurtosis > 3.5:
+            if isinstance(kurt, (int, float)) and kurt > 3.5:
                 suggestions.append(
-                    f"[bold yellow]資料呈現厚尾分佈（峰度={kurtosis:.2f}），極端值較多。這於金融數據中常見。\n建議：\n- 可嘗試分位數分析、非參數方法，或直接觀察資料分布圖。[/bold yellow]"
+                    f"[bold yellow]資料呈現厚尾分佈（峰度={kurt:.2f}），極端值較多。這於金融數據中常見。\n建議：\n- 可嘗試分位數分析、非參數方法，或直接觀察資料分布圖。[/bold yellow]"
                 )
-            elif isinstance(kurtosis, (int, float)) and kurtosis < 2.5:
+            elif isinstance(kurt, (int, float)) and kurt < 2.5:
                 suggestions.append(
-                    f"[bold yellow]資料呈現平峰分佈（峰度={kurtosis:.2f}），比常態分布更扁平，極端值較少。這於金融數據中常見。\n建議：\n- 可嘗試分位數分析、非參數方法，或直接觀察資料分布圖。[/bold yellow]"
+                    f"[bold yellow]資料呈現平峰分佈（峰度={kurt:.2f}），比常態分布更扁平，極端值較少。這於金融數據中常見。\n建議：\n- 可嘗試分位數分析、非參數方法，或直接觀察資料分布圖。[/bold yellow]"
                 )
             if not suggestions:
                 suggestions.append(

@@ -5,14 +5,14 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
-      "request_hash": "6b448417324b64b2af7eacaa315a0554b733d1c9272b45c439a60145e897543a",
+      "request_hash": "d95be11afe27f8e551867eea3dd84619259c14df6629d1fd6a8f27d323fb6dd6",
       "strategy": {
         "base_strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example",
         "strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "selection_timing_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "b5a2ab9471a9118b2aafba1ce1030adf653e74aadf57ea614ab07f2fae4bee92",
+        "plan_hash": "102c7725b4d664bb2c4fc28270405f27e46cef78dc2fc4126589b2e0ecccdc1a",
         "profile_contract": {
           "profile_id": "selection_timing_portfolio",
           "preset_id": "",
@@ -90,6 +90,8 @@
           "warn_combos": null,
           "hard_cap_combos": null,
           "estimated_total_combos": 0,
+          "domain_count": 0,
+          "selected_count": 0,
           "window_cap_combos": null
         },
         "window": null
@@ -249,10 +251,21 @@
         "account": {
           "base_currency": "USD",
           "balance_mode": "normalized_equity",
-          "starting_balance": 100.0,
+          "starting_balance": 1000000.0,
           "position_mode": "netting",
           "account_type": "cash",
-          "leverage_limit": 1.0
+          "leverage_limit": 1.0,
+          "dividend_settlement_policy": {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": 30
+          },
+          "dividend_reinvestment_policy": {
+            "schema_version": "dividend_reinvestment_policy.v1",
+            "mode": "none"
+          },
+          "dividend_settlement_provenance": "explicit",
+          "starting_balance_atoms": "1000000000000000"
         },
         "venue": {
           "venue_id": "SIM",
@@ -294,7 +307,112 @@
           "max_gross_exposure": 1.0,
           "long_short": "long_only",
           "allow_short": false
-        }
+        },
+        "cash_quantity_capability": {
+          "schema_version": "cash_quantity_execution.v4",
+          "model": "cash_spot_quantity",
+          "account_scope": "cash",
+          "position_scope": "long_only_netting",
+          "settlement_scope": "single_currency",
+          "base_currency": "USD",
+          "order_type": "market",
+          "time_in_force": "ioc",
+          "price_basis": "raw_tradable",
+          "price_scale": 3,
+          "quantity_scale": 6,
+          "money_scale": 9,
+          "price_increment": 1,
+          "quantity_increment": 1000000,
+          "money_increment": 1,
+          "rounding": "round_half_even",
+          "sizing_rounding": "floor_to_quantity_increment",
+          "fee_model": {
+            "kind": "fixed_plus_notional_bps",
+            "fixed_fee_atoms": "0",
+            "notional_bps": 10,
+            "fee_currency": "USD"
+          },
+          "slippage_model": {
+            "kind": "basis_points",
+            "bps": 0
+          },
+          "settlement_currency_source": {
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "settlement_currency",
+            "instrument": "portfolio",
+            "currency_field": "currency",
+            "source_identity": "simulation:yfinance:portfolio:quote-USD"
+          },
+          "raw_price_source": {
+            "basis": "raw_tradable",
+            "instrument_price_field": "close",
+            "execution_price_field": "close",
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "execution_daily",
+            "source_identity": "yfinance_v1:portfolio:provider_split_adjusted_identity_no_splits",
+            "corporate_action_policy": "reject_if_unresolved"
+          },
+          "capacity_policy": {
+            "kind": "prior_completed_bar",
+            "quantity_field": "volume",
+            "completed_at_field": "close_timestamp",
+            "source_id_field": "source_id",
+            "identity_field": "source_identity",
+            "max_fills_per_order": 1
+          },
+          "execution_timing": {
+            "mode": "scheduled_bar_proxy",
+            "reference_policy": "decision_completed_close",
+            "rebalance_ordering": "sell_then_canonical_buy"
+          },
+          "stock_price_basis_policy": {
+            "schema_version": "stock_price_basis_authoring.v1",
+            "basis_asof_policy": "retrieval_time",
+            "provider_quote_basis": "provider_split_adjusted",
+            "decision_basis": "provider_split_dividend_adjusted",
+            "execution_transform": "identity_if_no_splits"
+          },
+          "corporate_actions": {
+            "schema_version": "corporate_action_policy.v2",
+            "event_clock_policy": "ex_date_open_assumed",
+            "dividends": {
+              "mode": "source_required",
+              "source": "same_provider"
+            },
+            "splits": {
+              "mode": "source_required",
+              "source": "same_provider"
+            }
+          }
+        },
+        "instrument_terms": [
+          {
+            "symbol": "VOO",
+            "instrument_id": "VOO",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "QQQ",
+            "instrument_id": "QQQ",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "IWM",
+            "instrument_id": "IWM",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "GLD",
+            "instrument_id": "GLD",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          }
+        ]
       },
       "outputs": {
         "result_contract": "canonical_result_bundle.v1",
@@ -315,22 +433,22 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "9d993311f2f586a49a77560688a28e2fd0e57df02ca07255d9e230297c8099ae",
-        "plan_hash": "b5a2ab9471a9118b2aafba1ce1030adf653e74aadf57ea614ab07f2fae4bee92"
+        "source_config_hash": "39dedb0565bf0a6dcf104325f80cf723cf2cd8a6d2c9b1cac8f87383b82640ac",
+        "plan_hash": "102c7725b4d664bb2c4fc28270405f27e46cef78dc2fc4126589b2e0ecccdc1a"
       }
     },
     {
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
-      "request_hash": "04b8a8de66bac4363f854d71e2bb1a734888a21687b0a91b28075e96c633ca20",
+      "request_hash": "15073c2dd28bbdbd2fbdc3380ecb107b03a6750dc778a062c86f9a429c5f33f6",
       "strategy": {
         "base_strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example",
         "strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "allocation_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "c2ca999701cbb111d1fdee42ca6bb8e171718bdd31a31499ad4a2f0697d32198",
+        "plan_hash": "67694666972ab3b0c6ceefc9cf5a20d5ad7705ed907a1f6d7080952d0e49aff1",
         "profile_contract": {
           "profile_id": "allocation_portfolio",
           "preset_id": "",
@@ -387,6 +505,8 @@
           "warn_combos": null,
           "hard_cap_combos": null,
           "estimated_total_combos": 0,
+          "domain_count": 0,
+          "selected_count": 0,
           "window_cap_combos": null
         },
         "window": null
@@ -553,10 +673,21 @@
         "account": {
           "base_currency": "USD",
           "balance_mode": "normalized_equity",
-          "starting_balance": 100.0,
+          "starting_balance": 1000000.0,
           "position_mode": "netting",
           "account_type": "cash",
-          "leverage_limit": 1.0
+          "leverage_limit": 1.0,
+          "dividend_settlement_policy": {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": 30
+          },
+          "dividend_settlement_provenance": "explicit",
+          "dividend_reinvestment_policy": {
+            "schema_version": "dividend_reinvestment_policy.v1",
+            "mode": "none"
+          },
+          "starting_balance_atoms": "1000000000000000"
         },
         "venue": {
           "venue_id": "SIM",
@@ -606,7 +737,118 @@
           "max_gross_exposure": 1,
           "long_short": "long_only",
           "allow_short": false
-        }
+        },
+        "cash_quantity_capability": {
+          "schema_version": "cash_quantity_execution.v4",
+          "model": "cash_spot_quantity",
+          "account_scope": "cash",
+          "position_scope": "long_only_netting",
+          "settlement_scope": "single_currency",
+          "base_currency": "USD",
+          "order_type": "market",
+          "time_in_force": "ioc",
+          "price_basis": "raw_tradable",
+          "price_scale": 3,
+          "quantity_scale": 6,
+          "money_scale": 9,
+          "price_increment": 1,
+          "quantity_increment": 1000000,
+          "money_increment": 1,
+          "rounding": "round_half_even",
+          "sizing_rounding": "floor_to_quantity_increment",
+          "fee_model": {
+            "kind": "fixed_plus_notional_bps",
+            "fixed_fee_atoms": "0",
+            "notional_bps": 10,
+            "fee_currency": "USD"
+          },
+          "slippage_model": {
+            "kind": "basis_points",
+            "bps": 5
+          },
+          "settlement_currency_source": {
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "settlement_currency",
+            "instrument": "portfolio",
+            "currency_field": "currency",
+            "source_identity": "simulation:yfinance:portfolio:quote-USD"
+          },
+          "raw_price_source": {
+            "basis": "raw_tradable",
+            "instrument_price_field": "close",
+            "execution_price_field": "close",
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "execution_daily",
+            "source_identity": "yfinance_v1:portfolio:provider_split_adjusted_identity_no_splits",
+            "corporate_action_policy": "reject_if_unresolved"
+          },
+          "capacity_policy": {
+            "kind": "prior_completed_bar",
+            "quantity_field": "volume",
+            "completed_at_field": "close_timestamp",
+            "source_id_field": "source_id",
+            "identity_field": "source_identity",
+            "max_fills_per_order": 1
+          },
+          "execution_timing": {
+            "mode": "scheduled_bar_proxy",
+            "reference_policy": "previous_completed_close",
+            "rebalance_ordering": "sell_then_canonical_buy"
+          },
+          "stock_price_basis_policy": {
+            "schema_version": "stock_price_basis_authoring.v1",
+            "basis_asof_policy": "retrieval_time",
+            "provider_quote_basis": "provider_split_adjusted",
+            "decision_basis": "provider_split_dividend_adjusted",
+            "execution_transform": "identity_if_no_splits"
+          },
+          "corporate_actions": {
+            "schema_version": "corporate_action_policy.v2",
+            "event_clock_policy": "ex_date_open_assumed",
+            "dividends": {
+              "mode": "source_required",
+              "source": "same_provider"
+            },
+            "splits": {
+              "mode": "source_required",
+              "source": "same_provider"
+            }
+          }
+        },
+        "instrument_terms": [
+          {
+            "symbol": "VTI",
+            "instrument_id": "VTI",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "AVUV",
+            "instrument_id": "AVUV",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "VXUS",
+            "instrument_id": "VXUS",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "SGOL",
+            "instrument_id": "SGOL",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "DBMF",
+            "instrument_id": "DBMF",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          }
+        ]
       },
       "outputs": {
         "result_contract": "canonical_result_bundle.v1",
@@ -628,22 +870,22 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "6475d0586715766d8e809d0248ff426316fab9602b9b39b78f13ef3ede5d6e6c",
-        "plan_hash": "c2ca999701cbb111d1fdee42ca6bb8e171718bdd31a31499ad4a2f0697d32198"
+        "source_config_hash": "6c203322dad6128ed0e1ec78d280d8defd9e5ff2d06ac216cafcd466338a7b0f",
+        "plan_hash": "67694666972ab3b0c6ceefc9cf5a20d5ad7705ed907a1f6d7080952d0e49aff1"
       }
     },
     {
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
-      "request_hash": "2ab40eeed866e7fb8f6a45f252211544b4f001d97180220248a6f474670f06fe",
+      "request_hash": "dc1171749749c99acabd47d7ec3671cb58723bf893ee4343738c417db0d38e0a",
       "strategy": {
         "base_strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example",
         "strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "rotation_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "994c88d61fae56cae8da193de08d089de3ec2c56c3b9d5940dc54def978b312b",
+        "plan_hash": "1dcccf59a7fa6445d937bbb7bea08a5eaeb07d81d000137747d596cd3724f2c7",
         "profile_contract": {
           "profile_id": "rotation_portfolio",
           "preset_id": "",
@@ -716,6 +958,8 @@
           "warn_combos": null,
           "hard_cap_combos": null,
           "estimated_total_combos": 0,
+          "domain_count": 0,
+          "selected_count": 0,
           "window_cap_combos": null
         },
         "window": null
@@ -871,10 +1115,21 @@
         "account": {
           "base_currency": "USD",
           "balance_mode": "normalized_equity",
-          "starting_balance": 100.0,
+          "starting_balance": 1000000.0,
           "position_mode": "netting",
           "account_type": "cash",
-          "leverage_limit": 1.0
+          "leverage_limit": 1.0,
+          "dividend_settlement_policy": {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": 30
+          },
+          "dividend_reinvestment_policy": {
+            "schema_version": "dividend_reinvestment_policy.v1",
+            "mode": "none"
+          },
+          "dividend_settlement_provenance": "explicit",
+          "starting_balance_atoms": "1000000000000000"
         },
         "venue": {
           "venue_id": "SIM",
@@ -916,7 +1171,103 @@
           "max_gross_exposure": 1,
           "long_short": "long_only",
           "allow_short": false
-        }
+        },
+        "cash_quantity_capability": {
+          "schema_version": "cash_quantity_execution.v4",
+          "model": "cash_spot_quantity",
+          "account_scope": "cash",
+          "position_scope": "long_only_netting",
+          "settlement_scope": "single_currency",
+          "base_currency": "USD",
+          "order_type": "market",
+          "time_in_force": "ioc",
+          "price_basis": "raw_tradable",
+          "price_scale": 3,
+          "quantity_scale": 6,
+          "money_scale": 9,
+          "price_increment": 1,
+          "quantity_increment": 1000000,
+          "money_increment": 1,
+          "rounding": "round_half_even",
+          "sizing_rounding": "floor_to_quantity_increment",
+          "fee_model": {
+            "kind": "fixed_plus_notional_bps",
+            "fixed_fee_atoms": "0",
+            "notional_bps": 10,
+            "fee_currency": "USD"
+          },
+          "slippage_model": {
+            "kind": "basis_points",
+            "bps": 5
+          },
+          "settlement_currency_source": {
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "settlement_currency",
+            "instrument": "portfolio",
+            "currency_field": "currency",
+            "source_identity": "simulation:yfinance:portfolio:quote-USD"
+          },
+          "raw_price_source": {
+            "basis": "raw_tradable",
+            "instrument_price_field": "close",
+            "execution_price_field": "close",
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "execution_daily",
+            "source_identity": "yfinance_v1:portfolio:restored_historical_share_units",
+            "corporate_action_policy": "reject_if_unresolved"
+          },
+          "capacity_policy": {
+            "kind": "prior_completed_bar",
+            "quantity_field": "volume",
+            "completed_at_field": "close_timestamp",
+            "source_id_field": "source_id",
+            "identity_field": "source_identity",
+            "max_fills_per_order": 1
+          },
+          "execution_timing": {
+            "mode": "scheduled_bar_proxy",
+            "reference_policy": "decision_completed_close",
+            "rebalance_ordering": "sell_then_canonical_buy"
+          },
+          "stock_price_basis_policy": {
+            "schema_version": "stock_price_basis_authoring.v2",
+            "basis_asof_policy": "retrieval_time",
+            "provider_quote_basis": "provider_split_adjusted",
+            "decision_basis": "provider_split_dividend_adjusted",
+            "execution_transform": "restore_historical_share_units",
+            "source_unit_policy": "split_adjusted_prices_dividends_volume_to_asof.v1",
+            "derived_price_normalization": "simulation_price_grid_half_up.v1"
+          },
+          "corporate_actions": {
+            "schema_version": "corporate_action_policy.v3",
+            "event_clock_policy": "ex_date_open_assumed",
+            "dividends": {
+              "mode": "source_required",
+              "source": "same_provider"
+            },
+            "splits": {
+              "mode": "source_required",
+              "source": "same_provider",
+              "fractional_share_policy": "simulated_cash_in_lieu_at_effective_open"
+            }
+          }
+        },
+        "instrument_terms": [
+          {
+            "symbol": "VOO",
+            "instrument_id": "VOO",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "GLD",
+            "instrument_id": "GLD",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          }
+        ]
       },
       "outputs": {
         "result_contract": "canonical_result_bundle.v1",
@@ -938,22 +1289,22 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "630d7ea4d820a9f29ec0cd324739f83c8d727ece7ed2e2aa5eb2ed282b07d6af",
-        "plan_hash": "994c88d61fae56cae8da193de08d089de3ec2c56c3b9d5940dc54def978b312b"
+        "source_config_hash": "b82645c766c7035638af138842fdbdad5d624375ac066b14daea05a65b0ab64f",
+        "plan_hash": "1dcccf59a7fa6445d937bbb7bea08a5eaeb07d81d000137747d596cd3724f2c7"
       }
     },
     {
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:fixed",
-      "request_hash": "0aa15ff869233cb05776df6330bf0dab054a7709fd10d55a5c596586f14d64ed",
+      "request_hash": "a524f05a627bd253cc112feef9b95182304a3da2813d8ae2bd4d69b0568d8d0f",
       "strategy": {
         "base_strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example",
         "strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "calendar_event_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "7955175e9c070687a90d217b0d6dbf102b8569a541754e6c87c4624e0df2ae3e",
+        "plan_hash": "42ae00e6ce27f1ac58994ab59028dbfa2e3c1bf3fa76e3ddbedcc2d16aeaa332",
         "profile_contract": {
           "profile_id": "calendar_event_portfolio",
           "preset_id": "",
@@ -1051,6 +1402,14 @@
           "warn_combos": 28,
           "hard_cap_combos": 40,
           "estimated_total_combos": 28,
+          "domain_count": 28,
+          "selected_count": 1,
+          "execution_selection": [
+            {
+              "month_week": 1,
+              "weekday": "monday"
+            }
+          ],
           "window_cap_combos": null
         },
         "window": null
@@ -1204,10 +1563,15 @@
         "account": {
           "base_currency": "USD",
           "balance_mode": "normalized_equity",
-          "starting_balance": 100.0,
+          "starting_balance": 1000000.0,
           "position_mode": "netting",
           "account_type": "cash",
-          "leverage_limit": 1.0
+          "leverage_limit": 1.0,
+          "dividend_reinvestment_policy": {
+            "schema_version": "dividend_reinvestment_policy.v1",
+            "mode": "none"
+          },
+          "starting_balance_atoms": "100000000000000"
         },
         "venue": {
           "venue_id": "SIM",
@@ -1254,6 +1618,7 @@
             "short_borrow_rate_annual": 0.0,
             "borrow_day_count": 252
           },
+          "rust_timeout_seconds": 600,
           "price": "close_to_close",
           "liquidity": {
             "max_fill_fraction": 1.0
@@ -1271,7 +1636,73 @@
           "max_gross_exposure": 1,
           "long_short": "long_only",
           "allow_short": false
-        }
+        },
+        "cash_quantity_capability": {
+          "schema_version": "cash_quantity_execution.v4",
+          "model": "cash_spot_quantity",
+          "account_scope": "cash",
+          "position_scope": "long_only_netting",
+          "settlement_scope": "single_currency",
+          "base_currency": "USD",
+          "order_type": "market",
+          "time_in_force": "ioc",
+          "price_basis": "raw_tradable",
+          "price_scale": 2,
+          "quantity_scale": 8,
+          "money_scale": 8,
+          "price_increment": 1,
+          "quantity_increment": 100,
+          "money_increment": 1,
+          "rounding": "round_half_even",
+          "sizing_rounding": "floor_to_quantity_increment",
+          "fee_model": {
+            "kind": "fixed_plus_notional_bps",
+            "fixed_fee_atoms": "0",
+            "notional_bps": 10,
+            "fee_currency": "USD"
+          },
+          "slippage_model": {
+            "kind": "basis_points",
+            "bps": 5
+          },
+          "settlement_currency_source": {
+            "provider": "coinbase",
+            "connector": "coinbase_rust_v1",
+            "canonical_source_id": "settlement_currency",
+            "instrument": "BTC-USD",
+            "currency_field": "currency",
+            "source_identity": "simulation:coinbase-product:BTC-USD:quote-USD"
+          },
+          "raw_price_source": {
+            "basis": "raw_tradable",
+            "instrument_price_field": "close",
+            "execution_price_field": "open",
+            "provider": "coinbase",
+            "connector": "coinbase_rust_v1",
+            "canonical_source_id": "execution_daily",
+            "source_identity": "coinbase_rust_v1:BTC-USD:raw_daily",
+            "corporate_action_policy": "reject_if_unresolved"
+          },
+          "capacity_policy": {
+            "kind": "prior_completed_bar",
+            "quantity_field": "volume",
+            "completed_at_field": "close_timestamp",
+            "source_id_field": "source_id",
+            "identity_field": "source_identity",
+            "max_fills_per_order": 1
+          },
+          "execution_timing": {
+            "mode": "scheduled_bar_proxy"
+          }
+        },
+        "instrument_terms": [
+          {
+            "symbol": "BTC-USD",
+            "instrument_id": "BTC-USD",
+            "settlement_currency": "USD",
+            "corporate_action_status": "none"
+          }
+        ]
       },
       "outputs": {
         "result_contract": "canonical_result_bundle.v1",
@@ -1292,22 +1723,22 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "508e9adb5d7d9ef6dc88ba3e4f6dc6bbd469aaa7c5dee9c37e9abb819eab721c",
-        "plan_hash": "7955175e9c070687a90d217b0d6dbf102b8569a541754e6c87c4624e0df2ae3e"
+        "source_config_hash": "f96709ed99ce469a46c736e1572d17f027e9317ef44fee7a8d22dc95d4e2c98d",
+        "plan_hash": "42ae00e6ce27f1ac58994ab59028dbfa2e3c1bf3fa76e3ddbedcc2d16aeaa332"
       }
     },
     {
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "spy_qqq_monthly_pair_spread_yfinance_example:single_backtest:fixed",
-      "request_hash": "533e08a2612f288bbdc14529d859b2be9a303e612a501901d3dc8ba4972b9109",
+      "request_hash": "74f1aef89719723dd3223b19bc7e302985e66a9729a9e3f37f4dd23620336629",
       "strategy": {
         "base_strategy_id": "spy_qqq_monthly_pair_spread_yfinance_example",
         "strategy_id": "spy_qqq_monthly_pair_spread_yfinance_example:single_backtest:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "pair_spread_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "892689af9f27f900cdb284bc8ee50df430fa773fb372845854b75c1cb7dd9469",
+        "plan_hash": "1d584071dd99d7e57a1228682f876263c7dbae2e9234589b82e25ceae6cdcac2",
         "profile_contract": {
           "profile_id": "pair_spread_portfolio",
           "preset_id": "",
@@ -1380,6 +1811,8 @@
           "warn_combos": null,
           "hard_cap_combos": null,
           "estimated_total_combos": 0,
+          "domain_count": 0,
+          "selected_count": 0,
           "window_cap_combos": null
         },
         "window": null
@@ -1535,10 +1968,21 @@
         "account": {
           "base_currency": "USD",
           "balance_mode": "normalized_equity",
-          "starting_balance": 100.0,
+          "starting_balance": 1000000.0,
           "position_mode": "netting",
           "account_type": "margin",
-          "leverage_limit": 2.0
+          "leverage_limit": 2.0,
+          "dividend_settlement_policy": {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": 30
+          },
+          "dividend_reinvestment_policy": {
+            "schema_version": "dividend_reinvestment_policy.v1",
+            "mode": "none"
+          },
+          "dividend_settlement_provenance": "explicit",
+          "starting_balance_atoms": "1000000000000000"
         },
         "venue": {
           "venue_id": "SIM",
@@ -1598,7 +2042,111 @@
           "max_gross_exposure": 2.0,
           "long_short": "market_neutral",
           "allow_short": true
-        }
+        },
+        "cash_quantity_capability": {
+          "schema_version": "cash_quantity_execution.v5",
+          "model": "stock_margin_quantity",
+          "account_scope": "margin",
+          "position_scope": "signed_netting",
+          "settlement_scope": "single_currency",
+          "base_currency": "USD",
+          "order_type": "market",
+          "time_in_force": "ioc",
+          "price_basis": "raw_tradable",
+          "price_scale": 3,
+          "quantity_scale": 6,
+          "money_scale": 9,
+          "price_increment": 1,
+          "quantity_increment": 1000000,
+          "money_increment": 1,
+          "rounding": "round_half_even",
+          "sizing_rounding": "floor_to_quantity_increment",
+          "fee_model": {
+            "kind": "fixed_plus_notional_bps",
+            "fixed_fee_atoms": "0",
+            "notional_bps": 10,
+            "fee_currency": "USD"
+          },
+          "slippage_model": {
+            "kind": "basis_points",
+            "bps": 5
+          },
+          "settlement_currency_source": {
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "settlement_currency",
+            "instrument": "SPY",
+            "currency_field": "currency",
+            "source_identity": "simulation:yfinance:portfolio:quote-USD"
+          },
+          "raw_price_source": {
+            "basis": "raw_tradable",
+            "instrument_price_field": "close",
+            "execution_price_field": "close",
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "execution_daily",
+            "source_identity": "yfinance_v1:stock_margin:provider_split_adjusted_identity_no_splits",
+            "corporate_action_policy": "reject_if_unresolved"
+          },
+          "capacity_policy": {
+            "kind": "prior_completed_bar",
+            "quantity_field": "volume",
+            "completed_at_field": "close_timestamp",
+            "source_id_field": "source_id",
+            "identity_field": "source_identity",
+            "max_fills_per_order": 1
+          },
+          "execution_timing": {
+            "mode": "scheduled_bar_proxy",
+            "reference_policy": "previous_completed_close",
+            "rebalance_ordering": "reduce_then_short_then_long"
+          },
+          "stock_price_basis_policy": {
+            "schema_version": "stock_price_basis_authoring.v1",
+            "provider_quote_basis": "provider_split_adjusted",
+            "decision_basis": "provider_split_dividend_adjusted",
+            "execution_transform": "identity_if_no_splits",
+            "basis_asof_policy": "retrieval_time"
+          },
+          "corporate_actions": {
+            "schema_version": "corporate_action_policy.v2",
+            "event_clock_policy": "ex_date_open_assumed",
+            "dividends": {
+              "mode": "source_required",
+              "source": "same_provider"
+            },
+            "splits": {
+              "mode": "verified_none",
+              "source": "same_provider"
+            }
+          },
+          "stock_margin_policy": {
+            "schema_version": "stock_margin_policy.v1",
+            "initial_margin_ratio": 0.5,
+            "maintenance_margin_ratio": 0.25,
+            "short_sale_proceeds": "restricted",
+            "short_borrow_rate_annual": 0.0,
+            "borrow_day_count": 252,
+            "borrow_clock": "held_short_each_financial_session_close",
+            "borrow_availability": "assumed_available",
+            "borrow_cost_status": "not_modeled_zero_input"
+          }
+        },
+        "instrument_terms": [
+          {
+            "symbol": "SPY",
+            "instrument_id": "SPY",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "QQQ",
+            "instrument_id": "QQQ",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          }
+        ]
       },
       "outputs": {
         "result_contract": "canonical_result_bundle.v1",
@@ -1620,22 +2168,22 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "caa06b4db37d19252a15153b47127d3bf41878e8bf4491aba95406662cbe3b55",
-        "plan_hash": "892689af9f27f900cdb284bc8ee50df430fa773fb372845854b75c1cb7dd9469"
+        "source_config_hash": "13db42b9722184f810f9969536ac25df30c9565d15110eec7a593abcbafd00c8",
+        "plan_hash": "1d584071dd99d7e57a1228682f876263c7dbae2e9234589b82e25ceae6cdcac2"
       }
     },
     {
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example:single_backtest:fixed",
-      "request_hash": "707245d3a0128e7630f8f5b72879a26f9a3a159dd7f8debbf984543bc9ca820f",
+      "request_hash": "e43a5c190e81a20757bea64a882ef26f884703ffa338f03051c8964ffdf090b8",
       "strategy": {
         "base_strategy_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example",
         "strategy_id": "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example:single_backtest:fixed",
         "strategy_mode_id": "multi_asset_portfolio",
         "strategy_profile_id": "multi_leg_event_portfolio",
         "strategy_preset_id": null,
-        "plan_hash": "37d0b1d4904d337837e2a5d0265777061460b567957e2057cc477bee36faa8cc",
+        "plan_hash": "d834714071d0a1dac8382c276443e70c5bca49acd200eefa7c0ef705a6d0760e",
         "profile_contract": {
           "profile_id": "multi_leg_event_portfolio",
           "preset_id": "",
@@ -1711,6 +2259,8 @@
           "warn_combos": null,
           "hard_cap_combos": null,
           "estimated_total_combos": 0,
+          "domain_count": 0,
+          "selected_count": 0,
           "window_cap_combos": null
         },
         "window": null
@@ -1868,10 +2418,21 @@
         "account": {
           "base_currency": "USD",
           "balance_mode": "normalized_equity",
-          "starting_balance": 100.0,
+          "starting_balance": 1000000.0,
           "position_mode": "netting",
           "account_type": "cash",
-          "leverage_limit": 1.0
+          "leverage_limit": 1.0,
+          "dividend_settlement_policy": {
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": 30
+          },
+          "dividend_reinvestment_policy": {
+            "schema_version": "dividend_reinvestment_policy.v1",
+            "mode": "none"
+          },
+          "dividend_settlement_provenance": "explicit",
+          "starting_balance_atoms": "1000000000000000"
         },
         "venue": {
           "venue_id": "SIM",
@@ -1945,7 +2506,106 @@
           "max_gross_exposure": 1.0,
           "long_short": "long_only",
           "allow_short": false
-        }
+        },
+        "cash_quantity_capability": {
+          "schema_version": "cash_quantity_execution.v4",
+          "model": "cash_spot_quantity",
+          "account_scope": "cash",
+          "position_scope": "long_only_netting",
+          "settlement_scope": "single_currency",
+          "base_currency": "USD",
+          "order_type": "market",
+          "time_in_force": "ioc",
+          "price_basis": "raw_tradable",
+          "price_scale": 3,
+          "quantity_scale": 6,
+          "money_scale": 9,
+          "price_increment": 1,
+          "quantity_increment": 1000000,
+          "money_increment": 1,
+          "rounding": "round_half_even",
+          "sizing_rounding": "floor_to_quantity_increment",
+          "fee_model": {
+            "kind": "fixed_plus_notional_bps",
+            "fixed_fee_atoms": "0",
+            "notional_bps": 10,
+            "fee_currency": "USD"
+          },
+          "slippage_model": {
+            "kind": "basis_points",
+            "bps": 5
+          },
+          "settlement_currency_source": {
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "settlement_currency",
+            "instrument": "portfolio",
+            "currency_field": "currency",
+            "source_identity": "simulation:yfinance:portfolio:quote-USD"
+          },
+          "raw_price_source": {
+            "basis": "raw_tradable",
+            "instrument_price_field": "close",
+            "execution_price_field": "close",
+            "provider": "yfinance",
+            "connector": "yfinance_v1",
+            "canonical_source_id": "execution_daily",
+            "source_identity": "yfinance_v1:portfolio:provider_split_adjusted_identity_no_splits",
+            "corporate_action_policy": "reject_if_unresolved"
+          },
+          "capacity_policy": {
+            "kind": "prior_completed_bar",
+            "quantity_field": "volume",
+            "completed_at_field": "close_timestamp",
+            "source_id_field": "source_id",
+            "identity_field": "source_identity",
+            "max_fills_per_order": 1
+          },
+          "execution_timing": {
+            "mode": "scheduled_bar_proxy",
+            "reference_policy": "previous_completed_close",
+            "rebalance_ordering": "sell_then_canonical_buy"
+          },
+          "stock_price_basis_policy": {
+            "schema_version": "stock_price_basis_authoring.v1",
+            "basis_asof_policy": "retrieval_time",
+            "provider_quote_basis": "provider_split_adjusted",
+            "decision_basis": "provider_split_dividend_adjusted",
+            "execution_transform": "identity_if_no_splits"
+          },
+          "corporate_actions": {
+            "schema_version": "corporate_action_policy.v2",
+            "event_clock_policy": "ex_date_open_assumed",
+            "dividends": {
+              "mode": "source_required",
+              "source": "same_provider"
+            },
+            "splits": {
+              "mode": "source_required",
+              "source": "same_provider"
+            }
+          }
+        },
+        "instrument_terms": [
+          {
+            "symbol": "QQQ",
+            "instrument_id": "QQQ",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "TLT",
+            "instrument_id": "TLT",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          },
+          {
+            "symbol": "GLD",
+            "instrument_id": "GLD",
+            "settlement_currency": "USD",
+            "corporate_action_status": "stock_basis_action_evidence"
+          }
+        ]
       },
       "outputs": {
         "result_contract": "canonical_result_bundle.v1",
@@ -1967,8 +2627,8 @@
       },
       "lineage": {
         "source_schema_version": "strategy_run",
-        "source_config_hash": "72eccae8f5371601067c30abbff924401ff9ecefb9072f3f9e8c0823ed46ca16",
-        "plan_hash": "37d0b1d4904d337837e2a5d0265777061460b567957e2057cc477bee36faa8cc"
+        "source_config_hash": "8a1d76ef444fb87e10c6d4f124fe7c51bb94a81e491432a3de9e547852c43e5f",
+        "plan_hash": "d834714071d0a1dac8382c276443e70c5bca49acd200eefa7c0ef705a6d0760e"
       }
     }
   ]

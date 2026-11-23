@@ -132,10 +132,19 @@ fn verified_cycles(
         let v:Value=serde_json::from_str(io::text(row,"canonical_payload")?).map_err(|e|e.to_string())?;
         let id=io::text(row,"stable_event_id")?;let kind=io::text(row,"event_kind")?;
         let time=row_atom(row,"effective_time_decimal")?;let sequence=row_atom(row,"sequence_decimal")?;
+        let row_fill_id = row
+            .get("fill_id")
+            .ok_or("cash financial event missing fill_id")?;
+        let row_time = row
+            .get("effective_time_decimal")
+            .ok_or("cash financial event missing effective_time_decimal")?;
+        let row_sequence = row
+            .get("sequence_decimal")
+            .ok_or("cash financial event missing sequence_decimal")?;
         if !seen.insert(id.to_owned()) || v["schema"]!="cash_financial_event.v1"
             || v["event_id"].as_str()!=Some(id) || v["event_kind"].as_str()!=Some(kind)
-            || v["effective_time_decimal"]!=row["effective_time_decimal"] || v["sequence_decimal"]!=row["sequence_decimal"]
-            || v["fill_id"]!=row["fill_id"] || previous.is_some_and(|p| (time,sequence)<=p) {
+            || v["effective_time_decimal"]!=*row_time || v["sequence_decimal"]!=*row_sequence
+            || v["fill_id"]!=*row_fill_id || previous.is_some_and(|p| (time,sequence)<=p) {
             return Err("cash financial event identity/order differs".into());
         }
         previous=Some((time,sequence));
@@ -305,6 +314,105 @@ mod tests {
         assert!(dividend_income(&events,&invalid,&[(1,0),(2,2),(3,2)],&scales,"not_modeled",1).is_err());
         assert!(dividend_income(&events,&vals,&[(1,0),(2,2),(3,2)],&scales,"unknown",1).is_err());
     }
+
+    #[test]
+    fn h13_verified_cycles_missing_fill_id_and_single_position_i64_min_neg_return_err() {
+        let source = SavedSource {
+            identity: crate::composition::SourceIdentity {
+                run_id: "r1".into(),
+                candidate_id: "c1".into(),
+                parameter_hash: "p1".into(),
+                result_hash: "h1".into(),
+                data_version: "d1".into(),
+            },
+            weight_bps: 10_000,
+            valuation_currency: "USD".into(),
+            period_seconds: 86_400,
+            calendar_id: "XNYS".into(),
+            execution_stream_id: "exec".into(),
+            symbols: vec!["AAPL".into()],
+            daily: true,
+            tables: BTreeMap::new(),
+            cash: Some(super::super::CashSourceMetadata {
+                request_id: "req1".into(),
+                request_hash: "rh1".into(),
+                source_content_hash: "sh1".into(),
+                money_scale: 2,
+                opening_cash_atoms: "10000".into(),
+                final_nav_atoms: "10000".into(),
+                tax_policy: "not_modeled".into(),
+                trade_summary: json!({"available": true, "completed_count": 0, "winning_count": 0, "completed_net_realized_atoms": "0"}),
+                single_spec: Some(super::super::CashSingleSpec {
+                    money_scale: 2,
+                    price_scale: 2,
+                    quantity_scale: 0,
+                    money_increment: 1,
+                    price_increment: 1,
+                    quantity_increment: 1,
+                }),
+            }),
+            perpetual: None,
+        };
+        // Missing `fill_id` column in financial event row must return Err, not panic.
+        let event_without_fill_id = row(json!({
+            "event_order": 1,
+            "stable_event_id": "ev1",
+            "event_kind": "mark",
+            "effective_time_decimal": "1000000",
+            "sequence_decimal": "1",
+            "canonical_payload": json!({
+                "schema": "cash_financial_event.v1",
+                "event_id": "ev1",
+                "event_kind": "mark",
+                "effective_time_decimal": "1000000",
+                "sequence_decimal": "1",
+                "fill_id": null
+            }).to_string()
+        }));
+        let err = verified_cycles(
+            &source,
+            &[],
+            &[event_without_fill_id],
+            &json!({}),
+            "ph",
+            "fh",
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("fill_id"), "{err}");
+
+        // `Sell` with `quantity_atoms = i64::MIN` must return overflow Err, not panic on `* -1`.
+        let proj_row = row(json!({
+            "record_kind": "fill",
+            "projection_json": json!({
+                "fill_id": "f1",
+                "instrument": "AAPL",
+                "side": "Sell",
+                "quantity_atoms": i64::MIN.to_string(),
+                "position_quantity_atoms": "0",
+                "cycle_id": "cyc1"
+            }).to_string()
+        }));
+        let ev_row = row(json!({
+            "event_kind": "fill",
+            "effective_time_decimal": "1000000",
+            "sequence_decimal": "1",
+            "canonical_payload": json!({"event_id": "f1"}).to_string()
+        }));
+        let val_row = row(json!({
+            "position_quantity_atoms": "0",
+            "position_basis_atoms": "0",
+            "entry_fee_pool_atoms": "0",
+            "market_value_atoms": "0",
+            "unrealized_atoms": "0",
+            "receivable_atoms": "0",
+            "mark_price_atoms": "100",
+            "source_row_id": "s1"
+        }));
+        let err = single_position_views(&source, &[val_row], &[ev_row], &[proj_row], &[(1_000_000, 1)])
+            .unwrap_err();
+        assert!(err.contains("overflow"), "{err}");
+    }
 }
 
 /// Reconstruct per-observation, per-cycle attribution from the already
@@ -458,7 +566,12 @@ fn single_position_views(d:&SavedSource, valuations:&[Row], events:&[Row], proje
                 let id=v["event_id"].as_str().ok_or("single financial fill id missing")?;
                 let fill=fills.remove(id).ok_or("single financial fill projection missing")?;
                 if fill["instrument"].as_str()!=Some(symbol.as_str()) {return Err("single financial fill instrument differs".into());}
-                let delta=atom(&fill,"quantity_atoms")? * match fill["side"].as_str(){Some("Buy")=>1,Some("Sell")=>-1,_=>return Err("single fill side invalid".into())};
+                let qty = atom(&fill, "quantity_atoms")?;
+                let delta = match fill["side"].as_str() {
+                    Some("Buy") => qty,
+                    Some("Sell") => qty.checked_neg().ok_or("single quantity overflow")?,
+                    _ => return Err("single fill side invalid".into()),
+                };
                 quantity=quantity.checked_add(delta).ok_or("single quantity overflow")?;
                 if quantity<0 || atom(&fill,"position_quantity_atoms")?!=quantity {return Err("single fill position transition differs".into());}
                 cycle=if quantity==0 {None} else {Some(fill["cycle_id"].as_str().ok_or("single active cycle missing")?.to_owned())};

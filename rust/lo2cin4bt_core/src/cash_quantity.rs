@@ -488,8 +488,10 @@ impl CashQuantityReducer {
         self.cash = self.wallet.cash();
         let before_cash = self.cash;
         self.apply_non_duplicate(&event)?;
-        let market_value = if self.position.quantity == 0 { Some(0) } else {
-            self.position.mark.map(|mark| self.mark_value(mark)).transpose()?
+        let market_value = if self.position.quantity == 0 {
+            Some(0)
+        } else {
+            self.position.mark.and_then(|mark| self.mark_value(mark).ok())
         };
         self.wallet.sync(&self.config.identity.instrument, self.cash, market_value,
             self.corporate_action_receivable_atoms, event.envelope().sequence)?;
@@ -604,7 +606,7 @@ impl CashQuantityReducer {
                 }
             }
             let envelope = event.envelope();
-            if envelope.event_id.is_empty() || envelope.effective_time < 0 {
+            if envelope.event_id.is_empty() {
                 return Err(ReducerError::InvalidValue("event_envelope"));
             }
             if let (Some(previous_time), Some(previous_sequence)) =
@@ -1007,9 +1009,8 @@ impl CashQuantityReducer {
                         self.cash=cash;self.position.gross_basis=basis;self.position.entry_fee_pool=fee;self.position.realized=realized;
                         self.position.quantity = quantity;
                         self.position.mark = mark;
-                        if quantity==0 && self.position.cycle_id.is_some() {
-                            self.position.cycle_id=None;
-                            self.position.closed_cycle_count=self.position.closed_cycle_count.checked_add(1).ok_or(ReducerError::Overflow)?;
+                        if quantity == 0 && self.position.cycle_id.is_some() {
+                            self.close_active_cycle(false)?;
                         }
                     },
                     _ => return Err(ReducerError::InvalidValue("corporate_action_kind")),
@@ -1032,6 +1033,25 @@ impl CashQuantityReducer {
     }
 
 
+    fn close_active_cycle(&mut self, clear_mark: bool) -> Result<Option<u64>, ReducerError> {
+        let Some(cycle) = self.position.cycle_id.take() else {
+            return Ok(None);
+        };
+        self.position.closed_cycle_count = self
+            .position
+            .closed_cycle_count
+            .checked_add(1)
+            .ok_or(ReducerError::Overflow)?;
+        self.position.last_closed_cycle = Some(cycle);
+        if self.sink.is_none() {
+            self.position.closed_cycles.push(cycle);
+        }
+        if clear_mark {
+            self.position.mark = None;
+        }
+        Ok(Some(cycle))
+    }
+
     fn mark_value(&self, mark:Atom)->Result<Atom,ReducerError> {
         if self.wallet.stock_policy()?.is_some() {crate::stock_margin::signed_value(mark,self.position.quantity,&self.config.scales)}
         else {price_quantity_to_money(mark,self.position.quantity,&self.config.scales)}
@@ -1045,10 +1065,9 @@ impl CashQuantityReducer {
         self.cash=fill.cash;self.position.quantity=fill.quantity;self.position.gross_basis=fill.basis;self.position.entry_fee_pool=fill.fees;
         self.position.realized=add(self.position.realized,fill.realized_delta)?;
         if fill.closes_cycle {
-            let id=self.position.cycle_id.ok_or(ReducerError::InvalidValue("signed_cycle_missing"))?;
-            self.position.cycle_id=None;self.position.closed_cycle_count=self.position.closed_cycle_count.checked_add(1).ok_or(ReducerError::Overflow)?;
-            self.position.last_closed_cycle=Some(id);if self.sink.is_none() {self.position.closed_cycles.push(id);}
             // Keep the last published causal mark for a separate opposite cycle.
+            self.close_active_cycle(false)?
+                .ok_or(ReducerError::InvalidValue("signed_cycle_missing"))?;
         }
         Ok(())
     }
@@ -1134,28 +1153,13 @@ impl CashQuantityReducer {
                 .ok_or(ReducerError::Overflow)?,
         )?;
         let closes_cycle = new_quantity == 0;
-        let closed_cycle = if closes_cycle {
-            self.position.cycle_id
-        } else {
-            None
-        };
         self.cash = new_cash;
         self.position.quantity = new_quantity;
         self.position.gross_basis = if closes_cycle { 0 } else { new_gross_basis };
         self.position.entry_fee_pool = if closes_cycle { 0 } else { new_entry_fee_pool };
         self.position.realized = new_realized;
-        if let Some(cycle) = closed_cycle {
-            self.position.cycle_id = None;
-            self.position.closed_cycle_count = self
-                .position
-                .closed_cycle_count
-                .checked_add(1)
-                .ok_or(ReducerError::Overflow)?;
-            self.position.last_closed_cycle = Some(cycle);
-            if self.sink.is_none() {
-                self.position.closed_cycles.push(cycle);
-            }
-            self.position.mark = None;
+        if closes_cycle && self.position.cycle_id.is_some() {
+            self.close_active_cycle(true)?;
         }
         Ok(())
     }
@@ -1373,7 +1377,7 @@ impl CashQuantityReducer {
                 return Err(ReducerError::Causality);
             }
         }
-        if envelope.event_id.is_empty() || envelope.effective_time < 0 {
+        if envelope.event_id.is_empty() {
             return Err(ReducerError::InvalidValue("event_envelope"));
         }
         Ok(())
@@ -1657,7 +1661,44 @@ mod financial_event_contract_tests {
         let canonical = serde_jcs::to_string(&reducer.to_financial_event(&mark)).unwrap();
         assert_eq!(
             canonical,
-            r#"{"domain_key":"exec-1:candidate-1:account-1:event:mark-1","effective_time_decimal":"1","event_id":"mark-1","event_kind":"mark","fee_decimal":"0","fill_id":null,"price_decimal":"76169","quantity_decimal":"0","schema":"cash_financial_event.v1","scope_key":"exec-1:candidate-1:account-1","sequence_decimal":"1","side":""}"#
+            r#"{"domain_key":"exec-1:candidate-1:account-1:event:mark-1","effective_time_decimal":"1","event_id":"mark-1","event_kind":"mark","fee_decimal":"0","fill_id":null,"instrument":"SPY","price_decimal":"76169","quantity_decimal":"0","schema":"cash_financial_event.v1","scope_key":"exec-1:candidate-1:account-1","sequence_decimal":"1","side":""}"#
+        );
+    }
+
+    #[test]
+    fn overflowing_mark_marks_valuation_unavailable_without_aborting_apply() {
+        let mut r = reducer();
+        r.apply(ReducerEvent::AcceptedOrder {
+            envelope: envelope("accept-1", 1),
+            order_id: "order-1".into(),
+            side: Side::Buy,
+            requested_quantity: 10,
+            cash_budget_limit_atoms: None,
+            order_metadata: None,
+        })
+        .unwrap();
+        r.apply(ReducerEvent::Fill {
+            envelope: envelope("fill-1", 2),
+            order_id: "order-1".into(),
+            fill_id: "fill-1".into(),
+            quantity: 10,
+            price: 10_000,
+            fee: 0,
+        })
+        .unwrap();
+        r.apply(ReducerEvent::Mark {
+            envelope: envelope("mark-overflow", 3),
+            price: Some(i64::MAX),
+        })
+        .expect("overflowing mark must not abort reducer apply");
+        let snapshot = r.snapshot();
+        assert_eq!(snapshot.position.quantity, 10);
+        assert_eq!(
+            snapshot.valuation,
+            super::ValuationSnapshot::Unavailable {
+                cash: 900_000,
+                reason: "mark_precision_or_overflow",
+            }
         );
     }
 }
@@ -1793,5 +1834,129 @@ mod composition_split_resolution_tests {
         let (qty,credit,basis,fee)=verified_split_resolution(15_379_000_000,1_030_090_270_000_000,1_030_090_270_000,&action,&spec,||Ok(false)).unwrap();
         assert_eq!((qty,credit,basis,fee),(7_689_000_000,80_110_000_000,66_980_315_365,66_980_315));
         assert_eq!(credit-basis-fee,13_062_704_320);
+    }
+
+    #[test]
+    fn reverse_split_cash_in_lieu_closing_to_zero_records_closed_cycle_id_and_projection() {
+        let identity = ReducerIdentity {
+            execution_id: "exec-split".into(),
+            candidate_id: "cand-split".into(),
+            account_id: "acct-split".into(),
+            strategy_id: "strat-split".into(),
+            base_currency: "USD".into(),
+            instrument: "AAA".into(),
+        };
+        let config = ReducerConfig {
+            scales: ScaleSpec {
+                money_scale: 2,
+                price_scale: 2,
+                quantity_scale: 0,
+                money_increment: 1,
+                price_increment: 1,
+                quantity_increment: 1,
+            },
+            initial_cash: 100_00,
+            identity: identity.clone(),
+        };
+        let env = |id: &str, t: i64, seq: u64| EventEnvelope {
+            event_id: id.into(),
+            effective_time: t,
+            sequence: seq,
+            identity: identity.clone(),
+        };
+        let split_action: cash_event_sink::CorporateActionPayloadV1 =
+            serde_json::from_value(serde_json::json!({
+                "kind": "split",
+                "source_action_id": "row-2::split",
+                "source_row_id": "row-2",
+                "per_share_money_atoms": null,
+                "split_numerator": 1,
+                "split_denominator": 2,
+                "eligible_quantity_atoms": "1",
+                "simulation_resolution": {
+                    "policy": "simulated_cash_in_lieu_at_effective_open",
+                    "price_atoms": 60_00,
+                    "price_scale": 2,
+                    "source_row_id": "row-2"
+                }
+            }))
+            .unwrap();
+
+        // 1. In-memory mode: closed_cycles vector records cycle 1.
+        let mut mem_reducer = CashQuantityReducer::new(config.clone()).unwrap();
+        mem_reducer
+            .apply(ReducerEvent::AcceptedOrder {
+                envelope: env("o1", 10, 1),
+                order_id: "ord-1".into(),
+                side: Side::Buy,
+                requested_quantity: 1,
+                cash_budget_limit_atoms: None,
+                order_metadata: None,
+            })
+            .unwrap();
+        mem_reducer
+            .apply(ReducerEvent::Fill {
+                envelope: env("f1", 20, 2),
+                fill_id: "fill-1".into(),
+                order_id: "ord-1".into(),
+                quantity: 1,
+                price: 50_00,
+                fee: 0,
+            })
+            .unwrap();
+        assert_eq!(mem_reducer.position().cycle_id, Some(1));
+        mem_reducer
+            .apply(ReducerEvent::CorporateAction {
+                envelope: env("ca1", 30, 3),
+                action: split_action.clone(),
+            })
+            .unwrap();
+        assert_eq!(mem_reducer.position().quantity, 0);
+        assert_eq!(mem_reducer.position().cycle_id, None);
+        assert_eq!(mem_reducer.position().closed_cycles, vec![1]);
+        assert_eq!(mem_reducer.snapshot().closed_cycle_count, 1);
+        assert_eq!(mem_reducer.cash(), 80_00);
+
+        // 2. Sink mode: display_projection emits matching closed_cycle_id = "1" and completed = true.
+        let dir = tempfile::tempdir().unwrap();
+        let sink_path = dir.path().join("split_close.sqlite3");
+        let sink = CashEventSink::open(&sink_path, cash_event_sink::RetentionMode::Full).unwrap();
+        let mut sink_reducer = CashQuantityReducer::new_with_sink(config, sink).unwrap();
+        sink_reducer
+            .apply(ReducerEvent::AcceptedOrder {
+                envelope: env("o1", 10, 1),
+                order_id: "ord-1".into(),
+                side: Side::Buy,
+                requested_quantity: 1,
+                cash_budget_limit_atoms: None,
+                order_metadata: None,
+            })
+            .unwrap();
+        sink_reducer
+            .apply(ReducerEvent::Fill {
+                envelope: env("f1", 20, 2),
+                fill_id: "fill-1".into(),
+                order_id: "ord-1".into(),
+                quantity: 1,
+                price: 50_00,
+                fee: 0,
+            })
+            .unwrap();
+        sink_reducer
+            .apply(ReducerEvent::CorporateAction {
+                envelope: env("ca1", 30, 3),
+                action: split_action,
+            })
+            .unwrap();
+        drop(sink_reducer);
+        let reader = CashEventSink::open(&sink_path, cash_event_sink::RetentionMode::Full).unwrap();
+        let projections = reader.stream_display_projection(0, 10).unwrap();
+        let split_proj = projections
+            .iter()
+            .find(|(_, id, _)| id == "ca1")
+            .and_then(|(_, _, proj)| proj.as_ref())
+            .expect("split event display projection must exist");
+        assert_eq!(split_proj["completed"], serde_json::json!(true));
+        assert_eq!(split_proj["closed_cycle_id"], serde_json::json!("1"));
     }
 }

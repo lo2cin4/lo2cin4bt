@@ -57,11 +57,65 @@ def test_decorate_run_loads_canonical_strategy_snapshot_for_selector_identity(
             {
                 "schema_version": "strategy_run",
                 "platform": {
+                    "strategy_mode_id": "multi_asset_portfolio",
                     "workflow_id": "parameter_matrix",
                     "run_type": "example",
                     "display_label": "BTC-USD | Monthly Nth Weekday Same Session | Coinbase | Example",
                 },
-                "data": {"provider": "coinbase"},
+                "data": {
+                    "provider": "coinbase",
+                    "bar_time": {
+                        "schema_version": "bar_time_contract.v1",
+                        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+                        "session_model": {
+                            "calendar_id": "CRYPTO_24_7",
+                            "timezone": "UTC",
+                            "session_scope": "24x7",
+                            "session_label_policy": "utc_date",
+                            "non_session_bar_policy": "reject",
+                        },
+                        "timestamp_model": {
+                            "time_standard": "UTC",
+                            "precision": "nanosecond",
+                            "clock": "historical_available_time",
+                            "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence",
+                        },
+                        "price_model": {
+                            "price_basis": "raw",
+                            "corporate_action_policy": "separate_events",
+                        },
+                        "streams": [
+                            {
+                                "stream_id": "execution_daily",
+                                "role": "execution",
+                                "source": {
+                                    "kind": "external",
+                                    "provider_id": "coinbase",
+                                },
+                                "bar_spec": {
+                                    "aggregation": "time",
+                                    "step": 1,
+                                    "unit": "day",
+                                    "price_type": "last",
+                                    "alignment": "session_open",
+                                },
+                                "timestamp_semantics": {
+                                    "timestamp_convention": "bar_close",
+                                    "interval_boundary": "left_open_right_closed",
+                                    "bar_open_time_column": "bar_open_timestamp",
+                                    "bar_close_time_column": "bar_close_timestamp",
+                                    "available_time_column": "available_timestamp",
+                                    "session_label_column": "session_label",
+                                    "availability_policy": "bar_close",
+                                },
+                            }
+                        ],
+                    },
+                    "stream_binding": {
+                        "execution_stream_id": "execution_daily",
+                        "decision_stream_id": "execution_daily",
+                    },
+                },
                 "universe": {"symbols": ["BTC-USD"]},
             }
         ),
@@ -969,6 +1023,7 @@ def test_candidate_detail_uses_persisted_matrix_without_forced_rebuild() -> None
     from types import SimpleNamespace
 
     service = object.__new__(AppAPIService)
+    service._cash_ledger_projection = lambda _run_id, _candidate_id=None: None  # noqa: SLF001
     calls = []
     persisted = {"rows": [{"backtest_id": "candidate-1"}]}
     service.payloads = SimpleNamespace(
@@ -1068,7 +1123,7 @@ def test_backtest_detail_route_preserves_typed_unavailable_reason(
     monkeypatch.setattr(
         app.state.app_service,
         "backtest_detail_initial",
-        lambda _run_id, _backtest_id: (_ for _ in ()).throw(
+        lambda _run_id, _backtest_id, **_kwargs: (_ for _ in ()).throw(
             BacktestDetailUnavailableError(
                 "detail_unavailable", "detail_unavailable: source rows are missing"
             )

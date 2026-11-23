@@ -26,7 +26,7 @@ use crate::engine_runtime::{
 };
 use crate::market_data_kernel::{
     reference_is_fresh, replay_market_data_bundle_v3_with_consumer, MarketDataBundleV3,
-    MarketDataBundleV3ReplayBatchConsumer, MarketDataBundleV3ReplayInput, TableSpec,
+    MarketDataBundleV3ReplayBatchConsumer, MarketDataBundleV3ReplayInput, ReferenceStream, TableSpec,
 };
 use crate::runtime_coverage::{
     CoverageDecisionFactV1, CoverageStreamFactsV1, RuntimeCoverageFactsV1,
@@ -124,6 +124,37 @@ pub(crate) struct RuntimeMarketDataBundle {
     _source_spill_lease: Option<Arc<ReplaySpillStorage>>,
     _execution_spill_lease: Option<Arc<ReplaySpillStorage>>,
     _reference_spill_lease: Option<Arc<ReplaySpillStorage>>,
+}
+
+fn condition_unknown_at_warmup(condition: &serde_json::Value, values: &BTreeMap<String, Option<f64>>) -> bool {
+    for key in ["all", "any"] {
+        if let Some(children) = condition.get(key).and_then(serde_json::Value::as_array) {
+            return !children.is_empty() && children.iter().all(|child| condition_unknown_at_warmup(child, values));
+        }
+    }
+    if let Some(child) = condition.get("not") { return condition_unknown_at_warmup(child, values); }
+    let Some(field) = condition.get("field").and_then(serde_json::Value::as_str) else { return false; };
+    let Some(left) = values.get(field) else { return false; };
+    let left_missing = left.is_none_or(|value| !value.is_finite());
+    if let Some(right) = condition.get("right_field").and_then(serde_json::Value::as_str) {
+        let Some(right) = values.get(right) else { return false; };
+        return left_missing || right.is_none_or(|value| !value.is_finite());
+    }
+    left_missing
+}
+
+fn verify_previous_session_labels(sessions: &[String], destination: &str, source: &str) -> Result<(), String> {
+    let index = match sessions.binary_search_by(|label| label.as_str().cmp(destination)) {
+        Ok(index) => index,
+        Err(index) if index < sessions.len() => index,
+        Err(_) => return Err(format!("previous source session proof: destination outside source coverage: {destination}")),
+    };
+    let previous = index.checked_sub(1).and_then(|i| sessions.get(i))
+        .ok_or_else(|| format!("previous source session proof: no prior sealed session for {destination}"))?;
+    if previous != source {
+        return Err(format!("previous source session proof: expected {previous}, selected {source} for {destination}"));
+    }
+    Ok(())
 }
 
 /// Opaque proof capability issued only after the sealed v3 reference-derived
@@ -477,8 +508,14 @@ impl RuntimeMarketDataBundle {
             return Err("perpetual_account_not_supported: perpetual bundle cannot execute through cash or normalized margin".to_string());
         }
         validate_v3_reference_identity_binding(request, manifest)?;
-        let wanted_table_ids = runtime_table_ids(manifest)?;
-        let mut replay_frames = RuntimeReplayFrameCollector::new(wanted_table_ids);
+        let requires_previous_source_session_proof = request
+            .simulation
+            .risk
+            .get("requires_previous_source_session_proof")
+            .is_some();
+        let replay_tables =
+            RuntimeReplayTables::from_manifest(manifest, requires_previous_source_session_proof)?;
+        let mut replay_frames = RuntimeReplayFrameCollector::new(replay_tables.table_ids());
         replay_frames.control = control;
         replay_frames.fanout = fanout;
         replay_market_data_bundle_v3_with_consumer(
@@ -528,15 +565,10 @@ impl RuntimeMarketDataBundle {
             && execution_stream.row_key_kind == MarketDataIndexKind::SessionLabel {
             Some(request.workflow.window.as_ref().ok_or("stock margin financial window missing")?.start.as_str())
         } else { None };
-        let execution_frame = replay_frames.take(&manifest.tables.execution_rows.table_id)?;
+        let execution_frame = replay_frames.take(&replay_tables.execution_rows.table_id)?;
         counts.execution_table_read_count += 1;
         let symbols = manifest.execution_stream.symbols.clone();
-        let session_table = manifest
-            .tables
-            .session_windows
-            .get(&manifest.execution_stream.session_window_table)
-            .ok_or_else(|| "v3 runtime execution session table is missing".to_string())?;
-        let session_frame = replay_frames.take(&session_table.table_id)?;
+        let session_frame = replay_frames.take(&replay_tables.execution_sessions.table_id)?;
         counts.session_table_read_count += 1;
         let session_windows = runtime_source_phase(control, "session_windows", || {
             session_windows_from_frame(&session_frame)
@@ -602,10 +634,8 @@ impl RuntimeMarketDataBundle {
         let eligibility_mapping = if manifest.reference_streams.is_empty() {
             None
         } else {
-            let table = manifest
-                .tables
+            let table = replay_tables
                 .eligibility_mapping
-                .as_ref()
                 .ok_or_else(|| "v3 runtime eligibility_mapping table is missing".to_string())?;
             let frame = match replay_frames.take(&table.table_id) {
                 Ok(frame) => frame,
@@ -615,7 +645,7 @@ impl RuntimeMarketDataBundle {
             counts.eligibility_table_read_count += 1;
             Some(frame)
         };
-        let reference_projection_context = eligibility_mapping
+        let mut reference_projection_context = eligibility_mapping
             .as_ref()
             .map(|mapping| {
                 runtime_source_phase(control, "reference_projection_context", || {
@@ -624,18 +654,26 @@ impl RuntimeMarketDataBundle {
             })
             .transpose()?;
         drop(eligibility_mapping);
+        if requires_previous_source_session_proof {
+            let context = reference_projection_context.as_mut()
+                .ok_or("previous source session proof lacks reference projection context")?;
+            for (window_key, table) in &replay_tables.source_sessions {
+                let mut labels = if table.table_id == replay_tables.execution_sessions.table_id {
+                    session_windows.iter().map(|window| window.session_label.clone()).collect::<Vec<_>>()
+                } else {
+                    let frame = replay_frames.take(&table.table_id)?;
+                    counts.session_table_read_count += 1;
+                    session_windows_from_frame(&frame)?.into_iter().map(|window| window.session_label).collect::<Vec<_>>()
+                };
+                labels.sort();
+                if labels.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return Err("previous source session proof has duplicate source sessions".into());
+                }
+                context.source_sessions.insert((*window_key).to_owned(), labels);
+            }
+        }
         let mut reference_sources = Vec::with_capacity(manifest.reference_streams.len());
-        for reference in &manifest.reference_streams {
-            let table = manifest
-                .tables
-                .reference_rows
-                .get(&reference.feature_id)
-                .ok_or_else(|| {
-                    format!(
-                        "v3 runtime reference table is missing: {}",
-                        reference.feature_id
-                    )
-                })?;
+        for (reference, table) in replay_tables.reference_rows {
             let frame = replay_frames.take(&table.table_id)?;
             counts.reference_table_read_count += 1;
             let mut observer = ControlledProjectionOperationObserver { control };
@@ -1052,8 +1090,14 @@ impl RuntimeMarketDataBundle {
     ) -> Result<(), String> {
         let dependency_fields =
             crate::engine_request::v3_deferred_reference_dependency_fields(request);
+        let requirement = request.simulation.risk.get("requires_previous_source_session_proof");
+        if requirement.is_some_and(|value| value != &serde_json::json!(true)) {
+            return Err("previous source session proof requirement must be true".into());
+        }
         if dependency_fields.is_empty() {
-            return Ok(());
+            return if requirement.is_some() {
+                Err("previous source session proof has no deferred reference dependencies".into())
+            } else { Ok(()) };
         }
         let computed_specs = materialized_source_domain_specs(request)?;
         let mut feature_by_field = BTreeMap::new();
@@ -1071,6 +1115,64 @@ impl RuntimeMarketDataBundle {
             })?;
             feature_by_field.insert(field.to_lowercase(), domain.feature_id().to_string());
         }
+        let mut skipped_first_rows = BTreeSet::new();
+        if requirement.is_some() {
+            let state = self.reference_materialization.as_ref()
+                .ok_or("previous source session proof lacks sealed reference context")?;
+            let context = &state.projection_context;
+            let mut sessions = context.sessions.keys().cloned().collect::<Vec<_>>();
+            sessions.sort();
+            if let Some(first) = context.destination_row_indices.rows_by_session.keys().min() {
+                if sessions.first() == Some(first) {
+                    let signals = &request.strategy.decision_plan.signals;
+                    let actions = request.simulation.fill_model.get("actions").and_then(serde_json::Value::as_array);
+                    let rows = context.destination_row_indices.rows_by_session.get(first).expect("first session exists");
+                    let all_non_actionable = rows.as_slice().iter().all(|row| {
+                        let mut values = BTreeMap::new();
+                        for field in feature_by_field.keys() {
+                            let Some(column) = self.tables.get(field).and_then(|table| table.frame.as_ref())
+                                .and_then(|frame| frame.column(field).ok()).and_then(|column| column.f64().ok()) else { return false; };
+                            values.insert(field.clone(), column.get(*row));
+                        }
+                        actions.is_some_and(|actions| actions.iter().all(|action| {
+                            if action.get("offset_bars").and_then(serde_json::Value::as_u64) != Some(0)
+                                || action.get("price").and_then(serde_json::Value::as_str) != Some("open") { return true; }
+                            let Some(signal) = action.get("signal").and_then(serde_json::Value::as_str).and_then(|name| signals.get(name)) else {
+                                return action.get("signal").and_then(serde_json::Value::as_str) == Some("rebalance");
+                            };
+                            if action.get("action").and_then(serde_json::Value::as_str) == Some("apply_position_decision") {
+                                return signal.get("missing").and_then(serde_json::Value::as_str) == Some("no_action")
+                                    && signal.get("field").and_then(serde_json::Value::as_str)
+                                        .and_then(|field| values.get(field)).is_some_and(|value| value.is_none_or(|value| !value.is_finite()));
+                            }
+                            condition_unknown_at_warmup(signal, &values)
+                        }))
+                    });
+                    if all_non_actionable { skipped_first_rows.extend(rows.as_slice().iter().copied()); }
+                }
+            }
+            for feature_id in feature_by_field.values().collect::<BTreeSet<_>>() {
+                let source = state.sources.iter().find(|source| &source.reference.feature_id == feature_id)
+                    .ok_or_else(|| format!("previous source session proof lacks sealed source: {feature_id}"))?;
+                let source_sessions = context.source_sessions.get(&source.reference.session_window_table)
+                    .ok_or_else(|| format!("previous source session proof lacks source calendar: {feature_id}"))?;
+                let mappings = context.mappings_by_feature.get(feature_id)
+                    .ok_or_else(|| format!("previous source session proof lacks mappings: {feature_id}"))?;
+                let mut mappings_by_destination = HashMap::new();
+                for mapping in mappings {
+                    let Some(destination) = mapping.destination_session_label.as_deref() else { continue; };
+                    if mappings_by_destination.insert(destination, mapping).is_some() {
+                        return Err(format!("previous source session proof has duplicate mappings for {destination}"));
+                    }
+                }
+                for (destination, rows) in &context.destination_row_indices.rows_by_session {
+                    if rows.as_slice().iter().all(|row| skipped_first_rows.contains(row)) { continue; }
+                    let mapping = mappings_by_destination.get(destination.as_str()).filter(|mapping| mapping.eligible)
+                        .ok_or_else(|| format!("previous source session proof lacks eligible mapping for {destination}"))?;
+                    verify_previous_session_labels(source_sessions, destination, &mapping.source_session_label)?;
+                }
+            }
+        }
         for (field, feature_id) in &feature_by_field {
             let feature = request
                 .data_requirements
@@ -1085,7 +1187,7 @@ impl RuntimeMarketDataBundle {
             if !matches!(
                 feature.alignment.policy_version,
                 crate::engine_request::ExternalFeatureAlignmentPolicyV1::AsofAvailableV1
-            ) || feature.alignment.carry_policy != "bounded_by_max_age"
+            ) || !feature.alignment.valid_asof_selection()
                 || feature.alignment.order_cutoff.comparison
                     != crate::engine_request::EXTERNAL_FEATURE_ORDER_CUTOFF_COMPARISON
             {
@@ -1122,7 +1224,7 @@ impl RuntimeMarketDataBundle {
                 .map_err(|error| {
                     format!("sealed pre-session proof eligibility type invalid: {error}")
                 })?;
-            if eligible.iter().any(|value| value != Some(true)) {
+            if eligible.iter().enumerate().any(|(row, value)| !skipped_first_rows.contains(&row) && value != Some(true)) {
                 return Err(format!(
                     "sealed pre-session proof dependency has missing, stale, or late mapping: {}",
                     field
@@ -1135,7 +1237,8 @@ impl RuntimeMarketDataBundle {
                         field, error
                     )
                 })?;
-                if column.null_count() != 0 {
+                let nulls = column.is_null();
+                if nulls.iter().enumerate().any(|(row, is_null)| is_null == Some(true) && !skipped_first_rows.contains(&row)) {
                     return Err(format!(
                         "sealed pre-session proof evidence is incomplete for {}: {}",
                         field, evidence_column
@@ -1162,6 +1265,46 @@ impl RuntimeMarketDataBundle {
             .get(&request.request_hash)
             .ok_or_else(|| "sealed pre-session proof capability is missing".to_string())?
             .verify_binding(request, self)
+    }
+
+    /// Resolve original sealed mapping only for a session with an actual open action.
+    pub(crate) fn preopen_reference_action_evidence(
+        &self, request: &EngineRequestV2, destination: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        self.verify_sealed_pre_session_proof(request)?;
+        let fields = crate::engine_request::v3_deferred_reference_dependency_fields(request);
+        let specs = materialized_source_domain_specs(request)?;
+        let features = fields.iter().map(|field| {
+            specs.iter().find(|spec| spec.name.eq_ignore_ascii_case(field))
+                .and_then(|spec| spec.evaluation_domain.as_ref())
+                .map(|domain| domain.feature_id().to_string())
+                .ok_or_else(|| format!("preopen action lacks reference source for {field}"))
+        }).collect::<Result<BTreeSet<_>, _>>()?;
+        let state = self.reference_materialization.as_ref().ok_or("preopen action has no sealed mapping")?;
+        let mut evidence = Vec::new();
+        for feature in features {
+            let rows = state.projection_context.mappings_by_feature.get(&feature)
+                .ok_or_else(|| format!("preopen action has no mapping for {feature}"))?;
+            let matching = rows.iter().filter(|row| row.destination_session_label.as_deref() == Some(destination)).collect::<Vec<_>>();
+            if matching.len() != 1 || !matching[0].eligible {
+                return Err(format!("preopen action has no unique eligible mapping for {feature} on {destination}"));
+            }
+            let row = matching[0];
+            let cutoff = row.order_cutoff_timestamp.as_deref().ok_or("preopen action cutoff missing")?;
+            let open = row.destination_open_timestamp.as_deref().ok_or("preopen action destination open missing")?;
+            let event_ns = crate::bar_aggregation::parse_utc_nanos(&row.selected_event_timestamp).map_err(|e| e.to_string())?;
+            let available_ns = crate::bar_aggregation::parse_utc_nanos(&row.selected_available_timestamp).map_err(|e| e.to_string())?;
+            let cutoff_ns = crate::bar_aggregation::parse_utc_nanos(cutoff).map_err(|e| e.to_string())?;
+            let open_ns = crate::bar_aggregation::parse_utc_nanos(open).map_err(|e| e.to_string())?;
+            if row.source_row_id.is_empty() || event_ns > available_ns || available_ns > cutoff_ns || cutoff_ns >= open_ns {
+                return Err(format!("preopen action mapping violates cutoff for {feature} on {destination}"));
+            }
+            evidence.push(serde_json::json!({"feature_id":feature,"destination_session":destination,
+                "source_row_id":row.source_row_id,"source_event_timestamp":row.selected_event_timestamp,
+                "source_available_timestamp":row.selected_available_timestamp,"order_cutoff_timestamp":cutoff,
+                "destination_open_timestamp":open}));
+        }
+        Ok(evidence)
     }
 }
 
@@ -1353,31 +1496,54 @@ fn timeline_height(tables: &BTreeMap<String, RuntimeMarketDataTable>) -> Result<
         .ok_or_else(|| "v3 runtime execution timeline is missing".to_string())
 }
 
-fn runtime_table_ids(manifest: &MarketDataBundleV3) -> Result<BTreeSet<String>, String> {
-    let mut ids = BTreeSet::from([manifest.tables.execution_rows.table_id.clone()]);
-    let execution_session = manifest
-        .tables
-        .session_windows
-        .get(&manifest.execution_stream.session_window_table)
-        .ok_or_else(|| "v3 runtime execution session table is missing".to_string())?;
-    ids.insert(execution_session.table_id.clone());
-    for reference in &manifest.reference_streams {
-        let table = manifest
-            .tables
-            .reference_rows
-            .get(&reference.feature_id)
-            .ok_or_else(|| {
-                format!(
-                    "v3 runtime reference table is missing: {}",
-                    reference.feature_id
-                )
-            })?;
-        ids.insert(table.table_id.clone());
+/// Bind the tables once so the replay collector and consumers use the same dependencies.
+struct RuntimeReplayTables<'a> {
+    execution_rows: &'a TableSpec,
+    execution_sessions: &'a TableSpec,
+    reference_rows: Vec<(&'a ReferenceStream, &'a TableSpec)>,
+    source_sessions: BTreeMap<&'a str, &'a TableSpec>,
+    eligibility_mapping: Option<&'a TableSpec>,
+}
+
+impl<'a> RuntimeReplayTables<'a> {
+    fn from_manifest(
+        manifest: &'a MarketDataBundleV3,
+        requires_previous_source_session_proof: bool,
+    ) -> Result<Self, String> {
+        let execution_sessions = manifest.tables.session_windows
+            .get(&manifest.execution_stream.session_window_table)
+            .ok_or("v3 runtime execution session table is missing")?;
+        let mut reference_rows = Vec::with_capacity(manifest.reference_streams.len());
+        let mut source_sessions = BTreeMap::new();
+        for reference in &manifest.reference_streams {
+            let rows = manifest.tables.reference_rows.get(&reference.feature_id)
+                .ok_or_else(|| format!("v3 runtime reference table is missing: {}", reference.feature_id))?;
+            reference_rows.push((reference, rows));
+            if requires_previous_source_session_proof {
+                let key = reference.session_window_table.as_str();
+                let sessions = manifest.tables.session_windows.get(key)
+                    .ok_or_else(|| format!("previous source session proof lacks source session table: {key}"))?;
+                source_sessions.insert(key, sessions);
+            }
+        }
+        Ok(Self {
+            execution_rows: &manifest.tables.execution_rows,
+            execution_sessions,
+            reference_rows,
+            source_sessions,
+            eligibility_mapping: manifest.tables.eligibility_mapping.as_ref(),
+        })
     }
-    if let Some(table) = &manifest.tables.eligibility_mapping {
-        ids.insert(table.table_id.clone());
+
+    fn table_ids(&self) -> BTreeSet<String> {
+        [self.execution_rows, self.execution_sessions]
+            .into_iter()
+            .chain(self.reference_rows.iter().map(|(_, rows)| *rows))
+            .chain(self.source_sessions.values().copied())
+            .chain(self.eligibility_mapping)
+            .map(|table| table.table_id.clone())
+            .collect()
     }
-    Ok(ids)
 }
 
 struct RuntimeReplayFrameCollector<'a> {
@@ -2947,6 +3113,7 @@ struct ReferenceProjectionContext {
     first_execution_session: Option<String>,
     destination_row_indices: DestinationSessionIndex,
     sessions: HashMap<String, MarketDataSessionWindowV2>,
+    source_sessions: HashMap<String, Vec<String>>,
     mappings_by_feature: HashMap<String, Vec<EligibilityMappingEvidence>>,
 }
 
@@ -3056,6 +3223,7 @@ fn build_reference_projection_context_with_observer<O: ProjectionOperationObserv
             .map(str::to_string),
         destination_row_indices,
         sessions,
+        source_sessions: HashMap::new(),
         mappings_by_feature,
     })
 }
@@ -3450,7 +3618,9 @@ fn build_asof_reference_frames(
     raw_rows: ReferenceRowIndex<'_>,
     observer: &mut impl ProjectionOperationObserver,
 ) -> Result<BTreeMap<String, DataFrame>, String> {
-    let indexed = if raw_rows.disk_positions.is_none() {
+    let previous_session = reference.feature_identity.alignment.uses_previous_source_session();
+    // Calendar selections have already been recomputed from the sealed tables by replay.
+    let indexed = if !previous_session && raw_rows.disk_positions.is_none() {
         Some(BoundedAsOfIndex::build(
             &raw_rows,
             asof_index_heap_budget(),
@@ -3506,6 +3676,23 @@ fn build_asof_reference_frames(
             .checked_sub(1_000_000_000)
             .ok_or_else(|| "as-of reference destination cutoff underflow".to_string())?;
         let selected = match &indexed {
+            _ if previous_session => {
+                let Some(mapping) = mappings_by_destination.get(&destination) else {
+                    continue;
+                };
+                let source_id = mapping.source_row_id.as_str();
+                let evidence = raw_rows.get(&reference_source_key(&reference.feature_id, source_id))?
+                    .ok_or("v3 runtime calendar selection source row is missing")?;
+                if evidence.available_ns > cutoff_ns {
+                    return Err("v3 runtime calendar selection missed the order cutoff".into());
+                }
+                Some(IndexedReferenceEvidence {
+                    source_id,
+                    source_index: evidence.source_index,
+                    event_ns: evidence.event_ns,
+                    available_ns: evidence.available_ns,
+                })
+            }
             Some(indexed) => indexed.select(&raw_rows, cutoff_ns)?,
             None => raw_rows.select_disk_asof(cutoff_ns)?,
         };
@@ -3533,7 +3720,7 @@ fn build_asof_reference_frames(
                     .to_string(),
             );
         }
-        let fresh = reference_is_fresh(open_ns, selected.available_ns, max_age_ns)?;
+        let fresh = previous_session || reference_is_fresh(open_ns, selected.available_ns, max_age_ns)?;
         if fresh {
             if !mapping.eligible || mapping.reason != "eligible_available_by_cutoff" {
                 return Err("v3 runtime as-of eligible reference reason is invalid".to_string());
@@ -4469,6 +4656,27 @@ mod tests {
         manifest
     }
 
+    #[test]
+    fn runtime_replay_retains_reference_calendar_for_previous_session_proof() {
+        let ingress = xm2a_raw_ingress();
+        let (_output, manifest, bundle_root) = xm2d_seal_asof_manifest(xm2a_asof_manifest(), &ingress);
+        let reference = &manifest.reference_streams[0];
+        assert_ne!(reference.session_window_table, manifest.execution_stream.session_window_table);
+        let source_table = &manifest.tables.session_windows[&reference.session_window_table];
+        let plan = RuntimeReplayTables::from_manifest(&manifest, true).expect("runtime table selection");
+        let mut collector = RuntimeReplayFrameCollector::new(plan.table_ids());
+        replay_market_data_bundle_v3_with_consumer(
+            MarketDataBundleV3ReplayInput {
+                manifest: manifest.clone(),
+                bundle_root: bundle_root.to_string_lossy().into_owned(),
+                batch_rows: 8_192,
+            },
+            &mut collector,
+        )
+        .expect("replay sealed cross-calendar fixture");
+        assert!(collector.take(&source_table.table_id).expect("source calendar").height() > 0);
+    }
+
     fn xm2a_asof_request_value(manifest: &MarketDataBundleV3) -> Value {
         let fixture: Value =
             serde_json::from_str(XM2A_ENGINE_REQUEST_FIXTURE).expect("XM-2A request fixture");
@@ -4479,6 +4687,16 @@ mod tests {
         request["data_requirements"]["symbols"] = json!(["SNDK"]);
         request["data_requirements"]["universe_config"]["symbols"] = json!(["SNDK"]);
         request["data_requirements"]["bar_time"]["streams"][0]["stream_id"] = json!("execution_1d");
+        if let Some(account) = request["simulation"]["account"].as_object_mut() {
+            account.insert("starting_balance".to_string(), json!(100.0));
+            account.remove("starting_balance_atoms");
+            account.remove("dividend_settlement_policy");
+            account.remove("dividend_reinvestment_policy");
+        }
+        if let Some(sim) = request["simulation"].as_object_mut() {
+            sim.remove("cash_quantity_capability");
+            sim.remove("instrument_terms");
+        }
         let mut feature_identity =
             serde_json::to_value(&manifest.reference_streams[0].feature_identity)
                 .expect("XM-2A feature identity");
@@ -7962,6 +8180,98 @@ mod tests {
         }
 
         #[test]
+        fn previous_session_proof_accepts_weekend_and_holiday_but_rejects_missing() {
+            let sessions = vec!["2024-03-27".to_string(), "2024-03-28".to_string(), "2024-04-01".to_string(), "2024-04-02".to_string()];
+            assert!(verify_previous_session_labels(&sessions, "2024-04-01", "2024-03-28").is_ok());
+            let vix_sessions = vec!["2024-07-03".to_string(), "2024-07-04".to_string(), "2024-07-05".to_string()];
+            assert!(verify_previous_session_labels(&vix_sessions, "2024-07-05", "2024-07-04").is_ok());
+            assert!(verify_previous_session_labels(&vix_sessions, "2024-07-05", "2024-07-03").is_err());
+            assert!(verify_previous_session_labels(&sessions, "2024-04-02", "2024-04-01").is_ok());
+            assert!(verify_previous_session_labels(&sessions, "2024-04-02", "2024-03-28").is_err());
+            assert!(verify_previous_session_labels(&sessions, "2024-03-27", "2024-03-26").is_err());
+            assert!(verify_previous_session_labels(&sessions, "2024-04-01", "2024-04-01").is_err());
+            let values = BTreeMap::from([("current".to_string(), Some(42.0)), ("upper".to_string(), None)]);
+            assert!(condition_unknown_at_warmup(&json!({"field":"current","op":"gt","right_field":"upper"}), &values));
+            assert!(!condition_unknown_at_warmup(&json!({"field":"current","op":"gt","value":7}), &values));
+            assert!(!condition_unknown_at_warmup(&json!({"field":"unknown","op":"gt","value":7}), &values));
+        }
+
+        #[test]
+        fn preopen_entry_exit_uses_original_sealed_mapping_at_open() {
+            let ingress = xm2a_raw_ingress();
+            let (_output, sealed, bundle_root) = xm2d_seal_asof_manifest(xm2a_asof_manifest(), &ingress);
+            let mut value = xm2a_asof_request_value(&sealed);
+            value["strategy"]["strategy_profile_id"] = json!("selection_timing_portfolio");
+            value["strategy"]["decision_plan"]["computed_fields"] = json!([{
+                "name":"reference_signal", "op":"math.multiply", "source":"reference_market_direction", "value":1,
+                "evaluation_domain":{"kind":"reference_stream","feature_id":"reference_market_direction"}
+            }]);
+            value["strategy"]["decision_plan"]["signals"] = json!({"entry":{"field":"reference_signal","op":"gt","value":0.0},"exit":{"field":"reference_signal","op":"le","value":0.0}});
+            value["strategy"]["decision_plan"]["selection"] = json!({});
+            value["strategy"]["decision_plan"]["allocation"] = json!({"method":"position_state","target_weight":1.0});
+            value["strategy"]["decision_plan"]["rebalance"] = json!({});
+            value["strategy"]["decision_plan"]["required_actions"] = json!(["set_target_weights"]);
+            value["simulation"]["fill_model"]["actions"] = json!([
+                {"signal":"entry","offset_bars":0,"price":"open","action":"set_target_weights","weights":{"SNDK":1.0}},
+                {"signal":"exit","offset_bars":0,"price":"open","action":"set_target_weights","weights":{"SNDK":0.0}}
+            ]);
+            let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+            request.request_hash = request.computed_hash().unwrap();
+            let candidate_id = request.strategy.strategy_id.clone();
+            let artifacts = tempfile::tempdir().unwrap();
+            let result = execute_engine_request_v3(EngineRequestExecutionV3Input {
+                engine_request: request, market_data_bundle: sealed,
+                market_data_bundle_root: bundle_root.to_string_lossy().into_owned(),
+                artifact_output_dir: Some(artifacts.path().to_string_lossy().into_owned()), artifact_run_id: Some("preopen-test".into()),
+            }).expect("reference source and open action must reconcile");
+            let audit = &result["preopen_reference_action_audit"];
+            assert_eq!(audit["schema_version"], "preopen_reference_action_audit.v1");
+            assert_eq!(audit["contract_id"], "lo2cin4bt.preopen_reference_action_audit.v1");
+            assert_eq!(audit["candidate_id"], candidate_id);
+            assert!(!audit["actions"].as_array().unwrap().is_empty());
+            assert!(audit["actions"][0]["execution_event_timestamp"].is_string());
+            assert!(result["artifact_bundle"].is_object());
+        }
+
+        #[test]
+        fn asof_materialized_reference_drives_reset_timer_through_sealed_execution() {
+            let ingress = xm2a_raw_ingress();
+            let (_output, sealed, bundle_root) = xm2d_seal_asof_manifest(xm2a_asof_manifest(), &ingress);
+            let mut value = xm2a_asof_request_value(&sealed);
+            value["strategy"]["strategy_profile_id"] = json!("calendar_event_portfolio");
+            value["strategy"]["decision_plan"]["computed_fields"] = json!([{
+                "name":"reference_signal", "op":"math.multiply", "source":"reference_market_direction", "value":1,
+                "evaluation_domain":{"kind":"reference_stream","feature_id":"reference_market_direction"}
+            }]);
+            value["strategy"]["decision_plan"]["signals"] = json!({"entry":{"field":"reference_signal","op":"gt","value":0.0},"conflict_policy":"reset_timer_on_reentry_signal"});
+            value["strategy"]["decision_plan"]["selection"] = json!({});
+            value["strategy"]["decision_plan"]["allocation"] = json!({"method":"fixed_weights","weights":{"SNDK":0.0}});
+            value["strategy"]["decision_plan"]["rebalance"] = json!({"trigger":{"op":"calendar.first_session"}});
+            value["simulation"]["fill_model"]["position_policy"] = json!({"on_entry_signal_while_holding":"reset_timer"});
+            value["simulation"]["fill_model"]["actions"] = json!([
+                {"signal":"rebalance","offset_bars":0,"price":"open","action":"set_target_weights","weights":{"SNDK":0.0}},
+                {"signal":"entry","offset_bars":0,"price":"open","action":"set_target_weights","weights":{"SNDK":1.0}},
+                {"signal":"entry","offset_bars":2,"price":"open","action":"set_target_weights","weights":{"SNDK":0.0}}
+            ]);
+            let mut request: EngineRequestV2 = serde_json::from_value(value).expect("reset request");
+            request.request_hash = request.computed_hash().expect("reset hash");
+            let result = execute_engine_request_v3(EngineRequestExecutionV3Input {
+                engine_request: request.clone(), market_data_bundle: sealed.clone(),
+                market_data_bundle_root: bundle_root.to_string_lossy().into_owned(),
+                artifact_output_dir: None, artifact_run_id: None,
+            }).expect("sealed asof reset timer must execute");
+            assert_eq!(result["results"].as_array().map(Vec::len), Some(1));
+            request.simulation.risk["requires_previous_source_session_proof"] = json!(true);
+            request.request_hash = request.computed_hash().expect("required proof hash");
+            let error = execute_engine_request_v3(EngineRequestExecutionV3Input {
+                engine_request: request, market_data_bundle: sealed,
+                market_data_bundle_root: bundle_root.to_string_lossy().into_owned(),
+                artifact_output_dir: None, artifact_run_id: None,
+            }).expect_err("different source calendar cannot claim previous-session proof");
+            assert!(error.to_string().contains("previous source session proof"), "{error}");
+        }
+
+        #[test]
         fn xm2d_real_sealed_stale_facts_reject_deferred_pre_session_proof() {
             let ingress = xm2a_raw_ingress();
             let output = tempfile::tempdir().expect("XM-2D deferred stale output");
@@ -9113,6 +9423,7 @@ mod tests {
     #[test]
     fn unmasked_source_computation_reuses_input_buffer() {
         let context = ReferenceProjectionContext {
+            source_sessions: HashMap::new(),
             spill_storage: None,
             execution_times: Series::new("Time".into(), Vec::<String>::new()).into(),
             first_execution_session: None,
@@ -9198,6 +9509,7 @@ mod tests {
     fn cold_source_seed_masks_only_pre_horizon_available_observations() {
         let scoring_start = "2024-01-02";
         let context = ReferenceProjectionContext {
+            source_sessions: HashMap::new(),
             spill_storage: None,
             execution_times: Series::new(
                 "Time".into(),
@@ -9272,6 +9584,7 @@ mod tests {
     #[test]
     fn prehistory_source_seed_preserves_all_permitted_observations() {
         let context = ReferenceProjectionContext {
+            source_sessions: HashMap::new(),
             spill_storage: None,
             execution_times: Series::new("Time".into(), Vec::<String>::new()).into(),
             first_execution_session: Some("2024-01-02".to_string()),

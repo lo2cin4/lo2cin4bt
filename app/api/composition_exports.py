@@ -246,6 +246,12 @@ def composition_metric_export(registry, run_id, *, ai_readable=False):
             _require(all(type(value) is int for value in manifest[window].values())
                      and manifest[window]['start_time_ms'] <= manifest[window]['end_time_ms'])
     definitions = manifest.get('metric_definitions')
+    # Earlier v2 producers predate the paired funding and dividend fields.
+    cash_namespace = 'cash_attribution' if legacy else 'analysis_cash_attribution'
+    cash_section = manifest.get(cash_namespace)
+    additions = ('source_funding_pnl_total', 'account_dividend_net_income_total')
+    if isinstance(cash_section, dict) and any(key in cash_section for key in additions):
+        metric_keys = {**metric_keys, cash_namespace: [*metric_keys[cash_namespace], *additions]}
     expected_ids = {f'{namespace}.{key}' for namespace, keys in metric_keys.items() for key in keys}
     _require(isinstance(definitions, dict) and set(definitions) == expected_ids)
     values = {}

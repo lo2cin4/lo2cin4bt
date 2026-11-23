@@ -27,10 +27,17 @@ pub fn materialize_execution_timeline_from_ingress(
         &input.session_window_authority,
     )?;
 
-    let ingress = File::open(&input.ingress_path)
-        .map_err(|error| format!("market_data_ingress_timeline_ingress_unavailable: {error}"))?;
+    let ingress = open_preflighted_parquet_with_id(
+        Path::new(&input.ingress_path),
+        "market_data_ingress_timeline",
+    )
+    .map_err(|error| format!("market_data_ingress_timeline_ingress_unavailable: {error}"))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(ingress)
         .map_err(|error| format!("market_data_ingress_timeline_ingress_invalid: {error}"))?;
+    validate_parquet_row_group_budgets_with_id(
+        builder.metadata().row_groups(),
+        "market_data_ingress_timeline",
+    )?;
     validate_execution_ingress_schema(builder.schema().fields())?;
     let reader = builder
         .with_batch_size(input.batch_rows)
@@ -210,13 +217,20 @@ pub fn validate_reference_ingress_artifact(
         }
         validate_reference_ingress_metadata(batch_header, &input)?;
     }
-    let builder = ParquetRecordBatchReaderBuilder::try_new(
-        File::open(ingress_path)
-            .map_err(|error| format!("reference_ingress_artifact_unavailable: {error}"))?,
+    let preflighted_file =
+        open_preflighted_parquet_with_id(Path::new(ingress_path), "reference_ingress")
+            .map_err(|error| format!("reference_ingress_artifact_unavailable: {error}"))?;
+    let reader_metadata = parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
+        &preflighted_file,
+        parquet::arrow::arrow_reader::ArrowReaderOptions::default(),
     )
     .map_err(|error| format!("reference_ingress_parquet_invalid: {error}"))?;
-    validate_reference_ingress_schema(builder.schema().fields())?;
-    if builder.metadata().num_row_groups() != batches.len() {
+    validate_parquet_row_group_budgets_with_id(
+        reader_metadata.metadata().row_groups(),
+        "reference_ingress",
+    )?;
+    validate_reference_ingress_schema(reader_metadata.schema().fields())?;
+    if reader_metadata.metadata().num_row_groups() != batches.len() {
         return Err("reference_ingress_batch_row_group_mismatch".to_string());
     }
     let expected_columns = [
@@ -248,7 +262,7 @@ pub fn validate_reference_ingress_artifact(
         let columns = payload
             .get("columns")
             .and_then(Value::as_array)
-            .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .and_then(|values| values.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
             .ok_or_else(|| "reference_ingress_batch_header_invalid".to_string())?;
         let feature_id = payload
             .get("feature_id")
@@ -294,11 +308,13 @@ pub fn validate_reference_ingress_artifact(
         {
             return Err("reference_ingress_progress_invalid".to_string());
         }
-        let reader = ParquetRecordBatchReaderBuilder::try_new(
-            File::open(ingress_path)
-                .map_err(|error| format!("reference_ingress_artifact_unavailable: {error}"))?,
+        let batch_file = preflighted_file
+            .try_clone()
+            .map_err(|error| format!("reference_ingress_artifact_unavailable: {error}"))?;
+        let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(
+            batch_file,
+            reader_metadata.clone(),
         )
-        .map_err(|error| format!("reference_ingress_parquet_invalid: {error}"))?
         .with_row_groups(vec![sequence])
         .with_batch_size(row_count)
         .build()
@@ -310,6 +326,9 @@ pub fn validate_reference_ingress_artifact(
             return Err("reference_ingress_batch_row_group_mismatch".to_string());
         }
         let record_batch = &physical[0];
+        if record_batch.get_array_memory_size() > MAX_DECODED_BATCH_BYTES {
+            return Err("reference_ingress_decoded_batch_limit_exceeded".to_string());
+        }
         let actual_logical_hash =
             logical_record_batch_hash(record_batch, reference_ingress_logical_fields())?;
         if batch_header.get("source_hash").and_then(Value::as_str)
@@ -499,11 +518,19 @@ pub(super) fn read_verified_session_window_authority(
     if !is_lower_hex_64(&authority.logical_rows_hash) {
         return Err("market_data_ingress_timeline_session_hash_invalid".to_string());
     }
-    let file = File::open(&authority.table_path).map_err(|error| {
+    let file = open_preflighted_parquet_with_id(
+        Path::new(&authority.table_path),
+        "session_window_authority",
+    )
+    .map_err(|error| {
         format!("market_data_ingress_timeline_session_table_unavailable: {error}")
     })?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|error| format!("market_data_ingress_timeline_session_table_invalid: {error}"))?;
+    validate_parquet_row_group_budgets_with_id(
+        builder.metadata().row_groups(),
+        "session_window_authority",
+    )?;
     let row_count = usize::try_from(builder.metadata().file_metadata().num_rows())
         .map_err(|_| "market_data_ingress_timeline_session_row_count_invalid".to_string())?;
     if row_count == 0 || row_count > MAX_ROWS_PER_TABLE {

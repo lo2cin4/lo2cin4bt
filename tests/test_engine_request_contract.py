@@ -194,14 +194,16 @@ def test_engine_request_materializes_explicit_account_venue_and_clock_defaults()
     )
     request = contract_mod.build_engine_request(normalized)
 
-    assert normalized["simulation"]["account"] == {
+    expected_account = {
         "base_currency": "USD",
         "balance_mode": "normalized_equity",
-        "starting_balance": 100.0,
+        "starting_balance": 1_000_000.0,
         "position_mode": "netting",
         "account_type": "cash",
         "leverage_limit": 1.0,
     }
+    for key, value in expected_account.items():
+        assert normalized["simulation"]["account"][key] == value
     assert normalized["simulation"]["venue"] == {
         "venue_id": "SIM",
         "oms_type": "netting",
@@ -214,7 +216,8 @@ def test_engine_request_materializes_explicit_account_venue_and_clock_defaults()
         "event_ordering": "event_time_then_sequence",
         "tie_breaker": "source_then_sequence",
     }
-    assert request["simulation"]["account"] == normalized["simulation"]["account"]
+    for key, value in normalized["simulation"]["account"].items():
+        assert request["simulation"]["account"][key] == value
     assert request["simulation"]["venue"] == normalized["simulation"]["venue"]
     assert request["simulation"]["clock"] == normalized["simulation"]["clock"]
 
@@ -224,6 +227,7 @@ def test_engine_request_uses_user_account_and_venue_values_instead_of_hardcoded_
 ):
     contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     config = _load(PROFILE_SOURCES["pair_spread_portfolio"])
+    config["data"].pop("tradable_benchmark")
     config["simulation"] = {
         "account": {
             "base_currency": "HKD",
@@ -259,6 +263,7 @@ def test_engine_request_uses_user_account_and_venue_values_instead_of_hardcoded_
 def test_strategy_config_rejects_account_and_venue_position_mode_mismatch() -> None:
     contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     config = _load(PROFILE_SOURCES["allocation_portfolio"])
+    config["data"].pop("tradable_benchmark")
     config["simulation"] = {
         "account": {"position_mode": "hedging"},
         "venue": {"oms_type": "netting"},
@@ -359,6 +364,8 @@ def test_validation_window_adapter_is_one_resolved_internal_run() -> None:
     assert request["workflow"]["run_scope"] == "validation_train_window"
     assert internal_run["platform"]["workflow_id"] == "single_backtest"
     assert internal_run["parameter_domains"] == {}
+    assert "execution_selection" not in internal_run["combo_limits"]
+    assert request["workflow"]["resolved_parameters"] == {"month_week": 2, "weekday": "monday"}
 
 
 def test_validation_window_requires_explicit_ordered_history_start() -> None:

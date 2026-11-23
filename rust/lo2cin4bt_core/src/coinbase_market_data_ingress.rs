@@ -18,16 +18,19 @@ use parquet::file::properties::WriterProperties;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use tempfile::Builder as TempDirBuilder;
 use thiserror::Error;
 
 use crate::file_market_data_ingress::{
-    execution_logical_fields, execution_record_batch, execution_schema, reference_record_batch,
-    reference_schema, CanonicalExecutionRow, CanonicalReferenceRow, FileIngressLiveByteLedger,
-    FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS, FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
+    execution_logical_fields, execution_record_batch, execution_schema, reference_logical_fields,
+    reference_record_batch, reference_schema, CanonicalExecutionRow, CanonicalReferenceRow,
+    FileIngressLiveByteLedger, FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS,
+    FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
 };
 use crate::market_data_kernel::LogicalRecordBatchHasher;
 
@@ -55,6 +58,8 @@ pub enum CoinbaseHttpError {
     RetryExhausted,
     #[error("coinbase_candle_payload_invalid")]
     PayloadInvalid,
+    #[error("coinbase_http_response_too_large: exceeds {limit} bytes")]
+    ResponseTooLarge { limit: usize },
     #[error("coinbase_network_error: {0}")]
     Network(String),
 }
@@ -157,10 +162,31 @@ pub struct CoinbaseReqwestTransport {
     client: reqwest::blocking::Client,
 }
 
+const COINBASE_CONNECT_TIMEOUT_SECS: u64 = 15;
+const COINBASE_REQUEST_TIMEOUT_SECS: u64 = 60;
+
+fn read_bounded_response_body<R: Read>(
+    reader: R,
+    limit: usize,
+) -> Result<String, CoinbaseHttpError> {
+    let mut bytes = Vec::new();
+    reader
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| CoinbaseHttpError::Network(error.to_string()))?;
+    if bytes.len() > limit {
+        return Err(CoinbaseHttpError::ResponseTooLarge { limit });
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| CoinbaseHttpError::Network(format!("invalid UTF-8 response body: {error}")))
+}
+
 impl CoinbaseReqwestTransport {
     pub fn new() -> Result<Self, CoinbaseHttpError> {
         let client = reqwest::blocking::Client::builder()
             .user_agent(COINBASE_USER_AGENT)
+            .connect_timeout(StdDuration::from_secs(COINBASE_CONNECT_TIMEOUT_SECS))
+            .timeout(StdDuration::from_secs(COINBASE_REQUEST_TIMEOUT_SECS))
             .build()
             .map_err(|error| CoinbaseHttpError::Network(error.to_string()))?;
         Ok(Self { client })
@@ -191,9 +217,7 @@ impl CoinbaseCandleTransport for CoinbaseReqwestTransport {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok());
         let status = response.status().as_u16();
-        let body = response
-            .text()
-            .map_err(|error| CoinbaseHttpError::Network(error.to_string()))?;
+        let body = read_bounded_response_body(response, COINBASE_MAX_LIVE_BYTES)?;
         Ok(CoinbaseHttpResponse {
             status,
             body,
@@ -424,6 +448,11 @@ where
         .build();
     let mut writer = ArrowWriter::try_new(file, reference_schema(), Some(properties))
         .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    let expected_rows =
+        ((input.end - input.start).num_seconds() / input.granularity_seconds) as usize;
+    let mut reference_hasher =
+        LogicalRecordBatchHasher::new(reference_logical_fields(), expected_rows)
+            .map_err(CoinbaseIngressError::SharedValidation)?;
     let canonical_input = input.clone();
     let mut result =
         run_coinbase_market_data_ingress_with_observer(input, transport, observer, |batch| {
@@ -442,15 +471,22 @@ where
                 })
                 .collect::<Vec<_>>();
             let record_batch = reference_record_batch(&reference_rows)?;
+            reference_hasher.update_batch(&record_batch)?;
             writer
                 .write(&record_batch)
                 .map_err(|error| error.to_string())
         })?;
+    let reference_logical_rows_hash = reference_hasher.finish();
+    writer.append_key_value_metadata(KeyValue::new(
+        "logical_rows_hash".to_string(),
+        Some(reference_logical_rows_hash.clone()),
+    ));
     writer
         .close()
         .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
     fs::rename(&staged, &output)
         .map_err(|error| CoinbaseIngressError::Publish(error.to_string()))?;
+    result.logical_rows_hash = reference_logical_rows_hash;
     result.ingress_path = Some(output.to_string_lossy().into_owned());
     result.atomic_publish = true;
     result.validation_state = "rust_validated_and_sealed_reference".to_string();
@@ -900,6 +936,8 @@ fn validate_ingress_request(
     }
     if !COINBASE_GRANULARITIES_SECONDS.contains(&input.granularity_seconds)
         || input.start >= input.end
+        || input.start.timestamp_subsec_nanos() != 0
+        || input.end.timestamp_subsec_nanos() != 0
         || input.start.timestamp() % input.granularity_seconds != 0
         || input.end.timestamp() % input.granularity_seconds != 0
     {
@@ -945,6 +983,11 @@ fn fetch_page_with_retry<T: CoinbaseCandleTransport>(
         let response = transport.fetch_candles(product_id, window, granularity_seconds);
         let response = match response {
             Ok(response) => response,
+            Err(CoinbaseHttpError::ResponseTooLarge { limit }) => {
+                return Err(CoinbaseIngressError::ResourceLimit {
+                    attempted: limit.saturating_add(1),
+                });
+            }
             Err(error) if is_retryable_http_error(&error) => {
                 if attempt == max_attempts {
                     return Err(CoinbaseIngressError::Http(
@@ -1158,5 +1201,105 @@ pub fn raise_for_status(status: u16) -> Result<(), CoinbaseHttpError> {
         _ => Err(CoinbaseHttpError::Network(format!(
             "unexpected HTTP status {status}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod wave2a_tests {
+    use super::*;
+    use crate::market_data_kernel::logical_record_batch_hash;
+    use std::io::Cursor;
+
+    struct StubCoinbaseTransport(String);
+    impl CoinbaseCandleTransport for StubCoinbaseTransport {
+        fn fetch_candles(
+            &mut self,
+            _product_id: &str,
+            _window: &CoinbaseCandleWindow,
+            _granularity_seconds: i64,
+        ) -> Result<CoinbaseHttpResponse, CoinbaseHttpError> {
+            Ok(CoinbaseHttpResponse {
+                status: 200,
+                body: self.0.clone(),
+                retry_after_seconds: None,
+            })
+        }
+    }
+
+    #[test]
+    fn h7_bounded_response_body_rejects_oversized_payload() {
+        let ok = read_bounded_response_body(Cursor::new(b"abcd"), 4).unwrap();
+        assert_eq!(ok, "abcd");
+        let err = read_bounded_response_body(Cursor::new(b"abcde"), 4).unwrap_err();
+        assert_eq!(err, CoinbaseHttpError::ResponseTooLarge { limit: 4 });
+    }
+
+    #[test]
+    fn h8_validate_ingress_request_rejects_subsecond_boundaries() {
+        let base = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).unwrap();
+        let make = |start: DateTime<Utc>, end: DateTime<Utc>| CoinbaseMarketDataIngressInput {
+            product_id: "BTC-USD".to_string(),
+            source_identity: "coinbase_spot".to_string(),
+            start,
+            end,
+            granularity_seconds: 60,
+            batch_rows: 10,
+            max_live_bytes: COINBASE_MAX_LIVE_BYTES,
+            max_attempts: 1,
+            cancellation: CoinbaseCancellation {
+                token_id: "tok".to_string(),
+                checkpoint: "between_batches".to_string(),
+            },
+        };
+        assert!(validate_ingress_request(&make(base, base + Duration::seconds(60))).is_ok());
+        let sub_start = DateTime::<Utc>::from_timestamp(1_704_067_200, 1).unwrap();
+        let sub_end = DateTime::<Utc>::from_timestamp(1_704_067_260, 500_000_000).unwrap();
+        assert!(validate_ingress_request(&make(sub_start, base + Duration::seconds(60))).is_err());
+        assert!(validate_ingress_request(&make(base, sub_end)).is_err());
+    }
+
+    #[test]
+    fn h9_reference_ingress_returns_reference_logical_rows_hash() {
+        let start = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).unwrap();
+        let end = start + Duration::seconds(120);
+        let body = format!(
+            "[[{}, 100.0, 105.0, 101.0, 104.0, 10.0], [{}, 104.0, 108.0, 104.0, 107.0, 12.0]]",
+            start.timestamp(),
+            (start + Duration::seconds(60)).timestamp()
+        );
+        let mut transport = StubCoinbaseTransport(body);
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("coinbase_ref.parquet");
+        let input = CoinbaseMarketDataIngressInput {
+            product_id: "BTC-USD".to_string(),
+            source_identity: "coinbase_spot".to_string(),
+            start,
+            end,
+            granularity_seconds: 60,
+            batch_rows: 10,
+            max_live_bytes: COINBASE_MAX_LIVE_BYTES,
+            max_attempts: 1,
+            cancellation: CoinbaseCancellation {
+                token_id: "tok".to_string(),
+                checkpoint: "between_batches".to_string(),
+            },
+        };
+        let result = run_coinbase_market_data_reference_ingress(
+            input,
+            "btc_bench".to_string(),
+            &mut transport,
+            |_| false,
+            &out,
+        )
+        .unwrap();
+        let reader = ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&out).unwrap())
+            .unwrap()
+            .build()
+            .unwrap();
+        let batches: Vec<_> = reader.collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(batches.len(), 1);
+        let expected_hash =
+            logical_record_batch_hash(&batches[0], reference_logical_fields()).unwrap();
+        assert_eq!(result.logical_rows_hash, expected_hash);
     }
 }

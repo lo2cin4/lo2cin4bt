@@ -192,6 +192,10 @@ fn v3_request() -> EngineRequestV2 {
     request["data_requirements"]["bar_time"]["price_model"]["corporate_action_policy"] =
         json!("not_available");
     request["data_requirements"]["external_features"] = json!([external_feature]);
+    request["data_requirements"]["benchmark"] = Value::Null;
+    if let Some(provider_cfg) = request["data_requirements"]["provider_config"].as_object_mut() {
+        provider_cfg.remove("benchmark");
+    }
     request["strategy"]["profile_contract"]["symbol_count"] = json!(1);
     request["strategy"]["profile_contract"]["universe_scan"] = json!(false);
     request["strategy"]["profile_contract"]["entry_signal_defined"] = json!(true);
@@ -225,6 +229,10 @@ fn v3_request() -> EngineRequestV2 {
     request["simulation"]["cash_quantity_capability"]["slippage_model"]["bps"] = json!(100);
     request["simulation"]["account"]["starting_balance"] = json!(650.0);
     request["simulation"]["account"]["starting_balance_atoms"] = json!("65000");
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     request["request_hash"] = json!("");
     let mut typed: EngineRequestV2 = serde_json::from_value(request).expect("v3 cash request");
     typed.request_hash = typed.computed_hash().expect("request hash");

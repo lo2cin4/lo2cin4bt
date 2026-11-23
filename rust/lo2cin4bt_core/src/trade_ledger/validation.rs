@@ -128,7 +128,7 @@ pub fn validate_ledger_sources(view: LedgerSourceView<'_>) -> Result<(), LedgerE
         let notional = number(row, "Filled_notional")?;
         let fee = number(row, "Allocated_cost")?;
         nonnegative(fee)?;
-        if delta.abs() <= EPS || notional <= 0.0 {
+        if delta.abs() <= EPS || notional < 0.0 {
             return Err(fail("non-fill in fill ledger"));
         }
         let get_ref = |key: &str| -> Result<Option<&str>, LedgerError> {
@@ -148,6 +148,9 @@ pub fn validate_ledger_sources(view: LedgerSourceView<'_>) -> Result<(), LedgerE
         let close = get_ref("Closed_trade_id")?;
         let open = get_ref("Opened_trade_id")?;
         let prior = get_ref("Position_trade_id")?;
+        if notional == 0.0 && !(close.is_some() && open.is_none() && a.abs() <= EPS && fee == 0.0) {
+            return Err(fail("non-fill in fill ledger"));
+        }
         let active_id = index.position("active_assets",asset).map_err(|e|fail(e.0))?
             .map(|position|cycle_row(&index,position).and_then(|row|text(&row,"Trade_id").map(str::to_owned))).transpose()?;
         if prior != active_id.as_deref() {
@@ -262,7 +265,7 @@ pub fn validate_ledger_sources(view: LedgerSourceView<'_>) -> Result<(), LedgerE
     }
     let start = number(summary, "Start_equity")?;
     let end = number(summary, "End_equity")?;
-    if start <= 0.0 || end <= 0.0 {
+    if start <= 0.0 || end < 0.0 {
         return Err(fail("invalid summary equity"));
     }
     equal(

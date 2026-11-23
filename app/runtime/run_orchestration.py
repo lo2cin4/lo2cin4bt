@@ -30,6 +30,7 @@ from backtester.ExecutionCapabilityPreflight_backtester import (
     preflight_execution_capability,
 )
 from backtester.RuntimeContracts_backtester import build_canonical_result_bundle
+from autorunner.StrategyPreparation_autorunner import preflight_loaded_strategy, validate_strategy_run_file
 
 from backtester.StrategyRunConfig_backtester import (
     is_strategy_run_schema_version,
@@ -723,8 +724,8 @@ class _RunOrchestrationMixin:
             subject=config_file.name,
         )
         validator = _autorunner_config_validator_cls()()
-        if not validator.validate_config(str(config_file)):
-            validation_errors = validator.get_validation_errors(str(config_file))
+        validation_errors = validate_strategy_run_file(str(config_file), validator=validator)
+        if validation_errors:
             message = (
                 f"Validation failed for {config_file.name}: "
                 + "; ".join(validation_errors)
@@ -786,7 +787,7 @@ class _RunOrchestrationMixin:
             subject=config_file.name,
         )
         try:
-            preflight_execution_capability(engine_request)
+            preflight_loaded_strategy(config_data)
         except ExecutionCapabilityPreflightError as exc:
             progress(
                 major_stage="config_validation",
@@ -1295,6 +1296,7 @@ class _RunOrchestrationMixin:
         last_candidate_progress = 0
         last_native_event = None
         persisted_native_key = None
+        last_prepared_progress = None
 
         def persist_native_progress(force: bool = False) -> None:
             nonlocal persisted_native_key
@@ -1305,6 +1307,7 @@ class _RunOrchestrationMixin:
             key += tuple((last_native_event.get(name) // 8192)
                          if isinstance(last_native_event.get(name), int) else None
                          for name in ("rows_processed", "processed_items"))
+            key += (last_native_event.get("candidate_prepared"),)
             if not force and key == persisted_native_key:
                 return
             record = next(item for item in stage_status["stages"] if item["stage"] == "backtester")
@@ -1322,18 +1325,22 @@ class _RunOrchestrationMixin:
         )
 
         def publish_backtest_progress(event: Dict[str, Any]) -> None:
-            nonlocal last_candidate_progress, last_native_event
+            nonlocal last_candidate_progress, last_native_event, last_prepared_progress
             phase = str(event.get("phase") or "")
-            from .run_progress import native_backtest_work_progress
+            from .run_progress import native_backtest_work_progress, prepared_progress_should_publish
 
             if phase:
                 last_native_event = {
                     name: (value[:160] if isinstance(value, str) else value)
                     for name in ("phase", "operation_phase", "operation", "state", "table_id",
-                                 "rows_processed", "processed_items", "candidate_completed", "candidate_total")
+                                 "rows_processed", "processed_items", "candidate_prepared", "candidate_completed", "candidate_total")
                     if (value := event.get(name)) is not None
                     and (isinstance(value, str) or type(value) is int)
                 }
+                if not prepared_progress_should_publish(event, last_prepared_progress):
+                    return
+                last_prepared_progress = ((phase, event.get("candidate_prepared"))
+                    if phase in {"source_candidate_binding", "source_candidate_materialization"} else None)
                 persist_native_progress()
             work = native_backtest_work_progress(event)
             if work is not None:
@@ -2364,18 +2371,18 @@ class _RunOrchestrationMixin:
 
     def _replay_registry_metadata(self, replay):
         """Bind original server-owned input bytes; never accept client filesystem paths."""
-        from runtime_contracts.windows_path_io import is_symlink
+        from runtime_contracts.windows_path_io import assert_no_symlink_ancestry
 
-        app_root = Path(io_path(self.registry.app_paths["root"])).resolve()
+        raw_app_root = Path(io_path(self.registry.app_paths["root"]))
+        app_root = raw_app_root.resolve()
         inputs = []
         for record in replay["immutable_inputs"]:
-            path = Path(io_path(record["path"])).resolve(strict=True)
+            path = assert_no_symlink_ancestry(
+                record["path"],
+                root=raw_app_root,
+                error_message="replay immutable input ancestry is a symlink",
+            )
             relative = path.relative_to(app_root)
-            for ancestor in [path, *path.parents]:
-                if is_symlink(ancestor):
-                    raise ValueError("replay immutable input ancestry is a symlink")
-                if ancestor == app_root:
-                    break
             digest = hashlib.sha256()
             with open(io_path(path), "rb") as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -2386,8 +2393,10 @@ class _RunOrchestrationMixin:
             inputs.append(
                 {"relative_path": relative.as_posix(), "content_hash": actual}
             )
-        collection = Path(io_path(replay["request_collection_path"])).resolve(
-            strict=True
+        collection = assert_no_symlink_ancestry(
+            replay["request_collection_path"],
+            root=raw_app_root,
+            error_message="replay request collection ancestry is a symlink",
         )
         return {
             "immutable_inputs": inputs,

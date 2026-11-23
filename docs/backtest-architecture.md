@@ -50,3 +50,10 @@ The runtime model is vector-hybrid:
 - Feature contract v1 already supports multiple declared fields and multiple source URIs
 - This is the base for future multi-factor / multi-predictor / cross-dataset strategy logic
 - Future contract evolution should extend feature binding clarity without reintroducing preset strategy composition
+
+## Current v2.3.0 Runtime Extensions (Aligned 2026-11-20)
+- **Fail-Closed Capability Admission**: Every entry point validates declarations against `backtester/contracts/runtime/execution-capability-authority-v1.json` via `preflight_execution_capability` before data loading or Rust submission.
+- **Exact 8-Route Classifier**: `rust/lo2cin4bt_core/src/runtime_route.rs::classify_runtime_route` is the sole route authority (`PositionDecisionSameSession`, `PositionDecisionNextOpen`, `ResetTimer`, `CalendarSameSession`, `CalendarOverlay`, `SingleAssetSignal`, `FixedAllocation`, `DailyRank`).
+- **MarketDataBundle v3 (`MDBv3`)**: All providers and file connectors emit Arrow batches into the Rust market-data kernel (`market_data_kernel/`) for bounded-memory quality validation, availability-time checks, calendar/session binding, and atomic sealing.
+- **Discrete-Atom Account Models & Shared Trade Ledger**: Beyond target-weight accounting (`accounting.rs`), Rust now supports integer-atom Cash Spot / Whole-Share & Stock Margin (`cash_quantity.rs`, `cash_execution_matcher.rs`, `stock_margin.rs`, `cash_quantity_execution.v4`/`v5`), USDT Perpetual Futures (`perpetual_account.rs`, `perpetual_execution_journal.rs`), and the 4-table shared asset trade ledger (`trade_ledger/`: `asset_trade_ledger`, `asset_fill_ledger`, `asset_ledger_summary`, `asset_pnl_ledger`).
+- **Strategy Composition Research Mode**: `rust/lo2cin4bt_core/src/composition/` and `composition_files/` support initial-only and periodic NAV-sleeve rebalancing over committed backtest candidates without re-simulating joint fills (served via `/compositions`).

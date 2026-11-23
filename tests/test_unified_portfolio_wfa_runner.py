@@ -1622,6 +1622,7 @@ def test_unified_portfolio_wfa_legacy_budget_aliases_keep_full_grid(alias, top_l
     monkeypatch.setattr(runner, "_required_warmup_sessions", lambda _: {"required_execution_sessions": 0})
     monkeypatch.setattr(runner, "_slice_market_data", lambda *a, **k: {"close": pd.DataFrame({"x": [1]})})
     monkeypatch.setattr(runner, "_evaluation_session_count", lambda *a: 1)
+    monkeypatch.setattr(runner, "_evaluation_decision_bar_count", lambda *a, **k: 1)
     seen, diagnostics = [], []
     def train(**kwargs):
         seen.extend(c["params"]["lookback"] for c in kwargs["candidates"])

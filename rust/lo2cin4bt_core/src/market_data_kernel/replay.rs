@@ -58,6 +58,52 @@ pub(crate) fn replay_market_data_bundle_v3_with_cancellation(
     replay_market_data_bundle_v3_with_consumer(input, &mut CancelConsumer(canceled))
 }
 
+pub(super) struct ReplayScratchGuard {
+    temp_root: PathBuf,
+    scratch: Option<tempfile::TempDir>,
+    owner_lock: Option<File>,
+}
+
+impl ReplayScratchGuard {
+    #[cfg(test)]
+    pub(super) fn new(temp_root: PathBuf, scratch: tempfile::TempDir, owner_lock: File) -> Self {
+        Self {
+            temp_root,
+            scratch: Some(scratch),
+            owner_lock: Some(owner_lock),
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.scratch
+            .as_ref()
+            .expect("replay scratch directory must remain alive until drop")
+            .path()
+    }
+}
+
+impl Drop for ReplayScratchGuard {
+    fn drop(&mut self) {
+        // Serialize teardown with `recover_stale_scratch_locked` and drop
+        // `TempDir` inside the scratch global lock so concurrent Windows
+        // replays never race on `owner.lock` / `owner.marker`.
+        let global_lock = lock_scratch_global(&self.temp_root).ok();
+        if let Some(scratch) = self.scratch.as_ref() {
+            for name in ["owner.marker", "evidence.sqlite3"] {
+                std::fs::remove_file(scratch.path().join(name)).ok();
+            }
+        }
+        if let Some(lock) = self.owner_lock.take() {
+            FileExt::unlock(&lock).ok();
+            drop(lock);
+        }
+        drop(self.scratch.take());
+        if let Some(global_lock) = global_lock {
+            let _ = unlock_scratch_global(global_lock);
+        }
+    }
+}
+
 pub(crate) fn replay_market_data_bundle_v3_with_consumer(
     input: MarketDataBundleV3ReplayInput,
     consumer: &mut dyn MarketDataBundleV3ReplayBatchConsumer,
@@ -92,43 +138,60 @@ pub(crate) fn replay_market_data_bundle_v3_with_consumer(
     let temp_root = std::env::temp_dir()
         .canonicalize()
         .map_err(|error| format!("scratch base cannot be resolved: {error}"))?;
-    let stale_scratch_recovered = recover_stale_scratch(&temp_root)?;
-    let scratch = TempDirBuilder::new()
-        .prefix(SCRATCH_PREFIX)
-        .tempdir_in(&temp_root)
-        .map_err(|error| format!("scratch directory: {error}"))?;
-    let owner_token = new_scratch_owner_token(&input.manifest.bundle_id)?;
-    let owner_lock_path = scratch.path().join("owner.lock");
-    let owner_lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&owner_lock_path)
-        .map_err(|error| format!("scratch owner lock: {error}"))?;
-    owner_lock
-        .lock_exclusive()
-        .map_err(|error| format!("scratch owner lock: {error}"))?;
-    let marker_path = scratch.path().join("owner.marker");
-    let mut marker = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker_path)
-        .map_err(|error| format!("scratch owner marker: {error}"))?;
-    let marker_payload = serde_json::to_vec(&ScratchOwnerMarker {
-        schema_version: SCRATCH_MARKER_SCHEMA.to_string(),
-        cleanup_authority: SCRATCH_CLEANUP_AUTHORITY.to_string(),
-        owner_token,
-        bundle_id: input.manifest.bundle_id.clone(),
-    })
-    .map_err(|error| format!("scratch owner marker: {error}"))?;
-    marker
-        .write_all(&marker_payload)
-        .map_err(|error| format!("scratch owner marker: {error}"))?;
-    marker
-        .sync_all()
-        .map_err(|error| format!("scratch owner marker: {error}"))?;
-    drop(marker);
-    let database_path = scratch.path().join("evidence.sqlite3");
+    let (stale_scratch_recovered, scratch, owner_lock) = {
+        let global_lock = lock_scratch_global(&temp_root)?;
+        let setup = (|| -> Result<(usize, tempfile::TempDir, File), String> {
+            let stale_scratch_recovered = recover_stale_scratch_locked(&temp_root)?;
+            let scratch = TempDirBuilder::new()
+                .prefix(SCRATCH_PREFIX)
+                .tempdir_in(&temp_root)
+                .map_err(|error| format!("scratch directory: {error}"))?;
+            let owner_token = new_scratch_owner_token(&input.manifest.bundle_id)?;
+            let owner_lock_path = scratch.path().join("owner.lock");
+            let owner_lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&owner_lock_path)
+                .map_err(|error| format!("scratch owner lock: {error}"))?;
+            owner_lock
+                .lock_exclusive()
+                .map_err(|error| format!("scratch owner lock: {error}"))?;
+            let marker_path = scratch.path().join("owner.marker");
+            let mut marker = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker_path)
+                .map_err(|error| format!("scratch owner marker: {error}"))?;
+            let marker_payload = serde_json::to_vec(&ScratchOwnerMarker {
+                schema_version: SCRATCH_MARKER_SCHEMA.to_string(),
+                cleanup_authority: SCRATCH_CLEANUP_AUTHORITY.to_string(),
+                owner_token,
+                bundle_id: input.manifest.bundle_id.clone(),
+            })
+            .map_err(|error| format!("scratch owner marker: {error}"))?;
+            marker
+                .write_all(&marker_payload)
+                .map_err(|error| format!("scratch owner marker: {error}"))?;
+            marker
+                .sync_all()
+                .map_err(|error| format!("scratch owner marker: {error}"))?;
+            drop(marker);
+            Ok((stale_scratch_recovered, scratch, owner_lock))
+        })();
+        let unlock_result = unlock_scratch_global(global_lock);
+        match (setup, unlock_result) {
+            (Ok(parts), Ok(())) => parts,
+            (Err(error), _) => return Err(error),
+            (Ok(_), Err(error)) => return Err(error),
+        }
+    };
+    let scratch_guard = ReplayScratchGuard {
+        temp_root,
+        scratch: Some(scratch),
+        owner_lock: Some(owner_lock),
+    };
+    let database_path = scratch_guard.path().join("evidence.sqlite3");
     let mut database = Connection::open(&database_path).map_err(|error| error.to_string())?;
     prepare_evidence_database(&database, scratch_pages)?;
     eprintln!("[market-data replay] scratch disk quota={} bytes; declared_rows={declared_rows}", scratch_pages * SQLITE_PAGE_SIZE);

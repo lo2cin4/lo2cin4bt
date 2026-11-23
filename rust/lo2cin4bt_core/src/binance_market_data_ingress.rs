@@ -15,6 +15,7 @@ use parquet::file::properties::WriterProperties;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
+use std::io::Read;
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
@@ -23,9 +24,10 @@ use tempfile::Builder as TempDirBuilder;
 use thiserror::Error;
 
 use crate::file_market_data_ingress::{
-    execution_logical_fields, execution_record_batch, execution_schema, reference_record_batch,
-    reference_schema, CanonicalExecutionRow, CanonicalReferenceRow, FileIngressLiveByteLedger,
-    FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS, FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
+    execution_logical_fields, execution_record_batch, execution_schema, reference_logical_fields,
+    reference_record_batch, reference_schema, CanonicalExecutionRow, CanonicalReferenceRow,
+    FileIngressLiveByteLedger, FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS,
+    FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
 };
 use crate::market_data_kernel::LogicalRecordBatchHasher;
 
@@ -141,6 +143,8 @@ pub enum BinanceHttpError {
     ServerError,
     #[error("binance_retry_exhausted")]
     RetryExhausted,
+    #[error("binance_http_response_too_large: exceeds {limit} bytes")]
+    ResponseTooLarge { limit: usize },
     #[error("binance_network_error: {0}")]
     Network(String),
 }
@@ -289,11 +293,28 @@ impl BinanceReqwestTransport {
             // Bound each provider page independently.  The outer CLI deadline
             // covers the whole historical request; this prevents one stalled
             // HTTP connection from consuming that entire budget.
-            .timeout(StdDuration::from_secs(30))
+            .connect_timeout(StdDuration::from_secs(15))
+            .timeout(StdDuration::from_secs(60))
             .build()
             .map_err(|error| BinanceHttpError::Network(error.to_string()))?;
         Ok(Self { client, market, perpetual_symbols: None })
     }
+}
+
+fn read_bounded_response_body<R: Read>(
+    reader: R,
+    limit: usize,
+) -> Result<String, BinanceHttpError> {
+    let mut bytes = Vec::new();
+    reader
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| BinanceHttpError::Network(error.to_string()))?;
+    if bytes.len() > limit {
+        return Err(BinanceHttpError::ResponseTooLarge { limit });
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| BinanceHttpError::Network(format!("invalid UTF-8 response body: {error}")))
 }
 
 impl BinanceKlineTransport for BinanceReqwestTransport {
@@ -346,9 +367,7 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok());
         let status = response.status().as_u16();
-        let body = response
-            .text()
-            .map_err(|error| BinanceHttpError::Network(error.to_string()))?;
+        let body = read_bounded_response_body(response, BINANCE_MAX_LIVE_BYTES)?;
         Ok(BinanceHttpResponse {
             status,
             body,
@@ -926,9 +945,20 @@ fn decimal_string_to_scaled_integer(value: &str, scale: usize) -> Result<i128, S
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|error| format!("cash evidence hash read failed: {error}"))?;
-    let digest = Sha256::digest(bytes);
-    Ok(format!("{digest:x}"))
+    let mut file =
+        File::open(path).map_err(|error| format!("cash evidence hash open failed: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("cash evidence hash read failed: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Tee the canonical OHLCV Parquet emitted by Binance ingress into the
@@ -1188,6 +1218,12 @@ where
         .build();
     let mut writer = ArrowWriter::try_new(file, reference_schema(), Some(properties))
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    let interval_secs = interval_seconds(&input.interval)
+        .ok_or_else(|| BinanceIngressError::InvalidRequest("unsupported interval".to_string()))?;
+    let expected_rows = ((input.end - input.start).num_seconds() / interval_secs) as usize;
+    let mut reference_hasher =
+        LogicalRecordBatchHasher::new(reference_logical_fields(), expected_rows)
+            .map_err(BinanceIngressError::SharedValidation)?;
     let canonical_input = input.clone();
     let mut result =
         run_binance_market_data_ingress_with_observer(input, transport, observer, |batch| {
@@ -1206,15 +1242,22 @@ where
                 })
                 .collect::<Vec<_>>();
             let record_batch = reference_record_batch(&reference_rows)?;
+            reference_hasher.update_batch(&record_batch)?;
             writer
                 .write(&record_batch)
                 .map_err(|error| error.to_string())
         })?;
+    let reference_logical_rows_hash = reference_hasher.finish();
+    writer.append_key_value_metadata(KeyValue::new(
+        "logical_rows_hash".to_string(),
+        Some(reference_logical_rows_hash.clone()),
+    ));
     writer
         .close()
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
     fs::rename(&staged, &output)
         .map_err(|error| BinanceIngressError::Publish(error.to_string()))?;
+    result.logical_rows_hash = reference_logical_rows_hash;
     result.ingress_path = Some(output.to_string_lossy().into_owned());
     result.atomic_publish = true;
     result.validation_state = "rust_validated_and_sealed_reference".to_string();
@@ -1449,7 +1492,7 @@ where
         .ledger
         .reserve(
             FileIngressLiveMemory::PendingCanonicalRows,
-            size_of::<BinanceKline>(),
+            *context.pending_bytes,
         )
         .map_err(|attempted| BinanceIngressError::ResourceLimit { attempted })?;
     if context.pending.len() == context.input.batch_rows {
@@ -1805,6 +1848,8 @@ fn validate_ingress_request(
         ));
     }
     if input.start >= input.end
+        || input.start.timestamp_subsec_nanos() != 0
+        || input.end.timestamp_subsec_nanos() != 0
         || input.start.timestamp() % interval_seconds != 0
         || input.end.timestamp() % interval_seconds != 0
     {
@@ -1847,6 +1892,11 @@ fn fetch_page_with_retry<T: BinanceKlineTransport>(
     for attempt in 1..=max_attempts {
         let response = match transport.fetch_klines(symbol, window, interval) {
             Ok(response) => response,
+            Err(BinanceHttpError::ResponseTooLarge { limit }) => {
+                return Err(BinanceIngressError::ResourceLimit {
+                    attempted: limit.saturating_add(1),
+                });
+            }
             Err(error) if is_retryable_http_error(&error) && attempt < max_attempts => continue,
             Err(error) if is_retryable_http_error(&error) => {
                 return Err(BinanceIngressError::Http(BinanceHttpError::RetryExhausted));
@@ -2085,5 +2135,187 @@ mod cash_capacity_grid_tests {
         assert_eq!(derived_cash_capacity_atoms(raw, 8, 100).unwrap(), "1998089160500");
         assert_eq!(raw.to_string(), "19980.89160504");
         assert!(float_to_atoms(4370.011, 2, 1, true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod wave2a_tests {
+    use super::*;
+    use crate::market_data_kernel::logical_record_batch_hash;
+    use std::io::{Cursor, Write};
+
+    struct StubBinanceTransport(String);
+    impl BinanceKlineTransport for StubBinanceTransport {
+        fn fetch_klines(
+            &mut self,
+            _symbol: &str,
+            _window: &BinanceKlineWindow,
+            _interval: &str,
+        ) -> Result<BinanceHttpResponse, BinanceHttpError> {
+            Ok(BinanceHttpResponse {
+                status: 200,
+                body: self.0.clone(),
+                retry_after_seconds: None,
+            })
+        }
+    }
+
+    #[test]
+    fn h7_bounded_response_body_and_streaming_sha256_parity() {
+        let ok = read_bounded_response_body(Cursor::new(b"[]"), 2).unwrap();
+        assert_eq!(ok, "[]");
+        let err = read_bounded_response_body(Cursor::new(b"[1]"), 2).unwrap_err();
+        assert_eq!(err, BinanceHttpError::ResponseTooLarge { limit: 2 });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("multi_chunk.bin");
+        let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+        let mut f = File::create(&path).unwrap();
+        f.write_all(&payload).unwrap();
+        drop(f);
+        let expected = format!("{:x}", Sha256::digest(&payload));
+        assert_eq!(sha256_file(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn h8_validate_ingress_request_rejects_subsecond_boundaries() {
+        let base = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).unwrap();
+        let make = |start: DateTime<Utc>, end: DateTime<Utc>| BinanceMarketDataIngressInput {
+            market: BinanceMarket::Spot,
+            symbol: "BTCUSDT".to_string(),
+            source_identity: "binance_spot".to_string(),
+            start,
+            end,
+            interval: "1m".to_string(),
+            batch_rows: 10,
+            max_live_bytes: BINANCE_MAX_LIVE_BYTES,
+            max_attempts: 1,
+            cancellation: BinanceCancellation {
+                token_id: "tok".to_string(),
+                checkpoint: "between_batches".to_string(),
+            },
+        };
+        assert!(validate_ingress_request(&make(base, base + Duration::seconds(60))).is_ok());
+        let sub_start = DateTime::<Utc>::from_timestamp(1_704_067_200, 1).unwrap();
+        let sub_end = DateTime::<Utc>::from_timestamp(1_704_067_260, 999).unwrap();
+        assert!(validate_ingress_request(&make(sub_start, base + Duration::seconds(60))).is_err());
+        assert!(validate_ingress_request(&make(base, sub_end)).is_err());
+    }
+
+    #[test]
+    fn h9_reference_ingress_returns_reference_logical_rows_hash() {
+        let start = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).unwrap();
+        let end = start + Duration::seconds(120);
+        let t0 = start.timestamp_millis();
+        let t1 = (start + Duration::seconds(60)).timestamp_millis();
+        let body = format!(
+            "[[{t0},\"101\",\"105\",\"100\",\"104\",\"10\",{},\"0\",1,\"0\",\"0\",\"0\"],[{t1},\"104\",\"108\",\"104\",\"107\",\"12\",{},\"0\",1,\"0\",\"0\",\"0\"]]",
+            t0 + 59_999,
+            t1 + 59_999
+        );
+        let mut transport = StubBinanceTransport(body);
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("binance_ref.parquet");
+        let input = BinanceMarketDataIngressInput {
+            market: BinanceMarket::Spot,
+            symbol: "BTCUSDT".to_string(),
+            source_identity: "binance_spot".to_string(),
+            start,
+            end,
+            interval: "1m".to_string(),
+            batch_rows: 10,
+            max_live_bytes: BINANCE_MAX_LIVE_BYTES,
+            max_attempts: 1,
+            cancellation: BinanceCancellation {
+                token_id: "tok".to_string(),
+                checkpoint: "between_batches".to_string(),
+            },
+        };
+        let result = run_binance_market_data_reference_ingress(
+            input,
+            "btc_bench".to_string(),
+            &mut transport,
+            |_| false,
+            &out,
+        )
+        .unwrap();
+        let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(&out).unwrap())
+            .unwrap()
+            .build()
+            .unwrap();
+        let batches: Vec<_> = reader.collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(batches.len(), 1);
+        let expected_hash =
+            logical_record_batch_hash(&batches[0], reference_logical_fields()).unwrap();
+        assert_eq!(result.logical_rows_hash, expected_hash);
+    }
+
+    #[test]
+    fn m10_append_binance_kline_reserves_cumulative_pending_bytes() {
+        let start = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).unwrap();
+        let input = BinanceMarketDataIngressInput {
+            market: BinanceMarket::Spot,
+            symbol: "BTCUSDT".to_string(),
+            source_identity: "binance_spot".to_string(),
+            start,
+            end: start + Duration::seconds(180),
+            interval: "1m".to_string(),
+            batch_rows: 10,
+            max_live_bytes: BINANCE_MAX_LIVE_BYTES,
+            max_attempts: 1,
+            cancellation: BinanceCancellation {
+                token_id: "tok".to_string(),
+                checkpoint: "between_batches".to_string(),
+            },
+        };
+        let mut pending = Vec::new();
+        let mut logical_hasher =
+            LogicalRecordBatchHasher::new(execution_logical_fields(), 3).unwrap();
+        let mut sink = |_batch: Vec<BinanceKline>| Ok(());
+        let mut rows_completed = 0usize;
+        let mut batch_count = 0usize;
+        let mut pending_bytes = 0usize;
+        // Budget allows 2 klines, must reject 3rd cumulative kline!
+        let mut ledger = FileIngressLiveByteLedger::new(size_of::<BinanceKline>() * 2);
+        let mk = |offset: i64| BinanceKline {
+            open_time: start + Duration::seconds(offset),
+            close_time: start + Duration::seconds(offset + 60),
+            open: 100.0,
+            high: 101.0,
+            low: 99.0,
+            close: 100.5,
+            volume: 1.0,
+        };
+        for idx in 0..2 {
+            append_binance_kline(
+                mk(idx * 60),
+                BinanceAppendContext {
+                    input: &input,
+                    pending: &mut pending,
+                    logical_hasher: &mut logical_hasher,
+                    sink: &mut sink,
+                    rows_completed: &mut rows_completed,
+                    batch_count: &mut batch_count,
+                    pending_bytes: &mut pending_bytes,
+                    ledger: &mut ledger,
+                },
+            )
+            .unwrap();
+        }
+        let err = append_binance_kline(
+            mk(120),
+            BinanceAppendContext {
+                input: &input,
+                pending: &mut pending,
+                logical_hasher: &mut logical_hasher,
+                sink: &mut sink,
+                rows_completed: &mut rows_completed,
+                batch_count: &mut batch_count,
+                pending_bytes: &mut pending_bytes,
+                ledger: &mut ledger,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, BinanceIngressError::ResourceLimit { .. }));
     }
 }

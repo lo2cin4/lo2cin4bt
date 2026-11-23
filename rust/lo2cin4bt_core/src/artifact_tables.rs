@@ -1455,7 +1455,7 @@ mod tests {
         }
         let role = "composition_period_cash_attribution";
         let columns = resolved_table_schema(role, &[]).unwrap();
-        assert_eq!(columns.len(), 8);
+        assert_eq!(columns.len(), 12);
         let row = BTreeMap::from([
             ("time_ms".into(), Value::from(1_767_225_600_000i64)),
             ("source_index".into(), Value::from(0)),
@@ -1464,7 +1464,11 @@ mod tests {
             ("gross_pnl".into(), Value::from(3.0)),
             ("source_trade_cost".into(), Value::from(0.2)),
             ("source_borrow_cost".into(), Value::from(0.1)),
+            ("source_funding_pnl".into(), Value::from(0.0)),
             ("net_pnl".into(), Value::from(2.7)),
+            ("account_income".into(), Value::from(0.0)),
+            ("withholding_tax".into(), Value::from(0.0)),
+            ("tax_policy".into(), Value::from("none")),
         ]);
         let batch = result_rows_record_batch(&[row], role, &columns).unwrap();
         assert_eq!(batch.num_rows(), 1);
@@ -1479,16 +1483,17 @@ mod tests {
             1_767_225_600_000
         );
         assert_eq!(batch.schema().field(2).data_type(), &DataType::Utf8);
-        assert_eq!(batch.schema().field(7).data_type(), &DataType::Float64);
+        assert_eq!(batch.schema().field(8).data_type(), &DataType::Float64);
         assert_eq!(
             batch
-                .column(7)
+                .column(8)
                 .as_any()
                 .downcast_ref::<Float64Array>()
                 .unwrap()
                 .value(0),
             2.7
         );
+        assert_eq!(batch.schema().field(11).data_type(), &DataType::Utf8);
         assert!(batch
             .schema()
             .fields()

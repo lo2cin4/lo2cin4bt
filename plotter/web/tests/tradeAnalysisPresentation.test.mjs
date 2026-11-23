@@ -14,14 +14,16 @@ const load=(file,dependencies={})=>{
   return context.exports
 }
 const percentage=load('../src/components/perpetualPercentage.ts')
-let plots=[],source
+let plots=[]
 const dependencies={
   './InfoHint':{InfoHint:({label,body})=>React.createElement('span',{title:label},body)},
   './LazyPlot':{Plot:props=>{plots.push(props);return null}},
   '../chartTheme':{makeChartLayout:value=>value,plotConfig:{}},
   './perpetualPercentage':percentage,
-  './ResultSources':{ResultSource:({data})=>{source=data;return null}},
+  './AnalysisDiagram':load('../src/components/AnalysisDiagram.tsx'),
+  './metricPresentation':load('../src/components/metricPresentation.ts'),
 }
+dependencies['./SharedTradeOutcome']=load('../src/components/SharedTradeOutcome.tsx',dependencies)
 const {PerpetualPercentageAnalysis}=load('../src/components/PerpetualPercentageAnalysis.tsx',dependencies)
 const {PerpetualTradeAnalysisCharts}=load('../src/components/PerpetualTradeAnalysisCharts.tsx',dependencies)
 const hash='sha256:'+'a'.repeat(64)
@@ -41,7 +43,7 @@ const fixture=(cash=false)=>({
 })
 const plain=value=>JSON.parse(JSON.stringify(value))
 const render=(Component,report,language='zh-Hant')=>{
-  plots=[];source=undefined
+  plots=[]
   const rendered=[],errors=[]
   const html=renderToStaticMarkup(React.createElement(Component,{report,language,verifiedSourceHashes:[hash],onRendered:kind=>rendered.push(kind),onError:()=>errors.push(true)}))
   return {html,rendered,errors}
@@ -54,8 +56,8 @@ test('cash and perpetual render saved means, counts, complete histogram tail and
     assert.match(html,/已平倉 5 筆 · 成交 13 筆/)
     assert.match(html,/\+38\.00%/);assert.match(html,/-12\.00%/)
     assert.match(html,/<details[^>]*data-testid="trade-percentage-method"/)
-    assert.match(html,cash?/含股息總報酬/:/含費用及資金費/)
-    assert.equal(source,p);assert.equal(plots.length,2)
+    assert.match(html,cash?/非帳戶、含股息或保證金報酬/:/含費用及資金費/)
+    assert.equal(plots.length,2)
     assert.deepEqual(plain(plots[0].data[0].y),p.histogram.map(bin=>bin.count))
     assert.deepEqual(plain(plots[0].data[0].x),[0,1,2])
     assert.match(plots[0].data[0].customdata.at(-1),/800\.00%/)

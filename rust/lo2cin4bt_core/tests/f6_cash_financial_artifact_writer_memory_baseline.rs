@@ -23,7 +23,7 @@ fn context() -> CanonicalContext {
 
 fn event(sequence: u64) -> CashFinancialEventV1 {
     let id = format!("memory-event-{sequence}");
-    CashFinancialEventV1 { cash_budget_limit_atoms: None, order_metadata: None,
+    CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, cash_budget_limit_atoms: None, order_metadata: None,
         schema: cash_event_sink::CANONICAL_SCHEMA.into(),
         scope_key: "memory-baseline".into(),
         domain_key: format!("memory-baseline:event:{id}"),
@@ -64,6 +64,7 @@ fn writer_config(root: PathBuf, n: u64, digest: String) -> WriterConfig {
 }
 
 #[test]
+#[ignore = "requires env var F6_WRITER_N"]
 fn writer_memory_baseline_n() {
     let n = std::env::var("F6_WRITER_N")
         .expect("F6_WRITER_N must be set to an explicit N")

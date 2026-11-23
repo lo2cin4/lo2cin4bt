@@ -24,6 +24,7 @@ runtime agents.
 ## Responsibilities
 
 - verify evidence before changing architecture or claiming a root cause
+- use `skills/lo2cin4bt-strategy-builder/SKILL.md` and `skills/lo2cin4bt/references/strategy-config-fields.md` for 2.3.0 strategy authoring; load strategy and WFA configs with their respective loaders, then require actual `preflight_execution_capability` before calling a config runnable
 - keep new strategy configs canonical and reject unsupported building blocks
 - validate typed `data.bar_time`, stream bindings, provider interval support,
   exchange-session semantics, and fail-closed data-quality policies before

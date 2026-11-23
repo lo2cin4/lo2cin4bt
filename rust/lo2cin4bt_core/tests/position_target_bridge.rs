@@ -12,6 +12,11 @@ pub(crate) fn request(kind: &str) -> EngineRequestV2 {
     r.data_requirements.symbols = vec!["QQQ".into()];
     r.strategy.profile_contract["allow_short"] = json!(true);
     r.simulation.account.account_type = serde_json::from_value(json!("margin")).unwrap();
+    r.simulation.account.starting_balance_atoms = None;
+    r.simulation.account.dividend_settlement_policy = None;
+    r.simulation.account.dividend_reinvestment_policy = None;
+    r.simulation.cash_quantity_capability = None;
+    r.simulation.instrument_terms = None;
     r.simulation.risk["allow_short"] = json!(true);
     r.simulation.fill_model["timing"] = json!("timeline");
     r.simulation.fill_model["actions"] = json!([{"signal":"position_decision","action":"apply_position_decision","offset_bars":1,"price":"open"}]);

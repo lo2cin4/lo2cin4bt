@@ -8,6 +8,7 @@ pub mod research_sma;
 pub mod returns;
 mod transforms;
 
+use crate::exchange_calendar::ExchangeCalendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -272,7 +273,27 @@ pub(crate) fn compute_fields(
     cols: usize,
     specs: &[ComputedFieldSpec],
 ) -> Result<BTreeMap<String, StoredField>, ComputedFieldError> {
-    let prepared = prepare_computed_fields(close, market_fields, dates, rows, cols, specs)?;
+    compute_fields_with_calendars(close, market_fields, dates, rows, cols, specs, None)
+}
+
+pub(crate) fn compute_fields_with_calendars(
+    close: &[f64],
+    market_fields: &BTreeMap<String, Vec<f64>>,
+    dates: &[String],
+    rows: usize,
+    cols: usize,
+    specs: &[ComputedFieldSpec],
+    asset_calendars: Option<&[ExchangeCalendar]>,
+) -> Result<BTreeMap<String, StoredField>, ComputedFieldError> {
+    let prepared = prepare_computed_fields_with_calendars(
+        close,
+        market_fields,
+        dates,
+        rows,
+        cols,
+        specs,
+        asset_calendars,
+    )?;
     prepared
         .dependency_plan
         .validate_materialized_fields(&prepared.fields)?;
@@ -306,10 +327,39 @@ pub(crate) fn prepare_computed_fields_backed<F: FieldStorage>(
     cols: usize,
     specs: &[ComputedFieldSpec],
 ) -> Result<PreparedComputedFields, ComputedFieldError> {
+    prepare_computed_fields_backed_with_calendars(
+        close,
+        market_fields,
+        dates,
+        rows,
+        cols,
+        specs,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_computed_fields_backed_with_calendars<F: FieldStorage>(
+    close: &[f64],
+    market_fields: &BTreeMap<String, F>,
+    dates: &DateView<'_>,
+    rows: usize,
+    cols: usize,
+    specs: &[ComputedFieldSpec],
+    asset_calendars: Option<&[ExchangeCalendar]>,
+) -> Result<PreparedComputedFields, ComputedFieldError> {
     if cols > 65_536 || market_fields.len() > 128 || specs.len() > 128 {
         return Err(ComputedFieldError::Resource(
             "computed_history_resource_error: field metadata budget exceeded".into(),
         ));
+    }
+    if let Some(calendars) = asset_calendars {
+        if calendars.len() != cols {
+            return Err(ComputedFieldError::InvalidParameter(format!(
+                "asset_calendars length {} does not match cols {cols}",
+                calendars.len()
+            )));
+        }
     }
     let expected_len = rows
         .checked_mul(cols)
@@ -365,7 +415,7 @@ pub(crate) fn prepare_computed_fields_backed<F: FieldStorage>(
         }
         let op = spec.op.trim().to_lowercase();
         let values = if op.starts_with("indicator.") || op.starts_with("rolling.") {
-            indicators::compute(&op, spec, &fields, dates, rows, cols)?
+            indicators::compute(&op, spec, &fields, dates, rows, cols, asset_calendars)?
         } else if op.starts_with("math.") {
             math::compute(&op, spec, &fields, expected_len)?
         } else if op.starts_with("transform.") {
@@ -393,13 +443,26 @@ pub(crate) fn prepare_computed_fields(
     cols: usize,
     specs: &[ComputedFieldSpec],
 ) -> Result<PreparedComputedFields, ComputedFieldError> {
-    prepare_computed_fields_backed(
+    prepare_computed_fields_with_calendars(close, market_fields, dates, rows, cols, specs, None)
+}
+
+pub(crate) fn prepare_computed_fields_with_calendars(
+    close: &[f64],
+    market_fields: &BTreeMap<String, Vec<f64>>,
+    dates: &[String],
+    rows: usize,
+    cols: usize,
+    specs: &[ComputedFieldSpec],
+    asset_calendars: Option<&[ExchangeCalendar]>,
+) -> Result<PreparedComputedFields, ComputedFieldError> {
+    prepare_computed_fields_backed_with_calendars(
         close,
         market_fields,
         &DateView::Slice(dates),
         rows,
         cols,
         specs,
+        asset_calendars,
     )
 }
 
@@ -713,16 +776,19 @@ mod tests {
 
     #[test]
     fn r2_sparse_prehistory_calendar_rank_remains_unavailable() {
+        use crate::exchange_calendar::{calendars_for_ids, ExchangeCalendarId};
         let dates = vec!["2024-01-31".into(),"2024-02-29".into(),"2024-03-28".into()];
         let mut score = spec("score","indicator.calendar_return","close");
         score.sampling=Some("month_end".into()); score.start_lag=Some(2); score.end_lag=Some(1);
-        let fields=compute_fields(&[100.0,f64::NAN,120.0,110.0,108.0,115.0],&BTreeMap::new(),&dates,3,2,&[score]).unwrap();
+        let cals = calendars_for_ids(&[ExchangeCalendarId::Xnys, ExchangeCalendarId::Xnys]);
+        let fields=compute_fields_with_calendars(&[100.0,f64::NAN,120.0,110.0,108.0,115.0],&BTreeMap::new(),&dates,3,2,&[score],Some(&cals)).unwrap();
         assert!((fields["score"][4]-0.2).abs()<1e-12);
         assert!(fields["score"][5].is_nan());
     }
 
     #[test]
     fn composes_recent_return_and_twelve_to_one_style_score() {
+        use crate::exchange_calendar::{calendars_for_ids, ExchangeCalendarId};
         let dates = vec![
             "2024-01-31".to_string(),
             "2024-02-29".to_string(),
@@ -744,19 +810,162 @@ mod tests {
         let mut adjusted = spec("adjusted", "math.multiply", "one_plus_recent");
         adjusted.right_source = Some("twelve_to_one".to_string());
 
-        let fields = compute_fields(
+        let cals = calendars_for_ids(&[ExchangeCalendarId::Xnys]);
+        let fields = compute_fields_with_calendars(
             &[100.0, 120.0, 108.0],
             &BTreeMap::new(),
             &dates,
             3,
             1,
             &[recent, twelve_to_one, one_plus_recent, adjusted],
+            Some(&cals),
         )
         .expect("computed field chain should succeed");
 
         assert!((fields["recent_return"][2] + 0.1).abs() < 1e-12);
         assert!((fields["twelve_to_one"][2] - 0.2).abs() < 1e-12);
         assert!((fields["adjusted"][2] - 0.18).abs() < 1e-12);
+    }
+
+    #[test]
+    fn m2_mid_month_final_bar_returns_nan_under_all_calendars() {
+        use crate::exchange_calendar::{calendars_for_ids, ExchangeCalendarId};
+        let dates = vec![
+            "2024-01-31".to_string(),
+            "2024-02-29".to_string(),
+            "2024-03-15".to_string(),
+        ];
+        let mut score = spec("score", "indicator.calendar_return", "close");
+        score.sampling = Some("month_end".to_string());
+        score.start_lag = Some(2);
+        score.end_lag = Some(1);
+
+        for cal_id in [
+            ExchangeCalendarId::Crypto247,
+            ExchangeCalendarId::WeekdayOnly,
+            ExchangeCalendarId::Xnys,
+            ExchangeCalendarId::Xhkg,
+            ExchangeCalendarId::Explicit,
+        ] {
+            let cals = calendars_for_ids(&[cal_id]);
+            let fields = compute_fields_with_calendars(
+                &[100.0, 120.0, 108.0],
+                &BTreeMap::new(),
+                &dates,
+                3,
+                1,
+                std::slice::from_ref(&score),
+                Some(&cals),
+            )
+            .expect("mid-month final bar should compute cleanly");
+            assert!(
+                fields["score"][2].is_nan(),
+                "mid-month final bar 2024-03-15 must not be month-end for {:?}",
+                cal_id
+            );
+        }
+    }
+
+    #[test]
+    fn m2_mixed_multi_asset_portfolio_applies_per_asset_calendars() {
+        use crate::exchange_calendar::{calendars_for_ids, ExchangeCalendarId};
+        // 2024-03-28 is month-end for XNYS (Good Friday 2024-03-29), NOT for CRYPTO_24_7.
+        let dates = vec![
+            "2024-01-31".to_string(),
+            "2024-02-29".to_string(),
+            "2024-03-28".to_string(),
+        ];
+        let mut score = spec("score", "indicator.calendar_return", "close");
+        score.sampling = Some("month_end".to_string());
+        score.start_lag = Some(2);
+        score.end_lag = Some(1);
+
+        // Col 0 = AAPL (XNYS), Col 1 = BTCUSDT (CRYPTO_24_7)
+        let cals = calendars_for_ids(&[ExchangeCalendarId::Xnys, ExchangeCalendarId::Crypto247]);
+        let fields = compute_fields_with_calendars(
+            &[100.0, 200.0, 120.0, 250.0, 108.0, 300.0],
+            &BTreeMap::new(),
+            &dates,
+            3,
+            2,
+            &[score],
+            Some(&cals),
+        )
+        .expect("mixed multi-asset calendar_return should succeed");
+
+        assert!(
+            (fields["score"][4] - 0.2).abs() < 1e-12,
+            "AAPL (XNYS) must treat 2024-03-28 as month-end"
+        );
+        assert!(
+            fields["score"][5].is_nan(),
+            "BTCUSDT (CRYPTO_24_7) must NOT treat 2024-03-28 as month-end"
+        );
+    }
+
+    #[test]
+    fn m2_xhkg_typhoon_override_and_explicit_custom_calendar_month_end() {
+        use crate::exchange_calendar::{parse_strict_iso_date, ExchangeCalendarId};
+        use std::collections::BTreeSet;
+
+        // XHKG with extra_holidays: ["2024-09-30"] -> 2024-09-27 IS month-end!
+        let dates = vec![
+            "2024-07-31".to_string(),
+            "2024-08-30".to_string(),
+            "2024-09-27".to_string(),
+        ];
+        let mut score = spec("score", "indicator.calendar_return", "close");
+        score.sampling = Some("month_end".to_string());
+        score.start_lag = Some(2);
+        score.end_lag = Some(1);
+
+        let xhkg_base = ExchangeCalendar::new(ExchangeCalendarId::Xhkg);
+        let xhkg_typhoon = ExchangeCalendar::with_overrides(
+            ExchangeCalendarId::Xhkg,
+            BTreeSet::from([parse_strict_iso_date("2024-09-30").unwrap()]),
+            BTreeSet::new(),
+        );
+        let fields = compute_fields_with_calendars(
+            &[100.0, 100.0, 125.0, 125.0, 130.0, 130.0],
+            &BTreeMap::new(),
+            &dates,
+            3,
+            2,
+            std::slice::from_ref(&score),
+            Some(&[xhkg_base, xhkg_typhoon]),
+        )
+        .expect("XHKG override test should succeed");
+        assert!(
+            fields["score"][4].is_nan(),
+            "base XHKG should not treat 2024-09-27 as month-end"
+        );
+        assert!(
+            (fields["score"][5] - 0.25).abs() < 1e-12,
+            "XHKG with 2024-09-30 typhoon holiday must treat 2024-09-27 as month-end"
+        );
+
+        // EXPLICIT calendar: mark 2024-03-29 holiday and 2024-03-30 (Sat) trading day
+        let explicit_cal = ExchangeCalendar::with_overrides(
+            ExchangeCalendarId::Explicit,
+            BTreeSet::from([parse_strict_iso_date("2024-03-29").unwrap()]),
+            BTreeSet::from([parse_strict_iso_date("2024-03-30").unwrap()]),
+        );
+        let dates_explicit = vec![
+            "2024-01-31".to_string(),
+            "2024-02-29".to_string(),
+            "2024-03-30".to_string(),
+        ];
+        let fields_explicit = compute_fields_with_calendars(
+            &[100.0, 110.0, 121.0],
+            &BTreeMap::new(),
+            &dates_explicit,
+            3,
+            1,
+            &[score],
+            Some(&[explicit_cal]),
+        )
+        .expect("EXPLICIT calendar test should succeed");
+        assert!((fields_explicit["score"][2] - 0.1).abs() < 1e-12);
     }
 
     #[test]

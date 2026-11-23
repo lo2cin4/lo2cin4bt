@@ -14,8 +14,8 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.Re
 const {cashCycleValues,SelectedCashCycles}=context.exports
 const render=(detail,overview,runId,candidateId,analysis,status={})=>{queries=[];reply={data:analysis,isFetching:false,error:null,...status};return renderToStaticMarkup(React.createElement(SelectedCashCycles,{detailQuery:{data:detail,isFetching:false},overview,runId,candidateId,language:'zh-Hant'}))}
 
-test('selected cash cycles preserve native values, reject mixed identities and avoid bulk queries',()=>{
-  assert(process.env.ATTRIBUTION_EVIDENCE_DIR && process.env.CASH_ANALYSIS_EVIDENCE_DIR,'Existing evidence directories required')
+const hasCashCycleEvidence = Boolean(process.env.ATTRIBUTION_EVIDENCE_DIR && process.env.CASH_ANALYSIS_EVIDENCE_DIR)
+test('selected cash cycles preserve native values, reject mixed identities and avoid bulk queries',{skip:!hasCashCycleEvidence && 'ATTRIBUTION_EVIDENCE_DIR and CASH_ANALYSIS_EVIDENCE_DIR not set'},()=>{
   const read=(root,file)=>JSON.parse(readFileSync(path.join(root,file),'utf8').replace(/^\uFEFF/,'')).payload
   for(const id of ['10','11']){
     const detail=read(process.env.ATTRIBUTION_EVIDENCE_DIR,`case-${id}-detail-0.json`),overview=read(process.env.ATTRIBUTION_EVIDENCE_DIR,`case-${id}-overview.json`),analysis=read(process.env.CASH_ANALYSIS_EVIDENCE_DIR,`case-${id}-detail-0-cash-analysis.json`)

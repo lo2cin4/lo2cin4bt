@@ -663,11 +663,73 @@ fn parse_utc(payload: &Value, key: &str) -> Result<DateTime<Utc>, String> {
         .map_err(|error| format!("{key} must be RFC3339 UTC: {error}"))
 }
 
+#[cfg(windows)]
+fn is_windows_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn ingress_output_path(payload: &Value) -> Result<PathBuf, String> {
     let raw = required_text(payload, "output_path")?;
     let path = PathBuf::from(raw);
-    if path.file_name().is_none() {
-        return Err("output_path must name a file".to_string());
+    if !path.is_absolute()
+        || path.file_name().is_none()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err("output_path must be an absolute confined file path without '..'".to_string());
+    }
+    let Some(parent) = path.parent() else {
+        return Err("output_path must have a parent directory".to_string());
+    };
+    if parent.parent().is_none() {
+        return Err("output_path parent directory cannot be a filesystem root".to_string());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
+            return Err("output_path cannot target a symlink".to_string());
+        }
+    }
+    let mut nearest_existing_parent = None;
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
+                    return Err("output_path ancestor contains a symlink".to_string());
+                }
+                if nearest_existing_parent.is_none() {
+                    if !meta.is_dir() {
+                        return Err("output_path parent is not a directory".to_string());
+                    }
+                    nearest_existing_parent = Some(ancestor.to_path_buf());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("output_path ancestor inspect failed: {error}")),
+        }
+    }
+    if let Some(root_raw) = payload.get("output_root").and_then(Value::as_str) {
+        let root_path = PathBuf::from(root_raw);
+        let root_canon = root_path
+            .canonicalize()
+            .map_err(|error| format!("output_root cannot be resolved: {error}"))?;
+        let existing_parent = nearest_existing_parent
+            .ok_or_else(|| "output_path has no existing ancestor".to_string())?;
+        let parent_canon = existing_parent
+            .canonicalize()
+            .map_err(|error| format!("output_path parent cannot be resolved: {error}"))?;
+        if !parent_canon.starts_with(&root_canon) {
+            return Err("output_path escapes declared output_root".to_string());
+        }
     }
     Ok(path)
 }
@@ -1028,15 +1090,27 @@ fn attach_binance_account_inputs(
         let root = path
             .parent()
             .ok_or_else(|| "account_inputs output root missing".to_string())?;
-        let descriptor = transport.account_inputs(
+        let descriptor = match transport.account_inputs(
             config,
             symbols,
             start.timestamp_millis(),
             end.timestamp_millis(),
             root,
             canceled,
-        )?;
-        response["account_inputs"] = serde_json::to_value(descriptor).map_err(|e| e.to_string())?;
+        ) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(error);
+            }
+        };
+        response["account_inputs"] = match serde_json::to_value(descriptor) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(error.to_string());
+            }
+        };
     }
     Ok(())
 }
@@ -1127,6 +1201,37 @@ fn run_coinbase_market_data_ingress_service(
         checkpoint: required_text(cancellation, "checkpoint")?,
     };
     let output_path = ingress_output_path(&payload)?;
+    let cash_evidence_request = payload.get("cash_execution_evidence");
+    let cash_evidence_metadata = if let Some(cash_request) = cash_evidence_request {
+        if product_ids.len() > 1 {
+            return Err(
+                "Coinbase cash execution evidence is not supported for multi-product requests"
+                    .to_string(),
+            );
+        }
+        if payload.get("stream_role").and_then(Value::as_str) == Some("reference") {
+            return Err(
+                "cash execution evidence opt-in requires execution stream_role".to_string(),
+            );
+        }
+        if granularity_seconds != 86400 {
+            return Err("Coinbase cash currently requires daily declared bars".to_string());
+        }
+        let windows = payload
+            .get("session_windows")
+            .ok_or_else(|| "cash session windows missing".to_string())?;
+        let rules = required_text(&payload, "calendar_rules_version")?;
+        crate::binance_market_data_ingress::validate_binance_cash_evidence_request(
+            cash_request,
+            &source_identity,
+            "coinbase_rust_v1",
+            windows,
+            &rules,
+        )?;
+        Some((windows.clone(), rules))
+    } else {
+        None
+    };
     let mut transport = CoinbaseReqwestTransport::new().map_err(|error| error.to_string())?;
     if product_ids.len() > 1 {
         let input = CoinbaseMultiMarketDataIngressInput {
@@ -1281,12 +1386,18 @@ fn run_coinbase_market_data_ingress_service(
         },
         "validation_state": result.validation_state,
     });
-    if let Some(cash) = payload.get("cash_execution_evidence") {
-        let windows = payload.get("session_windows").ok_or("cash session windows missing")?;
-        let rules = required_text(&payload, "calendar_rules_version")?;
-        if granularity_seconds != 86400 { return Err("Coinbase cash currently requires daily declared bars".into()); }
-        response["cash_execution_evidence_artifact"] = crate::binance_market_data_ingress::tee_binance_cash_execution_evidence_v2(
-            &ingress_path, cash, &result.source_identity, "coinbase_rust_v1", windows, &rules, "1d", canceled,
+    if let (Some(cash), Some((windows, rules))) =
+        (cash_evidence_request, cash_evidence_metadata.as_ref())
+    {
+        response["cash_execution_evidence_artifact"] = tee_binance_cash_artifact_or_cleanup(
+            &ingress_path,
+            cash,
+            &result.source_identity,
+            "coinbase_rust_v1",
+            windows,
+            rules,
+            "1d",
+            canceled,
         )?;
     }
     Ok(response)
@@ -1778,5 +1889,70 @@ mod tests {
             response.result.unwrap()["target_request_id"],
             "request-running"
         );
+    }
+
+    #[test]
+    fn m11_ingress_output_path_rejects_relative_parent_traversal_and_root_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let nested = tmp.path().join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let valid_out = nested.join("out.parquet");
+        assert!(ingress_output_path(&serde_json::json!({
+            "output_path": valid_out.to_string_lossy(),
+            "output_root": tmp.path().to_string_lossy()
+        }))
+        .is_ok());
+        // Relative path rejected
+        assert!(ingress_output_path(&serde_json::json!({"output_path": "rel/out.parquet"})).is_err());
+        // ParentDir traversal rejected
+        let traversal = format!("{}\\..\\escape.parquet", nested.display());
+        assert!(ingress_output_path(&serde_json::json!({"output_path": traversal})).is_err());
+        // Escape outside declared output_root rejected
+        let other = tempfile::tempdir().unwrap();
+        assert!(ingress_output_path(&serde_json::json!({
+            "output_path": other.path().join("x.parquet").to_string_lossy(),
+            "output_root": tmp.path().to_string_lossy()
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn m11_coinbase_cash_validates_granularity_and_multi_product_before_network() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("cb.parquet");
+        let base_payload = |product_ids: serde_json::Value, granularity: i64| {
+            serde_json::json!({
+                "schema_version": "coinbase_market_data_ingress_request.v1",
+                "provider_id": "coinbase",
+                "connector_id": "coinbase_rust_v1",
+                "stream_role": "execution",
+                "product_ids": product_ids,
+                "source_identity": "cb_spot",
+                "start": "2024-01-01T00:00:00Z",
+                "end": "2024-01-02T00:00:00Z",
+                "granularity_seconds": granularity,
+                "batch_rows": 10,
+                "max_live_bytes": 64 * 1024 * 1024,
+                "max_attempts": 1,
+                "cancellation": {"token_id": "tok", "checkpoint": "between_batches"},
+                "output_path": out.to_string_lossy(),
+                "cash_execution_evidence": {"schema_version": "cash_execution_evidence.v2"}
+            })
+        };
+        let multi_err = run_coinbase_market_data_ingress_service(
+            base_payload(serde_json::json!(["BTC-USD", "ETH-USD"]), 86400),
+            &|| false,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(multi_err.contains("multi-product"), "{multi_err}");
+
+        let gran_err = run_coinbase_market_data_ingress_service(
+            base_payload(serde_json::json!(["BTC-USD"]), 3600),
+            &|| false,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(gran_err.contains("daily"), "{gran_err}");
     }
 }

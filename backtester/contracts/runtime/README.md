@@ -149,8 +149,9 @@ fallback.
     release and temporary-artifact cleanup are proved in chronological order
     with non-empty ownership/event evidence
 - `candidate-evaluation-v1.schema.json`
-  - exact-decimal Matrix/WFA domains, summary-only first pass and exact-ID
-    top-10 full replay
+  - exact-decimal Matrix/WFA domains. The Phase 0 fixture described a
+    summary-only first pass and exact-ID top-10 replay; current retention is
+    account- and route-specific (see `docs/ai/AI_MANUAL_SKILL.md`).
   - range points are exactly `start + n * step`; an inclusive end that is not
     reachable on that start-relative grid is a contract error and is never
     silently truncated
@@ -169,12 +170,12 @@ fallback.
     availability models; `PT1S` is identified and displayed only as a fixture
     assumption, not a historical yfinance publication-time fact
 
-The strict expected failures use dedicated `V230_GAP_*` codes and named failure
+The historical Phase 0 strict expected failures used dedicated `V230_GAP_*` codes and named failure
 nodes. An unrelated `AssertionError`, `RuntimeError`, validation message or
 failure node is not accepted as an expected Phase 0 gap.
 
-The timeframe contracts and MarketDataBundle v2 form one in-place runtime
-contract. They do not activate a second runtime or accept two timeframe
+The current timeframe contracts and MarketDataBundle v3 form one in-place
+runtime contract. They do not activate a second runtime or accept two timeframe
 syntaxes. See
 `docs/architecture/multi-timeframe-contract-migration.zh-Hant.md`.
 

@@ -1,7 +1,4 @@
-#[path = "../src/cash_quantity_contract.rs"]
-mod cash_quantity_contract;
-
-use cash_quantity_contract::parse_optional_capability;
+use lo2cin4bt_core::cash_quantity_contract::parse_optional_capability;
 use lo2cin4bt_core::{
     execute_engine_request_v3, EngineRequestExecutionV3Input, EngineRequestV2,
     EngineRuntimeError, MarketDataBundleV3,
@@ -143,7 +140,15 @@ fn v2_runtime_fails_closed_before_creating_any_run_artifact() {
         json!("execution_1d");
     request["data_requirements"]["external_features"] = json!([external_feature]);
     request["simulation"]["cash_quantity_capability"] = capability_v2();
+    request["simulation"]["account"]["starting_balance"] = json!(100.0);
     request["simulation"]["account"]["starting_balance_atoms"] = json!("10000");
+    if let Some(simulation) = request["simulation"].as_object_mut() {
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     request["request_hash"] = json!("");
     let mut request: EngineRequestV2 =
         serde_json::from_value(request).expect("valid v2 EngineRequest");

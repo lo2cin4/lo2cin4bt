@@ -354,6 +354,7 @@ def load_candidate_detail_index(
                 "artifact_unavailable", "shared candidate index has no candidate entry"
             )
     tables: Dict[str, Dict[str, Any]] = {}
+    tables_by_candidate: Dict[str, Dict[str, Dict[str, Any]]] = {}
     table_paths: Dict[str, List[str]] = {}
     summary_refs: Dict[str, Dict[str, Any]] = {}
     summary_mask = (
@@ -431,16 +432,20 @@ def load_candidate_detail_index(
                 f"shared candidate table is missing: {table_name}",
             )
         table_paths.setdefault(table_name, []).append(str(path))
-        tables[table_name] = {
-            "path": str(path),
-            "row_count": int(record.get("row_count") or 0),
-        }
+        references = tables_by_candidate.setdefault(str(record["candidate_id"]), {})
+        if table_name in references:
+            raise CandidateDetailLocatorError(
+                "artifact_identity_mismatch", "duplicate candidate table role",
+            )
+        reference = {"path": str(path), "row_count": int(record.get("row_count") or 0)}
+        tables[table_name] = references[table_name] = reference
     return {
         "index_path": str(index_path),
         "index_content_hash": actual_hash,
         "candidate_id": candidate_id,
         "tables": tables,
         "table_paths": table_paths,
+        "tables_by_candidate": tables_by_candidate,
         "summary_refs": summary_refs,
         "detail_available": candidate_id not in summary_refs
         if candidate_id is not None

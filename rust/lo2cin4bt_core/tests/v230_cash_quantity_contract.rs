@@ -1,9 +1,6 @@
 #![allow(clippy::float_cmp)]
 
-#[path = "../src/cash_quantity_contract.rs"]
-mod cash_quantity_contract;
-
-use cash_quantity_contract::{
+use lo2cin4bt_core::cash_quantity_contract::{
     canonical_request_hash, parse_optional_capability, serialize_optional_capability,
     validate_cost_contract, validate_scale_contract, validate_starting_balance_atoms,
     validate_starting_balance_compatibility,

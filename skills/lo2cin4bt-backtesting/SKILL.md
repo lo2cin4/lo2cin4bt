@@ -71,6 +71,12 @@ Backtests are local research artifacts only. They are not investment advice, tra
    (`uv run --locked --exact python main.py` + Run Center/API) so
    `outputs/app/latest_runs.json`,
    run registry, artifact manifests, snapshots, and chart payloads are written.
+   For an agent-created temporary execution copy, place strategy inputs under
+   `workspace/runs/_execution/<task-id>/` and WFA wrappers under
+   `workspace/wfa/_execution/<task-id>/`. Use the actual repo-relative strategy
+   path in each wrapper; record source paths, hashes, and intended differences.
+   Keep authored selectable configs at the module root. Preserve existing source
+   paths and saved run snapshots; do not relocate historical inputs automatically.
 5. Write canonical artifacts into the app-managed run snapshot. Standalone
    tools must receive an explicit caller-owned output directory and must not
    recreate module-specific folders under `outputs/`. Script-only runs are

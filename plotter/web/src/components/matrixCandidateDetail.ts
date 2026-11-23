@@ -2,7 +2,7 @@ import type {CashFinancialDetailPayload,CashValuationDetailPayload} from '../api
 
 export type MatrixDetailRow = {stream:string;row:Record<string,unknown>}
 type CashSection = {id:'cash_financial_events'|'cash_valuation';rows:MatrixDetailRow[]|null;total:string|number|null;hasMore:boolean|null;reason:string|null;metadata:unknown}
-type DetailView = {kind:'empty'|'summary'|'unavailable';reason?:string} | {kind:'legacy';payload:Record<string,any>;audit:MatrixDetailRow[];timeline:MatrixDetailRow[]} | {kind:'cash';candidateId:string;sections:CashSection[]}
+type DetailView = {kind:'empty'|'summary'|'unavailable';reason?:string} | {kind:'legacy';payload:Record<string,any>;audit:MatrixDetailRow[]|null;timeline:MatrixDetailRow[]|null} | {kind:'cash';candidateId:string;sections:CashSection[]}
 const object=(value:unknown):value is Record<string,any>=>Boolean(value && typeof value==='object' && !Array.isArray(value))
 const records=(stream:string,rows:unknown[]):MatrixDetailRow[]=>rows.filter(object).map(row=>({stream,row}))
 
@@ -28,10 +28,14 @@ export function matrixCandidateDetail(value:unknown,runId:string,candidateId:str
     }
     return {kind:'cash',candidateId,sections}
   }
-  if(value.schema_version==='candidate_detail_api.v1' && value.status==='available' && object(value.bar_time_audit) && object(value.timeline)){
-    const auditGroups=['mappings','terminal_decisions'],timeGroups=['events','daily_events','risk_gate_events','settlement_events']
-    if(!auditGroups.some(key=>Array.isArray(value.bar_time_audit[key])) || !timeGroups.some(key=>Array.isArray(value.timeline[key])))return {kind:'unavailable',reason:'legacy_detail_sections_missing'}
-    return {kind:'legacy',payload:value,audit:auditGroups.flatMap(key=>Array.isArray(value.bar_time_audit[key])?records(key,value.bar_time_audit[key]):[]),timeline:timeGroups.flatMap(key=>Array.isArray(value.timeline[key])?records(key,value.timeline[key]):[])}
+  const legacyV2=value.schema_version==='candidate_detail_api.v2' && value.contract_id==='lo2cin4bt.candidate_detail_artifact.v1' && value.source==='legacy_candidate_detail_adapter' && value.validation?.source_projection_verified===true
+  if((value.schema_version==='candidate_detail_api.v1' || legacyV2) && value.status==='available'){
+    const section=(source:unknown,groups:string[]):MatrixDetailRow[]|null=>{
+      if(!object(source) || source.availability?.status==='unavailable' || !groups.some(key=>Array.isArray(source[key])))return null
+      const rows=groups.flatMap(key=>Array.isArray(source[key])?records(key,source[key]):[])
+      return legacyV2 && source===value.timeline && rows.length===0 ? null : rows
+    }
+    return {kind:'legacy',payload:value,audit:section(value.bar_time_audit,['mappings','terminal_decisions']),timeline:section(value.timeline,['events','daily_events','risk_gate_events','settlement_events'])}
   }
   return {kind:'unavailable',reason:typeof value.reason==='string'?value.reason:'unsupported_candidate_detail_contract'}
 }

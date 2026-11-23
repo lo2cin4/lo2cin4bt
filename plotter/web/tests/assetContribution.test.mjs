@@ -47,5 +47,46 @@ test('verified native attribution gates cash, preserves exact values and legacy 
     }
   }
   assert.match(source,/validCashAttribution\(detail,formalAvailable\)/)
-  assert.match(source,/<AssetContributionCard detail=\{detail\} language=\{language\} \/>/)
+  assert.match(source,/<AssetContributionCard detail=\{detail\} language=\{language\} mosaic=\{mosaic\} assets=\{assetNames\} \/>/)
+})
+
+test('Mosaic keeps distinct asset categories and their numeric values',()=>{
+  const detail={asset_contribution_rows:[{asset:'AAA',return_contribution:0.2,contribution_share:0.6},{asset:'BBB',return_contribution:-0.1,contribution_share:0.4}]}
+  const render=mosaic=>renderToStaticMarkup(React.createElement(AssetContributionCard,{detail,language:'en',mosaic}))
+  assert.match(render(false),/data-chart-assets="AAA,BBB"/)
+  assert.match(render(true),/data-chart-assets="Asset 1,Asset 2"/)
+  assert.match(render(true),/20\.00%/)
+  assert.match(render(true),/-10\.00%/)
+})
+
+test('trade-marker privacy projection retains financial values and restores source names',()=>{
+  const plotSource=readFileSync(new URL('../src/components/LazyPlot.tsx',import.meta.url),'utf8')
+  const helper=plotSource.slice(plotSource.indexOf('export function privateTradeRows'),plotSource.indexOf('function resolvePlotlyComponent'))
+  const sandbox={exports:{}}
+  vm.runInNewContext(ts.transpileModule(helper,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,sandbox)
+  const rows=[{asset:'ZZZ',target_weight:-0.5},{Asset:'AAA',target_weight:0.8}]
+  const projected=sandbox.exports.privateTradeRows(rows,true)
+  assert.equal(projected[0].Asset,'Asset 2'); assert.equal(projected[1].Asset,'Asset 1')
+  assert.equal(projected[0].target_weight,-0.5); assert.equal(projected[1].target_weight,0.8)
+  assert.equal(sandbox.exports.privateTradeRows(rows,false),rows)
+  assert.equal(rows[0].asset,'ZZZ')
+  assert.equal(sandbox.exports.privateTradeRows([rows[0]],true,['AAA','ZZZ'])[0].Asset,'Asset 2')
+})
+
+test('results sort by execution time and preserve descriptive labels',()=>{
+  const router=readFileSync(new URL('../src/router.tsx',import.meta.url),'utf8')
+  const excerpt=router.slice(router.indexOf('export function runNavigationOption'),router.indexOf('export function candidateDisplayOptions'))
+  const sandbox={exports:{},runShortId:()=>''}
+  vm.runInNewContext(ts.transpileModule(excerpt,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,sandbox)
+  const runs=[{run_id:'z',created_at:null},{run_id:'b',created_at:'2026-01-01T00:00:00Z'},{run_id:'a',created_at:'2026-01-01T00:00:00Z'},{run_id:'latest',created_at:'2026-02-01T00:00:00Z'}]
+  assert.equal(Array.from(sandbox.exports.sortRunsByCreatedAt(runs),r=>r.run_id).join(','),'latest,a,b,z')
+  const option=sandbox.exports.runNavigationOption({run_id:'20261116_abc',created_at:'2026-11-16T10:42:00Z',strategy_summary:{display_label:'Alpha'},navigation_candidates:[{parameters:{period:50}}]},'en')
+  assert.match(option.shortLabel,/2026-11-16 10:42.*Alpha.*period=50.*#abc/)
+  assert.equal(option.value,'20261116_abc')
+  const fallback=sandbox.exports.unlistedRunLabel({runId:'20261116_abc',language:'en',detailMatches:true,detailSummary:{name:'Alpha'},overviewMatches:false,pending:false})
+  assert.match(fallback,/2026-11-16.*Alpha.*#abc/)
+  const legacy=sandbox.exports.runNavigationOption({run_id:'20261116_abc',created_at:'2026-11-16T10:42:00Z',display_label:'2026-11-16 | Alpha',strategy_summary:{display_label:'2026-11-16 | Alpha'}},'en')
+  assert.equal((legacy.shortLabel.match(/2026-11-16/g)||[]).length,1)
+  const authored=sandbox.exports.runNavigationOption({run_id:'20261116_abc',created_at:'2026-11-16T10:42:00Z',strategy_summary:{display_label:'2020-01-01 | Alpha'}},'en')
+  assert.match(authored.shortLabel,/2020-01-01 \| Alpha/)
 })

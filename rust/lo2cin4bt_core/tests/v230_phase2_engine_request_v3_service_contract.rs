@@ -313,6 +313,16 @@ fn assert_calendar_evaluation_is_isolated(command: EngineServiceCommand, fixture
 }
 
 fn rehash_engine_request(mut request: Value) -> Value {
+    if let Some(simulation) = request["simulation"].as_object_mut() {
+        simulation.remove("cash_quantity_capability");
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.insert("starting_balance".to_string(), json!(100.0));
+        account.remove("starting_balance_atoms");
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     request["request_hash"] = json!("");
     let mut typed: EngineRequestV2 =
         serde_json::from_value(request).expect("mutated EngineRequest fixture must deserialize");

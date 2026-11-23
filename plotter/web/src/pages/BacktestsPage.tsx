@@ -1,6 +1,12 @@
+import { AveragePnlChart } from '../components/AveragePnlChart'
+import { SharedReturnHistogram } from '../components/PerpetualPercentageAnalysis'
+import { DrawdownChart, DrawdownSummary, MonthlyReturnHeatmap, TradeSummary } from '../components/BacktestAnalysisVisuals'
+import { SharedTradeOutcome } from '../components/SharedTradeOutcome'
+import type { ReactNode } from 'react'
+import { BacktestIdentity, BacktestPerformance, BacktestReportLayout } from '../components/BacktestReportLayout'
 import {metricTone,signedDifference} from '../components/metricPresentation'
 import {StrategyPerformanceMetrics,STRATEGY_PERFORMANCE_METRICS} from '../components/StrategyPerformanceMetrics'
-import {AccountBenchmarkSummary,useNativeBenchmark,pairedAccountTraces} from '../components/AccountBenchmark'
+import {AccountBenchmarkSummary,BenchmarkComparisonView,useNativeBenchmark,pairedAccountTraces} from '../components/AccountBenchmark'
 import {CASH_NATIVE_KEYS,validCashPerformanceContext,validCashLedgerAnalysisContext,validCashAnalysisReports} from '../components/cashAnalysisContext'
 import { displayDecimal, ledgerValueLabel } from '../components/resultPresentation'
 import { useEffect, useMemo, useState } from 'react'
@@ -9,6 +15,7 @@ import { useNavigate, useRouterState } from '../routing'
 import { useQuery } from '@tanstack/react-query'
 
 import { api, AppApiError, type CashPerformanceLink, type CashDetailFamily, type CashFinancialRow, type CashValuationDetailPayload, type CashValuationRow } from '../api'
+import { compareNullable, escapePlotlyText, passesNumericMinFilter, shouldFetchSectionPage, toFiniteNumber } from '../frontendTruth.js'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { eventTimeLabel, formatRatePercent } from '../strategyPresentation'
@@ -17,7 +24,7 @@ import { CashTargetPlans } from '../components/CashTargetPlans'
 import { SelectedNativeAnalysis } from '../components/SelectedNativeAnalysis'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
-import { Plot, preloadPlotly } from '../components/LazyPlot'
+import { Plot, preloadPlotly, privateTradeRows } from '../components/LazyPlot'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
 
@@ -29,12 +36,33 @@ import { useAppStore } from '../store'
 import {
   PinnedTradeMarker,
   buildTradeMarkerTraces,
+  loadPortfolioMarkerRows,
   pinnedTradeMarkerFromPlotClick,
 } from '../tradeMarkers'
 import { benchmarkDisplayLabel, dataHealthLabel, tradeStatusLabel, uiText } from '../uiVocabulary'
 
 type MetricFormat = 'percent' | 'ratio' | 'count'
 type EquityScale = 'linear' | 'log'
+
+function SavedBenchmarkComparison({metrics,language}:{metrics:any;language:Language}) {
+  const value=(key:string)=>({value:asNumber(metrics[key])})
+  return <BenchmarkComparisonView language={language} source="reference" primary={{total_return:asNumber(metrics.total_return),cagr:asNumber(metrics.cagr),sharpe:asNumber(metrics.sharpe),calmar:asNumber(metrics.calmar)}}
+    metrics={{total_return:value('bah_total_return'),cagr:value('bah_cagr'),sharpe:value('bah_sharpe'),calmar:value('bah_calmar')}}
+    excess={{total_return:asNumber(metrics.excess_return),cagr:null}} informationRatio={value('information_ratio')} />
+}
+
+function SavedDrawdownSummary({metrics,detail,language}:{metrics:any;detail:any;language:Language}) {
+  const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
+  const year=(row:any)=>String(row.period ?? row.year ?? '')
+  const years=Array.isArray(detail.yearly_return_rows)?detail.yearly_return_rows.filter((row:any)=>/^\d{4}$/.test(year(row))).slice().sort((a:any,b:any)=>year(a).localeCompare(year(b))):[]
+  const first=years[0],last=years[years.length-1]
+  return <DrawdownSummary
+    maximum={{label:text('最大回撤','Maximum drawdown'),value:formatMetric('mdd',metrics.max_drawdown),tone:toneClass('mdd',metrics.max_drawdown)}}
+    opening={{label:text('首個年度期初（保存淨值）','First annual opening (saved equity)'),value:asNumber(first?.start_equity)===null?'—':formatNumber(first.start_equity)}} terminal={{label:text('末個年度期末（保存淨值）','Last annual closing (saved equity)'),value:asNumber(last?.end_equity)===null?'—':formatNumber(last.end_equity)}}
+    period={{label:text('區間報酬','Period return'),value:formatMetric('total_return',metrics.total_return),tone:toneClass('total_return',metrics.total_return)}}
+    average={{label:text('已保存平均回撤','Saved average drawdown'),value:formatMetric('average_drawdown',metrics.average_drawdown),tone:toneClass('average_drawdown',metrics.average_drawdown)}}
+    recovery={{label:text('恢復因子','Recovery factor'),value:formatMetric('recovery_factor',metrics.recovery_factor)}} />
+}
 
 const KPI_META: Record<
   string,
@@ -102,14 +130,8 @@ const KPI_META: Record<
   holding_period: { label: '持有期', format: 'count', tone: 'neutral' },
 }
 
-function asNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return null
-}
+const asNumber = toFiniteNumber
+const TRANSIENT_QUERY = { staleTime: 60000, gcTime: 0 } as const
 
 const EN_KPI_LABELS: Record<string, string> = {
   total_return: 'Total Return',
@@ -177,9 +199,9 @@ function chartValue(value: unknown, scale: EquityScale): number | null {
   return numeric
 }
 
-function formatMetric(key: string, value: unknown): string {
-  if (key==='excess_return') return signedDifference(value,'en')
-  if (typeof value === 'number' && Number.isNaN(value) && key === 'profit_factor') return 'inf'
+function formatMetric(key: string, value: unknown, language: Language = 'en'): string {
+  if (key === 'excess_return') return signedDifference(value, language)
+  if (key === 'profit_factor' && value === Number.POSITIVE_INFINITY) return '∞'
   const numeric = asNumber(value)
   if (numeric === null) return '—'
   const meta = KPI_META[key]
@@ -419,95 +441,116 @@ function isClosedTradeRow(row: any): boolean {
 
 function nonNegativeCount(value: unknown): number | null {
   const numeric = asNumber(value)
-  if (numeric === null || numeric < 0) return null
-  return Math.round(numeric)
+  if (numeric === null || numeric < 0 || !Number.isInteger(numeric)) return null
+  return numeric
 }
 
-function buildTradeOutcomeSummary(rows: any[], sourceSummary?: any) {
-  const hasTradeReturnField = rows.some((row) => row?.trade_return !== undefined && asNumber(row.trade_return) !== null)
+function outcomeRowsNeedFetch(total: number | null, initial: any[]): boolean {
+  return total !== null && total <= 500 && total > initial.length
+}
+
+function selectedOutcomeRows(initial: any[], page: any, total: number | null): any[] {
+  return total !== null && page?.pagination?.total_rows === total && page?.rows?.length === total ? page.rows : initial
+}
+
+function buildTradeOutcomeSummary(rows: any[], sourceSummary?: any, totalRows?: number | null) {
   const returns = rows
     .filter(isClosedTradeRow)
     .map((row) => asNumber(row.trade_return))
-    .filter((value: number | null): value is number => value !== null && Number.isFinite(value))
-  const wins = returns.filter((value) => value > 1e-12)
-  const losses = returns.filter((value) => value < -1e-12)
-  const breakeven = returns.filter((value) => Math.abs(value) <= 1e-12)
-  const grossProfit = wins.reduce((total, value) => total + value, 0)
-  const grossLoss = losses.reduce((total, value) => total + value, 0)
-  const sourceWinCount = nonNegativeCount(sourceSummary?.win_count)
-  const sourceLossCount = nonNegativeCount(sourceSummary?.loss_count)
-  const sourceBreakevenCount = nonNegativeCount(sourceSummary?.breakeven_count)
+    .filter((value: number | null): value is number => value !== null)
+  let wins=0, losses=0, breakeven=0, grossProfit=0, grossLoss=0
+  for (const value of returns) {
+    if (value > 0) { wins++; grossProfit+=value }
+    else if (value < 0) { losses++; grossLoss+=value }
+    else breakeven++
+  }
+  const sourceWinCount = nonNegativeCount(sourceSummary?.profitable_trade_count)
+  const sourceLossCount = nonNegativeCount(sourceSummary?.losing_trade_count)
+  const sourceBreakevenCount = nonNegativeCount(sourceSummary?.breakeven_trade_count)
   const sourceClosedCount = nonNegativeCount(sourceSummary?.closed_trade_count)
-  const winCount = sourceWinCount ?? wins.length
-  const lossCount = sourceLossCount ?? losses.length
-  const breakevenCount = sourceBreakevenCount ?? breakeven.length
-  const outcomeTotal = sourceClosedCount ?? winCount + lossCount + breakevenCount
+  const full = sourceSummary?.available === true && sourceClosedCount !== null && sourceWinCount !== null && sourceLossCount !== null && sourceBreakevenCount !== null && sourceWinCount + sourceLossCount + sourceBreakevenCount === sourceClosedCount
+  const winCount = full ? sourceWinCount : wins
+  const lossCount = full ? sourceLossCount : losses
+  const breakevenCount = full ? sourceBreakevenCount : breakeven
+  const outcomeTotal = winCount + lossCount + breakevenCount
+  const averageWin = full ? asNumber(sourceSummary?.average_win) : null
+  const averageLoss = full ? asNumber(sourceSummary?.average_loss) : null
+  const intervalMean = full && outcomeTotal > 0 && (!winCount || averageWin !== null) && (!lossCount || averageLoss !== null)
+    ? ((averageWin ?? 0) * winCount + (averageLoss ?? 0) * lossCount) / outcomeTotal : null
   return {
-    hasTradeReturnField: Boolean(sourceSummary?.available || hasTradeReturnField),
+    hasTradeReturnField: Boolean(full || returns.length),
     returns,
-    closedCount: sourceClosedCount ?? returns.length,
+    closedCount: outcomeTotal,
+    fullSummary: full,
+    inputRows: rows.length,
+    sampled: totalRows != null && returns.length < totalRows,
     chartReady: returns.length >= 5,
-    insufficient: returns.length > 0 && returns.length < 5,
-    wins,
-    losses,
-    breakeven,
     winCount,
     lossCount,
     breakevenCount,
     outcomeTotal,
-    grossProfit,
-    grossLoss,
-    avgWin: asNumber(sourceSummary?.average_win) ?? (wins.length ? grossProfit / wins.length : null),
-    avgLoss: asNumber(sourceSummary?.average_loss) ?? (losses.length ? grossLoss / losses.length : null),
-    profitFactor: asNumber(sourceSummary?.profit_factor) ?? (grossLoss < 0 ? grossProfit / Math.abs(grossLoss) : null),
+    intervalMean,
+    avgWin: full ? asNumber(sourceSummary?.average_win) : (wins ? grossProfit / wins : null),
+    avgLoss: full ? asNumber(sourceSummary?.average_loss) : (losses ? grossLoss / losses : null),
+    profitFactor: full ? asNumber(sourceSummary?.profit_factor) : (grossLoss < 0 ? grossProfit / Math.abs(grossLoss) : null),
+    profitFactorFromSummary: full && asNumber(sourceSummary?.profit_factor) !== null,
   }
 }
 
 type TradeOutcomeSummary = ReturnType<typeof buildTradeOutcomeSummary>
+
+function SavedTradeSummary({outcome,mean,language,intervals}:{outcome:TradeOutcomeSummary;mean:number|null;language:Language;intervals:boolean}) {
+  const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
+  return <TradeSummary fullWidth={intervals} basis={<>{intervals?text('組合區段','Portfolio intervals'):text('已平倉交易','Closed trades')}: {formatMetric('trade_count',outcome.closedCount)}{!outcome.fullSummary && outcome.sampled ? text('（前段資料）',' (initial rows)') : ''}</>} items={[
+    {key:'win_rate',label:intervals?text('組合區段勝率','Portfolio interval win rate'):text('勝率','Win rate'),value:outcome.outcomeTotal>0?formatOutcomePercent(outcome.winCount,outcome.outcomeTotal):'—'},
+    {key:'mean',label:intervals?<>{text('平均區段報酬','Mean interval return')} <InfoHint label={text('平均區段報酬','Mean interval return')} body={text('完整區段的算術平均，並非複利總報酬或逐筆交易報酬。','Arithmetic mean of all intervals, not compounded total return or individual trade return.')} /></>:text('平均報酬','Mean return'),value:mean===null || (!outcome.fullSummary && outcome.sampled)?'—':formatMetric('avg_trade_return',mean)},
+    {key:'profit_factor',label:<>{intervals?text('組合區段獲利因子','Portfolio interval profit factor'):text('獲利因子','Profit factor')} <InfoHint label={text('獲利因子','Profit factor')} body={intervals?text('區段正負報酬總和之比。','Positive / negative interval returns.'):outcome.profitFactorFromSummary?text('沿用保存結果。','From saved result.'):text('報酬總和之比，非金額損益。','Return ratio, not monetary PnL.')} /></>,value:formatMetric('profit_factor',outcome.profitFactor)},
+  ]} />
+}
+
+function SavedTradeCharts({outcome,language,intervals,totalRows}:{outcome:TradeOutcomeSummary;language:Language;intervals:boolean;totalRows:number|null}) {
+  const zh=language==='zh-Hant'
+  return <>
+    <SharedTradeOutcome completed={outcome.outcomeTotal} winning={outcome.winCount} losing={outcome.lossCount} flat={outcome.breakevenCount} language={language} intervals={intervals} onRendered={()=>{}} onError={()=>{}} />
+    {(outcome.fullSummary || !outcome.sampled) && <AveragePnlChart win={outcome.avgWin} loss={outcome.avgLoss} percent language={language} title={intervals ? (zh ? '平均區段盈虧（%）' : 'Mean interval return (%)') : (zh ? '平均交易盈虧（%）' : 'Mean trade return (%)')} />}
+    <div className={`trade-analysis-panel trade-board-main${intervals?' iv-chart':''}`} style={{order:intervals?2:3}}>
+      {outcome.sampled && <p className="muted">{zh?`前 ${outcome.inputRows}／共 ${totalRows} 筆（${outcome.returns.length} 筆有效）`:`First ${outcome.inputRows} of ${totalRows} (${outcome.returns.length} valid)`}</p>}
+      <SharedReturnHistogram samples={outcome.returns} language={language} onRendered={()=>{}} onError={()=>{}} basisLabel={intervals?(zh?'區段報酬':'Interval return'):undefined} countLabel={intervals?(zh?'組合區段數':'Portfolio intervals'):undefined} />
+    </div>
+  </>
+}
+
+function SavedTradeSection({outcome,applicable,message,mean,intervals,totalRows,language,captureId,extra}:{outcome:TradeOutcomeSummary;applicable:boolean;message:string;mean:number|null;intervals:boolean;totalRows:number|null;language:Language;captureId?:string;extra?:ReactNode}) {
+  const t=useCopy(language)
+  const zh=language==='zh-Hant'
+  const subtitle=intervals?(zh?'再平衡間淨值報酬，非逐筆交易。':'Returns between rebalances, not trades.'):(zh?'逐筆已平倉交易報酬與勝負。':'Completed-trade returns and outcomes.')
+  return <SectionCard captureId={captureId} title={intervals?(zh?'組合區段報酬分佈':'Portfolio interval returns'):t('backtests.tradeReturnDistribution')} subtitle={applicable?subtitle:undefined}>
+    <div className={`trade-board trade-analysis-grid${intervals ? ' trade-board-intervals' : ''}`}>
+      {applicable && <SavedTradeSummary outcome={outcome} mean={intervals?outcome.intervalMean:mean} language={language} intervals={intervals} />}
+      {applicable && outcome.chartReady ? <><SavedTradeCharts outcome={outcome} language={language} intervals={intervals} totalRows={totalRows} />{extra}</> : <MissingState message={message} />}
+    </div>
+  </SectionCard>
+}
 
 function formatOutcomePercent(count: number, total: number): string {
   if (!Number.isFinite(count) || !Number.isFinite(total) || total <= 0) return '0.00%'
   return `${((count / total) * 100).toFixed(2)}%`
 }
 
-function formatOutcomeCount(count: number, language: Language): string {
-  const value = formatMetric('trade_count', count)
-  return language === 'zh-Hant' ? `${value}筆交易` : `${value} trades`
-}
-
-function TradeOutcomeStats({ outcome, language }: { outcome: TradeOutcomeSummary; language: Language }) {
-  const bt = (zh: string, en: string) => (language === 'zh-Hant' ? zh : en)
-  const total = outcome.outcomeTotal > 0 ? outcome.outcomeTotal : outcome.winCount + outcome.lossCount + outcome.breakevenCount
-  const rows = [
-    { key: 'wins', label: bt('勝場', 'Wins'), count: outcome.winCount, tone: 'tone-neutral' },
-    { key: 'losses', label: bt('虧損', 'Losses'), count: outcome.lossCount, tone: 'tone-neutral' },
-    { key: 'breakeven', label: bt('損益平衡', 'Breakeven'), count: outcome.breakevenCount, tone: 'tone-neutral' },
-  ]
-  return (
-    <div className="trade-outcome-stat-stack" aria-label={bt('交易結果統計', 'Trade outcome statistics')}>
-      {rows.map((row) => (
-        <div key={row.key} className={`trade-outcome-stat-card ${row.key}`} tabIndex={0}>
-          <div className="trade-outcome-stat-header">
-            <span className={`trade-outcome-stat-dot ${row.key}`} />
-            <span className="trade-outcome-stat-label">{row.label}</span>
-          </div>
-          <div className={`trade-outcome-stat-percent ${row.tone}`}>{formatOutcomePercent(row.count, total)}</div>
-          <div className="trade-outcome-stat-count">{formatOutcomeCount(row.count, language)}</div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
 function tradeOutcomeUnavailableMessage({
   applicable,
   closedCount,
   language,
+  intervals = false,
 }: {
   applicable: boolean
   closedCount: number
   language: Language
+  intervals?: boolean
 }): string {
+  if (intervals) return !applicable
+    ? (language === 'zh-Hant' ? '未提供組合區段報酬資料。' : 'Portfolio interval returns are unavailable.')
+    : (language === 'zh-Hant' ? `只有 ${closedCount} 個組合區段；至少需要 5 個才會顯示分佈。` : `Only ${closedCount} portfolio interval(s) are available; at least 5 are required for the distribution.`)
   if (!applicable) {
     return language === 'zh-Hant'
       ? '這份結果暫時沒有足夠逐筆已平倉交易資料；請先看配置時間線、再平衡紀錄、回撤與換手率診斷。'
@@ -555,10 +598,12 @@ function riskReturnSourceLabel(source: unknown, language: Language): string {
 function RiskDiagnosticsPanel({
   diagnostics,
   equitySeries,
+  tradeBasis,
   language,
 }: {
   diagnostics: any
   equitySeries: any[]
+  tradeBasis?: string
   language: Language
 }) {
   const bt = (zh: string, en: string) => (language === 'zh-Hant' ? zh : en)
@@ -575,7 +620,11 @@ function RiskDiagnosticsPanel({
   const highlightedRecoveryRows = recoveryHighlightRows(equityRows, longestRecoveryEpisode)
   const band = asNumber(serial.significance_band)
   const recoveryPercentiles = recovery.percentiles || {}
-  const concentrationSource = riskReturnSourceLabel(concentration.return_source, language)
+  const intervalSource = (source: unknown) => tradeBasis === 'portfolio_value_intervals' && source === 'closed_trades'
+  const serialInterval = intervalSource(serial.return_source)
+  const concentrationInterval = intervalSource(concentration.return_source)
+  const concentrationSource = concentrationInterval ? bt('組合區段','Portfolio intervals') : riskReturnSourceLabel(concentration.return_source, language)
+  const positiveShare = concentrationInterval ? bt('正報酬區段','Positive intervals') : bt('獲利交易','Winning trades')
   const concentrationSampleCount = asNumber(concentration.profitable_trade_count)
 
   if (!diagnostics) {
@@ -585,8 +634,8 @@ function RiskDiagnosticsPanel({
         title={bt('風險診斷：序列、集中度、回撤恢復時間', 'Risk Diagnostics: Serial, Concentration, Drawdown Recovery Time')}
       >
         <MissingState message={bt(
-          '因為這份結果沒有輸出 risk_diagnostics，多數是舊版結果或執行尚未產生診斷資料，所以序列相關、獲利集中度與回撤恢復時間暫時不適用。重新執行回測後會自動顯示。',
-          'Because this result does not include risk_diagnostics, usually from an older result or a run that has not produced diagnostics yet, serial correlation, profit concentration, and drawdown recovery time are not applicable for now. Re-run the backtest to populate this card.',
+          '此結果未提供風險診斷。',
+          'Risk diagnostics are unavailable for this result.',
         )} />
       </SectionCard>
     )
@@ -596,7 +645,7 @@ function RiskDiagnosticsPanel({
     <SectionCard
       captureId="risk_diagnostics"
       title={bt('風險診斷：序列、集中度、回撤恢復時間', 'Risk Diagnostics: Serial, Concentration, Drawdown Recovery Time')}
-      subtitle={bt('由已平倉交易報酬與資金曲線產生，用來檢查報酬是否連續偏態、獲利是否過度集中，以及回撤後需要多久才恢復。', 'Built from closed-trade returns and the equity curve to inspect return persistence, profit concentration, and how long drawdowns take to recover.')}
+      subtitle={`${serialInterval ? bt('組合區段','Portfolio intervals') : riskReturnSourceLabel(serial.return_source,language)} · ${bt('ACF 輸入','ACF input')}: ${formatWholeOrDecimal(serial.sample_count)} · ${bt('回撤按完整估值計算，圖點為抽樣。','Drawdown uses full valuations; chart points are sampled.')}`}
     >
       <div className="portfolio-context-rail">
         <div className="portfolio-context-item">
@@ -604,7 +653,7 @@ function RiskDiagnosticsPanel({
           <span className="portfolio-context-value">{formatNumber(serial.lag1)}</span>
         </div>
         <div className="portfolio-context-item">
-          <span className="portfolio-context-label">{labelWithHint(bt('Top 20% 獲利貢獻', 'Top 20% Profit Share'), 'top_20_profit_share', language)}</span>
+          <span className="portfolio-context-label">{bt('Top 20% 獲利貢獻', 'Top 20% Profit Share')} <InfoHint label={positiveShare} body={bt('正報酬樣本中最高 20%，筆數向上取整。','Top 20% of positive returns, rounded up.')} /></span>
           <span className="portfolio-context-value">{formatMetric('total_return', concentration.top_20_contribution)}</span>
         </div>
         <div className="portfolio-context-item">
@@ -621,7 +670,7 @@ function RiskDiagnosticsPanel({
         </div>
         <div className="portfolio-context-item">
           <span className="portfolio-context-label">{labelWithHint(bt('P50 回撤恢復時間', 'P50 Drawdown Recovery Time'), 'p50_drawdown_recovery_time', language)}</span>
-          <span className="portfolio-context-value">{formatWholeOrDecimal(recoveryPercentiles.p50_periods)}</span>
+          <span className="portfolio-context-value">{formatWholeOrDecimal(recoveryPercentiles.p50_periods)} {bt('期','periods')}</span>
         </div>
       </div>
 
@@ -651,7 +700,7 @@ function RiskDiagnosticsPanel({
             style={{ width: '100%', height: '320px' }}
           />
         ) : (
-          <MissingState message={bt('已平倉交易數不足，無法計算交易報酬 ACF。', 'Not enough closed trades to compute trade-return ACF.')} />
+          <MissingState message={serialInterval ? bt('組合區段不足，無法計算 ACF。','Not enough portfolio intervals for ACF.') : bt('已平倉交易不足，無法計算 ACF。','Not enough closed trades for ACF.')} />
         )}
 
         {lorenzRows.length ? (
@@ -664,7 +713,7 @@ function RiskDiagnosticsPanel({
                 x: lorenzRows.map((row: any) => asNumber(row.trade_share)),
                 y: lorenzRows.map((row: any) => asNumber(row.profit_share)),
                 line: { color: '#e1b12c', width: 3 },
-                hovertemplate: `${bt('交易占比', 'Trade Share')} %{x:.1%}<br>${bt('獲利占比', 'Profit Share')} %{y:.1%}<extra></extra>`,
+                hovertemplate: `${positiveShare} %{x:.1%}<br>${bt('獲利占比', 'Profit Share')} %{y:.1%}<extra></extra>`,
               },
               {
                 type: 'scatter',
@@ -677,7 +726,7 @@ function RiskDiagnosticsPanel({
               },
             ]}
             layout={makeChartLayout({
-              xTitle: bt('累積獲利交易占比', 'Cumulative Winning Trades'),
+              xTitle: `${bt('累積','Cumulative')} ${positiveShare}`,
               yTitle: bt('累積獲利占比', 'Cumulative Profit'),
               xaxis: { tickformat: '.0%', range: [0, 1] },
               yaxis: { tickformat: '.0%', range: [0, 1] },
@@ -689,7 +738,7 @@ function RiskDiagnosticsPanel({
             style={{ width: '100%', height: '320px' }}
           />
         ) : (
-          <MissingState message={bt('沒有正報酬交易，無法建立獲利集中度 Lorenz 曲線。', 'No profitable trades are available for a profit-concentration Lorenz curve.')} />
+          <MissingState message={`${bt('沒有','No')} ${positiveShare}`} />
         )}
 
         {equityRows.length && highlightedRecoveryRows.length ? (
@@ -741,7 +790,7 @@ function RiskDiagnosticsPanel({
             ].map(({ label, value, helpKey }) => (
               <div key={String(label)} className="kpi-compact-row">
                 <span className="kpi-compact-label">{labelWithHint(label, helpKey, language)}</span>
-                <span className="kpi-compact-value">{formatWholeOrDecimal(value)}</span>
+                <span className="kpi-compact-value">{formatWholeOrDecimal(value)}{helpKey.includes('recovery_time') ? ` ${bt('期','periods')}` : ''}</span>
               </div>
             ))}
           </div>
@@ -761,7 +810,7 @@ export function validCashAttribution(detail: any, formalAvailable: boolean): boo
     && summary?.asset_count===rows.length && ['portfolio_total_return','total_asset_contribution','residual_and_compounding'].every(key=>finite(summary[key]))
 }
 
-export function AssetContributionCard({detail,language,cash=false}:{detail:any;language:Language;cash?:boolean}) {
+export function AssetContributionCard({detail,language,cash=false,mosaic=false,assets}:{detail:any;language:Language;cash?:boolean;mosaic?:boolean;assets?:string[]}) {
   const bt=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const contributionHint=(label:string,key:string)=>cash ? <>{label} <InfoHint label={label} body={bt('以帳本現金流與持倉估值核對帳戶淨值；貢獻總和與最終回報之差包含複利／殘差，不代表漏算。', 'Ledger cash flows and position valuations reconcile to NAV; the difference from final return includes compounding and residual effects.')} /></> : labelWithHint(label,key,language)
   const contributionSummary=detail.asset_contribution_summary || {}
@@ -779,6 +828,7 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
       }),
     [rawAssetContributionRows],
   )
+  const assetNames = assets ?? assetContributionRows.map((row: any) => String(row.asset)).sort()
   return (
       <SectionCard captureId="asset_contribution" title={bt('資產貢獻', 'Asset Contribution')} subtitle={cash ? undefined : bt('根據每日目標權重與資產報酬，估算各資產對投資組合報酬的貢獻。', 'Estimates each asset contribution to portfolio return from daily target weights and asset returns.')}>
         {assetContributionRows.length ? (
@@ -801,7 +851,7 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
               <Plot
                 data={[{
                   type: 'bar',
-                  x: assetContributionRows.map((row: any) => row.asset),
+                  x: assetContributionRows.map((row: any) => mosaic ? `Asset ${assetNames.indexOf(String(row.asset)) + 1}` : row.asset),
                   y: assetContributionRows.map((row: any) => asNumber(row.return_contribution)),
                   marker: { color: '#e1b12c' },
                   hovertemplate: `%{x}<br>${bt('貢獻', 'Contribution')} %{y:.2%}<extra></extra>`,
@@ -830,7 +880,7 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
                   <tbody>
                     {assetContributionRows.map((row: any) => (
                       <tr key={row.asset}>
-                        <td>{row.asset}</td>
+                        <td><span className="mosaic-private-text" data-private-strategy>{row.asset}</span></td>
                         <td title={String(row.return_contribution)}>{formatMetric('total_return', row.return_contribution)}</td>
                         <td title={String(row.contribution_share)}>{formatMetric('total_return', row.contribution_share)}</td>
                         {!cash && <td>{formatMetric('total_return', row.avg_weight)}</td>}
@@ -852,6 +902,11 @@ export function AssetContributionCard({detail,language,cash=false}:{detail:any;l
 
 function PortfolioBacktestDetail({
   detail,
+  runId,
+  backtestId,
+  outcomeRows,
+  outcomeTotalRows,
+  mosaic,
   rebalancePage,
   setRebalancePage,
   rebalancePageSize,
@@ -868,6 +923,11 @@ function PortfolioBacktestDetail({
   holdingsSectionError,
 }: {
   detail: any
+  runId: string
+  backtestId: string
+  outcomeRows: any[]
+  outcomeTotalRows: number | null
+  mosaic: boolean
   rebalancePage: number
   setRebalancePage: Dispatch<SetStateAction<number>>
   rebalancePageSize: number
@@ -891,6 +951,7 @@ function PortfolioBacktestDetail({
   const [equityScale, setEquityScale] = useState<EquityScale>('linear')
   const [showTradeMarkers, setShowTradeMarkers] = useState(true)
   const [pinnedTradeMarker, setPinnedTradeMarker] = useState<PinnedTradeMarker | null>(null)
+  const [markerMosaic, setMarkerMosaic] = useState(mosaic)
   const metrics = detail.metrics_matrix || {}
   const strategySummary = detail.strategy_summary || {}
   const dataQuality = detail.data_quality || {}
@@ -968,16 +1029,33 @@ function PortfolioBacktestDetail({
     }
     return formatFixed(raw)
   }
-  const holdingsRows = holdingsPage > 1
+  const useHoldingsSection = shouldFetchSectionPage(holdingsPage, holdingsPageSize)
+  const holdingsRows = useHoldingsSection
     ? (holdingsSection?.rows || [])
     : (detail.holding_rows || detail.trade_rows || [])
-  const allocationChangeRows = holdingsPage > 1
+  const allocationChangeRows = useHoldingsSection
     ? (holdingsSection?.rows || [])
     : (detail.allocation_change_rows?.length ? detail.allocation_change_rows : holdingsRows)
+  const initialMarkerRows = Array.isArray(detail.allocation_change_rows) ? detail.allocation_change_rows : []
+  const markerTotal = nonNegativeCount(detail.data_delivery?.sections?.allocation_change_rows?.total_rows)
+  const markerQuery = useQuery({
+    queryKey:['portfolio-markers',runId,backtestId,markerTotal],
+    queryFn:({signal})=>loadPortfolioMarkerRows(page=>api.backtestDetailSection(runId,backtestId,'allocation_change_rows',page,500,signal),markerTotal!),
+    enabled:showTradeMarkers && markerTotal !== null && markerTotal > initialMarkerRows.length,
+    staleTime:60000,gcTime:0,
+  })
+  const markerRows = markerTotal === null || markerTotal === initialMarkerRows.length ? initialMarkerRows : markerQuery.data || []
+  const assetNames = [...new Set<string>([
+    ...(dataQuality.expected_symbols || []), ...(dataQuality.loaded_symbols || []),
+    ...(detail.allocation_timeline?.rows || detail.holding_rows || []).map((row: any) => row.asset),
+    ...(detail.allocation_change_rows || []).map((row: any) => row.Asset ?? row.asset),
+    ...(detail.asset_contribution_rows || []).map((row: any) => row.asset),
+    ...markerRows.map((row: any) => row.Asset ?? row.asset),
+  ].filter((asset: unknown): asset is string => typeof asset === 'string' && !!asset))].sort()
   const portfolioTradeMarkerTraces = showTradeMarkers
     ? buildTradeMarkerTraces({
       equitySeries: detail.equity_series || [],
-      tradeRows: allocationChangeRows,
+      tradeRows: privateTradeRows(markerRows, mosaic, assetNames),
       equityScale,
       chartValue,
       language,
@@ -988,22 +1066,23 @@ function PortfolioBacktestDetail({
       legendgroup: 'portfolio-detail',
     }))
     : []
-  const rebalanceRows = rebalancePage > 1 ? (rebalanceSection?.rows || []) : (detail.rebalance_rows || [])
+  const useRebalanceSection = shouldFetchSectionPage(rebalancePage, rebalancePageSize)
+  const rebalanceRows = useRebalanceSection ? (rebalanceSection?.rows || []) : (detail.rebalance_rows || [])
   const visualAvailability = detail.portfolio_visual_availability || {}
   const drawdownSeries = detail.drawdown_series || []
   const turnoverDistributionRows = detail.turnover_distribution || []
   const rebalanceTotalPages = Math.max(
     1,
-    rebalanceSection?.pagination?.total_pages
+    (useRebalanceSection ? rebalanceSection?.pagination?.total_pages : undefined)
       || Math.ceil(Number(detail.data_delivery?.sections?.rebalance_rows?.total_rows || detail.rebalance_rows?.length || 0) / rebalancePageSize),
   )
   const holdingsTotalPages = Math.max(
     1,
-    holdingsSection?.pagination?.total_pages
+    (useHoldingsSection ? holdingsSection?.pagination?.total_pages : undefined)
       || Math.ceil(Number(detail.data_delivery?.sections?.allocation_change_rows?.total_rows || detail.allocation_change_rows?.length || 0) / holdingsPageSize),
   )
-  const rebalancePageRows = rebalancePage > 1 ? rebalanceRows : rebalanceRows.slice((rebalancePage - 1) * rebalancePageSize, rebalancePage * rebalancePageSize)
-  const holdingsPageRows = holdingsPage > 1 ? allocationChangeRows : allocationChangeRows.slice((holdingsPage - 1) * holdingsPageSize, holdingsPage * holdingsPageSize)
+  const rebalancePageRows = useRebalanceSection ? rebalanceRows : rebalanceRows.slice((rebalancePage - 1) * rebalancePageSize, rebalancePage * rebalancePageSize)
+  const holdingsPageRows = useHoldingsSection ? allocationChangeRows : allocationChangeRows.slice((holdingsPage - 1) * holdingsPageSize, holdingsPage * holdingsPageSize)
   const firstTime = detail.date_range_start || detail.equity_series?.[0]?.time || 'n/a'
   const lastTime = detail.date_range_end || detail.equity_series?.[detail.equity_series.length - 1]?.time || 'n/a'
   const strategyValue = (key: string, fallback = '-') =>
@@ -1049,13 +1128,15 @@ function PortfolioBacktestDetail({
   const strategyModeId = String(strategySummary.strategy_mode_id || '').trim()
   const strategyProfileId = String(strategySummary.strategy_profile_id || '').trim()
   const strategyPresetId = String(strategySummary.strategy_preset_id || '').trim()
-  const closedTradeRows = Array.isArray(detail.closed_trade_rows) ? detail.closed_trade_rows : []
-  const portfolioTradeOutcome = buildTradeOutcomeSummary(closedTradeRows, detail.trade_outcome_summary)
+  const closedTradeRows = outcomeRows
+  const portfolioTradeOutcome = buildTradeOutcomeSummary(closedTradeRows, detail.trade_outcome_summary, outcomeTotalRows)
+  const intervalOutcome = dataQuality.trade_outcome_basis === 'portfolio_value_intervals'
   const portfolioTradeOutcomeApplicable = portfolioTradeOutcome.hasTradeReturnField || closedTradeRows.length > 0
   const portfolioTradeOutcomeMessage = tradeOutcomeUnavailableMessage({
     applicable: portfolioTradeOutcomeApplicable,
     closedCount: portfolioTradeOutcome.closedCount,
     language,
+    intervals: intervalOutcome,
   })
   const hasSameSessionLegs = allocationChangeRows.some((row: any) => {
     const reason = String(rowValue(row, 'Reason', 'reason') || '').toLowerCase()
@@ -1093,19 +1174,19 @@ function PortfolioBacktestDetail({
   // selects complete timestamp groups across the entire verified result.
   const timelineRows = detail.allocation_timeline?.rows || detail.holding_rows || []
   const allocationTimes = Array.from(new Set(timelineRows.map((row: any) => String(row.time || '')).filter(Boolean))).sort()
-  const allocationAssets = Array.from(new Set(timelineRows.map((row: any) => String(row.asset || '')).filter(Boolean))).sort()
+  const allocationAssets = Array.from(new Set<string>(timelineRows.map((row: any) => String(row.asset || '')).filter(Boolean))).sort()
   const allocationByTimeAsset = new Map(timelineRows.map((row: any) => [JSON.stringify([row.time, row.asset]), row]))
   const allocationSeries: any[] = allocationAssets.map((asset) => ({
     type: 'scatter',
     mode: 'lines',
     stackgroup: 'one',
-    name: asset,
+    name: mosaic ? `Asset ${assetNames.indexOf(asset) + 1}` : asset,
     x: allocationTimes,
     y: allocationTimes.map((time) => {
       const row: any = allocationByTimeAsset.get(JSON.stringify([time, asset]))
       return row ? asNumber(row.target_weight) : 0
     }),
-    hovertemplate: `${asset}<br>%{x}<br>${weightLabel} %{y:.1%}<extra></extra>`,
+    hovertemplate: `${escapePlotlyText(mosaic ? `Asset ${assetNames.indexOf(asset) + 1}` : asset)}<br>%{x}<br>${escapePlotlyText(weightLabel)} %{y:.1%}<extra></extra>`,
   }))
   const auditItems = [
     { label: bt('驗證狀態', 'Validation'), value: dataHealthStatusText, helpKey: 'validation_status' },
@@ -1138,7 +1219,7 @@ function PortfolioBacktestDetail({
     [bt('平均持倉數', 'Avg Holdings'), 'avg_holdings'],
     [bt('平均曝險', 'Avg Exposure'), 'avg_gross_exposure'],
     [bt('平均交易換手率', 'Avg Trade Turnover'), 'avg_turnover'],
-    [bt('有效再平衡', 'Active Rebalances'), 'rebalance_count'],
+    [bt('調倉次數', 'Rebalance count'), 'rebalance_count'],
   ] as const
   const riskDistributionItems = [
     'annualized_std',
@@ -1165,7 +1246,7 @@ function PortfolioBacktestDetail({
   const renderMetricRow = (key: string) => (
     <div key={key} className="kpi-compact-row">
       <span className="kpi-compact-label">{metricLabelWithHint(key, language)}</span>
-      <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key])}</span>
+      <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key], language)}</span>
     </div>
   )
   const monthlyReturnRows = (detail.monthly_return_rows || []).map((row: any) => {
@@ -1202,9 +1283,10 @@ function PortfolioBacktestDetail({
     setHoldingsPage((current) => Math.min(current, holdingsTotalPages))
   }, [holdingsTotalPages])
 
-  return (
-    <div className="page-stack backtest-analysis-page">
-      <SectionCard captureId="best_summary" title={t('backtests.portfolioSummary')} subtitle={t('backtests.portfolioSummarySubtitle')}>
+  const equitySeries = detail.equity_series || []
+
+  return <BacktestReportLayout captureRiskTrades
+    performance={<BacktestPerformance language={language} subtitle={t('backtests.portfolioSummarySubtitle')} summary={<section data-screenshot-section="best_summary">
         {hasLegacyValidationWarning ? (
           <div className="page-warning portfolio-warning">
             {bt(
@@ -1213,24 +1295,17 @@ function PortfolioBacktestDetail({
             )}
           </div>
         ) : null}
-        <div className="snapshot-hero-shell">
-          <div className="snapshot-identity-card">
-            <div className="snapshot-eyebrow">{bt('目前選取', 'Current Selection')}</div>
-            <div className="snapshot-strategy-title" data-private-strategy>{detail.strategy_summary?.display_label || detail.label}</div>
-            <div className="snapshot-strategy-subtitle" data-private-strategy>
-              {bt(
-                "投資組合回測摘要；調倉紀錄與目標持倉會取代單資產入場 / 出場交易紀錄。",
-                'Portfolio backtest summary. Rebalance events and target holdings replace single-asset entry and exit trade records.',
-              )}
-            </div>
-            <div className="snapshot-meta-grid">
+        <BacktestIdentity language={language} title={detail.strategy_summary?.display_label || detail.label} subtitle={bt(
+          "投資組合回測摘要；調倉紀錄與目標持倉會取代單資產入場 / 出場交易紀錄。",
+          'Portfolio backtest summary. Rebalance events and target holdings replace single-asset entry and exit trade records.',
+        )}>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{bt('回測期間', 'Backtest Window')}</span>
                 <span className="snapshot-meta-value">{String(firstTime)} {'->'} {String(lastTime)}</span>
               </div>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{bt('資產範圍', 'Asset Universe')}</span>
-                <span className="snapshot-meta-value">{strategyValue('asset_label')}</span>
+                <span className="snapshot-meta-value" data-private-strategy>{strategyValue('asset_label')}</span>
               </div>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{eventCountLabel}</span>
@@ -1238,7 +1313,7 @@ function PortfolioBacktestDetail({
               </div>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{bt('基準', 'Benchmark')}</span>
-                <span className="snapshot-meta-value">{benchmarkLabel}</span>
+                <span className="snapshot-meta-value" data-private-strategy>{benchmarkLabel}</span>
               </div>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{bt('資料健康度', 'Data Health')}</span>
@@ -1248,34 +1323,180 @@ function PortfolioBacktestDetail({
                 <span className="snapshot-meta-label">{bt('有效起始日', 'Effective Start')}</span>
                 <span className="snapshot-meta-value">{dataQuality.effective_start_date}</span>
               </div> : null}
-            </div>
-          </div>
+        </BacktestIdentity>
 
-          <div className="snapshot-primary-grid">
-            {[
-              { key: 'total_return', accent: bt('主要表現', 'Primary Performance'), meta: `${bt('基準', 'Benchmark')} ${formatMetric('bah_total_return', metrics.bah_total_return)}` },
-              { key: 'cagr', accent: bt('年化表現', 'Annualized Performance'), meta: `${bt('基準', 'Benchmark')} ${formatMetric('bah_cagr', metrics.bah_cagr)}` },
-              { key: 'sharpe', accent: bt('風險調整', 'Risk Adjusted'), meta: `${bt('基準', 'Benchmark')} ${formatMetric('bah_sharpe', metrics.bah_sharpe)}` },
-              { key: 'max_drawdown', accent: bt('資金壓力', 'Equity Stress'), meta: `Calmar ${formatMetric('calmar', metrics.calmar)}` },
-            ].map((item) => (
-              <div key={item.key} className="snapshot-primary-card">
-                <div className="snapshot-primary-accent">{item.accent}</div>
-                <div className="snapshot-primary-label">{metricLabelWithHint(item.key, language)}</div>
-                <div className={`snapshot-primary-value ${toneClass(item.key === 'max_drawdown' ? 'mdd' : item.key, metrics[item.key])}`}>{item.key === 'max_drawdown' ? formatMetric('mdd', metrics[item.key]) : formatMetric(item.key, metrics[item.key])}</div>
-                <div className="snapshot-primary-meta">{item.meta}</div>
-              </div>
-            ))}
+        <StrategyPerformanceMetrics metrics={STRATEGY_PERFORMANCE_METRICS.map(({key}) => ({
+          key, label: metricLabelWithHint(key, language),
+          value: formatMetric(key === 'max_drawdown' ? 'mdd' : key, metrics[key]),
+          tone: toneClass(key === 'max_drawdown' ? 'mdd' : key, metrics[key]),
+        }))} />
+      </section>} curve={<SectionCard
+        title={bt('投資組合資金曲線與基準比較', 'Portfolio Equity vs Benchmark')}
+        actions={
+          <div className="inline-actions">
+            <BenchmarkToggleButton
+              visible={benchmarkVisible}
+              language={language}
+              onChange={setBenchmarkVisible}
+            />
+            <TradeMarkersToggleButton
+              visible={showTradeMarkers}
+              language={language}
+              onChange={setShowTradeMarkers}
+            />
+            <select className="text-input text-input-compact" value={equityScale} onChange={(event) => setEquityScale(event.target.value as EquityScale)}>
+              <option value="linear">{bt('線性刻度', 'Linear Scale')}</option>
+              <option value="log">{bt('對數刻度', 'Log Scale')}</option>
+            </select>
           </div>
+        }
+      >
+        <Plot
+          data={[
+            {
+              type: 'scatter',
+              mode: 'lines',
+              name: bt('投資組合', 'Portfolio'),
+              x: equitySeries.map((item: any) => item.time),
+              y: equitySeries.map((item: any) => chartValue(item.value, equityScale)),
+              line: { color: '#e1b12c' },
+              legendgroup: 'portfolio-detail',
+            },
+            ...(benchmarkVisible && detail.benchmark_series?.length ? [{
+              type: 'scatter',
+              mode: 'lines',
+              name: mosaic ? 'Benchmark' : benchmarkLabel,
+              x: detail.benchmark_series.map((item: any) => item.time),
+              y: detail.benchmark_series.map((item: any) => chartValue(item.value, equityScale)),
+              line: { color: '#7e9bcc', dash: 'dash' },
+            }] : []),
+            ...portfolioTradeMarkerTraces,
+          ]}
+          onClick={(event: any) => {
+            const marker = pinnedTradeMarkerFromPlotClick(event)
+            if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
+          }}
+          onHover={(event: any) => {
+            const marker = pinnedTradeMarkerFromPlotClick(event)
+            if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
+          }}
+          layout={makeChartLayout({
+            xTitle: bt('日期', 'Date'),
+            yTitle: equityScale === 'log' ? bt('資金曲線（對數）', 'Equity Curve (Log)') : bt('資金曲線', 'Equity Curve'),
+            yaxis: { type: equityScale },
+            uirevision: `backtest-portfolio-equity-${detail.backtest_id || detail.label || 'default'}-${equityScale}-${benchmarkVisible ? 'benchmark' : 'no-benchmark'}-${showTradeMarkers ? 'markers' : 'no-markers'}`,
+          })}
+          config={plotConfig}
+          className="plot-card"
+          useResizeHandler
+          style={{ width: '100%', height: '360px' }}
+        />
+        {showTradeMarkers && markerTotal === null ? <p className="muted">{bt('交易標記數量未確認。','Marker coverage is unverified.')}</p> : null}
+        {showTradeMarkers && markerQuery.isFetching ? <p className="muted">{bt('載入交易標記…','Loading markers…')}</p> : null}
+        {showTradeMarkers && markerQuery.isError ? <p className="muted">{bt('交易標記載入失敗。','Could not load markers.')}</p> : null}
+        {showTradeMarkers ? <TradeMarkerInfoPanel marker={markerMosaic === mosaic ? pinnedTradeMarker : null} language={language} /> : null}
+      </SectionCard>} benchmark={<SavedBenchmarkComparison metrics={metrics} language={language} />} />}
+    riskReturns={<>
+      <SectionCard
+        captureId="drawdown_turnover"
+        title={bt('回撤與換手率診斷', 'Drawdown & Turnover Diagnostics')}
+        subtitle={bt('由投資組合資金曲線與實際再平衡列生成；缺少來源列時只顯示資料不足說明。', 'Generated from portfolio equity and actual rebalance rows; missing sources render as an explicit data note.')}
+      >
+        <SavedDrawdownSummary metrics={metrics} detail={detail} language={language} />
+        <div>
+          {drawdownSeries.length ? (
+            <div data-testid="drawdown-diagnostics-chart">
+              <DrawdownChart language={language} x={drawdownSeries.map((item: any) => String(item.time))} y={drawdownSeries.map((item: any) => asNumber(item.drawdown))} />
+            </div>
+          ) : (
+            <MissingState message={bt('這份投資組合結果沒有可用的資金曲線，無法計算回撤。', 'This portfolio result has no usable equity curve for drawdown.')} />
+          )}
+          {turnoverValues.length ? (
+            <Plot
+              data={[{
+                type: 'histogram',
+                x: turnoverValues,
+                nbinsx: Math.min(30, Math.max(8, Math.ceil(Math.sqrt(turnoverValues.length)))),
+                name: bt('換手率', 'Turnover'),
+                marker: { color: '#7ae0a4' },
+                hovertemplate: `${bt('換手率', 'Turnover')} %{x:.1%}<br>${bt("紀錄數", "Records")} %{y}<extra></extra>`,
+              }]}
+              layout={makeChartLayout({
+                xTitle: eventTurnoverLabel,
+                yTitle: bt("紀錄數", "Records"),
+                xaxis: { tickformat: '.0%' },
+                margin: { l: 70, r: 28, t: 24, b: 58 },
+              })}
+              config={plotConfig}
+              className="plot-card"
+              useResizeHandler
+              style={{ width: '100%', height: '320px' }}
+            />
+          ) : (
+            <MissingState message={bt('這份結果沒有實際再平衡換手率列；固定排程檢查點不會被當成交易換手率。', 'This result has no actual rebalance-turnover rows; scheduled checkpoints are not treated as trading turnover.')} />
+          )}
         </div>
       </SectionCard>
 
+      <SectionCard captureId="monthly_yearly_returns" title={bt('月度 / 年度報酬', 'Monthly / Yearly Returns')} subtitle={bt('由目前選取的投資組合資金曲線計算日曆期間報酬。', 'Calendar-period returns computed from the selected portfolio equity curve.')}>
+        {monthlyReturnRows.length || yearlyReturnRows.length ? (
+          <div className="two-column-chart-grid">
+            {monthlyReturnRows.length ? (
+              <MonthlyReturnHeatmap language={language} years={monthlyYears.map(String)} months={monthLabels} values={monthlyHeatmapZ} />
+            ) : (
+              <MissingState message={bt('這份結果沒有月度報酬列。', 'This result has no monthly return rows.')} />
+            )}
+            {yearlyReturnRows.length ? (
+              <div className="data-table-wrap paged-table-wrap asset-contribution-table-frame">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>{bt('年份', 'Year')}</th>
+                      <th>{bt('報酬', 'Return')}</th>
+                      <th>{bt('期初資金', 'Start Equity')}</th>
+                      <th>{bt('期末資金', 'End Equity')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {yearlyReturnRows.map((row: any) => (
+                      <tr key={row.period}>
+                        <td>{row.period}</td>
+                        <td className={toneClass('total_return', row.return)}>{formatMetric('total_return', row.return)}</td>
+                        <td>{formatNumber(row.start_equity)}</td>
+                        <td>{formatNumber(row.end_equity)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <MissingState message={bt('這份結果沒有年度報酬列。', 'This result has no yearly return rows.')} />
+            )}
+          </div>
+        ) : (
+          <MissingState message={bt('這份結果尚未提供月度與年度報酬表。', 'This result does not provide monthly or yearly return rows yet.')} />
+        )}
+      </SectionCard>
+      <RiskDiagnosticsPanel
+        diagnostics={detail.risk_diagnostics}
+        equitySeries={detail.equity_series || []}
+        tradeBasis={detail.data_quality?.trade_outcome_basis}
+        language={language}
+      />
+    </>}
+    trades={<>
+      <SavedTradeSection captureId="trade_return_distribution" outcome={portfolioTradeOutcome} applicable={portfolioTradeOutcomeApplicable} message={portfolioTradeOutcomeMessage} mean={asNumber(metrics.avg_trade_return)} intervals={intervalOutcome} totalRows={outcomeTotalRows} language={language} />
+
+
+</>}
+    allocationExtras={<div className="screenshot-section-group" data-screenshot-section="metrics3">
       <SectionCard captureId="portfolio_context" title={bt('投資組合背景資料', 'Portfolio Context')} subtitle={bt('目前策略列的操作、風險、基準與報酬品質指標。', 'Operating, risk, benchmark, and return-quality metrics for the active strategy row.')}>
         <div className="portfolio-context-rail">
           {operatingProfileItems.map(([label, key]) => (
             <div key={key} className="portfolio-context-item">
               <span className="portfolio-context-label">{labelWithHint(label, METRIC_HELP_KEY_BY_METRIC_KEY[key] || key, language)}</span>
               <span className={`portfolio-context-value ${toneClass(key, metrics[key])}`}>
-                {formatMetric(key, metrics[key])}
+                {formatMetric(key, metrics[key], language)}
               </span>
             </div>
           ))}
@@ -1316,18 +1537,12 @@ function PortfolioBacktestDetail({
           {auditItems.map(({ label, value, helpKey }) => (
             <div key={label} className="portfolio-audit-row">
               <span className="portfolio-audit-label">{labelWithHint(label, helpKey, language)}</span>
-              <span className="portfolio-audit-value">{value}</span>
+              <span className={`portfolio-audit-value ${helpKey.endsWith('_assets') ? 'mosaic-private-text' : ''}`} data-private-strategy={helpKey.endsWith('_assets') ? '' : undefined}>{value}</span>
             </div>
           ))}
         </div>
         <div className="portfolio-audit-note">{eventPanelSubtitle}</div>
       </SectionCard>
-
-      <RiskDiagnosticsPanel
-        diagnostics={detail.risk_diagnostics}
-        equitySeries={detail.equity_series || []}
-        language={language}
-      />
 
       <SectionCard
         captureId="risk_gate_audit"
@@ -1398,7 +1613,7 @@ function PortfolioBacktestDetail({
                         <td>{riskGateThresholdLabel(row)}</td>
                         <td>{riskGateObservedLabel(row)}</td>
                         <td>{riskGateActionLabel(row.Action || row.action || '-')}</td>
-                        <td>{rowText(row.Affected_assets ?? row.affected_assets)}</td>
+                        <td><span className="mosaic-private-text" data-private-strategy>{rowText(row.Affected_assets ?? row.affected_assets)}</span></td>
                       </tr>
                     ))}
                   </tbody>
@@ -1412,263 +1627,6 @@ function PortfolioBacktestDetail({
           </>
         ) : (
           <MissingState message={bt('因為策略沒有設定 max_drawdown、exposure、turnover 等風控門檻，所以這張卡片只保留作狀態說明。', 'Because the strategy does not configure risk gates such as max drawdown, exposure, or turnover limits, this card is kept as a status note only.')} />
-        )}
-      </SectionCard>
-
-      <SectionCard
-        title={bt('投資組合資金曲線與基準比較', 'Portfolio Equity vs Benchmark')}
-        actions={
-          <div className="inline-actions">
-            <BenchmarkToggleButton
-              visible={benchmarkVisible}
-              language={language}
-              onChange={setBenchmarkVisible}
-            />
-            <TradeMarkersToggleButton
-              visible={showTradeMarkers}
-              language={language}
-              onChange={setShowTradeMarkers}
-            />
-            <select className="text-input text-input-compact" value={equityScale} onChange={(event) => setEquityScale(event.target.value as EquityScale)}>
-              <option value="linear">{bt('線性刻度', 'Linear Scale')}</option>
-              <option value="log">{bt('對數刻度', 'Log Scale')}</option>
-            </select>
-          </div>
-        }
-      >
-        <Plot
-          data={[
-            {
-              type: 'scatter',
-              mode: 'lines',
-              name: bt('投資組合', 'Portfolio'),
-              x: detail.equity_series.map((item: any) => item.time),
-              y: detail.equity_series.map((item: any) => chartValue(item.value, equityScale)),
-              line: { color: '#e1b12c' },
-              legendgroup: 'portfolio-detail',
-            },
-            ...(benchmarkVisible && detail.benchmark_series?.length ? [{
-              type: 'scatter',
-              mode: 'lines',
-              name: benchmarkLabel,
-              x: detail.benchmark_series.map((item: any) => item.time),
-              y: detail.benchmark_series.map((item: any) => chartValue(item.value, equityScale)),
-              line: { color: '#7e9bcc', dash: 'dash' },
-            }] : []),
-            ...portfolioTradeMarkerTraces,
-          ]}
-          onClick={(event: any) => {
-            const marker = pinnedTradeMarkerFromPlotClick(event)
-            if (marker) setPinnedTradeMarker(marker)
-          }}
-          onHover={(event: any) => {
-            const marker = pinnedTradeMarkerFromPlotClick(event)
-            if (marker) setPinnedTradeMarker(marker)
-          }}
-          layout={makeChartLayout({
-            xTitle: bt('日期', 'Date'),
-            yTitle: equityScale === 'log' ? bt('資金曲線（對數）', 'Equity Curve (Log)') : bt('資金曲線', 'Equity Curve'),
-            yaxis: { type: equityScale },
-            uirevision: `backtest-portfolio-equity-${detail.backtest_id || detail.label || 'default'}-${equityScale}-${benchmarkVisible ? 'benchmark' : 'no-benchmark'}-${showTradeMarkers ? 'markers' : 'no-markers'}`,
-          })}
-          config={plotConfig}
-          className="plot-card"
-          useResizeHandler
-          style={{ width: '100%', height: '360px' }}
-        />
-        {showTradeMarkers ? <TradeMarkerInfoPanel marker={pinnedTradeMarker} language={language} /> : null}
-      </SectionCard>
-
-      <div className="screenshot-section-group" data-screenshot-section="metrics2">
-      <SectionCard
-        captureId="trade_return_distribution"
-        title={t('backtests.tradeReturnDistribution')}
-        subtitle={portfolioTradeOutcomeApplicable
-          ? bt('下方顯示逐筆已平倉交易的報酬與勝負分類。', 'Closed-trade returns and outcomes are shown below.')
-          : undefined}
-      >
-        {portfolioTradeOutcomeApplicable && portfolioTradeOutcome.chartReady ? (
-          <div className="two-column-chart-grid trade-return-chart-grid">
-            <Plot
-              data={[{
-                type: 'histogram',
-                x: portfolioTradeOutcome.returns,
-                nbinsx: Math.min(40, Math.max(10, Math.ceil(Math.sqrt(portfolioTradeOutcome.returns.length)))),
-                marker: { color: '#e1b12c' },
-                hovertemplate: `${bt('報酬', 'Return')} %{x:.2%}<br>${bt('交易數', 'Trades')} %{y}<extra></extra>`,
-              }]}
-              layout={makeChartLayout({
-                xTitle: bt('已平倉交易報酬', 'Closed Trade Return'),
-                yTitle: bt('交易數', 'Trades'),
-                xaxis: { tickformat: '.1%' },
-                shapes: [{
-                  type: 'line',
-                  x0: 0,
-                  x1: 0,
-                  y0: 0,
-                  y1: 1,
-                  xref: 'x',
-                  yref: 'paper',
-                  line: { color: 'rgba(223, 230, 245, 0.55)', width: 1, dash: 'dot' },
-                }],
-              })}
-              config={plotConfig}
-              className="plot-card"
-              useResizeHandler
-              style={{ width: '100%', height: '320px' }}
-            />
-            <div className="trade-outcome-panel">
-              <Plot
-                data={[{
-                  type: 'pie',
-                  hole: 0.58,
-                  labels: [bt('獲利', 'Win'), bt('虧損', 'Loss'), bt('打平', 'Breakeven')],
-                  values: [portfolioTradeOutcome.winCount, portfolioTradeOutcome.lossCount, portfolioTradeOutcome.breakevenCount],
-                  marker: { colors: ['#7ae0a4', '#ff9b8d', '#94a3b8'] },
-                  textinfo: 'none',
-                  hovertemplate: '%{label}<br>%{value} (%{percent})<extra></extra>',
-                }]}
-                layout={makeChartLayout({
-                  margin: { l: 24, r: 24, t: 24, b: 24 },
-                  showlegend: false,
-                })}
-                config={plotConfig}
-                className="plot-card"
-                useResizeHandler
-                style={{ width: '100%', height: '320px' }}
-              />
-              <TradeOutcomeStats outcome={portfolioTradeOutcome} language={language} />
-            </div>
-          </div>
-        ) : (
-          <MissingState message={portfolioTradeOutcomeMessage} />
-        )}
-      </SectionCard>
-
-      <SectionCard
-        captureId="drawdown_turnover"
-        title={bt('回撤與換手率診斷', 'Drawdown & Turnover Diagnostics')}
-        subtitle={bt('由投資組合資金曲線與實際再平衡列生成；缺少來源列時只顯示資料不足說明。', 'Generated from portfolio equity and actual rebalance rows; missing sources render as an explicit data note.')}
-      >
-        <div className="two-column-chart-grid">
-          {drawdownSeries.length ? (
-            <div data-testid="drawdown-diagnostics-chart">
-              <Plot
-                data={[{
-                  type: 'scatter',
-                  mode: 'lines',
-                  name: bt('回撤', 'Drawdown'),
-                  x: drawdownSeries.map((item: any) => item.time),
-                  y: drawdownSeries.map((item: any) => asNumber(item.drawdown)),
-                  line: { color: '#ff9b8d' },
-                  hovertemplate: `${bt('回撤', 'Drawdown')} %{y:.1%}<br>%{x}<extra></extra>`,
-                }]}
-                layout={makeChartLayout({
-                  xTitle: bt('日期', 'Date'),
-                  yTitle: bt('回撤', 'Drawdown'),
-                  yaxis: { tickformat: '.0%' },
-                  margin: { l: 70, r: 28, t: 24, b: 58 },
-                })}
-                config={plotConfig}
-                className="plot-card"
-                useResizeHandler
-                style={{ width: '100%', height: '320px' }}
-              />
-            </div>
-          ) : (
-            <MissingState message={bt('這份投資組合結果沒有可用的資金曲線，無法計算回撤。', 'This portfolio result has no usable equity curve for drawdown.')} />
-          )}
-          {turnoverValues.length ? (
-            <Plot
-              data={[{
-                type: 'histogram',
-                x: turnoverValues,
-                nbinsx: Math.min(30, Math.max(8, Math.ceil(Math.sqrt(turnoverValues.length)))),
-                name: bt('換手率', 'Turnover'),
-                marker: { color: '#7ae0a4' },
-                hovertemplate: `${bt('換手率', 'Turnover')} %{x:.1%}<br>${bt("紀錄數", "Records")} %{y}<extra></extra>`,
-              }]}
-              layout={makeChartLayout({
-                xTitle: eventTurnoverLabel,
-                yTitle: bt("紀錄數", "Records"),
-                xaxis: { tickformat: '.0%' },
-                margin: { l: 70, r: 28, t: 24, b: 58 },
-              })}
-              config={plotConfig}
-              className="plot-card"
-              useResizeHandler
-              style={{ width: '100%', height: '320px' }}
-            />
-          ) : (
-            <MissingState message={bt('這份結果沒有實際再平衡換手率列；固定排程檢查點不會被當成交易換手率。', 'This result has no actual rebalance-turnover rows; scheduled checkpoints are not treated as trading turnover.')} />
-          )}
-        </div>
-      </SectionCard>
-
-      </div>
-
-      <div className="screenshot-section-group" data-screenshot-section="metrics3">
-      <SectionCard captureId="monthly_yearly_returns" title={bt('月度 / 年度報酬', 'Monthly / Yearly Returns')} subtitle={bt('由目前選取的投資組合資金曲線計算日曆期間報酬。', 'Calendar-period returns computed from the selected portfolio equity curve.')}>
-        {monthlyReturnRows.length || yearlyReturnRows.length ? (
-          <div className="two-column-chart-grid">
-            {monthlyReturnRows.length ? (
-              <Plot
-                data={[{
-                  type: 'heatmap',
-                  x: monthlyYears,
-                  y: monthLabels,
-                  z: monthlyHeatmapZ,
-                  colorscale: [
-                    [0, '#ff9b8d'],
-                    [0.5, '#1b1d26'],
-                    [1, '#7ae0a4'],
-                  ],
-                  zmid: 0,
-                  hovertemplate: `%{y} %{x}<br>${bt('報酬', 'Return')} %{z:.1%}<extra></extra>`,
-                  colorbar: { tickformat: '.0%' },
-                }]}
-                layout={makeChartLayout({
-                  xTitle: bt('年份', 'Year'),
-                  yTitle: bt('月份', 'Month'),
-                  margin: { l: 70, r: 28, t: 24, b: 58 },
-                })}
-                config={plotConfig}
-                className="plot-card"
-                useResizeHandler
-                style={{ width: '100%', height: '360px' }}
-              />
-            ) : (
-              <MissingState message={bt('這份結果沒有月度報酬列。', 'This result has no monthly return rows.')} />
-            )}
-            {yearlyReturnRows.length ? (
-              <div className="data-table-wrap paged-table-wrap asset-contribution-table-frame">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>{bt('年份', 'Year')}</th>
-                      <th>{bt('報酬', 'Return')}</th>
-                      <th>{bt('期初資金', 'Start Equity')}</th>
-                      <th>{bt('期末資金', 'End Equity')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {yearlyReturnRows.map((row: any) => (
-                      <tr key={row.period}>
-                        <td>{row.period}</td>
-                        <td className={toneClass('total_return', row.return)}>{formatMetric('total_return', row.return)}</td>
-                        <td>{formatNumber(row.start_equity)}</td>
-                        <td>{formatNumber(row.end_equity)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <MissingState message={bt('這份結果沒有年度報酬列。', 'This result has no yearly return rows.')} />
-            )}
-          </div>
-        ) : (
-          <MissingState message={bt('這份結果尚未提供月度與年度報酬表。', 'This result does not provide monthly or yearly return rows yet.')} />
         )}
       </SectionCard>
 
@@ -1697,9 +1655,6 @@ function PortfolioBacktestDetail({
         )}
       </SectionCard>
 
-      </div>
-
-      <div className="screenshot-section-group" data-screenshot-section="metrics4">
       <SectionCard
         captureId="effective_rebalance"
         title={eventPanelTitle}
@@ -1731,7 +1686,7 @@ function PortfolioBacktestDetail({
                   {rebalancePageRows.map((row: any, index: number) => (
                     <tr key={`${row.Time || row.time}-${index}`}>
                       <td>{formatExchangeTime(row)}</td>
-                      <td>{rowText(rowValue(row, 'Selected_assets', 'selected_assets', 'Target_assets', 'target_assets'))}</td>
+                      <td><span className="mosaic-private-text" data-private-strategy>{rowText(rowValue(row, 'Selected_assets', 'selected_assets', 'Target_assets', 'target_assets'))}</span></td>
                       <td>{formatWhole(rowValue(row, 'Selected_count', 'selected_count', 'Holdings_count', 'holdings_count'))}</td>
                       <td>{formatMetric('total_return', rowValue(row, 'Turnover', 'turnover'))}</td>
                       <td>{formatRatePercent(rowValue(row, 'Cost_rate', 'cost_rate'))}</td>
@@ -1753,8 +1708,11 @@ function PortfolioBacktestDetail({
         )}
       </SectionCard>
 
-      <AssetContributionCard detail={detail} language={language} />
+      <AssetContributionCard detail={detail} language={language} mosaic={mosaic} assets={assetNames} />
 
+
+    </div>}
+    records={<div className="screenshot-section-group" data-screenshot-section="metrics4">
       <SectionCard
         captureId="allocation_changes"
         title={bt('配置變化', 'Allocation Changes')}
@@ -1785,7 +1743,7 @@ function PortfolioBacktestDetail({
               {holdingsPageRows.map((row: any) => (
                 <tr key={`${row.Time || row.entry_time}-${row.Asset || row.asset}-${row.Action || row.status}`}>
                   <td>{formatExchangeTime(row)}</td>
-                  <td>{row.Asset || row.asset || '-'}</td>
+                  <td><span className="mosaic-private-text" data-private-strategy>{row.Asset || row.asset || '-'}</span></td>
                   <td>{row.Action || row.action || '-'}</td>
                   <td>{formatMetric('total_return', row.Before_weight ?? row.before_weight)}</td>
                   <td>{formatMetric('total_return', row.Target_weight ?? row.target_weight)}</td>
@@ -1803,9 +1761,8 @@ function PortfolioBacktestDetail({
           <button className="ghost-button" disabled={holdingsPage >= holdingsTotalPages} onClick={() => setHoldingsPage((current) => Math.min(holdingsTotalPages, current + 1))}>{bt('下一頁', 'Next')}</button>
         </div>
       </SectionCard>
-      </div>
-    </div>
-  )
+    </div>}
+  />
 }
 
 
@@ -1850,7 +1807,7 @@ function CashNativeProjection({ runId, backtestId, language }: { runId: string; 
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Record<string, unknown> | null>(null)
   const query = useQuery({ queryKey: ['cash-native-projection', runId, backtestId, family, page],
-    queryFn: () => api.cashNativeProjection(runId, backtestId, family, page), gcTime: 0 })
+    queryFn: ({ signal }) => api.cashNativeProjection(runId, backtestId, family, page, 50, signal), gcTime: 0 })
   const zh = language === 'zh-Hant'
   const fields: Array<[string, string, string]> = family === 'orders' ? [
     ['order_id','訂單編號','Order ID'],['event_time_ns','狀態時間（UTC）','State time (UTC)'],['side','買賣','Side'],
@@ -2028,39 +1985,38 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
   const pair=benchmark.valid && benchmark.report?.available ? benchmark.report : null
   const visible=useAppStore(state=>state.benchmarkVisible),setVisible=useAppStore(state=>state.setBenchmarkVisible)
   const query=useQuery({queryKey:['cash-native-performance-series',runId,candidateId,link?.available?link.native_result_hash:'missing'],
-    queryFn:({signal})=>api.metricsSeries(runId,[candidateId],signal),enabled:valid,retry:false,staleTime:60000})
+    queryFn:({signal})=>api.metricsSeries(runId,[candidateId],signal),enabled:valid,retry:false,...TRANSIENT_QUERY})
   const seriesValid=validCashPerformanceSeries(link,query.data),series=seriesValid?query.data?.series?.[0]:null
   const row=valid?overview.rows.find((r:any)=>r.backtest_id===candidateId):null
-  return <SectionCard title={text('策略績效','Strategy performance')} actions={<InfoHint label={text('帳戶淨值','Account value')} body={text('帳戶淨值是現金加持倉的總值。此曲線使用已核對的績效資料，與下方未換算的原始帳本數值分開。','Account value is cash plus the value of positions. This curve uses verified performance data, separately from the unconverted ledger values below.')} />}>
+  return <BacktestPerformance language={language} actions={<InfoHint label={text('帳戶淨值','Account value')} body={text('帳戶淨值是現金加持倉的總值。此曲線使用已核對的績效資料，與下方未換算的原始帳本數值分開。','Account value is cash plus the value of positions. This curve uses verified performance data, separately from the unconverted ledger values below.')} />} summary={<div>
     {!link?.available ? <p data-testid="cash-performance-unavailable" role={link && link.status==='error'?'alert':'status'} title={link?.reason}>{text('未提供通過核驗的正式績效報告；帳本與估值表仍保留。','No verified formal performance report; ledger and valuation tables remain available.')}</p>
-      : !valid ? <p role="alert" className="page-error" data-testid="cash-performance-error">{text('績效報告與所選結果不符，暫不顯示指標或曲線。','The performance report does not match the selected result; metrics and curve are not shown.')}</p> : <>
-      <StrategyPerformanceMetrics testId="cash-native-metrics" metrics={STRATEGY_PERFORMANCE_METRICS.map(({key,zh,en})=>({
+      : !valid ? <p role="alert" className="page-error" data-testid="cash-performance-error">{text('績效報告與所選結果不符，暫不顯示指標或曲線。','The performance report does not match the selected result; metrics and curve are not shown.')}</p> :
+<><BacktestIdentity language={language} testId="cash-snapshot-identity" title={detail.strategy_summary?.display_label || detail.label || candidateId}>
+  <div className="snapshot-meta-pill"><span className="snapshot-meta-label">{text('帳戶幣別','Account currency')}</span><span className="snapshot-meta-value">{link.currency}</span></div>
+</BacktestIdentity><StrategyPerformanceMetrics testId="cash-native-metrics" metrics={STRATEGY_PERFORMANCE_METRICS.map(({key,zh,en})=>({
         key,label:labelWithHint(language==='zh-Hant'?zh:en,METRIC_HELP_KEY_BY_METRIC_KEY[key]||key,language),
-        value:row[key]===null?'—':formatMetric(key,row[key]),
+        value:row[key]===null?'—':formatMetric(key,row[key],language),
         title:String(row[key]),testId:'cash-native-'+key,tone:toneClass(key,row[key]),
-      }))} />
-      <div className="cash-performance-board"><div className="cash-performance-curve">
-      <div className="chart-toolbar"><span className="muted">{text('帳戶幣別','Account currency')}: {link.currency}</span>{pair && <BenchmarkToggleButton visible={visible} onChange={setVisible} language={language} />}{series && <span className="chart-metadata" data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></span>}</div>
+      }))} /></>}
+  </div>} curve={valid && link?.available ? <SectionCard title={text('資金曲線與基準比較','Equity vs benchmark')}>
+<div className="chart-toolbar"><span className="muted">{text('帳戶幣別','Account currency')}: {link.currency}</span>{pair && <BenchmarkToggleButton visible={visible} onChange={setVisible} language={language} />}{series && <span className="chart-metadata" data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></span>}</div>
       {query.isFetching?<p>{text('載入淨值曲線…',"Loading account value…")}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text("帳戶淨值資料未通過核對，暫不繪製曲線。","Account value data failed verification; the curve is not shown.")}</p>:null}
       {series ? <div data-testid="cash-native-nav"><Plot data={pair ? pairedAccountTraces(pair,link.money_scale,language,visible) : [{type:'scatter',mode:'lines',name:text("帳戶淨值","Account value"),x:series.x,y:series.y}]}
         layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:text('帳戶淨值（','Account value (')+link.currency+text('）',')')})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
 </div>:null}
-      </div><AccountBenchmarkSummary detail={detail} strategy={row} runId={runId} candidateId={candidateId} language={language} /></div>
-
-    </>}
-  </SectionCard>
+</SectionCard> : null} benchmark={valid && link?.available ? <AccountBenchmarkSummary detail={detail} strategy={row} runId={runId} candidateId={candidateId} language={language} /> : null} />
 }
 
-function CashNativeAnalysis({detail,overview,runId,candidateId,language}:{detail:any;overview:any;runId:string;candidateId:string;language:'en'|'zh-Hant'}) {
+function CashNativeAnalysis({detail,overview,runId,candidateId,language,children}:{detail:any;overview:any;runId:string;candidateId:string;language:'en'|'zh-Hant';children:(sections:{riskReturns:ReactNode;trades:ReactNode})=>ReactNode}) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const contextValid=validCashLedgerAnalysisContext(detail,runId,candidateId)
   const formalValid=validCashPerformanceContext(detail,overview,runId,candidateId)
   const link=detail.cash_performance_link as CashPerformanceLink|undefined
   const query=useQuery({queryKey:['cash-analysis',runId,candidateId,detail.native_result_hash,detail.request_hash,detail.source_content_hash],
-    queryFn:({signal})=>api.cashAnalysis(runId,candidateId,signal),enabled:contextValid,retry:false,staleTime:60000})
+    queryFn:({signal})=>api.cashAnalysis(runId,candidateId,signal),enabled:contextValid,retry:false,...TRANSIENT_QUERY})
   const data=query.data
   const valid=validCashAnalysisReports(detail,overview,data,runId,candidateId)
-  if(!contextValid) return <SectionCard title={text('現金帳戶分析','Cash account analysis')}><p data-testid="cash-analysis-unavailable">{text('現金帳戶資料未通過核對，暫不顯示分析。','Cash account data failed verification; analysis is not shown.')}</p></SectionCard>
+  if(!contextValid) return <>{children({riskReturns:<SectionCard title={text('現金帳戶分析','Cash account analysis')}><p data-testid="cash-analysis-unavailable">{text('現金帳戶資料未通過核對，暫不顯示分析。','Cash account data failed verification; analysis is not shown.')}</p></SectionCard>,trades:null})}</>
   if(query.error || data && !valid) {
     const budgetExceeded=query.error instanceof AppApiError && query.error.code==='cash_analysis_invalid'
       && /^cash (?:report (?:metadata|input)|analysis (?:input|output)) budget exceeded$/.test(query.error.detail)
@@ -2069,15 +2025,12 @@ function CashNativeAnalysis({detail,overview,runId,candidateId,language}:{detail
         ? text('分析資料超過大小上限，暫時無法載入。','Analysis data exceeds the size limit and cannot be loaded.')
         : text('現金分析暫時無法載入，請稍後重試。','Cash analysis could not be loaded; please try again later.')
       : text("兩份分析與所選結果未能相互核對，暫不顯示。","The analyses could not be matched to the selected result; values are not shown.")
-    return <SectionCard title={text('現金帳戶分析','Cash account analysis')}><p role="alert" data-testid="cash-analysis-error">{message}</p></SectionCard>
+    return <>{children({riskReturns:<SectionCard title={text('現金帳戶分析','Cash account analysis')}><p role="alert" data-testid="cash-analysis-error">{message}</p></SectionCard>,trades:null})}</>
   }
-  if(query.isFetching || !data) return <p>{text('載入現金帳戶分析…','Loading cash account analysis…')}</p>
+  if(query.isFetching || !data) return <>{children({riskReturns:<p>{text('載入現金帳戶分析…','Loading cash account analysis…')}</p>,trades:null})}</>
   const account=(currency:string,money_scale:number)=>({identity:{base_currency:currency},scales:{money_scale,price_scale:0,quantity_scale:0}})
-  return <div className="page-stack backtest-analysis-page" data-testid="cash-native-analysis">
-    {formalValid && link?.available && 'run_id' in data.equity ? <NativeEquityReportCard cash query={{data:data.equity,isFetching:false,error:null}} account={account(data.equity.currency,data.equity.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('帳戶風險與月度分析','Account risk and monthly analysis')}><p title={data.equity.reason ?? undefined}>{text('正式估值分析來源未提供；回撤、恢復及月度圖不可用。','Formal valuation analysis source is missing; drawdown, recovery and monthly charts are unavailable.')}</p></SectionCard>}
-    {'run_id' in data.trade ? <NativeTradeReportCard cash verifiedSourceHashes={data.source_hashes.trade} query={{data:data.trade,isFetching:false,error:null}} account={account(data.trade.currency,data.trade.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('交易表現','Trade performance')}><p title={data.trade.reason}>{text('缺少交易分析資料，暫無交易表現圖。','Trade analysis data is missing; trade performance charts are unavailable.')}</p></SectionCard>}
-
-  </div>
+  return <>{children({riskReturns: formalValid && link?.available && 'run_id' in data.equity ? <NativeEquityReportCard cash query={{data:data.equity,isFetching:false,error:null}} account={account(data.equity.currency,data.equity.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('帳戶風險與月度分析','Account risk and monthly analysis')}><p title={data.equity.reason ?? undefined}>{text('正式估值分析來源未提供；回撤、恢復及月度圖不可用。','Formal valuation analysis source is missing; drawdown, recovery and monthly charts are unavailable.')}</p></SectionCard>,
+    trades: 'run_id' in data.trade ? <NativeTradeReportCard cash verifiedSourceHashes={data.source_hashes.trade} query={{data:data.trade,isFetching:false,error:null}} account={account(data.trade.currency,data.trade.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('交易表現','Trade performance')}><p title={data.trade.reason}>{text('缺少交易分析資料，暫無交易表現圖。','Trade analysis data is missing; trade performance charts are unavailable.')}</p></SectionCard>})}</>
 }
 
 function CashValuationDetailSection({
@@ -2098,8 +2051,7 @@ function CashValuationDetailSection({
     queryKey: ['cash-valuation-detail', runId, candidateId, cursor ?? null, pageSize],
     queryFn: ({ signal }) => api.cashValuationDetail(runId, candidateId, { pageSize, cursor, signal }),
     enabled: Boolean(runId && candidateId),
-    staleTime: 60000,
-    gcTime: 0,
+    ...TRANSIENT_QUERY,
   })
   const payload: CashValuationDetailPayload | undefined = query.data
   const finalNavAvailable = payload?.nav_status === 'available'
@@ -2216,6 +2168,7 @@ export function BacktestsPage() {
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const search = useRouterState({ select: (state) => state.location.search }) as Record<string, string | undefined>
+  const mosaic = useAppStore((state) => state.shareMosaicMode) || search.captureMosaic === '1'
   const selectedMetricsRunId = useAppStore((state) => state.selectedMetricsRunId)
   const setSelectedMetricsRunId = useAppStore((state) => state.setSelectedMetricsRunId)
   const selectedBacktestId = useAppStore((state) => state.selectedBacktestId)
@@ -2241,21 +2194,14 @@ export function BacktestsPage() {
   const [portfolioHoldingsPage, setPortfolioHoldingsPage] = useState(1)
   const [portfolioHoldingsPageSize, setPortfolioHoldingsPageSize] = useState(10)
 
+  const requestedRunId = search.runId || ''
+  const runId = requestedRunId
   useEffect(() => {
-    preloadPlotly()
-  }, [])
-
-  const deferRunList = Boolean(search.runId)
-  const metricsRunsQuery = useQuery({ queryKey: ['metrics-runs'], queryFn: api.metricsRuns, enabled: !deferRunList, staleTime: 60000 })
-  const requestedRunId = search.runId || selectedMetricsRunId || ''
-  const runId = requestedRunId || metricsRunsQuery.data?.[0]?.run_id || ''
-  const availableRunIds = useMemo(
-    () => (metricsRunsQuery.data || []).map((run: any) => run.run_id),
-    [metricsRunsQuery.data],
-  )
+    if (runId) preloadPlotly()
+  }, [runId])
   // An explicit deep link is verified by the committed-result API, not the
   // recent-run/top-N overview list. Never substitute another candidate.
-  const hasResolvedRun = Boolean(runId && (search.runId || availableRunIds.includes(String(runId))))
+  const hasResolvedRun = Boolean(runId)
   const searchBacktestId = typeof search.backtestId === 'string' ? search.backtestId : ''
 
   useEffect(() => {
@@ -2266,8 +2212,7 @@ export function BacktestsPage() {
     queryKey: ['metrics-overview', runId],
     queryFn: ({ signal }) => api.metricsOverview(runId, signal),
     enabled: hasResolvedRun,
-    staleTime: 60000,
-    gcTime: 0,
+    ...TRANSIENT_QUERY,
   })
 
   useEffect(() => {
@@ -2285,7 +2230,6 @@ export function BacktestsPage() {
     () => (overviewQuery.data?.rows || []).map((row: any) => row.backtest_id),
     [overviewQuery.data],
   )
-  const hasResolvedBacktest = Boolean(searchBacktestId)
   const preferredStoreBacktestId = availableBacktestIds.includes(String(selectedBacktestId))
     ? String(selectedBacktestId)
     : ''
@@ -2317,74 +2261,79 @@ export function BacktestsPage() {
     })
   }, [backtestId, navigate, pathname, runId, search, searchBacktestId])
 
+  const candidateKey = JSON.stringify([runId, backtestId])
+  const [expandedCandidate, setExpandedCandidate] = useState('')
+  const initialDetailQuery = useQuery({
+    queryKey: ['backtest-detail-summary', runId, backtestId],
+    queryFn: ({ signal }) => api.backtestDetail(runId, backtestId, signal, 'summary'),
+    enabled: Boolean(hasResolvedRun && backtestId),
+    ...TRANSIENT_QUERY,
+  })
+  const deferredDetail = initialDetailQuery.data?.data_delivery?.mode === 'portfolio_candidate_summary'
   const detailQuery = useQuery({
     queryKey: ['backtest-detail', runId, backtestId],
     queryFn: ({ signal }) => api.backtestDetail(runId, backtestId, signal),
-    enabled: Boolean(hasResolvedRun && backtestId && (!searchBacktestId || hasResolvedBacktest)),
-    staleTime: 60000,
-    gcTime: 0,
+    enabled: Boolean(deferredDetail && expandedCandidate === candidateKey),
+    ...TRANSIENT_QUERY,
   })
+  const loadedDetail = deferredDetail ? detailQuery.data : initialDetailQuery.data
 
-  const tradeSectionQuery = useQuery({
-    queryKey: ['backtest-detail-section', runId, backtestId, 'trade_rows', page, pageSize],
-    queryFn: ({ signal }) => api.backtestDetailSection(runId, backtestId, 'trade_rows', page, pageSize, signal),
-    enabled: Boolean(detailQuery.data && detailQuery.data.result_type !== 'portfolio' && page > 1),
-    staleTime: 60000,
-    gcTime: 0,
+  const outcomeSection = loadedDetail?.result_type === 'portfolio' ? 'closed_trade_rows' : 'trade_rows'
+  const outcomeTotalRows = nonNegativeCount(loadedDetail?.data_delivery?.sections?.[outcomeSection]?.total_rows)
+  const initialOutcomeRows = Array.isArray(loadedDetail?.[outcomeSection]) ? loadedDetail[outcomeSection] : []
+  const outcomeRowsQuery = useQuery({
+    queryKey: ['backtest-outcome-rows', runId, backtestId, outcomeSection],
+    queryFn: ({ signal }) => api.backtestDetailSection(runId, backtestId, outcomeSection, 1, 500, signal),
+    enabled: Boolean(loadedDetail && !['cash_spot', 'usdt_perpetual'].includes(loadedDetail.result_type) && outcomeRowsNeedFetch(outcomeTotalRows, initialOutcomeRows)),
+    ...TRANSIENT_QUERY,
   })
+  const outcomeRows = selectedOutcomeRows(initialOutcomeRows, outcomeRowsQuery.data, outcomeTotalRows)
 
-  const portfolioRebalanceSectionQuery = useQuery({
-    queryKey: ['backtest-detail-section', runId, backtestId, 'rebalance_rows', portfolioRebalancePage, portfolioRebalancePageSize],
-    queryFn: ({ signal }) => api.backtestDetailSection(runId, backtestId, 'rebalance_rows', portfolioRebalancePage, portfolioRebalancePageSize, signal),
-    enabled: Boolean(detailQuery.data?.result_type === 'portfolio' && portfolioRebalancePage > 1),
-    staleTime: 60000,
-    gcTime: 0,
+  const sectionQuery = (section: string, p: number, ps: number, enabled: boolean) => ({
+    queryKey: ['backtest-detail-section', runId, backtestId, section, p, ps],
+    queryFn: ({ signal }: { signal: AbortSignal }) => api.backtestDetailSection(runId, backtestId, section, p, ps, signal),
+    enabled,
+    ...TRANSIENT_QUERY,
   })
+  const useTradeSection = shouldFetchSectionPage(page, pageSize)
+  const tradeSectionQuery = useQuery(sectionQuery('trade_rows', page, pageSize, Boolean(loadedDetail && loadedDetail.result_type !== 'portfolio' && useTradeSection)))
+  const portfolioRebalanceSectionQuery = useQuery(sectionQuery('rebalance_rows', portfolioRebalancePage, portfolioRebalancePageSize, Boolean(loadedDetail?.result_type === 'portfolio' && shouldFetchSectionPage(portfolioRebalancePage, portfolioRebalancePageSize))))
+  const portfolioHoldingsSectionQuery = useQuery(sectionQuery('allocation_change_rows', portfolioHoldingsPage, portfolioHoldingsPageSize, Boolean(loadedDetail?.result_type === 'portfolio' && shouldFetchSectionPage(portfolioHoldingsPage, portfolioHoldingsPageSize))))
 
-  const portfolioHoldingsSectionQuery = useQuery({
-    queryKey: ['backtest-detail-section', runId, backtestId, 'allocation_change_rows', portfolioHoldingsPage, portfolioHoldingsPageSize],
-    queryFn: ({ signal }) => api.backtestDetailSection(runId, backtestId, 'allocation_change_rows', portfolioHoldingsPage, portfolioHoldingsPageSize, signal),
-    enabled: Boolean(detailQuery.data?.result_type === 'portfolio' && portfolioHoldingsPage > 1),
-    staleTime: 60000,
-    gcTime: 0,
-  })
-
-  const detail = detailQuery.data
+  const detail = loadedDetail
 
   const tradeRows = useMemo(() => {
-    const rows = page > 1 ? (tradeSectionQuery.data?.rows || []) : (detail?.trade_rows || [])
-    return [...rows]
-      .filter((row: any) => (sideFilter === 'all' ? true : row.side === sideFilter))
-      .filter((row: any) => (assetFilter ? String(row.asset || '').toLowerCase().includes(assetFilter.toLowerCase()) : true))
-      .filter((row: any) => (entryFrom ? String(row.entry_time || '') >= entryFrom : true))
-      .filter((row: any) => (entryTo ? String(row.entry_time || '') <= `${entryTo}T23:59:59` : true))
-      .filter((row: any) => (minEquityValue ? (row.equity_value ?? Number.NEGATIVE_INFINITY) >= Number(minEquityValue) : true))
-      .filter((row: any) => (minHolding ? (row.holding_period ?? Number.NEGATIVE_INFINITY) >= Number(minHolding) : true))
-      .sort((left: any, right: any) => {
-        const leftValue = left[sortKey]
-        const rightValue = right[sortKey]
-        if (leftValue === rightValue) return 0
-        const result = leftValue > rightValue ? 1 : -1
-        return sortDirection === 'asc' ? result : -result
-      })
-  }, [detail, page, tradeSectionQuery.data, sideFilter, assetFilter, entryFrom, entryTo, minEquityValue, minHolding, sortKey, sortDirection])
+    const rows = useTradeSection ? (tradeSectionQuery.data?.rows || []) : (detail?.trade_rows || [])
+    const assetNeedle = assetFilter.toLowerCase()
+    const entryToEnd = entryTo ? `${entryTo}T23:59:59` : ''
+    return rows
+      .filter((row: any) =>
+        (sideFilter === 'all' || row.side === sideFilter)
+        && (!assetNeedle || String(row.asset || '').toLowerCase().includes(assetNeedle))
+        && (!entryFrom || String(row.entry_time || '') >= entryFrom)
+        && (!entryToEnd || String(row.entry_time || '') <= entryToEnd)
+        && passesNumericMinFilter(row.equity_value, minEquityValue)
+        && passesNumericMinFilter(row.holding_period, minHolding)
+      )
+      .sort((left: any, right: any) => compareNullable(left[sortKey], right[sortKey], sortDirection))
+  }, [detail, useTradeSection, tradeSectionQuery.data, sideFilter, assetFilter, entryFrom, entryTo, minEquityValue, minHolding, sortKey, sortDirection])
 
   const totalPages = Math.max(
     1,
-    tradeSectionQuery.data?.pagination?.total_pages
+    (useTradeSection ? tradeSectionQuery.data?.pagination?.total_pages : undefined)
       || Math.ceil(Number(detail?.data_delivery?.sections?.trade_rows?.total_rows || detail?.trade_rows?.length || 0) / pageSize),
   )
-  const pageRows = page > 1 ? tradeRows : tradeRows.slice((page - 1) * pageSize, page * pageSize)
+  const pageRows = useTradeSection ? tradeRows : tradeRows.slice((page - 1) * pageSize, page * pageSize)
   const tradeOutcome = useMemo(() => {
-    const rows = detail?.trade_rows || []
-    return buildTradeOutcomeSummary(rows, detail?.trade_outcome_summary)
-  }, [detail])
+    return buildTradeOutcomeSummary(outcomeRows, detail?.trade_outcome_summary, outcomeTotalRows)
+  }, [detail, outcomeRows, outcomeTotalRows])
   const tradeOutcomeApplicable = tradeOutcome.hasTradeReturnField && tradeOutcome.closedCount > 0
+  const intervalOutcome = detail?.data_quality?.trade_outcome_basis === 'portfolio_value_intervals'
   const tradeOutcomeMessage = tradeOutcome.hasTradeReturnField
     ? tradeOutcomeUnavailableMessage({ applicable: true, closedCount: tradeOutcome.closedCount, language })
     : bt(
-      '因為這份回測沒有輸出逐筆已平倉交易報酬欄位，所以交易報酬分佈與勝負甜甜圈不適用。請改看交易紀錄、資金曲線與風險診斷。',
-      'Because this backtest does not output closed-trade return rows, trade-return distribution and the win/loss donut are not applicable. Review the trade table, equity curve, and risk diagnostics instead.',
+      '未提供逐筆已平倉交易報酬。',
+      'Closed-trade returns are unavailable.',
     )
 
   useEffect(() => {
@@ -2424,36 +2373,61 @@ export function BacktestsPage() {
     return { buys, sells }
   }, [detail])
 
-  if ((!deferRunList && metricsRunsQuery.isLoading) || overviewQuery.isLoading || detailQuery.isLoading) {
+  if (overviewQuery.isLoading || initialDetailQuery.isLoading) {
     return <div className="page-loading">{t('common.loading.backtestDetail')}</div>
   }
-  if (runId && metricsRunsQuery.data?.length && !hasResolvedRun) {
-    return <MissingState message={bt('指定的回測批次不存在；系統不會改用其他結果。', 'The requested run does not exist; the system will not substitute another result.')} />
-  }
   if (!runId) return <MissingState message={t('backtests.selectMetricsFirst')} />
-  if (searchBacktestId && overviewQuery.data && !hasResolvedBacktest) {
-    return <MissingState message={bt('指定的回測結果不存在；系統不會改用其他交易結果。', 'The requested backtest does not exist; the system will not substitute another result.')} />
-  }
   if (!backtestId) return <MissingState message={t('backtests.noBacktestSelected')} />
-  if (detailQuery.error || !detail) return <div className="page-error">{bt('無法載入回測詳細資料。', 'Unable to load backtest detail.')}</div>
+  const detailError = (error: unknown) => <div className="page-error" role="alert">
+    {bt('無法載入回測詳細資料。', 'Unable to load backtest detail.')}
+    {error instanceof AppApiError && <code> {error.code} (HTTP {error.status})</code>}
+  </div>
+  if (initialDetailQuery.error) return detailError(initialDetailQuery.error)
+  if (deferredDetail && !detail) {
+    const metrics = initialDetailQuery.data.metrics_matrix
+    const labels = {
+      total_return: bt('總報酬', 'Total return'),
+      sortino: bt('索提諾比率', 'Sortino ratio'),
+      calmar: bt('卡瑪比率', 'Calmar ratio'),
+      win_rate: bt('組合區段勝率', 'Portfolio interval win rate'),
+      profit_factor: bt('組合區段獲利因子', 'Portfolio interval profit factor'),
+      trade_count: bt('組合區段數', 'Portfolio intervals'),
+      rebalance_count: bt('調倉次數', 'Rebalance count'),
+    }
+    return <SectionCard title={bt('回測摘要', 'Backtest summary')} actions={<button
+      className="inline-action-button" disabled={detailQuery.isFetching}
+      onClick={() => {
+        if (expandedCandidate === candidateKey) void detailQuery.refetch()
+        else setExpandedCandidate(candidateKey)
+      }}
+    >{detailQuery.isFetching ? t('common.loading.backtestDetail') : bt('載入完整明細', 'Load full details')}</button>}>
+      <div className="candidate-strip-values">{Object.entries(labels).map(([key, label]) =>
+        <span key={key}>{label} <strong>{formatMetric(key, metrics[key], language)}</strong></span>
+      )}</div>
+      {detailQuery.error && detailError(detailQuery.error)}
+    </SectionCard>
+  }
+  if (!detail) return detailError(null)
   if (detail?.result_type === 'cash_ledger_only') {
     const formalAvailable=validCashPerformanceContext(detail,overviewQuery.data,runId,backtestId)
-    return (
-      <div className="page-stack backtest-analysis-page">
-        <CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
-        <NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />
-        <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />
-        {validCashAttribution(detail,formalAvailable) ? <AssetContributionCard detail={detail} language={language} cash /> : null}
-        <CashTargetPlans key={`${runId}:${backtestId}`} audit={detail.rebalance_audit} verified={formalAvailable} language={language} />
-        <CashAccountRecords key={JSON.stringify([runId,backtestId])} runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />
-      </div>
-    )
+    return <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language}>{sections => <BacktestReportLayout
+        performance={<CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />}
+        price={<NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />}
+        riskReturns={sections.riskReturns} trades={sections.trades}
+        allocationExtras={<>{validCashAttribution(detail,formalAvailable) ? <AssetContributionCard detail={detail} language={language} cash mosaic={mosaic} /> : null}
+        <CashTargetPlans key={`${runId}:${backtestId}`} audit={detail.rebalance_audit} verified={formalAvailable} language={language} /></>}
+        records={<CashAccountRecords key={JSON.stringify([runId,backtestId])} runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />}
+      />}</CashNativeAnalysis>
   }
   if (detail?.result_type === 'portfolio' || detail?.contract_id === 'lo2cin4bt-app-portfolio-detail-payload-v1') {
     return (
-      <div className="page-stack backtest-analysis-page">
         <PortfolioBacktestDetail
+          mosaic={mosaic}
           detail={detail}
+          runId={runId}
+          backtestId={backtestId}
+          outcomeRows={outcomeRows}
+          outcomeTotalRows={outcomeTotalRows}
           rebalancePage={portfolioRebalancePage}
           setRebalancePage={setPortfolioRebalancePage}
           rebalancePageSize={portfolioRebalancePageSize}
@@ -2469,7 +2443,6 @@ export function BacktestsPage() {
           holdingsSectionLoading={portfolioHoldingsSectionQuery.isFetching}
           holdingsSectionError={portfolioHoldingsSectionQuery.error}
         />
-      </div>
     )
   }
 
@@ -2481,8 +2454,8 @@ export function BacktestsPage() {
     ['sharpe', 'Sharpe'], ['sortino', 'Sortino'], ['calmar', 'Calmar'],
     ['max_drawdown', 'Max_drawdown'], ['std', 'Std'], ['annualized_std', 'Annualized_std'],
   ].map(([display, source]) => [display, performance?.[source] ?? null])) : detail.metrics_matrix || {}
-  const firstTime = native ? detail.summary.display_timing?.effective_score_start || 'n/a' : detail.ohlc?.[0]?.time || 'n/a'
-  const lastTime = native ? detail.summary.display_timing?.effective_score_end || 'n/a' : detail.ohlc?.[detail.ohlc.length - 1]?.time || 'n/a'
+  const firstTime = detail.ohlc?.[0]?.time || 'n/a'
+  const lastTime = detail.ohlc?.[detail.ohlc.length - 1]?.time || 'n/a'
   const nativeCount = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0
     ? String(value) : bt('未提供', 'Not provided')
   const nativeTradeSummary = native && detail.summary.trade_summary?.available !== false ? detail.summary.trade_summary : undefined
@@ -2499,46 +2472,14 @@ export function BacktestsPage() {
     language === 'zh-Hant' ? '基準' : 'Benchmark',
   )
 
-  const heroMetrics = [
-    {
-      key: 'total_return',
-      accent: bt('主要表現', 'Primary Performance'),
-      meta: native ? null : `${bt('基準', 'Benchmark')} ${formatMetric('bah_total_return', metrics.bah_total_return)}`,
-      delta: native ? null : `${bt('超額', 'Excess')} ${formatMetric('excess_return', metrics.excess_return)}`,
-    },
-    {
-      key: 'cagr',
-      accent: bt('年化表現', 'Annualized Performance'),
-      meta: native ? null : `${bt('基準', 'Benchmark')} ${formatMetric('bah_cagr', metrics.bah_cagr)}`,
-      delta: null,
-    },
-    {
-      key: 'sharpe',
-      accent: bt('風險調整', 'Risk Adjusted'),
-      meta: native ? null : `${bt('基準', 'Benchmark')} ${formatMetric('bah_sharpe', metrics.bah_sharpe)}`,
-      delta: null,
-    },
-    {
-      key: 'max_drawdown',
-      accent: bt('資金壓力', 'Equity Stress'),
-      meta: `Calmar ${formatMetric('calmar', metrics.calmar)}`,
-      delta: native ? null : `${bt('平均回撤', 'Average Drawdown')} ${formatMetric('average_drawdown', metrics.average_drawdown)}`,
-    },
-  ]
-
   const tradeQualityKeys = ['win_rate', 'profit_factor', 'avg_trade_return', 'trade_count', 'exposure_time']
-  const riskKeys = native ? [] : ['sortino', 'calmar', 'recovery_factor', 'annualized_std', 'information_ratio', 'std', 'average_drawdown']
+  const riskKeys = ['sortino', 'calmar', 'recovery_factor', 'annualized_std', 'information_ratio', 'std', 'average_drawdown']
   const benchmarkKeys = ['bah_total_return', 'bah_cagr', 'bah_sharpe', 'bah_calmar', 'excess_return']
 
-  return (
-    <div className={native ? "page-stack perpetual-native-capture backtest-analysis-page" : 'page-stack backtest-analysis-page'} data-testid={native ? 'perpetual-result' : undefined}
-      data-capture-run-id={native ? runId : undefined} data-capture-candidate-id={native ? backtestId : undefined}>
-      <SectionCard captureId={native ? 'perpetual_summary' : undefined} captureState={native ? 'ready' : undefined} title={bt('策略績效','Strategy performance')}>
+  const performanceHero = () => (
+      <section data-screenshot-section={native ? 'perpetual_summary' : undefined} data-capture-state={native ? 'ready' : undefined}>{native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格比較不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : null}
         <div className="snapshot-hero-shell">
-          <div className="snapshot-identity-card">
-            <div className="snapshot-eyebrow">{bt('目前選取', 'Current Selection')}</div>
-            <div className="snapshot-strategy-title">{detail.strategy_summary?.display_label || detail.label}</div>
-            <div className="snapshot-meta-grid">
+          <BacktestIdentity language={language} title={detail.strategy_summary?.display_label || detail.label}>
               {native ? nativeHeader.map(([label, value]) => (
                 <div key={label} className="snapshot-meta-pill">
                   <span className="snapshot-meta-label">{label}</span>
@@ -2559,88 +2500,33 @@ export function BacktestsPage() {
               </div>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{language === 'zh-Hant' ? '相對買入持有超額' : 'Excess vs BAH'}</span>
-                <span className={`snapshot-meta-value ${toneClass('excess_return', metrics.excess_return)}`} data-private-strategy>{formatMetric('excess_return', metrics.excess_return)}</span>
+                <span className={`snapshot-meta-value ${toneClass('excess_return', metrics.excess_return)}`} data-private-strategy>{formatMetric('excess_return', metrics.excess_return, language)}</span>
               </div>
               </>}
-            </div>
-          </div>
+          </BacktestIdentity>
 
-          {native ? <StrategyPerformanceMetrics privateStrategy metrics={STRATEGY_PERFORMANCE_METRICS.map(({key,zh,en})=>({
-            key,label:key==='max_drawdown' ? labelWithHint(bt('每日收市最大回撤','Session-close maximum drawdown'),METRIC_HELP_KEY_BY_METRIC_KEY[key]||key,language,'right',bt('按每日最後一次帳戶估值計算；期間內回撤會包含所有日內估值。','Uses the last account valuation of each session; full-period drawdown includes intraday valuations.')) : labelWithHint(language==='zh-Hant'?zh:en,METRIC_HELP_KEY_BY_METRIC_KEY[key]||key,language),
-            value:key==='average_drawdown'?<SelectedNativeAnalysis valueOnly detail={detail} runId={runId} candidateId={backtestId} language={language} />:formatMetric(key,metrics[key]),title:String(metrics[key]),tone:toneClass(key,metrics[key]),
-          }))} /> : <>
-          <div className="snapshot-primary-grid">
-            {[heroMetrics[0],heroMetrics[1],heroMetrics[3],heroMetrics[2]].map((item) => (
-              <div key={item.key} className="snapshot-primary-card">
-                {!native && <div className="snapshot-primary-accent">{item.accent}</div>}
-                <div className="snapshot-primary-label">{metricLabelWithHint(item.key, language)}</div>
-                <div className={`snapshot-primary-value ${toneClass(item.key, metrics[item.key])}`}>{formatMetric(item.key, metrics[item.key])}</div>
-                <div className="snapshot-primary-meta">{item.meta}</div>
-                {item.delta ? <div className="snapshot-primary-delta">{item.delta}</div> : null}
-              </div>
-            ))}
-          </div></>}
+          <StrategyPerformanceMetrics privateStrategy metrics={STRATEGY_PERFORMANCE_METRICS.map(({key,zh,en})=>({
+            key,label:native && key==='max_drawdown' ? labelWithHint(bt('每日收市最大回撤','Session-close maximum drawdown'),METRIC_HELP_KEY_BY_METRIC_KEY[key]||key,language,'right',bt('按每日最後一次帳戶估值計算；期間內回撤會包含所有日內估值。','Uses the last account valuation of each session; full-period drawdown includes intraday valuations.')) : labelWithHint(language==='zh-Hant'?zh:en,METRIC_HELP_KEY_BY_METRIC_KEY[key]||key,language),
+            value:native && key==='average_drawdown'?<SelectedNativeAnalysis valueOnly detail={detail} runId={runId} candidateId={backtestId} language={language} />:formatMetric(key,metrics[key],language),title:String(metrics[key]),tone:toneClass(key,metrics[key]),
+          }))} />
 
         </div>
-      </SectionCard>
+      </section>
+  )
 
-      <SectionCard
-        title={t('backtests.contextPanels')}
-        actions={native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格比較不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : undefined}
-      >
-        {native ? <SelectedNativeAnalysis key={`${runId}:${backtestId}`} detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null}
-        {native ? <AccountBenchmarkSummary detail={detail} strategy={{backtest_id:backtestId,...metrics}} runId={runId} candidateId={backtestId} language={language} /> : null}
-        <div className="snapshot-context-grid">
-          {!native ? <div className="kpi-panel" data-private-strategy>
-            <div className="kpi-panel-title">{language === 'zh-Hant' ? '交易表現' : 'Trade Performance'}</div>
-            <div className="kpi-compact-list">
-              {tradeQualityKeys.map((key) => (
-                <div key={key} className="kpi-compact-row">
-                  <span className="kpi-compact-label">{metricLabelWithHint(key, language)}</span>
-                  <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key])}</span>
-                </div>
-              ))}
-            </div>
-          </div> : null}
+  if (native) return <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language}>
+    {(sections) => <BacktestReportLayout className="perpetual-native-capture" nativeIdentity={{runId,candidateId:backtestId}}
+      performance={<BacktestPerformance language={language} summary={performanceHero()} curve={sections.equity} benchmark={<AccountBenchmarkSummary detail={detail} strategy={{backtest_id:backtestId,...metrics}} runId={runId} candidateId={backtestId} language={language} />} />}
+      price={sections.price} riskReturns={sections.equityReport}
+      trades={<><SelectedNativeAnalysis detail={detail} runId={runId} candidateId={backtestId} language={language} />{sections.tradeQuality}</>}
+      allocationExtras={<>{sections.background}{sections.sourceCost}{sections.marketReference}</>} records={sections.ledger} />}
+  </PerpetualBacktestSections>
 
-          {riskKeys.length>0 && <div className="kpi-panel" data-private-strategy>
-            <div className="kpi-panel-title">{language === 'zh-Hant' ? '風險與穩定度' : 'Risk & Stability'}</div>
-            <div className="kpi-compact-list">
-              {riskKeys.map((key) => (
-                <div key={key} className="kpi-compact-row">
-                  <span className="kpi-compact-label">{metricLabelWithHint(key, language)}</span>
-                  <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key])}</span>
-                </div>
-              ))}
-            </div>
-          </div>}
+  const equitySeries = detail.equity_series || []
+  const ohlcRows = detail.ohlc || []
 
-          {!native && <div className="kpi-panel" data-private-strategy>
-            <div className="kpi-panel-title">{language === 'zh-Hant' ? '基準比較' : 'Benchmark Context'}</div>
-            <div className="kpi-compact-list">
-              {benchmarkKeys.map((key) => (
-                <div key={key} className="kpi-compact-row">
-                  <span className="kpi-compact-label">{metricLabelWithHint(key, language)}</span>
-                  <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key])}</span>
-                </div>
-              ))}
-            </div>
-          </div>}
-        </div>
-
-      </SectionCard>
-
-      {native ? <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language}>
-        {(sections) => <>{sections.background}{sections.equity}{sections.price}{sections.sourceCost}
-          {sections.tradeQuality}{sections.equityReport}{sections.ledger}{sections.marketReference}</>}
-      </PerpetualBacktestSections> : <>
-      <RiskDiagnosticsPanel
-        diagnostics={detail.risk_diagnostics}
-        equitySeries={detail.equity_series || []}
-        language={language}
-      />
-
-      <SectionCard
+  return <BacktestReportLayout
+    performance={<BacktestPerformance language={language} summary={performanceHero()} curve={<SectionCard
         title={t('backtests.equityVsBenchmark')}
         actions={
           <div className="inline-actions">
@@ -2667,8 +2553,8 @@ export function BacktestsPage() {
               type: 'scatter',
               mode: 'lines',
               name: bt('資金曲線', 'Equity Curve'),
-              x: detail.equity_series.map((item: any) => item.time),
-              y: detail.equity_series.map((item: any) => chartValue(item.value, equityScale)),
+              x: equitySeries.map((item: any) => item.time),
+              y: equitySeries.map((item: any) => chartValue(item.value, equityScale)),
             },
             ...(benchmarkVisible && detail.benchmark_series?.length
               ? [
@@ -2693,18 +2579,18 @@ export function BacktestsPage() {
           useResizeHandler
           style={{ width: '100%', height: '280px' }}
         />
-      </SectionCard>
-
+      </SectionCard>} benchmark={<SavedBenchmarkComparison metrics={metrics} language={language} />} />}
+    price={<>
       <SectionCard title={t('backtests.entryExits')}>
         <Plot
           data={[
             {
               type: 'candlestick',
-              x: detail.ohlc.map((item: any) => item.time),
-              open: detail.ohlc.map((item: any) => item.open),
-              high: detail.ohlc.map((item: any) => item.high),
-              low: detail.ohlc.map((item: any) => item.low),
-              close: detail.ohlc.map((item: any) => item.close),
+              x: ohlcRows.map((item: any) => item.time),
+              open: ohlcRows.map((item: any) => item.open),
+              high: ohlcRows.map((item: any) => item.high),
+              low: ohlcRows.map((item: any) => item.low),
+              close: ohlcRows.map((item: any) => item.close),
               name: bt('價格', 'Price'),
             },
             {
@@ -2751,83 +2637,56 @@ export function BacktestsPage() {
         />
       </SectionCard>
 
-      <SectionCard title={t('backtests.tradeReturnDistribution')} subtitle={bt('目前回測已平倉交易的報酬分佈與勝負分類。', 'Closed-trade return distribution and outcome mix for the selected backtest.')}>
-        {tradeOutcomeApplicable && tradeOutcome.chartReady ? (
-          <div className="two-column-chart-grid trade-return-chart-grid">
-            <Plot
-              data={[{
-                type: 'histogram',
-                x: tradeOutcome.returns,
-                nbinsx: Math.min(40, Math.max(10, Math.ceil(Math.sqrt(tradeOutcome.returns.length)))),
-                marker: { color: '#e1b12c' },
-                hovertemplate: `${bt('報酬', 'Return')} %{x:.2%}<br>${bt('交易數', 'Trades')} %{y}<extra></extra>`,
-              }]}
-              layout={makeChartLayout({
-                xTitle: bt('已平倉交易報酬', 'Closed Trade Return'),
-                yTitle: bt('交易數', 'Trades'),
-                xaxis: { tickformat: '.1%' },
-                shapes: [{
-                  type: 'line',
-                  x0: 0,
-                  x1: 0,
-                  y0: 0,
-                  y1: 1,
-                  xref: 'x',
-                  yref: 'paper',
-                  line: { color: 'rgba(223, 230, 245, 0.55)', width: 1, dash: 'dot' },
-                }],
-              })}
-              config={plotConfig}
-              className="plot-card"
-              useResizeHandler
-              style={{ width: '100%', height: '320px' }}
-            />
-            <div className="trade-outcome-panel">
-              <Plot
-                data={[{
-                  type: 'pie',
-                  hole: 0.58,
-                  labels: [bt('獲利', 'Win'), bt('虧損', 'Loss'), bt('打平', 'Breakeven')],
-                  values: [tradeOutcome.winCount, tradeOutcome.lossCount, tradeOutcome.breakevenCount],
-                  marker: { colors: ['#7ae0a4', '#ff9b8d', '#94a3b8'] },
-                  textinfo: 'none',
-                  hovertemplate: '%{label}<br>%{value} (%{percent})<extra></extra>',
-                }]}
-                layout={makeChartLayout({
-                  margin: { l: 24, r: 24, t: 24, b: 24 },
-                  showlegend: false,
-                })}
-                config={plotConfig}
-                className="plot-card"
-                useResizeHandler
-                style={{ width: '100%', height: '320px' }}
-              />
-              <TradeOutcomeStats outcome={tradeOutcome} language={language} />
+
+</>}
+    riskReturns={<>
+      <SectionCard title={bt('回撤與報酬','Drawdown and returns')}>
+        <SavedDrawdownSummary metrics={metrics} detail={detail} language={language} />
+        {Array.isArray(detail.drawdown_series) && detail.drawdown_series.length ? <DrawdownChart language={language} x={detail.drawdown_series.map((item:any)=>String(item.time))} y={detail.drawdown_series.map((item:any)=>asNumber(item.drawdown))} /> : <MissingState message={bt('未提供回撤曲線。','Drawdown series is not provided.')} />}
+      </SectionCard>
+      <RiskDiagnosticsPanel
+        diagnostics={detail.risk_diagnostics}
+        equitySeries={detail.equity_series || []}
+        tradeBasis={detail.data_quality?.trade_outcome_basis}
+        language={language}
+      />
+
+
+</>}
+    trades={<>
+      <SavedTradeSection outcome={tradeOutcome} applicable={tradeOutcomeApplicable} message={tradeOutcomeMessage} mean={asNumber(metrics.avg_trade_return)} intervals={intervalOutcome} totalRows={outcomeTotalRows} language={language} extra={
+            <div className="portfolio-context-rail" style={{ gridColumn: '1 / -1', order: 5 }}>
+              {([['average_win',bt('平均獲利','Average Win'),tradeOutcome.avgWin],['average_loss',bt('平均虧損','Average Loss'),tradeOutcome.avgLoss]] as const).map(([key,label,value])=><div className="portfolio-context-item" key={key}><span className="portfolio-context-label">{label}</span><span className={`portfolio-context-value ${metricTone(key,value)}`}>{formatMetric(key,value)}</span></div>)}
             </div>
-            <div className="portfolio-context-rail" style={{ gridColumn: '1 / -1' }}>
-              <div className="portfolio-context-item">
-                <span className="portfolio-context-label">{bt('已平倉交易', 'Closed Trades')}</span>
-                <span className="portfolio-context-value">{formatMetric('trade_count', tradeOutcome.closedCount)}</span>
-              </div>
-              <div className="portfolio-context-item">
-                <span className="portfolio-context-label">{bt('平均獲利', 'Average Win')}</span>
-                <span className={`portfolio-context-value ${metricTone('average_win',tradeOutcome.avgWin)}`}>{formatMetric('average_win', tradeOutcome.avgWin)}</span>
-              </div>
-              <div className="portfolio-context-item">
-                <span className="portfolio-context-label">{bt('平均虧損', 'Average Loss')}</span>
-                <span className={`portfolio-context-value ${metricTone('average_loss',tradeOutcome.avgLoss)}`}>{formatMetric('average_loss', tradeOutcome.avgLoss)}</span>
-              </div>
-              <div className="portfolio-context-item">
-                <span className="portfolio-context-label">{bt('獲利因子', 'Profit Factor')}</span>
-                <span className="portfolio-context-value">{formatMetric('profit_factor', tradeOutcome.profitFactor)}</span>
-              </div>
+      } />
+
+
+</>}
+    allocationExtras={<>
+      <SectionCard title={t('backtests.contextPanels')}>
+        <div className="snapshot-context-grid">
+          {[
+            {title:bt('交易表現','Trade Performance'),keys:tradeQualityKeys},
+            {title:bt('風險與穩定度','Risk & Stability'),keys:riskKeys},
+            {title:bt('基準比較','Benchmark Context'),keys:benchmarkKeys},
+          ].map(({title,keys}) => <div className="kpi-panel" data-private-strategy key={title}>
+            <div className="kpi-panel-title">{title}</div>
+            <div className="kpi-compact-list">
+              {keys.map((key) => (
+                <div key={key} className="kpi-compact-row">
+                  <span className="kpi-compact-label">{metricLabelWithHint(key, language)}</span>
+                  <span className={`kpi-compact-value ${toneClass(key, metrics[key])}`}>{formatMetric(key, metrics[key], language)}</span>
+                </div>
+              ))}
             </div>
-          </div>
-        ) : (
-          <MissingState message={tradeOutcomeMessage} />
-        )}
+          </div>)}
+        </div>
+
       </SectionCard>
 
+
+</>}
+    records={<>
       <SectionCard
         title={t('backtests.tradeSummary')}
         subtitle={t('backtests.tradeSummarySubtitle')}
@@ -2905,9 +2764,8 @@ export function BacktestsPage() {
         </div>
       </SectionCard>
       <CashFinancialDetailSection runId={runId} backtestId={backtestId} language={language} />
-      </>}
-    </div>
-  )
+</>}
+  />
 }
 
 export {validCashPerformanceContext,validCashLedgerAnalysisContext,validCashAnalysisReports} from '../components/cashAnalysisContext'

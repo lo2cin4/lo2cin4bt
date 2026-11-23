@@ -12,6 +12,8 @@ pub struct SavedProjectionRequest {
     pub trades: Option<FileRef>,
     #[serde(default)]
     pub attribution: Option<FileRef>,
+    #[serde(default)]
+    pub trade_window: Option<[i64; 2]>,
     pub periods_per_year: f64,
     pub risk_free_rate: f64,
     #[serde(default)]
@@ -62,8 +64,12 @@ fn project(equity: &[Row], trades: &[Row], attribution: &[Row], periods: f64, rf
 }
 
 pub fn run(request: SavedProjectionRequest, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+    let root = request.root.canonicalize().map_err(|e| e.to_string())?;
+    if root.parent().is_none() {
+        return Err("app root is too broad".into());
+    }
     let mut budget = io::ReadBudget::default();
-    let equity=io::read(&request.root,&request.equity,None,&mut budget,cancelled)?;
+    let equity=io::read(&root,&request.equity,None,&mut budget,cancelled)?;
     match (&request.trades, &request.attribution, request.expected_closed_count) {
         (None, None, None) => {
             let mut result=nav_project(&equity,request.periods_per_year,request.risk_free_rate)?;
@@ -71,8 +77,18 @@ pub fn run(request: SavedProjectionRequest, cancelled: &dyn Fn() -> bool) -> Res
             Ok(result)
         }
         (Some(trade_ref), Some(attribution_ref), Some(expected)) => {
-            let trades=io::read(&request.root,trade_ref,None,&mut budget,cancelled)?;
-            let attribution=io::read(&request.root,attribution_ref,None,&mut budget,cancelled)?;
+            let mut trades=io::read(&root,trade_ref,None,&mut budget,cancelled)?;
+            if let Some([start, end]) = request.trade_window {
+                if start > end { return Err("invalid trade window".into()); }
+                let mut included = Vec::new();
+                for trade in trades {
+                    if io::millis(&trade, "entry_time_ms")? > start && io::millis(&trade, "exit_time_ms")? <= end {
+                        included.push(trade);
+                    }
+                }
+                trades = included;
+            }
+            let attribution=io::read(&root,attribution_ref,None,&mut budget,cancelled)?;
             let mut result=project(&equity,&trades,&attribution,request.periods_per_year,request.risk_free_rate)?;
             if result["attribution_count"].as_u64() != Some(expected as u64) { return Err("closed attribution count differs from saved summary".into()); }
             result["source_hashes"]=json!({"equity":request.equity.content_hash,"trades":trade_ref.content_hash,"attribution":attribution_ref.content_hash});
@@ -94,5 +110,31 @@ mod tests {
         let result=project(&equity,&trades,&attribution,365.0,0.04).unwrap();
         assert_eq!(result["attribution_count"],1); assert_eq!(result["positive_concentration"][0]["trade_share"],0.0); assert_eq!(result["positive_concentration"][1]["profit_share"],1.0);
         assert!((result["max_drawdown"].as_f64().unwrap()+0.1).abs()<1e-12);
+    }
+
+    #[test]
+    fn h13_run_rejects_filesystem_root() {
+        #[cfg(windows)]
+        let fs_root = PathBuf::from("C:\\");
+        #[cfg(not(windows))]
+        let fs_root = PathBuf::from("/");
+        let req = SavedProjectionRequest {
+            root: fs_root,
+            equity: FileRef {
+                relative_path: "equity.parquet".into(),
+                content_hash: "sha256:0000".into(),
+                size_bytes: 1,
+                row_count: 1,
+                selected_rows: 1,
+            },
+            trades: None,
+            attribution: None,
+            trade_window: None,
+            periods_per_year: 365.0,
+            risk_free_rate: 0.0,
+            expected_closed_count: None,
+        };
+        let err = run(req, &|| false).unwrap_err();
+        assert!(err.contains("app root is too broad"), "{err}");
     }
 }

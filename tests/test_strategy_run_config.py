@@ -646,14 +646,14 @@ def test_normalizes_single_asset_ma_config_to_strategy_run():
     assert normalized["parameter_domains"]["short_ma"] == {
         "type": "range",
         "start": 20,
-        "end": 100,
+        "end": 50,
         "step": 10,
     }
     assert normalized["parameter_domains"]["long_ma"] == {
         "type": "range",
         "start": 120,
-        "end": 300,
-        "step": 10,
+        "end": 240,
+        "step": 30,
     }
     assert normalized["signals"]["entry"]["op"] == "crosses_above"
     assert normalized["signals"]["exit"]["op"] == "crosses_below"
@@ -821,7 +821,6 @@ def test_adjusted_momentum_research_config_uses_generic_computed_field_chain():
 def test_all_default_runnable_strategies_charge_point_one_percent_transaction_cost():
     mod = __import__("backtester.StrategyRunConfig_backtester", fromlist=["dummy"])
     roots = [
-        _REPO_ROOT / "workspace" / "runs",
         _REPO_ROOT / "backtester" / "contracts" / "strategy" / "examples",
     ]
     offenders = []
@@ -829,7 +828,11 @@ def test_all_default_runnable_strategies_charge_point_one_percent_transaction_co
         for path in root.glob("strategy-run-*.json"):
             config = _load(str(path.relative_to(_REPO_ROOT)))
             normalized = mod.normalize_strategy_run_config(config, source_path=path)
-            transaction_cost = normalized["fill_model"]["cost"]["transaction_cost"]
+            perpetual = normalized["simulation"].get("perpetual_execution_config")
+            if perpetual:
+                transaction_cost = perpetual["cost"]["fee"]["notional_bps"] / 10_000
+            else:
+                transaction_cost = normalized["fill_model"]["cost"]["transaction_cost"]
             if transaction_cost != pytest.approx(0.001):
                 offenders.append((str(path.relative_to(_REPO_ROOT)), transaction_cost))
 
@@ -1830,27 +1833,24 @@ def test_wfa_config_normalizes_to_wfa_run_with_strategy_reference():
         (
             QQQ_SMA_WFA_EXAMPLE,
             QQQ_SMA_EXAMPLE,
-            60,
-            "research diagnostics only",
+            "Each IS window searches",
             "walk_forward_analysis",
         ),
         (
             VOO_GLD_ROTATION_WFA_EXAMPLE,
             VOO_GLD_ROTATION_EXAMPLE,
-            1,
             "rolling validation",
             "rolling_validation",
         ),
         (
             BTCUSDT_MONTHLY_NTH_WEEKDAY_WFA_EXAMPLE,
-            BTCUSDT_MONTHLY_NTH_WEEKDAY_EXAMPLE,
-            28,
+            "backtester/contracts/strategy/examples/wfa-support/btc-coinbase-monthly-28-candidates.json",
             "month_week 1-4",
             "walk_forward_analysis",
         ),
     ]
 
-    for wfa_path, strategy_path, candidate_limit, expected_note, workflow_id in cases:
+    for wfa_path, strategy_path, expected_note, workflow_id in cases:
         path = _REPO_ROOT / wfa_path
         normalized = mod.normalize_wfa_run_config(
             _load(str(path.relative_to(_REPO_ROOT))), source_path=path
@@ -1859,7 +1859,7 @@ def test_wfa_config_normalizes_to_wfa_run_with_strategy_reference():
         assert normalized["schema_version"] == "wfa_run"
         assert normalized["engine"] == "unified_portfolio_wfa"
         assert normalized["optimizer"]["objectives"] == ["sharpe", "calmar"]
-        assert normalized["optimizer"]["candidate_limit"] == candidate_limit
+        assert "candidate_limit" not in normalized["optimizer"]
         assert normalized["platform"]["workflow_id"] == workflow_id
         assert normalized["outputs"]["selected_optimum"] is True
         assert normalized["strategy_run_path"].endswith(Path(strategy_path).name)
@@ -2321,9 +2321,7 @@ def test_btc_daily_n_m_matrix_declares_and_maps_simultaneous_signal_policy():
     request_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     path = (
         _REPO_ROOT
-        / "workspace"
-        / "runs"
-        / ("strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json")
+        / "tests" / "fixtures" / "btc_daily_sma_policy.json"
     )
     normalized = config_mod.normalize_strategy_run_config(
         _load(str(path.relative_to(_REPO_ROOT))), source_path=path
@@ -2365,7 +2363,7 @@ def test_simultaneous_signal_policy_rejects_unknown_value():
         "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
     )
     config = _load(
-        "workspace/runs/strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json"
+        "tests/fixtures/btc_daily_sma_policy.json"
     )
     config["fill_model"]["position_policy"]["simultaneous_signal_policy"] = "invalid"
 
@@ -2380,7 +2378,7 @@ def test_unspecified_simultaneous_signal_policy_is_not_materialized():
         "backtester.StrategyRunConfig_backtester", fromlist=["dummy"]
     )
     config = _load(
-        "workspace/runs/strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json"
+        "tests/fixtures/btc_daily_sma_policy.json"
     )
     del config["fill_model"]["position_policy"]["simultaneous_signal_policy"]
 
@@ -2390,7 +2388,7 @@ def test_unspecified_simultaneous_signal_policy_is_not_materialized():
         "simultaneous_signal_policy" not in normalized["fill_model"]["position_policy"]
     )
 
-@pytest.mark.parametrize("name,count", [("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json",110),("wfa-run-qqq-yfinance-daily-sma-cross-example.json",171)])
+@pytest.mark.parametrize("name,count", [("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json",9),("wfa-run-qqq-yfinance-daily-sma-cross-example.json",20)])
 def test_wfa_full_grid_projection_preserves_validated_source(name, count):
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
     from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import expand_parameter_combinations

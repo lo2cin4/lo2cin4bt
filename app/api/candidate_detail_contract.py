@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +14,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from runtime_contracts.windows_path_io import io_path
+from runtime_contracts.windows_path_io import io_path, is_file as io_is_file, read_bytes as io_read_bytes
 from runtime_contracts.candidate_detail_locator import (
     CandidateDetailLocatorError,
     load_candidate_detail_index,
@@ -274,7 +275,7 @@ class CandidateDetailContractService:
             artifact_path = self._materialize_shared_cache(
                 run_id, candidate_id, row, descriptor, matrix_payload
             )
-            content = artifact_path.read_bytes()
+            content = io_read_bytes(artifact_path)
             managed_root = (
                 self.registry.resolve_run_paths(run_id)["snapshot_dir"]
                 / "managed_artifacts"
@@ -537,6 +538,8 @@ class CandidateDetailContractService:
             },
             "result_validation": result_validation,
         }
+        if audit.get("schema_version") == "preopen_reference_action_audit.v1":
+            self._validate_preopen_reference_audit(audit, candidate_id, descriptor, result_validation, tables)
         return {
             "schema_version": "candidate_detail_api.v1",
             "contract_id": self._CONTRACT_ID,
@@ -673,18 +676,17 @@ class CandidateDetailContractService:
         paths = self.registry.resolve_run_paths(run_id)
         managed_root = (paths["snapshot_dir"] / "managed_artifacts").resolve()
         cache_dir = managed_root / "candidate_artifacts_cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
+        os.makedirs(io_path(cache_dir), exist_ok=True)
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", candidate_id)
         path = cache_dir / f"{safe_id}.json"
-        if not path.is_file():
+        if not io_is_file(path):
             payload = self._load_shared_columnar(
                 run_id, candidate_id, row, descriptor, matrix_payload
             )
             temporary = path.with_suffix(".json.tmp")
-            temporary.write_text(
-                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
-            )
-            temporary.replace(path)
+            with open(io_path(temporary), "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False))
+            os.replace(io_path(temporary), io_path(path))
         return path
 
     @classmethod
@@ -952,6 +954,9 @@ class CandidateDetailContractService:
             raise CandidateDetailContractError(
                 "artifact_corrupt", "candidate detail bar-time audit is missing"
             )
+        if audit.get("schema_version") == "preopen_reference_action_audit.v1":
+            cls._validate_preopen_reference_audit(audit, candidate_id, descriptor, result.get("result_validation"), result_tables)
+            return
         if (
             audit.get("schema_version") != "bar_time_audit.v1"
             or audit.get("contract_id") != "lo2cin4bt.bar_time_audit.v1"
@@ -986,6 +991,56 @@ class CandidateDetailContractService:
         for field, expected in descriptor_counts.items():
             if descriptor.get(field) != expected:
                 cls._corrupt(f"candidate detail descriptor {field} is inconsistent")
+
+    @classmethod
+    def _validate_preopen_reference_audit(cls, audit, candidate_id, descriptor, validation, tables):
+        if (audit.get("contract_id") != "lo2cin4bt.preopen_reference_action_audit.v1"
+                or audit.get("candidate_id") != candidate_id
+                or not descriptor.get("request_hash")
+                or audit.get("request_hash") != descriptor.get("request_hash")
+                or not isinstance(audit.get("source_content_hash"), str)
+                or not audit["source_content_hash"]):
+            cls._corrupt("preopen audit identity is invalid")
+        checks = validation.get("checks", []) if isinstance(validation, dict) else []
+        if sum(isinstance(c, dict) and c.get("check_id") == "preopen_reference_action_audit" and c.get("status") == "passed" for c in checks) != 1:
+            cls._corrupt("preopen audit has no passed validation")
+        actions = audit.get("actions")
+        if not isinstance(actions, list):
+            cls._corrupt("preopen audit actions are invalid")
+        seen, fill_ids = set(), []
+        for action in actions:
+            if not isinstance(action, dict) or action.get("action") not in {"enter", "exit"}:
+                cls._corrupt("preopen audit action is invalid")
+            session = action.get("destination_session")
+            if not isinstance(session, str) or not session or session in seen:
+                cls._corrupt("preopen audit destination is invalid or duplicated")
+            seen.add(session)
+            opened = cls._timestamp(action.get("execution_open"), "execution_open")
+            cls._timestamp(action.get("execution_event_timestamp"), "execution_event_timestamp")
+            refs = action.get("reference_mappings")
+            fills = action.get("fill_ids")
+            if not isinstance(refs, list) or not refs or not isinstance(fills, list) or any(not isinstance(f, str) or not f for f in fills):
+                cls._corrupt("preopen audit reference or fill evidence is invalid")
+            fill_ids.extend(fills)
+            features = set()
+            for ref in refs:
+                if (not isinstance(ref, dict) or ref.get("destination_session") != session
+                        or not isinstance(ref.get("feature_id"), str) or not ref["feature_id"]
+                        or not isinstance(ref.get("source_row_id"), str) or not ref["source_row_id"]
+                        or ref["feature_id"] in features):
+                    cls._corrupt("preopen audit source identity is invalid")
+                features.add(ref["feature_id"])
+                event = cls._timestamp(ref.get("source_event_timestamp"), "source_event_timestamp")
+                available = cls._timestamp(ref.get("source_available_timestamp"), "source_available_timestamp")
+                cutoff = cls._timestamp(ref.get("order_cutoff_timestamp"), "order_cutoff_timestamp")
+                destination_open = cls._timestamp(ref.get("destination_open_timestamp"), "destination_open_timestamp")
+                if not (event <= available <= cutoff < destination_open == opened):
+                    cls._corrupt("preopen audit source availability is invalid")
+        if len(fill_ids) != len(set(fill_ids)):
+            cls._corrupt("preopen audit fill identity is duplicated")
+        trade_ids = [str(row.get("Order_id") or "") for row in tables.get("rebalance_trades", [])]
+        if any(not value for value in trade_ids) or set(fill_ids) != set(trade_ids):
+            cls._corrupt("preopen audit fills do not reconcile to trades")
 
     @staticmethod
     def _corrupt(message: str) -> NoReturn:
@@ -1068,9 +1123,7 @@ class CandidateDetailContractService:
             check_ids.add(check_id)
             if status == "failed":
                 cls._corrupt("candidate detail result validation has failed check")
-        no_look_ahead = [
-            check for check in checks if check["check_id"] == "bar_time_no_look_ahead"
-        ]
+        no_look_ahead = [check for check in checks if check["check_id"] in {"bar_time_no_look_ahead", "preopen_reference_action_audit"}]
         if require_no_look_ahead and (
             len(no_look_ahead) != 1 or no_look_ahead[0]["status"] != "passed"
         ):

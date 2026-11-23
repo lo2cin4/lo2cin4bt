@@ -184,7 +184,7 @@ class WalkForwardEngine:
             raise ValueError(
                 "wfa_config.workflow_id must be walk_forward_analysis or rolling_validation"
             )
-        return {
+        canonical: Dict[str, Any] = {
             "workflow_id": workflow_id,
             "engine": self.wfa_config.get("engine"),
             "windowing": deepcopy(self._dict(self.wfa_config.get("windowing"))),
@@ -192,6 +192,10 @@ class WalkForwardEngine:
             "acceptance": deepcopy(self._dict(self.wfa_config.get("acceptance"))),
             "outputs": deepcopy(self._dict(self.wfa_config.get("outputs"))),
         }
+        run_id = self.wfa_config.get("run_id")
+        if run_id is not None:
+            canonical["run_id"] = run_id
+        return canonical
 
     def _output_dir(self, config_file_path: str) -> Path:
         outputs = self._dict(self.wfa_config.get("outputs"))

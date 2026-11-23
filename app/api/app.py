@@ -15,11 +15,16 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from runtime_contracts.windows_path_io import io_path
 
 from .service import AppAPIService
+from .shared_chart_series import ResponseBudgetExceededError
 from .composition_routes import composition_router
 from .composition_export_routes import composition_export_router
 from .candidate_detail_contract import CandidateDetailContractError
+from app.runtime.result_package import ResultPackageError
+from runtime_contracts.candidate_detail_locator import CandidateDetailLocatorError
+from runtime_transport.engine_service_client import EngineServiceError, EngineServiceTimeoutError
 from .backtest_detail_contract import BacktestDetailUnavailableError
 from .cash_financial_detail_contract import CashFinancialDetailError
 
@@ -38,6 +43,12 @@ class _OwnedDownloadResponse(FileResponse):
 class BatchRequest(BaseModel):
     module: str = Field(pattern="^(autorunner|wfa|statanalyser|mixed)$")
     config_paths: List[str]
+
+
+class StrategyConfigEditRequest(BaseModel):
+    config_path: str
+    content: str
+    expected_current_sha256: str | None = None
 
 
 class WorkspaceOpenRequest(BaseModel):
@@ -86,8 +97,35 @@ _CONTENT_SECURITY_POLICY = "; ".join(
 )
 
 
+_HOST_FORBIDDEN_CHARS = frozenset("@/?#\\ \t\r\n")
+
+
+def _parse_host_header(host_header: str) -> tuple[str, int | None] | None:
+    if not host_header or any(ch in _HOST_FORBIDDEN_CHARS for ch in host_header):
+        return None
+    try:
+        parsed = urlsplit(f"//{host_header}")
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    return hostname.casefold(), port
+
+
 def _request_hostname(host_header: str) -> str | None:
-    return urlsplit(f"//{host_header}").hostname
+    parsed = _parse_host_header(host_header)
+    return parsed[0] if parsed is not None else None
 
 
 def _is_trusted_local_host(host_header: str, client_host: str | None) -> bool:
@@ -98,10 +136,66 @@ def _is_trusted_local_host(host_header: str, client_host: str | None) -> bool:
 
 
 def _is_same_origin(origin: str, host_header: str) -> bool:
-    parsed = urlsplit(origin)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if not origin or _parse_host_header(host_header) is None:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        _ = parsed.port
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
         return False
     return parsed.netloc.casefold() == host_header.casefold()
+
+
+def _resolve_screenshot_base_url(request: Request) -> str:
+    host_header = request.headers.get("host", "")
+    parsed_host = _parse_host_header(host_header)
+    if parsed_host is None:
+        raise HTTPException(status_code=400, detail="Invalid Host header for screenshot capture.")
+    _hostname, host_port = parsed_host
+    scheme = request.url.scheme if request.url.scheme in {"http", "https"} else "http"
+    default_port = 443 if scheme == "https" else 80
+    effective_host_port = host_port if host_port is not None else default_port
+
+    configured_origin = getattr(request.app.state, "server_origin", None)
+    if isinstance(configured_origin, str) and configured_origin.strip():
+        origin_clean = configured_origin.strip().rstrip("/")
+        origin_parsed = urlsplit(origin_clean)
+        origin_default = 443 if origin_parsed.scheme == "https" else 80
+        expected_port = origin_parsed.port or origin_default
+        if effective_host_port != expected_port:
+            raise HTTPException(
+                status_code=400,
+                detail="Screenshot capture rejected: Host port does not match server listening port.",
+            )
+        return origin_clean
+
+    server = request.scope.get("server")
+    if isinstance(server, (tuple, list)) and len(server) == 2 and server[0]:
+        server_host = str(server[0])
+        server_port = int(server[1]) if server[1] is not None else default_port
+        if effective_host_port != server_port:
+            raise HTTPException(
+                status_code=400,
+                detail="Screenshot capture rejected: Host port does not match server listening port.",
+            )
+        if server_host == "testserver":
+            return str(request.base_url).rstrip("/")
+        host_part = f"[{server_host}]" if ":" in server_host else server_host
+        return f"{scheme}://{host_part}:{server_port}"
+
+    return str(request.base_url).rstrip("/")
 
 
 def _apply_browser_security_headers(response: Any) -> Any:
@@ -150,10 +244,17 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
     async def typed_http_exception(
         _request: Request, exc: HTTPException
     ) -> JSONResponse:
-        message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-        return _typed_error_response(
-            exc.status_code, _http_error_code(exc.status_code), message
-        )
+        if (
+            isinstance(exc.detail, dict)
+            and "code" in exc.detail
+            and "message" in exc.detail
+        ):
+            code = str(exc.detail["code"])
+            message = str(exc.detail["message"])
+        else:
+            code = _http_error_code(exc.status_code)
+            message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        return _typed_error_response(exc.status_code, code, message)
 
     @app.exception_handler(RequestValidationError)
     async def typed_request_validation(
@@ -217,6 +318,10 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
             "server_started_at": service.server_started_at,
         }
 
+    @app.get("/api/app/live-status")
+    def live_status() -> Dict[str, Any]:
+        return service.live_status()
+
     @app.get("/api/app/command-center")
     def command_center() -> Dict[str, Any]:
         return service.command_center()
@@ -224,6 +329,35 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
     @app.get("/api/app/run-center/configs")
     def run_center_configs() -> Dict[str, Any]:
         return service.run_center_configs()
+
+    @app.get("/api/app/run-center/strategy-config")
+    def read_strategy_config(config_path: str) -> Dict[str, Any]:
+        import hashlib
+        from scripts.strategy_config import _target
+        try:
+            path = _target(Path(config_path), runs_root=Path(repo_root) / "workspace" / "runs")
+            content = path.read_bytes()
+            return {"config_path": str(path), "content": content.decode("utf-8"), "content_sha256": hashlib.sha256(content).hexdigest()}
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/app/run-center/strategy-config/preflight")
+    def preflight_strategy_config(payload: StrategyConfigEditRequest) -> Dict[str, Any]:
+        from scripts.strategy_config import _target, check_content
+        try:
+            return check_content(_target(Path(payload.config_path), runs_root=Path(repo_root) / "workspace" / "runs"), payload.content.encode("utf-8"))
+        except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/app/run-center/strategy-config/save")
+    def save_strategy_config(payload: StrategyConfigEditRequest) -> Dict[str, Any]:
+        from scripts.strategy_config import save_content
+        if not payload.expected_current_sha256:
+            raise HTTPException(status_code=400, detail="Opened CONFIG hash is required")
+        try:
+            return save_content(Path(payload.config_path), payload.content.encode("utf-8"), expected_current_sha256=payload.expected_current_sha256, runs_root=Path(repo_root) / "workspace" / "runs")
+        except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/app/workspace/open")
     def open_workspace(payload: WorkspaceOpenRequest) -> Dict[str, Any]:
@@ -342,11 +476,12 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
     def capture_screenshot_bundle(
         payload: ScreenshotBundleRequest, request: Request
     ) -> Dict[str, Any]:
+        base_url = _resolve_screenshot_base_url(request)
         try:
             return service.capture_screenshot_bundle(
                 run_id=payload.run_id,
                 backtest_id=payload.backtest_id,
-                base_url=str(request.base_url).rstrip("/"),
+                base_url=base_url,
                 mosaic=payload.mosaic,
             )
         except FileNotFoundError as exc:
@@ -400,7 +535,12 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
+        except ResultPackageError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": {"code": exc.code, "message": str(exc)}},
+            )
+        except ResponseBudgetExceededError as exc:
             return JSONResponse(
                 status_code=413,
                 content={
@@ -410,6 +550,8 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
                     }
                 },
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get(
         "/api/app/metrics/{run_id}/parameter-matrix/candidates/{candidate_id}/detail"
@@ -446,7 +588,7 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
                 "X-Artifact-Byte-Count": str(descriptor.get("byte_count") or ""),
             }
             return FileResponse(
-                path,
+                io_path(path),
                 media_type="application/json",
                 filename=f"{candidate_id}.candidate-detail.json",
                 headers=headers,
@@ -524,10 +666,11 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
     def backtest_detail(
         run_id: str,
         backtest_id: str,
+        projection: Literal["summary", "full"] = "full",
     ):
         try:
             return JSONResponse(
-                service.backtest_detail_initial(run_id, backtest_id)
+                service.backtest_detail_initial(run_id, backtest_id, summary_only=projection == "summary")
             )
         except BacktestDetailUnavailableError as exc:
             return JSONResponse(
@@ -539,13 +682,21 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
                     }
                 },
             )
-        except CandidateDetailContractError as exc:
+        except (EngineServiceError, EngineServiceTimeoutError) as exc:
+            return JSONResponse(
+                status_code=504 if isinstance(exc, EngineServiceTimeoutError) else 502,
+                content={"error": {"code": exc.code, "message": exc.message}},
+            )
+        except (CandidateDetailContractError, CandidateDetailLocatorError, ResultPackageError) as exc:
             return JSONResponse(
                 status_code=409,
                 content={"error": {"code": exc.code, "message": str(exc)}},
             )
         except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            return JSONResponse(
+                status_code=404,
+                content={"error": {"code": "artifact_not_found", "message": str(exc)}},
+            )
 
     @app.get('/api/app/backtests/{run_id}/{backtest_id}/perpetual-trade-report')
     def perpetual_trade_report(run_id: str, backtest_id: str):
@@ -606,6 +757,12 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="cash analysis view must be full or summary")
         try:
             return JSONResponse(service.cash_analysis(run_id, backtest_id, view=view))
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.reason_code, 'message': str(exc)}})
+        except (CandidateDetailContractError, CashFinancialDetailError, ResultPackageError) as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.code, 'message': str(exc)}})
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             return JSONResponse(status_code=409, content={'error': {
                 'code': getattr(exc, 'code', 'cash_analysis_invalid'), 'message': str(exc)}})
@@ -614,6 +771,12 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
     def cash_price_chart(run_id: str, backtest_id: str, symbol: str | None = None):
         try:
             return JSONResponse(service.cash_price_chart(run_id, backtest_id, symbol))
+        except BacktestDetailUnavailableError as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.reason_code, 'message': str(exc)}})
+        except (CandidateDetailContractError, CashFinancialDetailError, ResultPackageError) as exc:
+            return JSONResponse(status_code=409, content={'error': {'code': exc.code, 'message': str(exc)}})
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             return JSONResponse(status_code=409, content={'error': {
                 'code': getattr(exc, 'code', 'cash_price_chart_invalid'), 'message': str(exc)}})
@@ -674,19 +837,14 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
                 status_code=409,
                 content={"error": {"code": exc.reason_code, "message": str(exc)}},
             )
-        except CandidateDetailContractError as exc:
-            return JSONResponse(
-                status_code=409,
-                content={"error": {"code": exc.code, "message": str(exc)}},
-            )
-        except CashFinancialDetailError as exc:
+        except (CandidateDetailContractError, CashFinancialDetailError, ResultPackageError) as exc:
             return JSONResponse(
                 status_code=409,
                 content={"error": {"code": exc.code, "message": str(exc)}},
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
+        except ResponseBudgetExceededError as exc:
             return JSONResponse(
                 status_code=413,
                 content={
@@ -696,6 +854,8 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
                     }
                 },
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/app/backtests/{run_id}/{backtest_id}/export.csv")
     def export_backtest_csv(run_id: str, backtest_id: str):

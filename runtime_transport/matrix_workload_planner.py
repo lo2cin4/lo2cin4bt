@@ -193,17 +193,24 @@ def resolve_workload_timeout_seconds(
 
     plan_timeout = None
     if workload_plan is not None:
-        try:
-            plan_timeout = _positive_int(
-                workload_plan.get("effective_deadline_seconds"),
-                "workload_plan.effective_deadline_seconds",
-            )
-        except (TypeError, ValueError):
-            raise WorkloadPlanError(
-                "invalid_workload_plan",
-                "workload plan has no valid effective deadline",
-                context=dict(workload_plan),
-            ) from None
+        raw_deadline = workload_plan.get("effective_deadline_seconds")
+        if (
+            raw_deadline is None
+            and workload_plan.get("timeout_source") == "informational_estimate"
+        ):
+            plan_timeout = None
+        else:
+            try:
+                plan_timeout = _positive_int(
+                    raw_deadline,
+                    "workload_plan.effective_deadline_seconds",
+                )
+            except (TypeError, ValueError):
+                raise WorkloadPlanError(
+                    "invalid_workload_plan",
+                    "workload plan has no valid effective deadline",
+                    context=dict(workload_plan),
+                ) from None
     if explicit_timeout_seconds is not None:
         return _positive_int(explicit_timeout_seconds, "timeout")
     return plan_timeout

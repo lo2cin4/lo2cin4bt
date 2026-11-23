@@ -6,6 +6,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
+from runtime_contracts.calendar_windows import calendar_registration, source_session_column_for_calendar
+
 from runtime_contracts.provider_authority import (
     MarketDataContractError,
     provider_connector_authority,
@@ -226,7 +228,7 @@ class _ReferenceIngressMixin:
                     ),
                     "value": str(feature.get("field") or ""),
                     "source_session_label": (
-                        str(source.get("session_column") or "__event_date__")
+                        str(source.get("session_column") or source_session_column_for_calendar(str(feature.get("calendar_id") or "")))
                         if provider_id == "csv"
                         else "source_day"
                     ),
@@ -309,8 +311,10 @@ class _ReferenceIngressMixin:
             # and make the atomic seal reject an otherwise valid handoff.
             # Rust still enforces row coverage while consuming the sealed
             # artifact, so the descriptor must use the declared window here.
-            declared_start = str(window.get("start") or "")
-            declared_end = str(window.get("end_exclusive") or "")
+            registered_mode = (feature.get("alignment") or {}).get("session_relation") == "previous_source_session"
+            schedule_window = ingress_window if registered_mode else window
+            declared_start = str(schedule_window.get("start") or "")
+            declared_end = str(schedule_window.get("end_exclusive") or "")
             if not declared_start or not declared_end:
                 raise MarketDataContractError(
                     "ingress_session_window_missing",
@@ -324,6 +328,10 @@ class _ReferenceIngressMixin:
                 observer=observer,
                 canonical_source_id=feature_id,
             )
+            entry = calendar_registration(feature.get("calendar_id"))
+            if entry.resolver == "observed_dates":
+                descriptor["calendar_rules_version"] = entry.version
+        self._bind_v3_reference_calendar(descriptor, feature, ingress_window)
         self._reserve_v3_descriptor_metadata(
             descriptor,
             observer=observer,

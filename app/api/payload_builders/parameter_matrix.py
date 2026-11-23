@@ -5,15 +5,16 @@ import hashlib
 import json
 import math
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 from app.api.metrics_contract_payload import METRICS_OVERVIEW_SCHEMA_VERSION
 from app.runtime.result_package import ResultPackageError
-from runtime_contracts.windows_path_io import read_bytes as io_read_bytes
+from runtime_contracts.windows_path_io import io_path, read_bytes as io_read_bytes
 from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
 from backtester.EngineRequest_backtester import validate_canonical_candidate_id
 from app.api.matrix_presentation import normalize_matrix_metrics
@@ -641,6 +642,10 @@ class _ParameterMatrixMixin:
         source_path = matrix_summary_path or overview_path
         matrix_rows: List[Dict[str, Any]] = []
         rows = normalize_matrix_metrics({"rows": rows})["rows"]
+        if overview.get("result_type") == "portfolio" and matrix_summary.get("shared_artifact_metadata"):
+            verified = self._verified_matrix_metadata(run_id, {"run_id": run_id, "rows": rows})
+            portfolio_metrics = self.saved_portfolio_candidate_metrics(run_id, verified, overview)
+            rows = [{**row, **portfolio_metrics.get(row["backtest_id"], {})} for row in rows]
         def saved_sharpe_order(item):
             value = item.get("sharpe")
             valid = type(value) in (int, float) and math.isfinite(value)
@@ -749,7 +754,7 @@ class _ParameterMatrixMixin:
             source_row = source_rows.get(str(payload_row.get("backtest_id") or ""))
             if not isinstance(source_row, dict):
                 continue
-            for field in ("candidate_detail_artifact", "candidate_detail_locator", "detail_available", "result_materialization"):
+            for field in ("candidate_detail_artifact", "candidate_detail_locator", "detail_available", "result_materialization", "trade_outcome_basis"):
                 if field in source_row:
                     payload_row[field] = source_row[field]
         payload = with_shared_metadata(payload)
@@ -787,6 +792,69 @@ class _ParameterMatrixMixin:
                 "materialization_summary": materialization_summary,
             }
         return with_shared_metadata(payload)
+
+    def saved_portfolio_candidate_metrics(
+        self, run_id: str, matrix: Dict[str, Any], overview: Dict[str, Any],
+        *, candidate_id: str | None = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Read existing candidate metrics and verified rebalance NAV, without projecting details."""
+        metadata = matrix.get("shared_artifact_metadata")
+        if overview.get("result_type") != "portfolio" or not isinstance(metadata, dict):
+            return {}
+        source = {row["backtest_id"]: row for row in matrix["rows"]
+                  if row.get("result_type") == "portfolio" and row.get("detail_available") is not False}
+        if candidate_id is not None:
+            source = {candidate_id: source[candidate_id]} if candidate_id in source else {}
+        if not source:
+            return {}
+        package = self.registry.result_packages
+        package.verify_artifact_path(run_id, Path(metadata["index_path"]))
+        indexed = load_candidate_detail_index(
+            metadata, managed_root=self._snapshot_path(run_id, "managed_artifacts"),
+            candidate_id=candidate_id,
+        )
+        by_file: dict[str, dict[str, int]] = defaultdict(dict)
+        for candidate in source:
+            audit = indexed["tables_by_candidate"].get(candidate, {}).get("rebalance_audit")
+            if audit is None:
+                raise ResultPackageError("artifact_identity_mismatch", "portfolio candidate audit is missing")
+            by_file[audit["path"]][candidate] = audit["row_count"]
+        canonical = {row["backtest_id"]: row for row in overview.get("rows", [])}
+        metrics = {}
+        for path, expected in by_file.items():
+            package.verify_artifact_path(run_id, Path(path))
+            audits: dict[str, list[tuple[object, float | None]]] = defaultdict(list)
+            table = pq.ParquetFile(io_path(path))
+            if set(("Backtest_id", "Time", "Equity_value")).issubset(table.schema_arrow.names):
+                for batch in table.iter_batches(columns=["Backtest_id", "Time", "Equity_value"]):
+                    for row in batch.to_pylist():
+                        key = row["Backtest_id"]
+                        if key in expected:
+                            audits[key].append((row["Time"], row["Equity_value"]))
+            elif any(expected.values()):
+                raise ResultPackageError("artifact_schema", "portfolio audit is missing NAV or time")
+            for candidate, count in expected.items():
+                records = audits[candidate]
+                if len(records) != count:
+                    raise ResultPackageError("artifact_identity_mismatch", "portfolio audit row count differs")
+                values = [
+                    (end / start) - 1.0
+                    for (start_time, start), (end_time, end) in zip(records, records[1:])
+                    if start_time and end_time and start is not None and start != 0 and end is not None
+                ]
+                wins = [value for value in values if value > 0.0]
+                losses = [value for value in values if value < 0.0]
+                row = canonical.get(candidate, {})
+                metrics[candidate] = {
+                    "sortino": row.get("sortino"),
+                    "calmar": row.get("calmar"),
+                    "win_rate": len(wins) / len(values) if values else None,
+                    "profit_factor": sum(wins) / -sum(losses) if losses else None,
+                    "trade_count": len(values),
+                    "rebalance_count": source[candidate].get("rebalance_count"),
+                    "trade_outcome_basis": "portfolio_value_intervals",
+                }
+        return metrics
 
     def _join_verified_cash_trade_metrics(self, run_id, rows, natives, reader):
         """Join already-verified native trade reports before research classification."""

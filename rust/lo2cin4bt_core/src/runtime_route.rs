@@ -88,14 +88,14 @@ pub(crate) fn is_single_asset_signal_request(request: &EngineRequestV2) -> bool 
 fn is_position_decision_same_session_request(request: &EngineRequestV2) -> bool {
     has_position_decision_signal(request)
         && position_decision_actions(request).is_some_and(|actions| {
-            actions.len() == 2
+            (actions.len() == 1 || actions.len() == 2)
                 && actions[0].get("action").and_then(Value::as_str)
                     == Some("apply_position_decision")
                 && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(0)
                 && actions[0].get("price").and_then(Value::as_str) == Some("open")
-                && actions[1].get("action").and_then(Value::as_str) == Some("flatten")
+                && (actions.len() == 1 || (actions[1].get("action").and_then(Value::as_str) == Some("flatten")
                 && actions[1].get("offset_bars").and_then(Value::as_u64) == Some(0)
-                && actions[1].get("price").and_then(Value::as_str) == Some("close")
+                && actions[1].get("price").and_then(Value::as_str) == Some("close")))
         })
 }
 
@@ -156,13 +156,18 @@ fn is_calendar_overlay_request(request: &EngineRequestV2) -> bool {
         .get("actions")
         .and_then(Value::as_array)
         .is_some_and(|actions| {
+            let explicit_dates = request.simulation.cash_quantity_capability.as_ref()
+                .is_some_and(|capability| capability["schema_version"] == "cash_quantity_execution.v4")
+                && decision.signals["entry"]["op"] == "calendar.event_date"
+                && decision.signals["exit"]["op"] == "calendar.event_date";
             let has_open = actions.iter().any(|action| {
                 action.get("signal").and_then(Value::as_str) == Some("entry")
                     && action.get("price").and_then(Value::as_str) == Some("open")
                     && action.get("weights").is_some()
             });
             let has_close = actions.iter().any(|action| {
-                action.get("signal").and_then(Value::as_str) == Some("entry")
+                action.get("signal").and_then(Value::as_str)
+                    == Some(if explicit_dates { "exit" } else { "entry" })
                     && action.get("price").and_then(Value::as_str) == Some("close")
                     && (action.get("weights").is_some()
                         || action.get("action").and_then(Value::as_str) == Some("flatten"))

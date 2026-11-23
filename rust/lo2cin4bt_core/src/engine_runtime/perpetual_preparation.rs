@@ -250,8 +250,10 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
             required,
         )?);
     }
-    let sparse = if typed_timeline {super::perpetual_timeline::prepare_sparse_targets(request,&closes,&fields,projection.decision_start)?} else {Vec::new()};
-    let series = if typed_timeline {PositionTargetSeries {candidate_id:request.strategy.strategy_id.clone(),targets:Vec::new(),hold_until_change:true,first_ready_index:None}} else {prepare_position_target_series(request, &closes, &fields, projection.decision_start)?};
+    let decision_dates = decisions.iter().map(|bar| bar.session_label.clone()).collect::<Vec<_>>();
+    let dates = crate::computed_fields::DateView::Slice(&decision_dates);
+    let sparse = if typed_timeline {super::perpetual_timeline::prepare_sparse_targets(request,&closes,&fields,&dates,projection.decision_start)?} else {Vec::new()};
+    let series = if typed_timeline {PositionTargetSeries {candidate_id:request.strategy.strategy_id.clone(),targets:Vec::new(),hold_until_change:true,first_ready_index:None}} else {super::position_decision::prepare_position_target_series_with_dates(request, &closes, &fields, &dates, projection.decision_start)?};
     let mut display_timing = super::workflow_window::perpetual_display_timing(request, bundle.effective_scoring_context.as_ref())?;
     let first_ready = series.first_ready_index
         .and_then(|index| decisions.get(index))

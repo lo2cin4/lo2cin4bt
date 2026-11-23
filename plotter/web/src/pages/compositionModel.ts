@@ -115,12 +115,12 @@ export function percentBps(value: string): number | null {
   const bps = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
   return bps <= 10000 ? bps : null
 }
-export function allocationTotal(rows: Allocation[]): number | null {
+export function allocationTotal(rows: Pick<Allocation, 'percent'>[]): number | null {
   const weights = rows.map(row => percentBps(row.percent))
   return weights.some(value => value === null) ? null : weights.reduce<number>((sum, n) => sum + n!, 0)
 }
-export type ReadinessReason = 'busy' | 'name' | 'sources' | 'allocations' | 'fee' | 'risk_free' | 'window' | 'acknowledgement' | 'saved_source' | 'benchmark' | 'dates' | 'mar'
-export function compositionReadiness(input: { operation: 'v1' | 'analyze_saved' | 'reconfigure_new'; editable: boolean; name: string; allocations: string[]; acknowledged: boolean; mode: 'initial_only' | 'periodic'; fee: string; riskFree: string; windowSize: string; benchmarkReady: boolean; savedReady: boolean; start: string; end: string; mar: string }): ReadinessReason[] {
+export type ReadinessReason = 'busy' | 'name' | 'sources' | 'allocations' | 'fee' | 'risk_free' | 'window' | 'saved_source' | 'benchmark' | 'dates' | 'mar'
+export function compositionReadiness(input: { operation: 'v1' | 'analyze_saved' | 'reconfigure_new'; editable: boolean; name: string; allocations: string[]; mode: 'initial_only' | 'periodic'; fee: string; riskFree: string; windowSize: string; benchmarkReady: boolean; savedReady: boolean; start: string; end: string; mar: string }): ReadinessReason[] {
   const reasons: ReadinessReason[] = []
   if (!input.editable) reasons.push('busy')
   if (!input.name.trim() || input.name.trim().length > 120) reasons.push('name')
@@ -140,7 +140,6 @@ export function compositionReadiness(input: { operation: 'v1' | 'analyze_saved' 
     if (!input.mar.trim() || !Number.isFinite(Number(input.mar)) || Number(input.mar) <= -100) reasons.push('mar')
     try { if (parseCompositionUtc(input.start) > parseCompositionUtc(input.end)) reasons.push('dates') } catch { reasons.push('dates') }
   }
-  if (!input.acknowledged) reasons.push('acknowledgement')
   return reasons
 }
 export const sourceKey = (identity: Pick<SourceIdentity, 'run_id' | 'candidate_id'>) => `${identity.run_id}/${identity.candidate_id}`

@@ -1,7 +1,4 @@
-#[path = "../src/cash_quantity.rs"]
-mod cash_quantity;
-
-use cash_quantity::{
+use lo2cin4bt_core::cash_quantity::{
     round_half_even, ApplyOutcome, Atom, CashQuantityReducer, EventEnvelope, ReducerConfig,
     ReducerError, ReducerEvent, ReducerIdentity, ScaleSpec, Side, ValuationSnapshot,
 };

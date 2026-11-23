@@ -86,13 +86,19 @@ pub(crate) fn seal_market_data_bundle_v3_with_cancellation(
         &initial_marker,
     )?;
     debug_pause_at_seal_point("after_initial");
+    unlock_seal_global(global_lock)?;
+    // `sidecar` is deliberately declared before `staging` so that on any early
+    // error, cancellation, or idempotent return, Rust drops `staging` first
+    // while `sidecar` still holds `owner.lock`, and then `sidecar` removes its
+    // markers before releasing `owner.lock`.
     let mut sidecar = SealSidecar {
+        output_root: output_root.clone(),
         path: control_path,
         lock_path: control_lock_path,
         lock: Some(control_lock),
         recovery_required: false,
+        cleaned_up: false,
     };
-    unlock_seal_global(global_lock)?;
     debug_pause_at_seal_point("after_sidecar");
     std::fs::create_dir(&staging_path).map_err(|error| format!("atomic seal staging: {error}"))?;
     let mut staging = SealStagingGuard {
@@ -395,10 +401,14 @@ pub(super) fn apply_sealed_table_identities(
                 .lineage
                 .references
                 .get_mut(key)
-                .unwrap()
+                .ok_or_else(|| format!("reference lineage {key} is missing"))?
                 .source_hash = hash.clone();
         } else if let Some(key) = table_id.strip_prefix("session_windows.") {
-            manifest.calendars.get_mut(key).unwrap().logical_rows_hash = hash.clone();
+            manifest
+                .calendars
+                .get_mut(key)
+                .ok_or_else(|| format!("calendar {key} is missing"))?
+                .logical_rows_hash = hash.clone();
         }
     }
     Ok(())
@@ -563,10 +573,16 @@ pub(super) fn validate_parquet_row_group_budgets(
     groups: &[RowGroupMetaData],
     spec: &TableSpec,
 ) -> Result<(), String> {
+    validate_parquet_row_group_budgets_with_id(groups, &spec.table_id)
+}
+
+pub(super) fn validate_parquet_row_group_budgets_with_id(
+    groups: &[RowGroupMetaData],
+    table_id: &str,
+) -> Result<(), String> {
     if groups.len() > MAX_PARQUET_ROW_GROUPS {
         return Err(format!(
-            "{} Parquet file exceeds the {MAX_PARQUET_ROW_GROUPS} row-group server ceiling",
-            spec.table_id
+            "{table_id} Parquet file exceeds the {MAX_PARQUET_ROW_GROUPS} row-group server ceiling"
         ));
     }
     if groups
@@ -574,38 +590,40 @@ pub(super) fn validate_parquet_row_group_budgets(
         .any(|group| group.total_byte_size() > MAX_ROW_GROUP_UNCOMPRESSED_BYTES)
     {
         return Err(format!(
-            "{} Parquet row group exceeds the 64MiB pre-decode ceiling",
-            spec.table_id
+            "{table_id} Parquet row group exceeds the 64MiB pre-decode ceiling"
         ));
     }
     Ok(())
 }
 
 pub(super) fn open_preflighted_parquet(path: &Path, spec: &TableSpec) -> Result<File, String> {
-    let mut file = File::open(path).map_err(|error| format!("{}: {error}", spec.table_id))?;
+    open_preflighted_parquet_with_id(path, &spec.table_id)
+}
+
+pub(super) fn open_preflighted_parquet_with_id(
+    path: &Path,
+    table_id: &str,
+) -> Result<File, String> {
+    let mut file = File::open(path).map_err(|error| format!("{table_id}: {error}"))?;
     let file_bytes = file
         .metadata()
-        .map_err(|error| format!("{} Parquet metadata preflight: {error}", spec.table_id))?
+        .map_err(|error| format!("{table_id} Parquet metadata preflight: {error}"))?
         .len();
     if file_bytes < 8 {
-        return Err(format!(
-            "{} Parquet footer is shorter than 8 bytes",
-            spec.table_id
-        ));
+        return Err(format!("{table_id} Parquet footer is shorter than 8 bytes"));
     }
     file.seek(SeekFrom::End(-8))
-        .map_err(|error| format!("{} Parquet footer seek: {error}", spec.table_id))?;
+        .map_err(|error| format!("{table_id} Parquet footer seek: {error}"))?;
     let mut footer = [0_u8; 8];
     file.read_exact(&mut footer)
-        .map_err(|error| format!("{} Parquet footer read: {error}", spec.table_id))?;
+        .map_err(|error| format!("{table_id} Parquet footer read: {error}"))?;
     if &footer[4..] != b"PAR1" {
-        return Err(format!("{} Parquet footer magic is invalid", spec.table_id));
+        return Err(format!("{table_id} Parquet footer magic is invalid"));
     }
     let metadata_bytes = u32::from_le_bytes(footer[..4].try_into().unwrap()) as u64;
     if metadata_bytes > MAX_PARQUET_FOOTER_METADATA_BYTES {
         return Err(format!(
-            "{} Parquet footer metadata exceeds the 16MiB server ceiling",
-            spec.table_id
+            "{table_id} Parquet footer metadata exceeds the 16MiB server ceiling"
         ));
     }
     if metadata_bytes
@@ -613,12 +631,11 @@ pub(super) fn open_preflighted_parquet(path: &Path, spec: &TableSpec) -> Result<
         .is_none_or(|required| required > file_bytes)
     {
         return Err(format!(
-            "{} Parquet footer metadata length exceeds file size",
-            spec.table_id
+            "{table_id} Parquet footer metadata length exceeds file size"
         ));
     }
     file.seek(SeekFrom::Start(0))
-        .map_err(|error| format!("{} Parquet rewind: {error}", spec.table_id))?;
+        .map_err(|error| format!("{table_id} Parquet rewind: {error}"))?;
     Ok(file)
 }
 

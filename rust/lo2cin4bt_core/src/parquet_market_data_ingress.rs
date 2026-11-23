@@ -305,6 +305,15 @@ fn preflight(input: &ParquetMarketDataIngressInput) -> ParquetResult<Vec<Preflig
                 "reference mapped column is missing",
             ));
         }
+        for time_col in [
+            reference.columns.event_timestamp.as_str(),
+            reference.columns.available_timestamp.as_str(),
+        ] {
+            let field = schema.field_with_name(time_col).map_err(|error| {
+                ParquetMarketDataIngressError::new("parquet_field_manifest_invalid", error.to_string())
+            })?;
+            time_physical_type(field.data_type())?;
+        }
         Ok(vec![PreflightSource {
             path: PathBuf::from(path),
             schema,
@@ -419,7 +428,7 @@ struct SourceCursor {
     reader: parquet::arrow::arrow_reader::ParquetRecordBatchReader,
     batch: Option<RecordBatch>,
     row: usize,
-    previous_key: Option<String>,
+    previous_key_ns: Option<i64>,
 }
 
 impl SourceCursor {
@@ -440,7 +449,7 @@ impl SourceCursor {
             reader,
             batch: None,
             row: 0,
-            previous_key: None,
+            previous_key_ns: None,
         })
     }
 
@@ -475,8 +484,15 @@ impl SourceCursor {
     ) -> ParquetResult<DecodedFieldRow> {
         let batch = self.batch.as_ref().expect("cursor was primed");
         let key = execution_time_value(batch.column(0).as_ref(), self.row, row_key_kind)?;
-        validate_row_key_order(self.previous_key.as_deref(), &key)?;
-        self.previous_key = Some(key.clone());
+        if key.trim().is_empty() {
+            return Err(ParquetMarketDataIngressError::new(
+                "parquet_schema_invalid",
+                "row key is empty",
+            ));
+        }
+        let (raw_session_label, key_ns) = parse_execution_row_key(row_key_kind, &key)?;
+        validate_row_key_order_ns(self.previous_key_ns, key_ns)?;
+        self.previous_key_ns = Some(key_ns);
         let values = batch
             .columns()
             .iter()
@@ -490,15 +506,21 @@ impl SourceCursor {
             })
             .collect::<ParquetResult<Vec<_>>>()?;
         self.row += 1;
-        Ok(DecodedFieldRow { key, values })
+        Ok(DecodedFieldRow {
+            key,
+            key_ns,
+            raw_session_label,
+            values,
+        })
     }
 
-    fn peek_execution_key(&mut self, row_key_kind: &str) -> ParquetResult<Option<String>> {
+    fn peek_execution_key_ns(&mut self, row_key_kind: &str) -> ParquetResult<Option<i64>> {
         if !self.ensure_row()? {
             return Ok(None);
         }
         let batch = self.batch.as_ref().expect("cursor was primed");
-        execution_time_value(batch.column(0).as_ref(), self.row, row_key_kind).map(Some)
+        let key = execution_time_value(batch.column(0).as_ref(), self.row, row_key_kind)?;
+        parse_execution_row_key(row_key_kind, &key).map(|(_, ns)| Some(ns))
     }
 }
 
@@ -510,6 +532,8 @@ enum DecodedNumber {
 
 struct DecodedFieldRow {
     key: String,
+    key_ns: i64,
+    raw_session_label: String,
     values: Vec<DecodedNumber>,
 }
 
@@ -530,20 +554,22 @@ fn decoded_field_rows_live_bytes(rows: &Vec<DecodedFieldRow>) -> usize {
     rows.capacity()
         .saturating_mul(std::mem::size_of::<DecodedFieldRow>())
         .saturating_add(rows.iter().fold(0usize, |total, row| {
-            total.saturating_add(row.key.capacity()).saturating_add(
-                row.values
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<DecodedNumber>()),
-            )
+            total
+                .saturating_add(row.key.capacity())
+                .saturating_add(row.raw_session_label.capacity())
+                .saturating_add(
+                    row.values
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<DecodedNumber>()),
+                )
         }))
 }
 
-fn previous_key_live_bytes(cursors: &[SourceCursor], global_previous: Option<&String>) -> usize {
+fn previous_key_live_bytes(cursors: &[SourceCursor], global_previous: Option<i64>) -> usize {
     cursors
-        .iter()
-        .filter_map(|cursor| cursor.previous_key.as_ref())
-        .fold(0usize, |total, key| total.saturating_add(key.capacity()))
-        .saturating_add(global_previous.map(String::capacity).unwrap_or(0))
+        .len()
+        .saturating_add(usize::from(global_previous.is_some()))
+        .saturating_mul(std::mem::size_of::<i64>())
 }
 
 fn run_execution<C>(
@@ -597,7 +623,7 @@ where
     )?;
     let mut batches = Vec::new();
     let mut row_ordinal = 0usize;
-    let mut previous_key: Option<String> = None;
+    let mut previous_key_ns: Option<i64> = None;
     let mut peak_batch_rows = 0usize;
 
     loop {
@@ -633,14 +659,15 @@ where
         reserve_live_bytes(
             &mut live_bytes,
             FileIngressLiveMemory::CurrentAndPreviousKeys,
-            previous_key_live_bytes(&cursors, previous_key.as_ref()),
+            previous_key_live_bytes(&cursors, previous_key_ns),
         )?;
-        let key = decoded[0].key.clone();
-        if decoded.iter().skip(1).any(|row| row.key != key) {
+        let key_ns = decoded[0].key_ns;
+        let raw_session_label = decoded[0].raw_session_label.clone();
+        if decoded.iter().skip(1).any(|row| row.key_ns != key_ns) {
             for (index, row) in decoded.iter().enumerate() {
-                if row.key > key {
-                    if let Some(next) = cursors[index].peek_execution_key(row_key_kind)? {
-                        if next < row.key {
+                if row.key_ns > key_ns {
+                    if let Some(next_ns) = cursors[index].peek_execution_key_ns(row_key_kind)? {
+                        if next_ns < row.key_ns {
                             return Err(ParquetMarketDataIngressError::new(
                                 "parquet_out_of_order_row_key",
                                 "source row keys are out of order",
@@ -654,16 +681,15 @@ where
                 "execution source row keys differ",
             ));
         }
-        validate_row_key_order(previous_key.as_deref(), &key)?;
-        previous_key = Some(key.clone());
-        let (raw_session_label, raw_event_ns) = parse_execution_row_key(row_key_kind, &key)?;
+        validate_row_key_order_ns(previous_key_ns, key_ns)?;
+        previous_key_ns = Some(key_ns);
         let resolved = resolver
-            .resolve(&raw_session_label, raw_event_ns)
+            .resolve(&raw_session_label, key_ns)
             .map_err(|error| {
                 ParquetMarketDataIngressError::new("parquet_execution_time_invalid", error)
             })?;
-        let live_key_bytes = previous_key_live_bytes(&cursors, previous_key.as_ref())
-            .saturating_add(key.capacity())
+        let live_key_bytes = previous_key_live_bytes(&cursors, previous_key_ns)
+            .saturating_add(decoded[0].key.capacity())
             .saturating_add(raw_session_label.capacity())
             .saturating_add(resolved.session_label.capacity());
         reserve_live_bytes(
@@ -718,7 +744,7 @@ where
         reserve_live_bytes(
             &mut live_bytes,
             FileIngressLiveMemory::CurrentAndPreviousKeys,
-            previous_key_live_bytes(&cursors, previous_key.as_ref()),
+            previous_key_live_bytes(&cursors, previous_key_ns),
         )?;
     }
     if !pending.is_empty() {
@@ -874,10 +900,15 @@ where
     let mut live_bytes = FileIngressLiveByteLedger::new(FILE_INGRESS_MAX_DECODED_BATCH_BYTES);
     let mut batches = Vec::new();
     let mut peak_batch_rows = 0usize;
+    let mut seen_row_ids = BTreeSet::new();
+    let mut previous_event: Option<i64> = None;
     for source_batch in reader {
         let source_batch = source_batch.map_err(|error| {
             ParquetMarketDataIngressError::new("parquet_decode_failed", error.to_string())
         })?;
+        if source_batch.num_rows() == 0 {
+            continue;
+        }
         reserve_live_bytes(
             &mut live_bytes,
             FileIngressLiveMemory::SourceDecodedBuffers,
@@ -892,14 +923,36 @@ where
         for row in 0..source_batch.num_rows() {
             let event = time_value(source_batch.column(indexes[0]).as_ref(), row)?;
             let available = time_value(source_batch.column(indexes[1]).as_ref(), row)?;
+            let event_ns = parse_timestamp(&event)?;
+            let available_ns = parse_timestamp(&available)?;
+            if available_ns < event_ns {
+                return Err(ParquetMarketDataIngressError::new(
+                    "parquet_reference_availability_invalid",
+                    "reference available_timestamp precedes event_timestamp",
+                ));
+            }
+            if previous_event.is_some_and(|previous| event_ns < previous) {
+                return Err(ParquetMarketDataIngressError::new(
+                    "parquet_out_of_order_row_key",
+                    "reference event timestamps are out of order",
+                ));
+            }
+            previous_event = Some(event_ns);
+            let source_row_id = string_value(source_batch.column(indexes[5]).as_ref(), row)?;
+            if !seen_row_ids.insert(source_row_id.clone()) {
+                return Err(ParquetMarketDataIngressError::new(
+                    "parquet_duplicate_row_key",
+                    "reference source_row_id is duplicated",
+                ));
+            }
             rows.push(CanonicalReferenceRow {
                 feature_id: reference.feature_id.clone(),
                 symbol: string_value(source_batch.column(indexes[2]).as_ref(), row)?,
                 value: price_value(source_batch.column(indexes[3]).as_ref(), row)?,
-                event_ns: parse_timestamp(&event)?,
-                available_ns: parse_timestamp(&available)?,
+                event_ns,
+                available_ns,
                 source_session_label: string_value(source_batch.column(indexes[4]).as_ref(), row)?,
-                source_row_id: string_value(source_batch.column(indexes[5]).as_ref(), row)?,
+                source_row_id,
             });
             reserve_live_bytes(
                 &mut live_bytes,
@@ -952,6 +1005,9 @@ fn flush_reference<C>(
 where
     C: FnMut(&CsvIngressProgress) -> bool,
 {
+    if rows.is_empty() {
+        return Ok(());
+    }
     let batch = reference_record_batch(rows).map_err(|error| {
         ParquetMarketDataIngressError::new("parquet_atomic_publish_failed", error)
     })?;
@@ -1146,21 +1202,15 @@ fn required_text<'a>(value: &'a Value, field: &str) -> ParquetResult<&'a str> {
         })
 }
 
-fn validate_row_key_order(previous: Option<&str>, current: &str) -> ParquetResult<()> {
-    if current.trim().is_empty() {
-        return Err(ParquetMarketDataIngressError::new(
-            "parquet_schema_invalid",
-            "row key is empty",
-        ));
-    }
-    if let Some(previous) = previous {
-        if current == previous {
+fn validate_row_key_order_ns(previous_ns: Option<i64>, current_ns: i64) -> ParquetResult<()> {
+    if let Some(previous) = previous_ns {
+        if current_ns == previous {
             return Err(ParquetMarketDataIngressError::new(
                 "parquet_duplicate_row_key",
                 "row key is duplicated",
             ));
         }
-        if current < previous {
+        if current_ns < previous {
             return Err(ParquetMarketDataIngressError::new(
                 "parquet_out_of_order_row_key",
                 "row keys are out of order",
@@ -1179,14 +1229,16 @@ fn parse_execution_row_key(kind: &str, raw: &str) -> ParquetResult<(String, i64)
                     "session label must use YYYY-MM-DD",
                 )
             })?;
-            Ok((
-                raw.to_string(),
-                date.and_hms_opt(0, 0, 0)
-                    .unwrap()
-                    .and_utc()
-                    .timestamp_nanos_opt()
-                    .unwrap(),
-            ))
+            let event_ns = date
+                .and_hms_opt(0, 0, 0)
+                .and_then(|dt| dt.and_utc().timestamp_nanos_opt())
+                .ok_or_else(|| {
+                    ParquetMarketDataIngressError::new(
+                        "parquet_schema_invalid",
+                        "session label timestamp is out of nanosecond range",
+                    )
+                })?;
+            Ok((raw.to_string(), event_ns))
         }
         "event_timestamp" => {
             let event_ns = parse_timestamp(raw)?;
@@ -1321,7 +1373,9 @@ fn time_value(array: &dyn Array, row: usize) -> ParquetResult<String> {
                     )
                 })
         }
-        DataType::Timestamp(unit, _) => {
+        DataType::Timestamp(unit, timezone)
+            if timezone.as_deref() == Some("UTC") =>
+        {
             let value = match unit {
                 TimeUnit::Second => array
                     .as_any()
@@ -1483,4 +1537,214 @@ fn integer_i128(array: &dyn Array, row: usize) -> ParquetResult<(i128, bool)> {
         }
     };
     Ok((value, true))
+}
+
+#[cfg(test)]
+mod wave2a_tests {
+    use super::*;
+    use crate::csv_market_data_ingress::{CsvAvailabilityIdentity, CsvReferenceColumns};
+    use arrow_array::ArrayRef;
+    use arrow_schema::{Field, Schema};
+    use std::sync::Arc;
+
+    fn make_ref_input(src: &Path, out: &Path) -> ParquetMarketDataIngressInput {
+        ParquetMarketDataIngressInput {
+            schema_version: PARQUET_REQUEST_SCHEMA.to_string(),
+            connector_id: PARQUET_CONNECTOR_ID.to_string(),
+            stream_role: "reference".to_string(),
+            mode: "reference_table".to_string(),
+            source_identity: CsvSourceIdentity {
+                source_id: "f1".to_string(),
+                provider_id: "parquet".to_string(),
+                connector_id: PARQUET_CONNECTOR_ID.to_string(),
+            },
+            symbols: vec![],
+            field_paths: BTreeMap::new(),
+            execution_stream: Value::Null,
+            session_model: Value::Null,
+            session_window_authority: None,
+            source_path: Some(src.to_string_lossy().into_owned()),
+            reference: Some(CsvReferenceSpec {
+                feature_id: "f1".to_string(),
+                source_calendar_id: "XNYS".to_string(),
+                timezone: "UTC".to_string(),
+                columns: CsvReferenceColumns {
+                    event_timestamp: "event_timestamp".to_string(),
+                    available_timestamp: "available_timestamp".to_string(),
+                    symbol: "symbol".to_string(),
+                    value: "value".to_string(),
+                    source_session_label: "source_session_label".to_string(),
+                    source_row_id: "source_row_id".to_string(),
+                },
+                availability_identity: CsvAvailabilityIdentity {
+                    model: "explicit_column".to_string(),
+                    lag: "PT0S".to_string(),
+                    lag_semantics: "not_applicable_explicit_column".to_string(),
+                    identity_component: "explicit_available_time".to_string(),
+                    event_time_field: "event_timestamp".to_string(),
+                    available_time_field: "available_timestamp".to_string(),
+                    max_age: "P7D".to_string(),
+                },
+            }),
+            ingress_path: out.to_string_lossy().into_owned(),
+            batch_rows: 10,
+            max_decoded_batch_bytes: FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
+            cancellation: CsvCancellation {
+                token_id: "tok".to_string(),
+                checkpoint: "between_batches".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn h11_out_of_range_date_empty_flush_and_reference_guards() {
+        // 1. Out-of-range date 1600-01-01 must return Err, not panic.
+        assert_eq!(
+            parse_execution_row_key("session_label", "1600-01-01")
+                .unwrap_err()
+                .code,
+            "parquet_schema_invalid"
+        );
+
+        // 2. flush_reference handles empty rows safely without rows[0] panic.
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = tmp.path().join("empty_flush.parquet");
+        let input = make_ref_input(&tmp.path().join("src.parquet"), &tmp.path().join("out.parquet"));
+        let mut writer =
+            ArrowWriter::try_new(File::create(&staged).unwrap(), reference_schema(), None).unwrap();
+        let mut batches = Vec::new();
+        let mut peak = 0usize;
+        let mut ledger = FileIngressLiveByteLedger::new(FILE_INGRESS_MAX_DECODED_BATCH_BYTES);
+        flush_reference(
+            &mut writer,
+            &[],
+            &input,
+            &mut batches,
+            &mut peak,
+            &mut ledger,
+            &mut |_| false,
+        )
+        .unwrap();
+        assert!(batches.is_empty());
+
+        // 3. Lookahead (available < event), out-of-order, duplicate source_row_id,
+        //    and non-UTC Timestamp column are all rejected in reference mode.
+        let write_ref_parquet = |path: &Path,
+                                 tz: Option<&str>,
+                                 events: Vec<i64>,
+                                 avails: Vec<i64>,
+                                 row_ids: Vec<&str>| {
+            let ts_type = DataType::Timestamp(
+                TimeUnit::Nanosecond,
+                tz.map(Arc::<str>::from),
+            );
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("event_timestamp", ts_type.clone(), false),
+                Field::new("available_timestamp", ts_type, false),
+                Field::new("symbol", DataType::Utf8, false),
+                Field::new("value", DataType::Float64, false),
+                Field::new("source_session_label", DataType::Utf8, false),
+                Field::new("source_row_id", DataType::Utf8, false),
+            ]));
+            let ev_arr: ArrayRef = match tz {
+                Some(z) => Arc::new(TimestampNanosecondArray::from(events).with_timezone(z)),
+                None => Arc::new(TimestampNanosecondArray::from(events)),
+            };
+            let av_arr: ArrayRef = match tz {
+                Some(z) => Arc::new(TimestampNanosecondArray::from(avails).with_timezone(z)),
+                None => Arc::new(TimestampNanosecondArray::from(avails)),
+            };
+            let n = row_ids.len();
+            let batch = RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    ev_arr,
+                    av_arr,
+                    Arc::new(StringArray::from(vec!["SYM"; n])) as ArrayRef,
+                    Arc::new(Float64Array::from(vec![1.0; n])) as ArrayRef,
+                    Arc::new(StringArray::from(vec!["2024-01-02"; n])) as ArrayRef,
+                    Arc::new(StringArray::from(row_ids)) as ArrayRef,
+                ],
+            )
+            .unwrap();
+            let mut w = ArrowWriter::try_new(File::create(path).unwrap(), schema, None).unwrap();
+            w.write(&batch).unwrap();
+            w.close().unwrap();
+        };
+
+        let t0 = 1_704_153_600_000_000_000i64;
+        let t1 = t0 + 60_000_000_000i64;
+
+        // Lookahead: available < event
+        let lookahead_src = tmp.path().join("lookahead.parquet");
+        write_ref_parquet(&lookahead_src, Some("UTC"), vec![t1], vec![t0], vec!["r1"]);
+        let err = run_parquet_market_data_ingress(make_ref_input(
+            &lookahead_src,
+            &tmp.path().join("out_la.parquet"),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "parquet_reference_availability_invalid");
+
+        // Out-of-order events
+        let ooo_src = tmp.path().join("ooo.parquet");
+        write_ref_parquet(
+            &ooo_src,
+            Some("UTC"),
+            vec![t1, t0],
+            vec![t1, t0],
+            vec!["r1", "r2"],
+        );
+        let err = run_parquet_market_data_ingress(make_ref_input(
+            &ooo_src,
+            &tmp.path().join("out_ooo.parquet"),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "parquet_out_of_order_row_key");
+
+        // Duplicate source_row_id
+        let dup_src = tmp.path().join("dup.parquet");
+        write_ref_parquet(
+            &dup_src,
+            Some("UTC"),
+            vec![t0, t1],
+            vec![t0, t1],
+            vec!["r1", "r1"],
+        );
+        let err = run_parquet_market_data_ingress(make_ref_input(
+            &dup_src,
+            &tmp.path().join("out_dup.parquet"),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "parquet_duplicate_row_key");
+
+        // Non-UTC / naive Timestamp rejected
+        let naive_src = tmp.path().join("naive.parquet");
+        write_ref_parquet(&naive_src, None, vec![t0], vec![t0], vec!["r1"]);
+        let err = run_parquet_market_data_ingress(make_ref_input(
+            &naive_src,
+            &tmp.path().join("out_naive.parquet"),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "parquet_schema_invalid");
+
+        // Direct time_value rejects non-UTC Timestamp
+        let non_utc_arr = TimestampNanosecondArray::from(vec![t0]).with_timezone("America/New_York");
+        assert_eq!(time_value(&non_utc_arr, 0).unwrap_err().code, "parquet_schema_invalid");
+    }
+
+    #[test]
+    fn m9_parquet_row_key_order_compares_utc_nanos() {
+        let (_, t0) =
+            parse_execution_row_key("event_timestamp", "2024-01-02T10:00:00+02:00").unwrap();
+        let (_, t1) = parse_execution_row_key("event_timestamp", "2024-01-02T09:00:00Z").unwrap();
+        let (_, t2) =
+            parse_execution_row_key("event_timestamp", "2024-01-02T09:00:00.25Z").unwrap();
+        validate_row_key_order_ns(None, t0).unwrap();
+        validate_row_key_order_ns(Some(t0), t1).unwrap();
+        validate_row_key_order_ns(Some(t1), t2).unwrap();
+        assert_eq!(
+            validate_row_key_order_ns(Some(t2), t1).unwrap_err().code,
+            "parquet_out_of_order_row_key"
+        );
+    }
 }

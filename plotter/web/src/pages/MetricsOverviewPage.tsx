@@ -8,12 +8,13 @@ import { useNavigate, useRouterState } from '../routing'
 import { useQueries, useQuery } from '@tanstack/react-query'
 
 import { api } from '../api'
+import { passesNumericMinFilter, toFiniteNumber } from '../frontendTruth.js'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
 
-import { Plot, preloadPlotly } from '../components/LazyPlot'
+import { Plot, preloadPlotly, privateTradeRows } from '../components/LazyPlot'
 import { MetricsSeriesConfirmDialog } from '../components/MetricsSeriesConfirmDialog'
 import { MissingState } from '../components/MissingState'
 import { SectionCard } from '../components/SectionCard'
@@ -505,9 +506,11 @@ function metricLabel(language: Language, label: string, side: 'left' | 'right' =
   )
 }
 
+const OVERVIEW_QUERY = { staleTime: 60000, gcTime: 0 } as const
+
 function chartValue(value: unknown, scale: EquityScale): number | null {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return null
+  const numeric = toFiniteNumber(value)
+  if (numeric === null) return null
   if (scale === 'log' && numeric <= 0) return null
   return numeric
 }
@@ -592,6 +595,7 @@ function formatMetricValueForLanguage(key: string, value: any, fallback: string,
 export function MetricsOverviewPage() {
   const navigate = useNavigate()
   const search = useRouterState({ select: (state) => state.location.search }) as Record<string, string | undefined>
+  const mosaic = useAppStore((state) => state.shareMosaicMode) || search.captureMosaic === '1'
   const selectedMetricsRunId = useAppStore((state) => state.selectedMetricsRunId)
   const setSelectedMetricsRunId = useAppStore((state) => state.setSelectedMetricsRunId)
   const selectedCategory = useAppStore((state) => state.selectedCategory)
@@ -678,16 +682,15 @@ export function MetricsOverviewPage() {
   const [sortDirection,setSortDirection] = useState<PortfolioSortDirection>('desc')
   const [tableSortKey,setTableSortKey] = useState('')
   const rows = overviewQuery.data?.rows || []
-  const eligibleRows = useMemo(() => {
-    return rows
-      .filter((row: any) => (minSharpe ? (row.sharpe ?? Number.NEGATIVE_INFINITY) >= Number(minSharpe) : true))
-      .filter((row: any) => (minReturn ? (row.total_return ?? Number.NEGATIVE_INFINITY) >= Number(minReturn) : true))
-      .filter((row: any) => (minCalmar ? (row.calmar ?? Number.NEGATIVE_INFINITY) >= Number(minCalmar) : true))
-      .filter((row: any) => (maxMdd ? (row.max_drawdown ?? Number.POSITIVE_INFINITY) >= Number(maxMdd) : true))
-      .filter((row: any) => (!nativeOverview || !minCycleWinPercent || (row.closed_cycle_win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minCycleWinPercent) / 100))
-      .filter((row: any) => (cashOverview || nativeOverview || (minWinRate ? (row.win_rate ?? Number.NEGATIVE_INFINITY) >= Number(minWinRate) : true)))
-      .filter((row: any) => (cashOverview || (minTradeCount ? ((nativeOverview ? row.fill_count : row.trade_count) ?? Number.NEGATIVE_INFINITY) >= Number(minTradeCount) : true)))
-  }, [rows, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minCycleWinPercent, minTradeCount, nativeOverview, cashOverview])
+  const eligibleRows = useMemo(() => rows.filter((row: any) =>
+    passesNumericMinFilter(row.sharpe, minSharpe)
+    && passesNumericMinFilter(row.total_return, minReturn)
+    && passesNumericMinFilter(row.calmar, minCalmar)
+    && passesNumericMinFilter(row.max_drawdown, maxMdd)
+    && (!nativeOverview || passesNumericMinFilter(row.closed_cycle_win_rate, minCycleWinPercent, 100))
+    && (cashOverview || nativeOverview || passesNumericMinFilter(row.win_rate, minWinRate))
+    && (cashOverview || passesNumericMinFilter(nativeOverview ? row.fill_count : row.trade_count, minTradeCount))
+  ), [rows, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minCycleWinPercent, minTradeCount, nativeOverview, cashOverview])
   const objective = CATEGORY_OBJECTIVES[effectiveCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
   const filteredRows = useMemo(()=>overviewRankedRows(eligibleRows,tableSortKey || objective.key,sortDirection,loadAll),[eligibleRows,tableSortKey,objective.key,sortDirection,loadAll])
 
@@ -727,7 +730,7 @@ export function MetricsOverviewPage() {
         y: item.y,
         type: 'scatter',
         mode: 'lines',
-        name: overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, overviewQuery.data?.strategy_summary, rows),
+        name: mosaic ? `Strategy ${rows.findIndex((row: any) => row.backtest_id === item.backtest_id) + 1 || index + 1}` : overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, overviewQuery.data?.strategy_summary, rows),
         customdata: item.backtest_id,
         line: { color: seriesLineColor(index) },
       }))
@@ -738,12 +741,12 @@ export function MetricsOverviewPage() {
         y: seriesQuery.data.benchmark_series.y,
         type: 'scatter',
         mode: 'lines',
-        name: cashPriceReference ? (language === 'zh-Hant' ? '市場價格比較' : 'Market price comparison') : seriesQuery.data.benchmark_series.label,
+        name: cashPriceReference ? (language === 'zh-Hant' ? '市場價格比較' : 'Market price comparison') : mosaic ? 'Benchmark' : seriesQuery.data.benchmark_series.label,
         line: { dash: 'dash', color: '#7e9bcc' },
       })
     }
     return series
-  }, [accountPair, benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary, referenceAvailable, cashPriceReference, language])
+  }, [accountPair, benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary, referenceAvailable, cashPriceReference, language, mosaic])
 
   const plottedSeries = seriesQuery.data?.series || []
   const curveCurrencies = plottedSeries.map((item: any) => {
@@ -765,7 +768,7 @@ export function MetricsOverviewPage() {
   if (!runId) return <MissingState message={language === 'zh-Hant' ? '請先選擇回測結果。' : 'Select a backtest result to continue.'} />
   if (overviewQuery.error || !overviewQuery.data) return <div className="page-error">{language === 'zh-Hant' ? '無法載入本次回測的指標總覽。' : 'Unable to load the metrics overview for this run.'}</div>
   if (overviewQuery.data.result_type === 'portfolio') {
-    return <PortfolioMetricsOverview payload={overviewQuery.data} formatCell={formatCell} formatMetricValue={formatMetricValue} />
+    return <PortfolioMetricsOverview payload={overviewQuery.data} formatCell={formatCell} formatMetricValue={formatMetricValue} mosaic={mosaic} />
   }
 
   const overviewChartAndTable = (
@@ -887,7 +890,7 @@ export function MetricsOverviewPage() {
                     />
                   </td>
                   <td>{(page - 1) * pageSize + index + 1}</td>
-                  <td><span className="mosaic-private-text overview-candidate-label" data-private-strategy title={overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}>{overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}</span></td>
+                  <td><span className="mosaic-private-text overview-candidate-label" data-private-strategy>{overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}</span></td>
                   {['sharpe','sortino','max_drawdown'].map(key=><td key={key}>{nativeOverview && row.fill_count===0 && key!=='max_drawdown' && row[key]==null ? language==='zh-Hant'?'無定義':'Undefined' : formatMetricValue(key,row[key])}</td>)}
                   {!['sharpe','sortino','max_drawdown'].includes(objective.key) && <td>{formatMetricValue(objective.key,row[objective.key])}</td>}
                   {!cashOverview && <td>{formatCountCell(nativeOverview?row.fill_count:row.trade_count)}</td>}
@@ -976,7 +979,7 @@ export function MetricsOverviewPage() {
             <div className="snapshot-hero-shell" style={{ gap: 10 }}>
               <div className="snapshot-identity-card" style={{ paddingBottom: 8 }}>
                 <div className="snapshot-eyebrow" style={{ marginBottom: 5 }}>{labelText(language, 'Current Selection')}</div>
-                <div className="snapshot-strategy-title" style={{ fontSize: 20, marginBottom: 6 }} title={selectedRow.backtest_id}>{overviewCandidateLabel(selectedRow, strategySummary, rows)}</div>
+                <div className="snapshot-strategy-title" data-private-strategy style={{ fontSize: 20, marginBottom: 6 }}>{overviewCandidateLabel(selectedRow, strategySummary, rows)}</div>
                 <div className="snapshot-meta-grid" style={{ marginTop: 6, gap: "6px 18px" }}>
                   {nativeOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉交易勝率／筆數' : 'Completed-trade win rate / count'}</span>
@@ -1118,19 +1121,25 @@ function PortfolioMetricsOverview({
   payload,
   formatCell,
   formatMetricValue,
+  mosaic,
 }: {
   payload: any
+  mosaic: boolean
   formatCell: (value: any, fallback?: string) => string
   formatMetricValue: (key: string, value: any, fallback?: string) => string
 }) {
   const navigate = useNavigate()
   const benchmarkVisible = useAppStore((state) => state.benchmarkVisible)
   const setBenchmarkVisible = useAppStore((state) => state.setBenchmarkVisible)
+  const setSelectedBacktestId = useAppStore((state) => state.setSelectedBacktestId)
   const language = useAppStore((state) => state.language)
   const t = useCopy(language)
   const rows = payload?.rows || []
   const runId = payload?.run_id || ''
   const [selectedPortfolioId, setSelectedPortfolioId] = useState<string>(rows[0]?.backtest_id || '')
+  useEffect(() => {
+    if (selectedPortfolioId) setSelectedBacktestId(selectedPortfolioId)
+  }, [selectedPortfolioId, setSelectedBacktestId])
   const [shownPortfolioIds, setShownPortfolioIds] = useState<string[]>(rows.slice(0, 1).map((row: any) => row.backtest_id))
   const [equityScale, setEquityScale] = useState<EquityScale>('linear')
   const [portfolioLoadAll, setPortfolioLoadAll] = useState(false)
@@ -1146,13 +1155,13 @@ function PortfolioMetricsOverview({
   const [minPortfolioHoldings, setMinPortfolioHoldings] = useState('')
   const [showTradeMarkers, setShowTradeMarkers] = useState(false)
   const [pinnedTradeMarker, setPinnedTradeMarker] = useState<PinnedTradeMarker | null>(null)
+  const [markerMosaic, setMarkerMosaic] = useState(mosaic)
   const [pendingSelectAllIds, setPendingSelectAllIds] = useState<string[] | null>(null)
   const shownSeriesQuery = useQuery({
     queryKey: ['portfolio-metrics-series', runId, shownPortfolioIds.join('|')],
     queryFn: ({ signal }) => api.metricsSeries(runId, shownPortfolioIds, signal),
     enabled: Boolean(runId && shownPortfolioIds.length),
-    staleTime: 60000,
-    gcTime: 0,
+    ...OVERVIEW_QUERY,
   })
   const detailIds = useMemo(
     () => [
@@ -1169,8 +1178,7 @@ function PortfolioMetricsOverview({
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api.metricsPortfolioRun(runId, candidateId, signal),
       enabled: Boolean(runId && candidateId),
-      staleTime: 60000,
-      gcTime: 0,
+      ...OVERVIEW_QUERY,
     })),
   })
   const portfolioRunById = new Map<string, any>()
@@ -1200,34 +1208,27 @@ function PortfolioMetricsOverview({
   const hasLegacyValidationWarning = Boolean(dataQuality.legacy_missing_validation || dataQuality.validation_available === false)
   const turnoverSummary = selectedRun?.turnover_summary || {}
   const portfolioExposure = (row: any) => {
-    const explicit = Number(row?.avg_gross_exposure)
-    if (Number.isFinite(explicit)) return explicit
-    const cash = Number(row?.avg_cash_weight)
-    return Number.isFinite(cash) ? 1 - cash : null
+    const explicit = toFiniteNumber(row?.avg_gross_exposure)
+    if (explicit !== null) return explicit
+    const cash = toFiniteNumber(row?.avg_cash_weight)
+    return cash !== null ? 1 - cash : null
   }
   const formatPortfolioPercent = (value: any) => {
-    const numeric = Number(value)
-    return Number.isFinite(numeric) ? `${(numeric * 100).toFixed(2)}%` : '-'
+    const numeric = toFiniteNumber(value)
+    return numeric !== null ? `${(numeric * 100).toFixed(2)}%` : '-'
   }
   const portfolioMetricDisplay = (row: any, key: string) => {
     if (key === 'avg_gross_exposure') return formatPortfolioPercent(portfolioExposure(row))
     if (key === 'avg_turnover') return formatPortfolioPercent(row.avg_turnover)
     return formatMetricValue(key, row[key])
   }
-  const passesPortfolioMin = (value: any, threshold: string) => {
-    if (!threshold.trim()) return true
-    const numericValue = Number(value)
-    const numericThreshold = Number(threshold)
-    if (!Number.isFinite(numericValue) || !Number.isFinite(numericThreshold)) return false
-    return numericValue >= numericThreshold
-  }
   const filteredPortfolioRows = useMemo(() => rows.filter((row: any) =>
-    passesPortfolioMin(row.sharpe, minPortfolioSharpe) &&
-    passesPortfolioMin(row.total_return, minPortfolioReturn) &&
-    passesPortfolioMin(row.cagr, minPortfolioCagr) &&
-    passesPortfolioMin(row.max_drawdown, minPortfolioMdd) &&
-    passesPortfolioMin(row.rebalance_count, minPortfolioRebalances) &&
-    passesPortfolioMin(row.avg_holdings, minPortfolioHoldings),
+    passesNumericMinFilter(row.sharpe, minPortfolioSharpe) &&
+    passesNumericMinFilter(row.total_return, minPortfolioReturn) &&
+    passesNumericMinFilter(row.cagr, minPortfolioCagr) &&
+    passesNumericMinFilter(row.max_drawdown, minPortfolioMdd) &&
+    passesNumericMinFilter(row.rebalance_count, minPortfolioRebalances) &&
+    passesNumericMinFilter(row.avg_holdings, minPortfolioHoldings),
   ), [rows, minPortfolioSharpe, minPortfolioReturn, minPortfolioCagr, minPortfolioMdd, minPortfolioRebalances, minPortfolioHoldings])
   const sortedPortfolioRows = useMemo(
     () => sortPortfolioRows(filteredPortfolioRows, portfolioSortKey, portfolioSortDirection),
@@ -1245,7 +1246,7 @@ function PortfolioMetricsOverview({
       }))
       return buildTradeMarkerTraces({
         equitySeries,
-        tradeRows: Array.isArray(run?.allocation_change_rows) ? run.allocation_change_rows : [],
+        tradeRows: privateTradeRows(Array.isArray(run?.allocation_change_rows) ? run.allocation_change_rows : [], mosaic),
         equityScale,
         chartValue,
         language,
@@ -1264,7 +1265,7 @@ function PortfolioMetricsOverview({
       y: (item.y || []).map((value: unknown) => chartValue(value, equityScale)),
       type: 'scatter',
       mode: 'lines',
-      name: overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, strategySummary, rows),
+      name: mosaic ? `Strategy ${rows.findIndex((row: any) => row.backtest_id === item.backtest_id) + 1 || index + 1}` : overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, strategySummary, rows),
       line: { color: seriesLineColor(index) },
       legendgroup: `portfolio-${String(item?.backtest_id || index)}`,
     })),
@@ -1273,7 +1274,7 @@ function PortfolioMetricsOverview({
       y: benchmarkSeries.map((item: any) => chartValue(item.value, equityScale)),
       type: 'scatter',
       mode: 'lines',
-      name: benchmarkLabel,
+      name: mosaic ? 'Benchmark' : benchmarkLabel,
       line: { color: '#dfe6f5', dash: 'dash' },
     }] : []),
     ...tradeMarkerTraces,
@@ -1282,6 +1283,7 @@ function PortfolioMetricsOverview({
     ['Total Return', 'total_return'],
     ['CAGR', 'cagr'],
     ['Sharpe', 'sharpe'],
+    ['Sortino', 'sortino'],
     ['Max Drawdown', 'max_drawdown'],
     ...(summary.intraday_max_drawdown !== null && summary.intraday_max_drawdown !== undefined
       ? [['Intraday Max Drawdown', 'intraday_max_drawdown'] as const]
@@ -1420,11 +1422,11 @@ function PortfolioMetricsOverview({
           data={portfolioPlotData}
           onClick={(event: any) => {
             const marker = pinnedTradeMarkerFromPlotClick(event)
-            if (marker) setPinnedTradeMarker(marker)
+            if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
           }}
           onHover={(event: any) => {
             const marker = pinnedTradeMarkerFromPlotClick(event)
-            if (marker) setPinnedTradeMarker(marker)
+            if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
           }}
           layout={makeChartLayout({
             xTitle: language === 'zh-Hant' ? '日期' : 'Date',
@@ -1447,7 +1449,7 @@ function PortfolioMetricsOverview({
               : `A benchmark is configured, but this result has no independent benchmark curve (${String(benchmarkStatus.reason_code || 'series unavailable')}).`}
           </div>
         ) : null}
-        {showTradeMarkers ? <TradeMarkerInfoPanel marker={pinnedTradeMarker} language={language} /> : null}
+        {showTradeMarkers ? <TradeMarkerInfoPanel marker={markerMosaic === mosaic ? pinnedTradeMarker : null} language={language} /> : null}
       </SectionCard>
 
       <SectionCard
@@ -1555,7 +1557,7 @@ function PortfolioMetricsOverview({
                     />
                   </td>
                   <td>{(portfolioPage - 1) * portfolioPageSize + index + 1}</td>
-                  <td><span className="mosaic-private-text" data-private-strategy title={row.backtest_id}>{overviewCandidateLabel(row, strategySummary, rows)}</span></td>
+                  <td><span className="mosaic-private-text" data-private-strategy>{overviewCandidateLabel(row, strategySummary, rows)}</span></td>
                   <td>{formatCell(row.sharpe)}</td>
                   <td>{formatMetricValue('rebalance_count', row.rebalance_count)}</td>
                   <td>{formatPortfolioPercent(portfolioExposure(row))}</td>
@@ -1617,7 +1619,7 @@ function PortfolioMetricsOverview({
             {healthRows.map(([label, value]) => (
               <div key={label} className="portfolio-status-item">
                 <span>{labelText(language, label)}</span>
-                <strong>{value}</strong>
+                <strong className={label === 'Loaded Assets' ? 'mosaic-private-text' : undefined} data-private-strategy={label === 'Loaded Assets' ? '' : undefined}>{value}</strong>
               </div>
             ))}
           </div>
@@ -1626,7 +1628,7 @@ function PortfolioMetricsOverview({
             {diagnosticChips.map(([label, value]) => (
               <div key={label} className="portfolio-diagnostic-chip">
                 <span className="portfolio-chip-label">{metricLabel(language, label)}</span>
-                <span className="portfolio-chip-value">{value}</span>
+                <span className={`portfolio-chip-value ${label === 'Benchmark' ? 'mosaic-private-text' : ''}`} data-private-strategy={label === 'Benchmark' ? '' : undefined}>{value}</span>
               </div>
             ))}
           </div>

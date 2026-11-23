@@ -11,7 +11,9 @@ from runtime_contracts.provider_authority import MarketDataContractError
 from runtime_contracts.request_coverage import validate_request_coverage_contract
 from runtime_contracts.calendar_windows import (
     CalendarWindowError,
+    calendar_registration,
     resolve_calendar_window,
+    validate_independent_source_calendar_id,
     session_window_records,
     validate_session_window_records,
 )
@@ -304,6 +306,27 @@ class _IngressDescriptorMixin:
                 str(exc),
                 provider="market_data",
             ) from exc
+
+    def _bind_v3_reference_calendar(
+        self,
+        descriptor: Dict[str, Any],
+        feature: Mapping[str, Any],
+        window: Mapping[str, Any],
+    ) -> None:
+        calendar_id = str(feature.get("calendar_id") or "")
+        if (feature.get("alignment") or {}).get("session_relation") != "previous_source_session":
+            return
+        validate_independent_source_calendar_id(calendar_id)
+        self._validate_v3_session_metadata(
+            descriptor, calendar_id=calendar_id,
+            start=str(window["start"]), end_exclusive=str(window["end_exclusive"]),
+        )
+        entry = calendar_registration(calendar_id)
+        if feature.get("timezone") != entry.timezone:
+            raise ValueError(f"reference calendar {calendar_id} timezone differs from registry")
+        if descriptor["calendar_rules_version"] not in {"runtime-v1", entry.version}:
+            raise ValueError(f"reference calendar {calendar_id} rules version differs from registry")
+        descriptor["calendar_rules_version"] = entry.version
 
     @staticmethod
     def _result_time_window(result: Mapping[str, Any]) -> tuple[str, str] | None:

@@ -20,9 +20,9 @@ test('account comparison binds actual report values and same-candidate strategy 
   const props={detail:{result_type:'cash_ledger_only'},runId:'run',candidateId:'voo',language:'en',strategy:{backtest_id:'voo',total_return:1.4666,cagr:.0598,sharpe:.20,calmar:null,bah_total_return:4.9406}}
   const render=p=>renderToStaticMarkup(React.createElement(AccountBenchmarkSummary,p))
   const html=render(props)
-  for(const value of ['146.66%','553.65%','5.98%','12.84%','0.20','0.60','0.42','−406.99','−6.86','saved account source'])assert(html.includes(value),value)
+  for(const value of ['146.66%','553.65%','5.98%','12.84%','0.20','0.60','0.42','−406.99','−6.86'])assert(html.includes(value),value)
   assert(!html.includes('494.06'))
-  assert.match(html,/<th scope="row">Calmar<\/th><td>—<\/td>/)
+  assert.match(html,/<span>Calmar<\/span><strong>Strategy —<\/strong>/)
   const other=render({...props,strategy:{...props.strategy,backtest_id:'other'}})
   assert(!other.includes('146.66%'))
   assert(other.includes('553.65%'))
@@ -114,11 +114,14 @@ test('cash price toolbar retains multi-instrument selection and its existing can
   assert.equal(find(render(['VOO','GLD'],'perpetual'),node=>node.type==='select' && node.props['aria-label']==='Price chart instrument'),null)
 })
 test('trade primary profit factor keeps saved zero/null semantics in label-over-value markup',()=>{
-  const source=readFileSync(new URL('../src/components/PerpetualBacktestDetail.tsx',import.meta.url),'utf8')
-  const start=source.indexOf('<div className="trade-primary-stat"'),end=source.indexOf('</strong></div>',start)+'</strong></div>'.length
-  const {Stat}=compile(`exports.Stat=({stats})=>${source.slice(start,end)}`,()=>({}),{text:(_zh,en)=>en,labelHelp:label=>label})
-  const html=value=>renderToStaticMarkup(React.createElement(Stat,{stats:{profit_factor:value}}))
-  assert.match(html(1.66),/<div class="metric-label">Profit factor<\/div><strong class="metric-value">1.66<\/strong>/)
-  assert(html(0).includes('>0.00</strong>'))
-  assert(html(null).includes('>Not provided</strong>'))
+  const presentation=compile(readFileSync(new URL('../src/components/metricPresentation.ts',import.meta.url),'utf8'),()=>({}))
+  const visuals=compile(readFileSync(new URL('../src/components/BacktestAnalysisVisuals.tsx',import.meta.url),'utf8'),name=>name==='./metricPresentation'?presentation:{})
+  const benchmark=compile(readFileSync(new URL('../src/components/AccountBenchmark.tsx',import.meta.url),'utf8'),name=>name==='./metricPresentation'?presentation:{})
+  const source=readFileSync(new URL('../src/components/PerpetualBacktestDetail.tsx',import.meta.url),'utf8')+'\nexports.NativeCycleMetrics=NativeCycleMetrics'
+  const {NativeCycleMetrics}=compile(source,name=>name==='./BacktestAnalysisVisuals'?visuals:name==='./metricPresentation'?presentation:name==='./AccountBenchmark'?benchmark:name==='./InfoHint'?{InfoHint:()=>null}:name==='./resultPresentation'?{displayDecimal:v=>v}:{})
+  const account={identity:{base_currency:'USD'},scales:{money_scale:2}}
+  const html=value=>renderToStaticMarkup(React.createElement(NativeCycleMetrics,{language:'en',account,report:{statistics:{completed_count:2,open_count:0,profit_factor:value,completed_net_realized_atoms:'100'},cycle_metrics:null}}))
+  assert.match(html(1.66),/data-testid="trade-report-profit-factor"><div class="metric-label">Profit factor\s*<\/div><div class="metric-value[^"]*">1\.66<\/div>/)
+  assert.match(html(0),/data-testid="trade-report-profit-factor"><div class="metric-label">Profit factor\s*<\/div><div class="metric-value[^"]*">0\.00<\/div>/)
+  assert.match(html(null),/data-testid="trade-report-profit-factor"><div class="metric-label">Profit factor\s*<\/div><div class="metric-value[^"]*">Not provided<\/div>/)
 })

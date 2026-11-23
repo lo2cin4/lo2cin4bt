@@ -7,7 +7,8 @@ use crate::cash_event_sink::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const CASH_FINANCIAL_EVENTS_SCHEMA: &str = "cash_financial_events.v1";
@@ -357,16 +358,21 @@ pub fn write_cash_valuation_series(
         });
     }
 
-    let stage_root = run_root.join(".cash_valuation_series.v1.stage");
     let final_root = run_root.join("cash_valuation_series.v1");
-    if stage_root.exists() || final_root.exists() {
+    if final_root.exists() {
         return Err(WriterError::FinalCollision);
     }
-    fs::create_dir_all(&stage_root)
+    fs::create_dir_all(run_root)
         .map_err(|error| CashFinancialArtifactWriter::io_error("valuation_stage_create", error))?;
-    let stage_path = stage_root.join("cash_valuation_series.v1.parquet");
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".cash_valuation_series.v1.stage-")
+        .tempdir_in(run_root)
+        .map_err(|error| CashFinancialArtifactWriter::io_error("valuation_stage_create", error))?;
+    let stage_path = stage_dir.path().join("cash_valuation_series.v1.parquet");
     let path = final_root.join("cash_valuation_series.v1.parquet");
-    let stage_manifest_path = stage_root.join("cash_valuation_series.v1.manifest.json");
+    let stage_manifest_path = stage_dir
+        .path()
+        .join("cash_valuation_series.v1.manifest.json");
     let manifest_path = final_root.join("cash_valuation_series.v1.manifest.json");
 
     let values = rows
@@ -462,6 +468,8 @@ pub fn write_cash_valuation_series(
         stage: "valuation_series_finish",
         message,
     })?;
+    sync_file(&stage_path)
+        .map_err(|error| CashFinancialArtifactWriter::io_error("valuation_series_sync", error))?;
     let artifact_file_sha256 = sha256_file(&stage_path)
         .map_err(|error| CashFinancialArtifactWriter::io_error("valuation_series_hash", error))?;
     let manifest = json!({
@@ -484,15 +492,19 @@ pub fn write_cash_valuation_series(
         stage: "valuation_manifest_encode",
         message: error.to_string(),
     })?;
-    fs::write(&stage_manifest_path, &manifest_bytes).map_err(|error| {
+    write_synced_new_file(&stage_manifest_path, &manifest_bytes).map_err(|error| {
         CashFinancialArtifactWriter::io_error("valuation_manifest_write", error)
     })?;
     let manifest_sha256 = Sha256::digest(&manifest_bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    fs::rename(&stage_root, &final_root)
+    if final_root.exists() {
+        return Err(WriterError::FinalCollision);
+    }
+    fs::rename(stage_dir.path(), &final_root)
         .map_err(|error| CashFinancialArtifactWriter::io_error("valuation_publish", error))?;
+    let _ = stage_dir.keep();
 
     Ok(CashValuationSeriesArtifact {
         schema_version: CASH_VALUATION_SERIES_SCHEMA,
@@ -678,11 +690,15 @@ pub fn write_cash_fill_lineage(
         });
     }
     let path = published_root.join("cash_fill_lineage.v1.parquet");
-    let stage_path = published_root.join(".cash_fill_lineage.v1.parquet.stage");
     let manifest_path = published_root.join("cash_fill_lineage.v1.manifest.json");
-    if path.exists() || stage_path.exists() || manifest_path.exists() {
+    if path.exists() || manifest_path.exists() {
         return Err(WriterError::FinalCollision);
     }
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".cash_fill_lineage.v1.stage-")
+        .tempdir_in(published_root)
+        .map_err(|error| CashFinancialArtifactWriter::io_error("lineage_stage_create", error))?;
+    let stage_path = stage_dir.path().join("cash_fill_lineage.v1.parquet");
     let values = rows
         .iter()
         .map(|row| {
@@ -721,9 +737,9 @@ pub fn write_cash_fill_lineage(
         stage: "lineage_finish",
         message,
     })?;
-    fs::rename(&stage_path, &path)
-        .map_err(|error| CashFinancialArtifactWriter::io_error("lineage_publish", error))?;
-    let artifact_file_sha256 = sha256_file(&path)
+    sync_file(&stage_path)
+        .map_err(|error| CashFinancialArtifactWriter::io_error("lineage_sync", error))?;
+    let artifact_file_sha256 = sha256_file(&stage_path)
         .map_err(|error| CashFinancialArtifactWriter::io_error("lineage_hash", error))?;
     let manifest = json!({
         "schema_version": CASH_FILL_LINEAGE_SCHEMA,
@@ -739,12 +755,24 @@ pub fn write_cash_fill_lineage(
         stage: "lineage_manifest_encode",
         message: error.to_string(),
     })?;
-    fs::write(&manifest_path, &manifest_bytes)
+    let manifest_temp = write_synced_named_temp(published_root, &manifest_bytes)
         .map_err(|error| CashFinancialArtifactWriter::io_error("lineage_manifest_write", error))?;
     let manifest_sha256 = Sha256::digest(&manifest_bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+    if path.exists() || manifest_path.exists() {
+        return Err(WriterError::FinalCollision);
+    }
+    fs::rename(&stage_path, &path)
+        .map_err(|error| CashFinancialArtifactWriter::io_error("lineage_publish", error))?;
+    if let Err(error) = persist_manifest_noclobber(manifest_temp, &manifest_path) {
+        let _ = fs::remove_file(&path);
+        return Err(CashFinancialArtifactWriter::io_error(
+            "lineage_manifest_publish",
+            error.error,
+        ));
+    }
     Ok(CashFillLineageArtifact {
         schema_version: CASH_FILL_LINEAGE_SCHEMA,
         path,
@@ -1207,9 +1235,93 @@ fn row_values(row: &CashFinancialEventRow) -> BTreeMap<String, Value> {
     values
 }
 
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
+fn write_synced_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[cfg(windows)]
+fn windows_io_path(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let text = path.as_os_str().to_string_lossy();
+    if text.starts_with(r"\\?\") || text.starts_with(r"\\.\") {
+        return path.to_path_buf();
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        return path.to_path_buf();
+    };
+    let mut normalized = PathBuf::new();
+    for component in abs.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let normalized_text = normalized.to_string_lossy();
+    match normalized.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Verbatim(_)
+            | Prefix::VerbatimUNC(_, _)
+            | Prefix::VerbatimDisk(_)
+            | Prefix::DeviceNS(_) => normalized,
+            Prefix::UNC(_, _) => {
+                let stripped = normalized_text.trim_start_matches('\\');
+                PathBuf::from(format!(r"\\?\UNC\{stripped}"))
+            }
+            Prefix::Disk(_) => PathBuf::from(format!(r"\\?\{normalized_text}")),
+        },
+        _ => normalized,
+    }
+}
+
+#[cfg(not(windows))]
+fn windows_io_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+fn write_synced_named_temp(dir: &Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    let io_dir = windows_io_path(dir);
+    let mut temp = tempfile::NamedTempFile::new_in(&io_dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+fn persist_manifest_noclobber(
+    temp: tempfile::NamedTempFile,
+    manifest_path: &Path,
+) -> Result<File, tempfile::PersistError> {
+    temp.persist_noclobber(windows_io_path(manifest_path))
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let bytes = fs::read(path)?;
-    let digest = Sha256::digest(bytes);
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -1224,22 +1336,28 @@ pub fn write_cash_execution_projection(
     financial_hash: Option<&str>,
     summary_only: bool,
 ) -> Result<Value, WriterError> {
-    let temporary = tempfile::tempdir()
-        .map_err(|error| CashFinancialArtifactWriter::io_error("projection_temp", error))?;
-    let stage = temporary
-        .path()
-        .join("cash_execution_projection.v1.parquet");
-    let mut writer = if summary_only {
-        None
+    let path = published_root.join("cash_execution_projection.v1.parquet");
+    let manifest_path = published_root.join("cash_execution_projection.v1.manifest.json");
+    let (temporary, stage, mut writer) = if summary_only {
+        (None, PathBuf::new(), None)
     } else {
-        Some(
-            SharedResultTableWriter::create(&stage, "cash_execution_projection", &[]).map_err(
-                |message| WriterError::Io {
-                    stage: "projection_create",
-                    message,
-                },
-            )?,
-        )
+        if path.exists() || manifest_path.exists() {
+            return Err(WriterError::FinalCollision);
+        }
+        let temp_dir = tempfile::Builder::new()
+            .prefix(".cash_execution_projection.v1.stage-")
+            .tempdir_in(published_root)
+            .map_err(|error| CashFinancialArtifactWriter::io_error("projection_temp", error))?;
+        let stage = temp_dir
+            .path()
+            .join("cash_execution_projection.v1.parquet");
+        let w = SharedResultTableWriter::create(&stage, "cash_execution_projection", &[]).map_err(
+            |message| WriterError::Io {
+                stage: "projection_create",
+                message,
+            },
+        )?;
+        (Some(temp_dir), stage, Some(w))
     };
     let mut cursor = 0u64;
     let mut ordinal = 0u64;
@@ -1470,14 +1588,9 @@ pub fn write_cash_execution_projection(
             stage: "projection_finish",
             message,
         })?;
-    let path = published_root.join("cash_execution_projection.v1.parquet");
-    let manifest_path = published_root.join("cash_execution_projection.v1.manifest.json");
-    if path.exists() || manifest_path.exists() {
-        return Err(WriterError::FinalCollision);
-    }
-    fs::copy(&stage, &path)
-        .map_err(|error| CashFinancialArtifactWriter::io_error("projection_publish", error))?;
-    let digest = sha256_file(&path)
+    sync_file(&stage)
+        .map_err(|error| CashFinancialArtifactWriter::io_error("projection_sync", error))?;
+    let digest = sha256_file(&stage)
         .map_err(|error| CashFinancialArtifactWriter::io_error("projection_hash", error))?;
     let manifest = json!({"schema_version":"cash_execution_projection.v1","run_id":run_id,"candidate_id":candidate_id,
         "input_key":input_key,"financial_digest":financial_digest,"financial_artifact_sha256":financial_hash,
@@ -1486,14 +1599,176 @@ pub fn write_cash_execution_projection(
         stage: "projection_manifest",
         message: error.to_string(),
     })?;
-    fs::write(&manifest_path, &bytes)
+    let manifest_temp = write_synced_named_temp(published_root, &bytes)
         .map_err(|error| CashFinancialArtifactWriter::io_error("projection_manifest", error))?;
-    let manifest_sha256 = sha256_file(&manifest_path).map_err(|error| {
-        CashFinancialArtifactWriter::io_error("projection_manifest_hash", error)
-    })?;
+    let manifest_sha256 = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if path.exists() || manifest_path.exists() {
+        return Err(WriterError::FinalCollision);
+    }
+    fs::rename(&stage, &path)
+        .map_err(|error| CashFinancialArtifactWriter::io_error("projection_publish", error))?;
+    if let Err(error) = persist_manifest_noclobber(manifest_temp, &manifest_path) {
+        let _ = fs::remove_file(&path);
+        return Err(CashFinancialArtifactWriter::io_error(
+            "projection_manifest_publish",
+            error.error,
+        ));
+    }
+    drop(temporary);
     Ok(
         json!({"available":true,"trade_summary":stats,"artifact":{"schema_version":"cash_execution_projection.v1","path":path,
         "manifest_path":manifest_path,"sha256":digest,"manifest_sha256":manifest_sha256,"row_count":ordinal,
         "financial_artifact_sha256":financial_hash}}),
     )
+}
+
+#[cfg(test)]
+mod h14_atomic_publish_tests {
+    use super::*;
+
+    #[test]
+    fn h14_streaming_sha256_matches_whole_buffer_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("payload.bin");
+        let payload: Vec<u8> = (0..(180 * 1024)).map(|i| ((i * 31) % 256) as u8).collect();
+        fs::write(&path, &payload).unwrap();
+        let expected: String = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(sha256_file(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn h14_valuation_and_lineage_recover_cleanly_after_error_without_wedged_stage() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Pre-populate legacy fixed `.stage` paths to prove unique temp staging
+        // never wedges retries.
+        fs::create_dir_all(tmp.path().join(".cash_valuation_series.v1.stage")).unwrap();
+        fs::write(tmp.path().join(".cash_fill_lineage.v1.parquet.stage"), b"stale").unwrap();
+
+        // Trigger validation error first (clean retry must succeed afterward).
+        let bad_val = write_cash_valuation_series(
+            tmp.path(),
+            "",
+            "c1",
+            "req1",
+            "rh",
+            "bid",
+            "sch",
+            "vm",
+            true,
+            1,
+            &[],
+        );
+        assert!(bad_val.is_err());
+
+        let row = CashValuationSeriesRow {
+            positions: None,
+            stable_mark_event_id: "req1::mark:1".into(),
+            source_row_id: "r1".into(),
+            source_identity: "src".into(),
+            event_time_ns: "1000000".into(),
+            available_time_ns: "1000000".into(),
+            sequence_decimal: "1".into(),
+            mark_price_atoms: "100".into(),
+            cash_atoms: "1000".into(),
+            position_quantity_atoms: "0".into(),
+            position_basis_atoms: "0".into(),
+            entry_fee_pool_atoms: "0".into(),
+            market_value_atoms: "0".into(),
+            receivable_atoms: "0".into(),
+            unrealized_atoms: "0".into(),
+            nav_atoms: "1000".into(),
+            currency: "USD".into(),
+            currency_source_identity: "cur".into(),
+            price_scale: "2".into(),
+            price_basis: "raw_tradable".into(),
+            corporate_action_status: "none".into(),
+        };
+        let val_art = write_cash_valuation_series(
+            tmp.path(),
+            "run1",
+            "c1",
+            "req1",
+            "rh",
+            "bid",
+            "sch",
+            "vm",
+            true,
+            1,
+            &[row],
+        )
+        .unwrap();
+        assert!(val_art.path.is_file());
+        assert!(val_art.manifest_path.is_file());
+        assert_eq!(sha256_file(&val_art.path).unwrap(), val_art.artifact_file_sha256);
+
+        // Lineage: fail on duplicate fill_id first, then retry cleanly and verify atomic publish.
+        let lineage_row = CashFillLineageRow {
+            target_timing: None,
+            fill_id: "fill-1".into(),
+            execution_source_row_id: "exec-1".into(),
+            destination_row_id: "dest-1".into(),
+            prior_capacity_source_row_id: "cap-1".into(),
+            prior_capacity_source_identity: "cap-src".into(),
+        };
+        assert!(write_cash_fill_lineage(
+            tmp.path(),
+            "run1",
+            "c1",
+            "ik",
+            "fsha",
+            &[lineage_row.clone(), lineage_row.clone()],
+        )
+        .is_err());
+
+        let lin_art = write_cash_fill_lineage(
+            tmp.path(),
+            "run1",
+            "c1",
+            "ik",
+            "fsha",
+            &[lineage_row],
+        )
+        .unwrap();
+        assert!(lin_art.path.is_file());
+        assert!(lin_art.manifest_path.is_file());
+        assert_eq!(sha256_file(&lin_art.path).unwrap(), lin_art.artifact_file_sha256);
+    }
+
+    #[test]
+    fn h14_manifest_noclobber_handles_long_paths_and_rejects_collision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep_dir = tmp
+            .path()
+            .join("segment_01_aaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .join("segment_02_bbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            .join("segment_03_cccccccccccccccccccccccccccc")
+            .join("segment_04_dddddddddddddddddddddddddddd")
+            .join("segment_05_eeeeeeeeeeeeeeeeeeeeeeeeeeee")
+            .join("segment_06_ffffffffffffffffffffffffffff");
+        fs::create_dir_all(windows_io_path(&deep_dir)).unwrap();
+        let manifest_path = deep_dir.join("cash_execution_projection.v1.manifest.json");
+        assert!(
+            manifest_path.to_string_lossy().len() > 260,
+            "regression test must exercise >260 char Windows MAX_PATH boundary"
+        );
+        let temp1 = write_synced_named_temp(&deep_dir, br#"{"ok":true}"#).unwrap();
+        persist_manifest_noclobber(temp1, &manifest_path).unwrap();
+        assert_eq!(
+            fs::read(windows_io_path(&manifest_path)).unwrap(),
+            br#"{"ok":true}"#
+        );
+        // Second publish to the same path must fail closed (no-clobber) without overwriting.
+        let temp2 = write_synced_named_temp(&deep_dir, br#"{"ok":false}"#).unwrap();
+        assert!(persist_manifest_noclobber(temp2, &manifest_path).is_err());
+        assert_eq!(
+            fs::read(windows_io_path(&manifest_path)).unwrap(),
+            br#"{"ok":true}"#
+        );
+    }
 }

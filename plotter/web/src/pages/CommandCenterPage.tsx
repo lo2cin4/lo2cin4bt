@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '../routing'
 
 import { api } from '../api'
@@ -60,15 +60,32 @@ export function CommandCenterPage() {
   const t = useCopy(language)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<CommandCenterPageSize>(10)
+  const queryClient = useQueryClient()
+  const previousActiveIds = useRef<string[] | null>(null)
   const { data, isLoading, error } = useQuery({
-    queryKey: ['command-center'],
-    queryFn: api.commandCenter,
+    queryKey: ['live-status'],
+    queryFn: api.liveStatus,
     staleTime: 1000,
     refetchInterval: 2000,
   })
+  const history = useQuery({
+    queryKey: ['command-center'],
+    queryFn: ({ signal }) => api.commandCenter(signal),
+    staleTime: Infinity,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+  })
+  useEffect(() => {
+    if (!data) return
+    const current = (data.active_batches || []).map((batch: any) => String(batch.batch_id))
+    if (previousActiveIds.current?.some((id) => !current.includes(id))) {
+      queryClient.invalidateQueries({ queryKey: ['command-center'] })
+    }
+    previousActiveIds.current = current
+  }, [data, queryClient])
 
-  const successfulRuns = Array.isArray(data?.successful_runs)
-    ? data.successful_runs
+  const successfulRuns = Array.isArray(history.data?.successful_runs)
+    ? history.data.successful_runs
     : []
   const pagination = paginateRows(successfulRuns, page, pageSize)
 
@@ -84,8 +101,8 @@ export function CommandCenterPage() {
   }
 
   const activeBatches = Array.isArray(data.active_batches) ? data.active_batches : []
-  const completedByModule = data.resource_snapshot.completed_by_module || {}
-  const failedByModule = data.resource_snapshot.failed_by_module || {}
+  const completedByModule = history.data?.resource_snapshot.completed_by_module || {}
+  const failedByModule = history.data?.resource_snapshot.failed_by_module || {}
   const moduleCount = (source: Record<string, number>, key: string) => Number(source[key] || 0)
   const failedBreakdown = [
     moduleCount(failedByModule, 'autorunner'),
@@ -114,17 +131,17 @@ export function CommandCenterPage() {
             </div>
             <div className="metric-card compact">
               <div className="metric-label">{t('commandCenter.completedJobs')}</div>
-              <div className="metric-value">{data.resource_snapshot.successful_runs}</div>
+              <div className="metric-value">{history.data?.resource_snapshot.successful_runs ?? '—'}</div>
             </div>
             <div className="metric-card compact">
               <div className="metric-label">{t('commandCenter.failed')}</div>
-              <div className="metric-value">{data.resource_snapshot.failed_runs}</div>
+              <div className="metric-value">{history.data?.resource_snapshot.failed_runs ?? '—'}</div>
             </div>
-            <div className="system-detail-line" title={data.resource_snapshot.latest_result_time || undefined}>
-              <span>{t('commandCenter.latestResult')}: {data.resource_snapshot.latest_result_time?.replace('T', ' ') || '—'}</span>
+            <div className="system-detail-line" title={history.data?.resource_snapshot.latest_result_time || undefined}>
+              <span>{t('commandCenter.latestResult')}: {history.data?.resource_snapshot.latest_result_time?.replace('T', ' ') || '—'}</span>
               <span>{t('commandCenter.capacity')} {data.resource_snapshot.scheduler_capacity} · {t('commandCenter.cpu')} {data.resource_snapshot.cpu_count}</span>
               <span>
-              {t('commandCenter.completedBreakdown')}: {t('workflow.factorAnalysis')} {moduleCount(completedByModule, 'statanalyser')} | {t('workflow.backtests')} {moduleCount(completedByModule, 'autorunner')} | {t('workflow.walkForward')} {moduleCount(completedByModule, 'validation_workflow')}
+              {history.data ? <>{t('commandCenter.completedBreakdown')}: {t('workflow.factorAnalysis')} {moduleCount(completedByModule, 'statanalyser')} | {t('workflow.backtests')} {moduleCount(completedByModule, 'autorunner')} | {t('workflow.walkForward')} {moduleCount(completedByModule, 'validation_workflow')}</> : '—'}
               </span>
             {failedBreakdown.some((count) => count > 0) ? (
               <span>
@@ -160,6 +177,8 @@ export function CommandCenterPage() {
       </SectionCard>
 
       <SectionCard title={t('commandCenter.successfulRuns')}>
+        {history.isLoading && <div className="muted">{t('commandCenter.loading')}</div>}
+        {history.error && <div className="page-error">{t('commandCenter.unable')}</div>}
         <div className="data-table-wrap">
           <table className="data-table">
             <thead>

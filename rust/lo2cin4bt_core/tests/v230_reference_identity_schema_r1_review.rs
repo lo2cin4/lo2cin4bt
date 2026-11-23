@@ -44,6 +44,15 @@ fn reference_request() -> Value {
     let feature: Value =
         serde_json::from_str(EXTERNAL_FEATURE_FIXTURE).expect("external feature fixture");
     let mut request = fixture["requests"][0].clone();
+    if let Some(simulation) = request["simulation"].as_object_mut() {
+        simulation.remove("cash_quantity_capability");
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.remove("starting_balance_atoms");
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     request["data_requirements"]["bundle_schema_version"] = json!("market_data_bundle.v3");
     request["data_requirements"]["symbols"] = json!(["SNDK"]);
     request["data_requirements"]["universe_config"]["symbols"] = json!(["SNDK"]);

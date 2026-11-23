@@ -41,6 +41,15 @@ def test_single_day_holiday_is_empty_and_end_exclusive_excludes_next_session() -
     assert [item.session_label for item in one_session.sessions] == ["2024-07-03"]
 
 
+def test_xnys_excludes_regular_election_day_closure_before_1970() -> None:
+    result = resolve_calendar_window("XNYS", "1962-11-05", "1962-11-08")
+
+    assert [item.session_label for item in result.sessions] == [
+        "1962-11-05",
+        "1962-11-07",
+    ]
+
+
 def test_holiday_start_can_reach_next_session_without_using_observed_rows() -> None:
     result = resolve_calendar_window("XNYS", "2024-07-04", "2024-07-08")
     assert [item.session_label for item in result.sessions] == [

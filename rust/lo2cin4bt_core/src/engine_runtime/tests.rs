@@ -152,6 +152,12 @@ fn direct_daily_request() -> EngineRequestV2 {
     let mut request: EngineRequestV2 =
         serde_json::from_value(fixture["requests"][0].clone()).unwrap();
     request.data_requirements.symbols = vec!["QQQ".to_string()];
+    request.simulation.account.starting_balance = 100.0;
+    request.simulation.account.starting_balance_atoms = None;
+    request.simulation.account.dividend_settlement_policy = None;
+    request.simulation.account.dividend_reinvestment_policy = None;
+    request.simulation.cash_quantity_capability = None;
+    request.simulation.instrument_terms = None;
     request
 }
 
@@ -2207,7 +2213,7 @@ fn signed_position_zero_no_action_keeps_the_existing_target() {
     request.validate().unwrap();
     let closes = [110.0, 110.0, 105.0, 100.0, 100.0, 105.0, 110.0];
     let candidate =
-        position_decision_same_session_candidate(&request, &closes, &BTreeMap::new(), 0).unwrap();
+        position_decision_same_session_candidate(&request, &closes, &BTreeMap::new(), &crate::computed_fields::DateView::Slice(&[]), 0).unwrap();
     assert_eq!(
         candidate.entry_signal,
         [true, true, false, true, true, false, true]
@@ -2224,7 +2230,7 @@ fn signed_position_zero_no_action_keeps_the_existing_target() {
     request.strategy.decision_plan.signals["position_decision"]["zero"] = serde_json::json!("flat");
     request.request_hash = request.computed_hash().unwrap();
     let flat =
-        position_decision_same_session_candidate(&request, &closes, &BTreeMap::new(), 0).unwrap();
+        position_decision_same_session_candidate(&request, &closes, &BTreeMap::new(), &crate::computed_fields::DateView::Slice(&[]), 0).unwrap();
     assert!(flat.entry_signal[2]);
     assert_eq!(flat.position_weight_series[2], 0.0);
 }
@@ -3525,6 +3531,66 @@ fn grouped_signal_preparation_reuses_identical_computed_field_specs() {
 }
 
 #[test]
+fn m2_c1_computed_field_cache_invalidates_when_calendar_changes() {
+    use crate::computed_fields::DateView;
+    use crate::exchange_calendar::{ExchangeCalendar, ExchangeCalendarId};
+    let spec = DailyRankFeatureSpec {
+        name: "calendar_return".to_string(),
+        op: "indicator.calendar_return".to_string(),
+        source: Some("close".to_string()),
+        sampling: Some("month_end".to_string()),
+        start_lag: Some(1),
+        end_lag: Some(0),
+        ..Default::default()
+    };
+    let close = [100.0, 125.0];
+    let sessions = ["2024-02-29".to_string(), "2024-03-28".to_string()];
+    let dates = DateView::Slice(&sessions);
+    let market_fields = BTreeMap::new();
+    let mut cache = BTreeMap::new();
+
+    let xnys = [ExchangeCalendar::new(ExchangeCalendarId::Xnys)];
+    let crypto = [ExchangeCalendar::new(ExchangeCalendarId::Crypto247)];
+
+    let first = cached_feature_fields_with_calendars(
+        &close,
+        &market_fields,
+        &dates,
+        std::slice::from_ref(&spec),
+        &mut cache,
+        Some(&xnys),
+    )
+    .expect("XNYS evaluation should populate cache");
+    assert_eq!(first["calendar_return"].as_slice()[1], 0.25);
+    assert_eq!(cache.len(), 1);
+
+    // Same calendar -> cache hit (size stays 1).
+    cached_feature_fields_with_calendars(
+        &close,
+        &market_fields,
+        &dates,
+        std::slice::from_ref(&spec),
+        &mut cache,
+        Some(&xnys),
+    )
+    .expect("XNYS repeat evaluation should hit cache");
+    assert_eq!(cache.len(), 1);
+
+    // Different calendar -> distinct cache key (size becomes 2).
+    let switched = cached_feature_fields_with_calendars(
+        &close,
+        &market_fields,
+        &dates,
+        std::slice::from_ref(&spec),
+        &mut cache,
+        Some(&crypto),
+    )
+    .expect("CRYPTO_24_7 evaluation must not collide with XNYS cache entry");
+    assert!(switched["calendar_return"].as_slice()[1].is_nan());
+    assert_eq!(cache.len(), 2);
+}
+
+#[test]
 fn phase2b_cancel_control_is_checked_before_batch_work() {
     let control = BatchExecutionControl {
         request_id: "phase2b-cancel",
@@ -3849,4 +3915,323 @@ fn borrowed_window_evaluation_range_preserves_session_event_and_effective_window
         assert_eq!(evaluation_row_range(&request, &bundle, frame).unwrap(), (0, 2));
         accounting_inputs::OWNED_TIME_ROWS.with(|rows| assert_eq!(rows.get(), 0));
     }
+}
+
+fn multi_bar_runtime_bundle(closes: &[f64]) -> RuntimeMarketDataBundle {
+    let mut bundle = direct_daily_bundle();
+    let dates = (0..closes.len())
+        .map(|i| format!("2024-07-{:02}", i + 1))
+        .collect::<Vec<_>>();
+    bundle.row_count = dates.len();
+    bundle.time_range.start = dates[0].clone();
+    bundle.time_range.end = dates[dates.len() - 1].clone();
+    let template = bundle.session_windows[0].clone();
+    bundle.session_windows = dates
+        .iter()
+        .map(|date| {
+            let mut window = template.clone();
+            window.session_label = date.clone();
+            window.open_timestamp = format!("{date}T13:30:00Z");
+            window.close_timestamp = format!("{date}T20:00:00Z");
+            window
+        })
+        .collect();
+    let opens: Vec<f64> = closes.iter().map(|c| c - 0.5).collect();
+    let highs: Vec<f64> = closes.iter().map(|c| c + 1.0).collect();
+    let lows: Vec<f64> = closes.iter().map(|c| c - 1.0).collect();
+    let volumes: Vec<f64> = vec![1_000.0; closes.len()];
+    let open_ts: Vec<String> = dates.iter().map(|d| format!("{d}T13:30:00Z")).collect();
+    let close_ts: Vec<String> = dates.iter().map(|d| format!("{d}T20:00:00Z")).collect();
+    let seqs: Vec<i64> = (0..closes.len() as i64).collect();
+    let mut runtime = RuntimeMarketDataBundle::from_v2(&bundle);
+    for (name, values) in [
+        ("open", opens),
+        ("high", highs),
+        ("low", lows),
+        ("close", closes.to_vec()),
+        ("volume", volumes),
+    ] {
+        let table = runtime.tables.get_mut(name).unwrap();
+        table.row_count = dates.len();
+        table.frame = Some(df!("Time" => &dates, "QQQ" => &values).unwrap());
+    }
+    let timeline = runtime.tables.get_mut("execution_timeline").unwrap();
+    timeline.row_count = dates.len();
+    timeline.frame = Some(
+        df!(
+            "Time" => &dates,
+            "bar_open_timestamp" => &open_ts,
+            "bar_close_timestamp" => &close_ts,
+            "available_timestamp" => &close_ts,
+            "session_label" => &dates,
+            "external_execution_sequence" => &seqs,
+        )
+        .unwrap(),
+    );
+    runtime
+}
+
+#[test]
+fn c1_single_asset_signal_batch_merkle_cache_matches_single_when_upstream_params_differ() {
+    let closes = [
+        100.0, 102.0, 96.0, 94.0, 105.0, 110.0, 95.0, 90.0, 108.0, 115.0, 98.0, 112.0,
+    ];
+    let runtime = multi_bar_runtime_bundle(&closes);
+    let make_req = |id: &str, fast_period: usize| -> EngineRequestV2 {
+        let mut req = next_open_signal_request(direct_daily_request());
+        req.request_id = format!("req-{id}");
+        req.strategy.base_strategy_id = id.to_string();
+        req.strategy.strategy_id = format!("{id}:single_backtest:fixed");
+        req.strategy.decision_plan.computed_fields = vec![
+            serde_json::json!({"name": "fast_ma", "op": "indicator.sma", "source": "close", "period": fast_period}),
+            serde_json::json!({"name": "slow_ma", "op": "indicator.sma", "source": "close", "period": 4}),
+            serde_json::json!({"name": "spread", "op": "math.subtract", "source": "fast_ma", "right_source": "slow_ma"}),
+            serde_json::json!({"name": "lag_spread", "op": "transform.lag", "source": "spread", "period": 1}),
+        ];
+        req.strategy.decision_plan.signals = serde_json::json!({
+            "entry": {"field": "lag_spread", "op": "gt", "right": 0.0},
+            "exit": {"field": "lag_spread", "op": "lt", "right": 0.0},
+            "side": "long",
+            "target_weight": 1.0
+        });
+        req.strategy.decision_plan.required_operations = serde_json::from_value(serde_json::json!([
+            "calendar.every_session",
+            "indicator.sma",
+            "math.subtract",
+            "transform.lag",
+            "gt",
+            "lt"
+        ]))
+        .unwrap();
+        req.simulation.cash_quantity_capability = None;
+        req.simulation.instrument_terms = None;
+        req.simulation.account.starting_balance_atoms = None;
+        req.simulation.account.dividend_settlement_policy = None;
+        req.request_hash = req.computed_hash().unwrap();
+        req
+    };
+    let req_fast2 = make_req("fast2", 2);
+    let req_fast3 = make_req("fast3", 3);
+
+    let single_0 = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        engine_request: req_fast2.clone(),
+        market_data_bundle: runtime.clone(),
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .unwrap();
+    let single_1 = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        engine_request: req_fast3.clone(),
+        market_data_bundle: runtime.clone(),
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .unwrap();
+    let batch = execute_runtime_engine_request_batch(RuntimeEngineRequestBatchExecutionInput {
+        engine_requests: vec![req_fast2, req_fast3],
+        market_data_bundle: runtime,
+        source_domain: None,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+        result_materialization: ResultMaterializationV1::Full,
+    })
+    .unwrap();
+
+    assert_eq!(batch["execution_mode"], "grouped");
+    let b0 = &batch["result"]["results"][0];
+    let b1 = &batch["result"]["results"][1];
+    let s0 = &single_0["results"][0];
+    let s1 = &single_1["results"][0];
+    assert_eq!(b0["final_equity"], s0["final_equity"]);
+    assert_eq!(b1["final_equity"], s1["final_equity"]);
+    assert_eq!(b0["total_return"], s0["total_return"]);
+    assert_eq!(b1["total_return"], s1["total_return"]);
+    assert_ne!(
+        b0["final_equity"], b1["final_equity"],
+        "candidates with distinct upstream fast_ma periods must not collide on downstream spread/lag_spread"
+    );
+    // slow_ma is shared (1 entry), fast_ma (2), spread (2), lag_spread (2) => 7 unique fields.
+    assert_eq!(batch["computed_field_cache"]["unique_field_count"], 7);
+}
+
+#[test]
+fn c2_position_decision_next_open_batch_respects_distinct_source_domain_bundles() {
+    let closes = [100.0, 106.0, 112.0, 104.0, 115.0, 122.0];
+    let base = multi_bar_runtime_bundle(&closes);
+    let dates = (0..closes.len())
+        .map(|i| format!("2024-07-{:02}", i + 1))
+        .collect::<Vec<_>>();
+    let with_signal_table = |values: &[f64], hash_tag: &str| -> RuntimeMarketDataBundle {
+        let mut bundle = base.clone();
+        bundle.content_hash = hash_tag.repeat(64);
+        bundle.tables.insert(
+            "signal_alpha".to_string(),
+            crate::runtime_market_data_view::RuntimeMarketDataTable {
+                path: None,
+                frame: Some(df!("Time" => &dates, "QQQ" => values).unwrap()),
+                row_count: dates.len(),
+                kind: RuntimeMarketDataTableKind::Ordinary,
+            },
+        );
+        bundle
+    };
+    let bundle_long = with_signal_table(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], "a");
+    let bundle_short = with_signal_table(&[-1.0, -1.0, -1.0, -1.0, -1.0, -1.0], "b");
+
+    let make_req = |id: &str| -> EngineRequestV2 {
+        let mut req = next_open_position_decision_request(direct_daily_request());
+        req.request_id = format!("req-{id}");
+        req.strategy.base_strategy_id = id.to_string();
+        req.strategy.strategy_id = format!("{id}:single_backtest:fixed");
+        req.strategy.decision_plan.computed_fields = vec![serde_json::json!({
+            "name": "scaled_alpha",
+            "op": "math.multiply",
+            "source": "signal_alpha",
+            "value": 1.0
+        })];
+        req.strategy.decision_plan.signals["position_decision"]["field"] =
+            serde_json::json!("scaled_alpha");
+        req.strategy.decision_plan.required_operations =
+            serde_json::from_value(serde_json::json!(["math.multiply"])).unwrap();
+        req.simulation.cash_quantity_capability = None;
+        req.simulation.instrument_terms = None;
+        req.simulation.account.starting_balance_atoms = None;
+        req.simulation.account.dividend_settlement_policy = None;
+        req.request_hash = req.computed_hash().unwrap();
+        req
+    };
+    let req_a = make_req("plan_a");
+    let req_b = make_req("plan_b");
+
+    let single_a = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        engine_request: req_a.clone(),
+        market_data_bundle: bundle_long.clone(),
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .unwrap();
+    let single_b = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        engine_request: req_b.clone(),
+        market_data_bundle: bundle_short.clone(),
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .unwrap();
+    let batch = execute_runtime_engine_request_batch(RuntimeEngineRequestBatchExecutionInput {
+        engine_requests: vec![req_a, req_b],
+        market_data_bundle: bundle_long.clone(),
+        source_domain: Some(RuntimeSourceDomainBatchContext {
+            plan_keys: vec!["plan-long".to_string(), "plan-short".to_string()],
+            bundles: BTreeMap::from([
+                ("plan-long".to_string(), bundle_long),
+                ("plan-short".to_string(), bundle_short),
+            ]),
+        }),
+        artifact_output_dir: None,
+        artifact_run_id: None,
+        result_materialization: ResultMaterializationV1::Full,
+    })
+    .unwrap();
+
+    assert_eq!(batch["execution_mode"], "grouped");
+    assert_eq!(batch["shape"], "position_decision_next_open");
+    assert_eq!(
+        batch["result"]["results"][0]["final_equity"],
+        single_a["results"][0]["final_equity"]
+    );
+    assert_eq!(
+        batch["result"]["results"][1]["final_equity"],
+        single_b["results"][0]["final_equity"]
+    );
+    assert_ne!(
+        batch["result"]["results"][0]["final_equity"],
+        batch["result"]["results"][1]["final_equity"],
+        "second candidate must use its own source_domain bundle, not candidate 0's bundle"
+    );
+}
+
+#[test]
+fn c3_reset_timer_batch_sweeping_computed_field_parameter_matches_single_execution() {
+    let closes = [
+        100.0, 100.0, 100.0, 100.0, 100.0, 130.0, 90.0, 95.0, 135.0, 140.0, 150.0,
+    ];
+    let runtime = multi_bar_runtime_bundle(&closes);
+    let make_req = |id: &str, period: usize| -> EngineRequestV2 {
+        let mut req = jan_seed_unavailable_reset_timer_request("prehistory");
+        req.simulation.cash_quantity_capability = None;
+        req.simulation.instrument_terms = None;
+        req.simulation.account.starting_balance_atoms = None;
+        req.simulation.account.dividend_settlement_policy = None;
+        for action in req.simulation.fill_model["actions"].as_array_mut().unwrap() {
+            if action["signal"] == "entry" && action["offset_bars"] == 0 {
+                action["offset_bars"] = serde_json::json!(1);
+            }
+        }
+        req.request_id = format!("req-{id}");
+        req.strategy.base_strategy_id = id.to_string();
+        req.strategy.strategy_id = format!("{id}:single_backtest:fixed");
+        req.workflow.window = Some(serde_json::from_value(serde_json::json!({
+            "history_start": "2024-07-01",
+            "start": "2024-07-06",
+            "end": "2024-07-11"
+        })).unwrap());
+        req.strategy.decision_plan.computed_fields = vec![serde_json::json!({
+            "name": "sma_sig",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": period
+        })];
+        req.strategy.decision_plan.signals = serde_json::json!({
+            "entry": {
+                "field": "sma_sig",
+                "op": "gt",
+                "right": 112.0,
+                "conflict_policy": "reset_timer_on_reentry_signal"
+            }
+        });
+        req.request_hash = req.computed_hash().unwrap();
+        req
+    };
+    let req_p2 = make_req("p2", 2);
+    let req_p5 = make_req("p5", 5);
+
+    let single_0 = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        engine_request: req_p2.clone(),
+        market_data_bundle: runtime.clone(),
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .unwrap();
+    let single_1 = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        engine_request: req_p5.clone(),
+        market_data_bundle: runtime.clone(),
+        artifact_output_dir: None,
+        artifact_run_id: None,
+    })
+    .unwrap();
+    let batch = execute_runtime_engine_request_batch(RuntimeEngineRequestBatchExecutionInput {
+        engine_requests: vec![req_p2, req_p5],
+        market_data_bundle: runtime,
+        source_domain: None,
+        artifact_output_dir: None,
+        artifact_run_id: None,
+        result_materialization: ResultMaterializationV1::Full,
+    })
+    .unwrap();
+
+    assert_eq!(batch["execution_mode"], "grouped");
+    assert_eq!(batch["shape"], "reset_timer");
+    assert_eq!(
+        batch["result"]["results"][0]["final_equity"],
+        single_0["results"][0]["final_equity"]
+    );
+    assert_eq!(
+        batch["result"]["results"][1]["final_equity"],
+        single_1["results"][0]["final_equity"]
+    );
+    assert_ne!(
+        batch["result"]["results"][0]["final_equity"],
+        batch["result"]["results"][1]["final_equity"],
+        "reset-timer batch sweeping computed-field period must not reuse candidate 0's feature values"
+    );
 }

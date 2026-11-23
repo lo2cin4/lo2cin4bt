@@ -493,6 +493,8 @@ pub(super) fn execute_retained_with_callbacks(
             decision_bars.iter().map(|bar| bar.volume).collect(),
         ),
     ]);
+    let decision_dates = decision_bars.iter().map(|bar| bar.session_label.clone()).collect::<Vec<_>>();
+    let dates = crate::computed_fields::DateView::Slice(&decision_dates);
     let mut decision_candidate = if request
         .strategy
         .decision_plan
@@ -501,7 +503,9 @@ pub(super) fn execute_retained_with_callbacks(
         .is_some()
     {
         let source =
-            super::prepare_position_target_series(request, &closes, &fields, first_decision_row)?;
+            super::position_decision::prepare_position_target_series_with_dates(
+                request, &closes, &fields, &dates, first_decision_row,
+            )?;
         // Adapt the shared block evaluator to the existing cash lifecycle. NaN
         // is no action; a known flat target closes only an actual holding.
         SingleAssetSignalCandidateInput {
@@ -528,6 +532,7 @@ pub(super) fn execute_retained_with_callbacks(
             request,
             &closes,
             &fields,
+            &dates,
             request.strategy.strategy_id.clone(),
             first_decision_row,
         )?

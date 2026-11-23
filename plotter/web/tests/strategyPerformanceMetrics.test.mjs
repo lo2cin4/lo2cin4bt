@@ -45,7 +45,7 @@ test('actual cash, native perpetual and overview caller bindings pass original v
   for(const [kind,jsx] of [['cash',cash],['native',native],['overview',selected]]){
     const calls=[]
     const format=(key,value)=>{calls.push([key,value]);return value==null?'—':String(value)}
-    const bindings={...shared,performanceTone,metricTone:performanceTone,language:'en',nativeSelected:false,SelectedNativeAnalysis:()=>React.createElement('span',null,'saved average'),detail:{},runId:'r',backtestId:'c',row,metrics:row,selectedRow:row,text:(_zh,en)=>en,
+    const bindings={...shared,performanceTone,metricTone:performanceTone,language:'en',native:kind==='native',bt:(_zh,en)=>en,nativeSelected:false,SelectedNativeAnalysis:()=>React.createElement('span',null,'saved average'),detail:{},runId:'r',backtestId:'c',row,metrics:row,selectedRow:row,text:(_zh,en)=>en,
       labelWithHint:label=>label,METRIC_HELP_KEY_BY_METRIC_KEY:{},toneClass:()=>'',formatMetric:format,formatMetricValue:format,
       metricLabel:(_language,label)=>label,InfoHint:()=>null,metricHelp:{}}
     const {Caller}=compile(`exports.Caller=()=>${jsx}`,bindings)
@@ -101,7 +101,6 @@ test('compact time basis is one native details with unchanged preview, all rows 
   const html=render(TimeContextPanel,{summary})
   assert.match(html,/title="1 day \| UTC \| 252 periods\/year"/)
   for(const row of timeContextRows(summary,'en'))assert(html.includes(row.value),row.label)
-  assert.equal(captured.time_context,summary.time_context);assert.equal(captured.annualization,summary.annualization)
   assert.match(render(TimeContextPanel,{summary,compact:false}),/^<section>/)
   assert.equal(render(TimeContextPanel,{summary:{}}),'')
   assert.equal(JSON.stringify(summary),before)

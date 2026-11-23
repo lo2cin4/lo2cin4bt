@@ -93,8 +93,18 @@ def _condition_has_sealed_reference_proof(
             )
     if "not" in condition:
         return _condition_has_sealed_reference_proof(condition.get("not"), config)
+    if "left" in condition or "right" in condition:
+        return False
     field_name = str(condition.get("field") or "").strip()
-    return bool(field_name) and _field_has_sealed_reference_proof(field_name, config)
+    right = condition.get("right_field")
+    if "value" in condition:
+        value = condition["value"]
+        if isinstance(value, Mapping):
+            if set(value) != {"param_ref"} or not isinstance(value["param_ref"], str):
+                return False
+        elif isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+    return bool(field_name) and _field_has_sealed_reference_proof(field_name, config) and (right is None or isinstance(right, str) and _field_has_sealed_reference_proof(right, config))
 
 
 def _field_has_sealed_reference_proof(
@@ -133,6 +143,53 @@ def _field_has_sealed_reference_proof(
         and str(cutoff.get("comparison") or "").strip()
         == "available_time <= order_cutoff < destination_session_open"
     )
+
+
+def timeline_action_has_deferred_asof_reference_dependency(
+    action: Mapping[str, Any], config: Mapping[str, Any]
+) -> bool:
+    """Admit only a structural candidate; sealed Rust replay remains mandatory."""
+    if action.get("price") != "open" or action.get("action") not in {"set_target_weights", "apply_position_decision"}:
+        return False
+    computed = {str(item.get("name") or ""): item for item in config.get("computed_fields", []) if isinstance(item, Mapping)}
+    features = {str(item.get("feature_id") or ""): item for item in _dict(config.get("data")).get("external_features", []) if isinstance(item, Mapping)}
+    def valid_field(name: Any) -> bool:
+        field = computed.get(name) if isinstance(name, str) else None
+        domain = _dict(_dict(field).get("evaluation_domain"))
+        feature = features.get(str(domain.get("feature_id") or ""))
+        alignment = _dict(_dict(feature).get("alignment"))
+        return bool(field and domain.get("kind") == "reference_stream" and feature
+            and alignment.get("policy_version") == "asof_available.v1"
+            and (alignment.get("session_relation"), alignment.get("carry_policy")) in {
+                ("latest_available_at_destination_cutoff", "bounded_by_max_age"),
+                ("previous_source_session", "forbidden"),
+            }
+            and _dict(alignment.get("order_cutoff")).get("comparison") == "available_time <= order_cutoff < destination_session_open")
+    def valid_condition(condition: Any) -> bool:
+        if not isinstance(condition, Mapping):
+            return False
+        for key in ("all", "any"):
+            if key in condition:
+                children = condition[key]
+                return isinstance(children, list) and bool(children) and all(valid_condition(c) for c in children)
+        if "not" in condition:
+            return valid_condition(condition["not"])
+        if any(key in condition for key in ("left", "right")):
+            return False
+        if not valid_field(condition.get("field")):
+            return False
+        if "value" in condition:
+            value = condition["value"]
+            if isinstance(value, Mapping):
+                if set(value) != {"param_ref"} or not isinstance(value["param_ref"], str):
+                    return False
+            elif isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False
+        return "right_field" not in condition or valid_field(condition["right_field"])
+    signal = _dict(config.get("signals")).get(str(action.get("signal") or ""))
+    if action.get("action") == "apply_position_decision":
+        return isinstance(signal, Mapping) and valid_field(signal.get("field"))
+    return valid_condition(signal)
 
 
 def timeline_action_is_sealed_same_session_flatten(
@@ -274,7 +331,6 @@ class _StrategyRunSupportChecker:
         for path, present in (
             ("data.frequency", "frequency" in data),
             ("data.interval", "interval" in data),
-            ("data.calendar", "calendar" in data),
             ("data.timezone", "timezone" in data),
             ("data.market_data.frequency", "frequency" in market_data),
             ("data.market_data.interval", "interval" in market_data),
@@ -519,6 +575,7 @@ class _StrategyRunSupportChecker:
                 and offset == 0
                 and not timeline_action_is_pre_session_known(action, config)
                 and not timeline_action_has_sealed_pre_session_proof(action, config)
+                and not timeline_action_has_deferred_asof_reference_dependency(action, config)
                 and not timeline_action_is_sealed_same_session_flatten(action, config)
             ):
                 self._issue(

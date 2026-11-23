@@ -6,10 +6,10 @@ This document is the human-readable complement to `app/contracts/*`.
 We are defining the canonical app truth layer before large UI work begins.
 The first browser-first app must read machine-readable contracts instead of guessing state from raw filenames under `outputs/*`.
 
-## Immediate Cutover Target
-- `main.py` will ultimately launch the unified app.
-- Existing autorunner / WFA / statanalyser functionality must be consumed through the canonical app/runtime and public service boundaries, not retired Python base controllers.
-- The new app does not need to adopt legacy outputs in its first managed version.
+## Current Cutover State
+- `main.py` launches the unified FastAPI + React app directly (`http://127.0.0.1:2424/`).
+- Autorunner / WFA / statanalyser functionality is consumed through the canonical app/runtime and public service boundaries, not retired Python base controllers.
+- The app manages canonical runs written under `outputs/app/` and does not silently adopt legacy outputs.
 
 ## New Managed Paths
 The app manages only new runs written after rollout.
@@ -18,8 +18,10 @@ The canonical layout is:
 - `outputs/app/latest_runs.json`
 - `outputs/app/run_snapshots/{run_id}/...`
 - `outputs/app/artifact_manifests/{run_id}.json`
+- `outputs/app/result_packages/{run_id}.json`
 - `outputs/app/chart_payloads/{run_id}/...`
 - `outputs/app/ai_review/{run_id}/ai_review_pack.json`
+- `outputs/app/screenshots/{run_id}/...`
 - `outputs/app/stage_status/{run_id}.json`
 
 `dataloader_health.json` is stored inside the run snapshot directory.
@@ -32,10 +34,7 @@ Each completed or partial app run produces an AI-readable review pack:
 - contract id: `lo2cin4bt-app-ai-readable-output-v1`
 - artifact type: `ai_readable_output_json`
 
-The pack is intentionally assembled from existing machine-readable truth rather
-than a manually curated metric list. It embeds every JSON file in the run's
-`chart_payloads` directory, embeds direct JSON snapshots, includes the full
-artifact manifest, and profiles ready table artifacts by artifact type.
+The pack is intentionally assembled as a bounded metadata and summary index from existing machine-readable truth rather than a manually curated metric list. It embeds only direct committed JSON files in the run's `chart_payloads` directory (**excluding** content-addressed `shared_series/` curves, which remain references fetched on demand, per `app/api/payload_builders/ai_readable.py`), embeds direct JSON snapshots, includes the full artifact manifest, and profiles ready table artifacts by artifact type.
 Because the data lineage manifest is a direct JSON snapshot, it is embedded
 automatically under `snapshot_payloads.data_lineage_manifest`.
 

@@ -958,6 +958,7 @@ def test_managed_signal_matrix_uses_summary_only_without_dropping_candidate_arti
     )
     signal_request["workflow"]["workflow_id"] = "parameter_matrix"
     signal_request["data_requirements"]["symbols"] = ["FIXTURE"]
+    signal_request.get("simulation", {}).pop("cash_quantity_capability", None)
     decision = signal_request["strategy"]["decision_plan"]
     decision["allocation"]["method"] = "position_state"
     decision["signals"] = {
@@ -1126,7 +1127,11 @@ def test_engine_client_exposes_targeted_cancel_for_timeout_recovery(
         {
             "command": "cancel",
             "payload": {"target_request_id": "python-active-request"},
-            "kwargs": {"timeout": 3, "cancel_on_timeout": False},
+            "kwargs": {
+                "timeout": 3,
+                "cancel_on_timeout": False,
+                "_expected_process": None,
+            },
         }
     ]
 

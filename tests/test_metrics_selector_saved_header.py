@@ -7,6 +7,30 @@ from contextlib import nullcontext
 from app.api.service import AppAPIService
 
 
+def test_normalized_portfolio_navigation_uses_verified_candidate_binding():
+    service = AppAPIService.__new__(AppAPIService)
+    service.registry = SimpleNamespace(result_packages=SimpleNamespace(read_scope=nullcontext))
+    service._artifact_manifest_if_published = Mock(return_value={"run_id": "run-1", "artifacts": []})
+    rows = [{"backtest_id": "c1", "result_type": "portfolio", "semantic_combo": {"period": 50}}]
+    service.payloads = SimpleNamespace(
+        _load_portfolio_matrix_summary=Mock(return_value=(None, {"rows": rows})),
+        _verified_matrix_metadata=Mock(return_value={"rows": rows}),
+        _portfolio_strategy_summary=Mock(return_value={"asset_label": "ASSET"}),
+        _source_strategy_config=Mock(return_value={"platform": {"display_label": "Strategy"}}),
+    )
+    result = service._metrics_navigation_catalog("run-1")
+    assert result["candidates"] == [{"backtest_id": "c1", "parameters": {"period": 50}}]
+    assert result["strategy_summary"]["display_label"] == "Strategy"
+    service.payloads._verified_matrix_metadata.assert_called_once_with("run-1", {"rows": rows})
+    header = service._metrics_navigation_header("run-1")
+    assert header["run_id"] == "run-1" and header["candidates"] == result["candidates"]
+    service.payloads._verified_matrix_metadata.side_effect = ValueError("invalid candidate binding")
+    with pytest.raises(ValueError, match="invalid candidate binding"):
+        service._metrics_navigation_catalog("run-1")
+    with pytest.raises(ValueError, match="invalid candidate binding"):
+        service._metrics_navigation_header("run-1")
+
+
 def test_cash_selector_reuses_verified_header_without_rebuilding_calendar(tmp_path):
     (tmp_path / "cash_ledger_validation.json").write_text("{}")
     (tmp_path / "backtest_result_index.json").write_text("{}")

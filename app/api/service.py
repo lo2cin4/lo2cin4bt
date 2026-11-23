@@ -34,6 +34,7 @@ from runtime_contracts.candidate_detail_locator import (
     CandidateDetailLocatorError,
     validate_candidate_detail_locator,
 )
+from runtime_contracts.windows_path_io import io_path
 
 from .labels import decorate_run_label
 from .backtest_detail_contract import (
@@ -51,7 +52,7 @@ from .candidate_detail_contract import (
     CandidateDetailContractService,
 )
 from .metrics_contract_payload import MetricsContractPayloadService
-from .shared_chart_series import SharedChartSeriesStore
+from .shared_chart_series import ResponseBudgetExceededError, SharedChartSeriesStore
 from app.runtime.artifact_coordination import registry_scope, serialized_projection
 from .static_result_projections import (
     build_benchmark_projection,
@@ -124,6 +125,7 @@ class AppAPIService:
         self.server_started_at = (
             datetime.now().astimezone().isoformat(timespec="seconds")
         )
+        self._parameter_review_templates_lock = threading.RLock()
         self.registry = AppRegistry(self.repo_root)
         self.runtime = AppRuntimeService(
             self.repo_root,
@@ -180,6 +182,19 @@ class AppAPIService:
                 "services": {},
             }
         return {"status": "ready", "error": "", "services": states}
+
+    def live_status(self) -> Dict[str, Any]:
+        active_batches = self.scheduler.list_active_batches()
+        return {
+            "server_session_id": self.server_session_id,
+            "server_started_at": self.server_started_at,
+            "active_batches": active_batches,
+            "resource_snapshot": {
+                "cpu_count": os.cpu_count() or 1,
+                "scheduler_capacity": self.scheduler.capacity,
+                "active_batch_count": len(active_batches),
+            },
+        }
 
     def command_center(self) -> Dict[str, Any]:
         runs = self.registry.list_runs()
@@ -579,7 +594,15 @@ class AppAPIService:
     def _open_local_path(self, path: Path) -> str:
         editor = os.environ.get("LO2CIN4BT_FILE_EDITOR", "").strip()
         if editor:
-            command = [*shlex.split(editor), str(path)]
+            parts = shlex.split(editor, posix=os.name != "nt")
+            if os.name == "nt":
+                parts = [
+                    part[1:-1]
+                    if len(part) >= 2 and part[0] == part[-1] and part[0] in {'"', "'"}
+                    else part
+                    for part in parts
+                ]
+            command = [*parts, str(path)]
             subprocess.Popen(
                 command,
                 cwd=str(self.repo_root),
@@ -631,6 +654,10 @@ class AppAPIService:
             ):
                 continue
             run_id = str(row.get("run_id", ""))
+            cash_ledger = self._cash_ledger_run_projection(row)
+            if cash_ledger is not None:
+                autorunner_runs.append(cash_ledger)
+                continue
             header = self._metrics_navigation_catalog(run_id)
             manifest = self._artifact_manifest_if_published(run_id, artifact_types=_SELECTOR_ARTIFACT_TYPES)
             projected = self._metrics_selector_run(row, strategy_summary=header["strategy_summary"], manifest=manifest)
@@ -830,6 +857,24 @@ class AppAPIService:
             raise ValueError("invalid metrics overview projection")
         return self._cash_scoped_metrics_overview(run_id)
 
+    def _metrics_portfolio_navigation_catalog(self, run_id: str) -> Dict[str, Any]:
+        _, portfolio = self.payloads._load_portfolio_matrix_summary(run_id)
+        if not portfolio:
+            raise ValueError("navigation portfolio summary is unavailable")
+        portfolio = self.payloads._verified_matrix_metadata(run_id, portfolio)
+        rows = portfolio.get("rows", [])
+        if not rows or any(row.get("result_type") != "portfolio" for row in rows):
+            raise ValueError("navigation portfolio result identity is invalid")
+        strategy = self.payloads._portfolio_strategy_summary(run_id, portfolio)
+        source = self.payloads._source_strategy_config(run_id)
+        platform = source.get("platform", {}) if isinstance(source, dict) else {}
+        if isinstance(platform, dict) and platform.get("display_label"):
+            strategy["display_label"] = platform["display_label"]
+        return {"strategy_summary": strategy, "candidates": [
+            {"backtest_id": row["backtest_id"], "parameters": copy.deepcopy(row.get("semantic_combo", {}))}
+            for row in rows
+        ]}
+
     def _metrics_navigation_catalog(self, run_id: str) -> Dict[str, Any]:
         """Read verified saved navigation facts only, not financial or runnable validation.
 
@@ -844,6 +889,8 @@ class AppAPIService:
             manifest = self._artifact_manifest_if_published(run_id, artifact_types=frozenset({"canonical_result_bundle_json", "engine_request_collection.v2"}))
             if manifest is None or manifest.get("run_id") != run_id:
                 raise FileNotFoundError("committed navigation authority is unavailable")
+            if not any(row.get("artifact_type") == "canonical_result_bundle_json" for row in manifest.get("artifacts", [])):
+                return self._metrics_portfolio_navigation_catalog(run_id)
             def read_one(kind: str, *, required: bool = True):
                 rows = [row for row in manifest.get("artifacts", []) if row.get("artifact_type") == kind]
                 if len(rows) != 1:
@@ -853,6 +900,8 @@ class AppAPIService:
                 _, raw = package.read_verified_json_bytes(run_id, Path(rows[0]["path"]))
                 return json.loads(raw)
             canonical = read_one("canonical_result_bundle_json")
+            if isinstance(canonical, dict) and canonical.get("artifact_type") == "multi_asset_portfolio_matrix_bundle":
+                return self._metrics_portfolio_navigation_catalog(run_id)
             requests = read_one("engine_request_collection.v2", required=False)
             candidates = canonical.get("candidates") if isinstance(canonical, dict) else None
             validation = canonical.get("validation", {}) if isinstance(canonical, dict) else {}
@@ -938,6 +987,15 @@ class AppAPIService:
             common = {key: value for key, value in facts[0].items() if all(item.get(key) == value for item in facts)}
             return {"strategy_summary": common, "candidates": navigation}
 
+    def _metrics_portfolio_navigation_header(self, run_id: str) -> Dict[str, Any]:
+        catalog = self._metrics_portfolio_navigation_catalog(run_id)
+        summary = catalog["strategy_summary"]
+        return {"projection": "header", "analytics_complete": False, "run_id": run_id,
+                "native_run_id": run_id, "parameter_source": "portfolio_matrix_summary",
+                "display_label_source": "saved_portfolio_config", "strategy_summary": summary,
+                "time_context": summary.get("time_context"), "annualization": None,
+                "annualization_status": "unavailable", "candidates": catalog["candidates"]}
+
     def _metrics_navigation_header(self, run_id: str) -> Dict[str, Any]:
         """Project navigation facts from the committed canonical and requests."""
         from backtester.EngineRequest_backtester import validate_engine_request, strategy_run_from_engine_request
@@ -949,6 +1007,8 @@ class AppAPIService:
             )
             if manifest is None or manifest.get("run_id") != run_id:
                 raise FileNotFoundError("committed navigation authority is unavailable")
+            if not any(row.get("artifact_type") == "canonical_result_bundle_json" for row in manifest.get("artifacts", [])):
+                return self._metrics_portfolio_navigation_header(run_id)
             def one_path(artifact_type: str) -> Path:
                 records = [a for a in manifest.get("artifacts", []) if a.get("artifact_type") == artifact_type]
                 if len(records) != 1:
@@ -956,6 +1016,9 @@ class AppAPIService:
                 return Path(records[0]["path"])
 
             _, canonical_bytes = package.read_verified_json_bytes(run_id, one_path("canonical_result_bundle_json"))
+            canonical = json.loads(canonical_bytes)
+            if isinstance(canonical, dict) and canonical.get("artifact_type") == "multi_asset_portfolio_matrix_bundle":
+                return self._metrics_portfolio_navigation_header(run_id)
             request_records = [a for a in manifest.get("artifacts", []) if a.get("artifact_type") == "engine_request_collection.v2"]
             if len(request_records) > 1:
                 raise ValueError("navigation request collection is ambiguous")
@@ -963,7 +1026,6 @@ class AppAPIService:
             if request_records:
                 _, request_bytes = package.read_verified_json_bytes(run_id, one_path("engine_request_collection.v2"))
                 requests = json.loads(request_bytes)
-            canonical = json.loads(canonical_bytes)
             candidates = canonical.get("candidates") if isinstance(canonical, dict) else None
             if (not isinstance(canonical, dict) or not isinstance(canonical.get("run_id"), str) or not canonical.get("run_id")
                 or canonical.get("schema_version") != "canonical_result_bundle.v1"
@@ -1180,6 +1242,36 @@ class AppAPIService:
             if canonical.get("execution_counts"):
                 payload["execution_counts"] = canonical["execution_counts"]
             return payload
+        if candidate_id is None and candidate_ids is None:
+            cash_ledger = self._cash_ledger_projection(run_id)
+            if cash_ledger is not None:
+                candidate = cash_ledger["candidate"]
+                validation = cash_ledger["validation"]
+                backtest_id = str(candidate.get("backtest_id") or "")
+                return {
+                    "schema_version": "cash_ledger_overview.v1",
+                    "contract_id": "lo2cin4bt.cash-ledger-only-overview.v1",
+                    "run_id": run_id,
+                    "result_type": "cash_ledger_only",
+                    "performance_claims": False,
+                    "metrics_status": validation.get("metrics_status")
+                    or {
+                        "status": "unavailable",
+                        "reason": "cash_ledger_only_no_performance",
+                    },
+                    "rows": [
+                        {
+                            "backtest_id": backtest_id,
+                            "strategy_id": candidate.get("strategy_id") or backtest_id,
+                            "strategy_display_label": candidate.get(
+                                "strategy_display_label"
+                            )
+                            or backtest_id,
+                            "result_type": "cash_ledger_only",
+                            "performance_claims": False,
+                        }
+                    ],
+                }
         return self._metrics_overview_api_projection(
             self.metrics_contract_payload.load(run_id)
         )
@@ -1304,7 +1396,13 @@ class AppAPIService:
         """Overlay only the unique verified candidate config; preserve legacy no-canonical runs."""
         package = self.registry.result_packages
         with package.read_scope():
-            committed = package.load_committed(run_id)
+            try:
+                committed = package.load_committed(run_id)
+            except ResultPackageError as exc:
+                if exc.code == "package_not_committed":
+                    committed = {"artifacts": []}
+                else:
+                    raise
             records = [row for row in committed.get("artifacts", []) if row.get("artifact_type") == "canonical_result_bundle_json"]
             summary = self.metrics_contract_payload._strategy_summary(run_id, self.registry.load_registry_entry(run_id))
             if not records:
@@ -1656,7 +1754,8 @@ class AppAPIService:
             ))
 
     def list_parameter_review_templates(self) -> Dict[str, Any]:
-        store = self._load_parameter_review_template_store()
+        with self._parameter_review_templates_lock:
+            store = self._load_parameter_review_template_store()
         templates = store.get("templates", []) if isinstance(store, dict) else []
         default_name = str(store.get("default_template_name", "") or "").strip()
         output_templates = []
@@ -1678,88 +1777,91 @@ class AppAPIService:
             raise ValueError("template name is required")
         ranking = payload.get("ranking", {}) if isinstance(payload, dict) else {}
         acceptance = payload.get("acceptance", {}) if isinstance(payload, dict) else {}
-        store = self._load_parameter_review_template_store()
-        templates = store.get("templates", []) if isinstance(store, dict) else []
-        templates = [
-            item
-            for item in templates
-            if str(item.get("name", "")).strip().lower() != name.lower()
-        ]
-        templates.append(
-            {
+        with self._parameter_review_templates_lock:
+            store = self._load_parameter_review_template_store()
+            templates = store.get("templates", []) if isinstance(store, dict) else []
+            templates = [
+                item
+                for item in templates
+                if str(item.get("name", "")).strip().lower() != name.lower()
+            ]
+            templates.append(
+                {
+                    "name": name,
+                    "acceptance": acceptance if isinstance(acceptance, dict) else {},
+                    "ranking": ranking if isinstance(ranking, dict) else {},
+                    "updated_at": pd.Timestamp.now(tz="UTC").isoformat(),
+                }
+            )
+            templates.sort(key=lambda item: str(item.get("name", "")).lower())
+            store["templates"] = templates
+            default_name = str(store.get("default_template_name", "") or "").strip()
+            if not default_name:
+                store["default_template_name"] = name
+            self._write_parameter_review_template_store(store)
+            return {
+                "status": "saved",
                 "name": name,
-                "acceptance": acceptance if isinstance(acceptance, dict) else {},
-                "ranking": ranking if isinstance(ranking, dict) else {},
-                "updated_at": pd.Timestamp.now(tz="UTC").isoformat(),
+                "default_template_name": str(
+                    store.get("default_template_name", "") or ""
+                ).strip(),
+                "template_count": len(templates),
             }
-        )
-        templates.sort(key=lambda item: str(item.get("name", "")).lower())
-        store["templates"] = templates
-        default_name = str(store.get("default_template_name", "") or "").strip()
-        if not default_name:
-            store["default_template_name"] = name
-        self._write_parameter_review_template_store(store)
-        return {
-            "status": "saved",
-            "name": name,
-            "default_template_name": str(
-                store.get("default_template_name", "") or ""
-            ).strip(),
-            "template_count": len(templates),
-        }
 
     def delete_parameter_review_template(self, name: str) -> Dict[str, Any]:
         normalized_name = str(name or "").strip()
         if not normalized_name:
             raise ValueError("template name is required")
-        store = self._load_parameter_review_template_store()
-        templates = store.get("templates", []) if isinstance(store, dict) else []
-        filtered = [
-            item
-            for item in templates
-            if str(item.get("name", "")).strip().lower() != normalized_name.lower()
-        ]
-        if len(filtered) == len(templates):
-            raise ValueError(f"template not found: {normalized_name}")
-        store["templates"] = filtered
-        default_name = str(store.get("default_template_name", "") or "").strip()
-        if default_name and default_name.lower() == normalized_name.lower():
-            store["default_template_name"] = (
-                str(filtered[0].get("name", "")) if filtered else ""
-            )
-        self._write_parameter_review_template_store(store)
-        return {
-            "status": "deleted",
-            "name": normalized_name,
-            "default_template_name": str(
-                store.get("default_template_name", "") or ""
-            ).strip(),
-            "template_count": len(filtered),
-        }
+        with self._parameter_review_templates_lock:
+            store = self._load_parameter_review_template_store()
+            templates = store.get("templates", []) if isinstance(store, dict) else []
+            filtered = [
+                item
+                for item in templates
+                if str(item.get("name", "")).strip().lower() != normalized_name.lower()
+            ]
+            if len(filtered) == len(templates):
+                raise ValueError(f"template not found: {normalized_name}")
+            store["templates"] = filtered
+            default_name = str(store.get("default_template_name", "") or "").strip()
+            if default_name and default_name.lower() == normalized_name.lower():
+                store["default_template_name"] = (
+                    str(filtered[0].get("name", "")) if filtered else ""
+                )
+            self._write_parameter_review_template_store(store)
+            return {
+                "status": "deleted",
+                "name": normalized_name,
+                "default_template_name": str(
+                    store.get("default_template_name", "") or ""
+                ).strip(),
+                "template_count": len(filtered),
+            }
 
     def set_default_parameter_review_template(self, name: str) -> Dict[str, Any]:
         normalized_name = str(name or "").strip()
         if not normalized_name:
             raise ValueError("template name is required")
-        store = self._load_parameter_review_template_store()
-        templates = store.get("templates", []) if isinstance(store, dict) else []
-        matched = next(
-            (
-                item
-                for item in templates
-                if str(item.get("name", "")).strip().lower() == normalized_name.lower()
-            ),
-            None,
-        )
-        if not matched:
-            raise ValueError(f"template not found: {normalized_name}")
-        store["default_template_name"] = str(matched.get("name", "")).strip()
-        self._write_parameter_review_template_store(store)
-        return {
-            "status": "default_set",
-            "name": str(matched.get("name", "")).strip(),
-            "template_count": len(templates),
-        }
+        with self._parameter_review_templates_lock:
+            store = self._load_parameter_review_template_store()
+            templates = store.get("templates", []) if isinstance(store, dict) else []
+            matched = next(
+                (
+                    item
+                    for item in templates
+                    if str(item.get("name", "")).strip().lower() == normalized_name.lower()
+                ),
+                None,
+            )
+            if not matched:
+                raise ValueError(f"template not found: {normalized_name}")
+            store["default_template_name"] = str(matched.get("name", "")).strip()
+            self._write_parameter_review_template_store(store)
+            return {
+                "status": "default_set",
+                "name": str(matched.get("name", "")).strip(),
+                "template_count": len(templates),
+            }
 
     def _candidate_backtest_detail(
         self, run_id: str, backtest_id: str
@@ -1938,6 +2040,20 @@ class AppAPIService:
                 ),
                 section_page=section_page,
             )
+            if section_page is None and rich_detail_payload.get("data_quality", {}).get("trade_outcome_basis") == "portfolio_value_intervals":
+                shared = self.payloads.saved_portfolio_candidate_metrics(
+                    run_id, matrix, overview, candidate_id=backtest_id,
+                ).get(backtest_id)
+                if shared is not None:
+                    detail_metrics = rich_detail_payload["metrics_matrix"]
+                    for key in ("win_rate", "profit_factor"):
+                        expected = shared[key]
+                        actual = detail_metrics.get(key)
+                        if expected is None and actual is None:
+                            continue
+                        if expected is None or actual is None or not math.isclose(expected, actual, rel_tol=1e-10):
+                            raise CandidateDetailContractError("artifact_metric_mismatch", f"Portfolio interval {key} differs")
+                    detail_metrics.update(shared)
         return project_candidate_artifact_detail(
             run_id=run_id,
             candidate_id=backtest_id,
@@ -2266,10 +2382,16 @@ class AppAPIService:
         )
         return payload
 
-    def backtest_detail_initial(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
+    def backtest_detail_initial(
+        self, run_id: str, backtest_id: str, *, summary_only: bool = False,
+    ) -> Dict[str, Any]:
         """Serve a bounded selected-candidate view without loading all sections."""
 
         canonical_id = self._canonical_backtest_id(run_id, backtest_id)
+        if summary_only:
+            summary = self._portfolio_candidate_initial_summary(run_id, canonical_id)
+            if summary is not None:
+                return summary
         perpetual = self._perpetual_detail_projection(run_id, canonical_id)
         if perpetual is not None:
             return perpetual
@@ -2309,6 +2431,38 @@ class AppAPIService:
             else:
                 payload = self._candidate_backtest_detail_initial(run_id, canonical_id)
         return self._decorate_backtest_detail(run_id, canonical_id, payload)
+
+    def _portfolio_candidate_initial_summary(
+        self, run_id: str, candidate_id: str,
+    ) -> Dict[str, Any] | None:
+        overview = self.metrics_contract_payload.load(run_id)
+        if overview.get("artifact_type") != "multi_asset_portfolio_matrix_bundle":
+            return None
+        matching = next(
+            (row for row in overview["rows"] if row.get("backtest_id") == candidate_id),
+            None,
+        )
+        if matching is None:
+            raise CandidateDetailContractError("candidate_not_found", f"Unknown candidate: {candidate_id}")
+        with self.registry.result_packages.read_scope():
+            _, saved_matrix = self.payloads._load_portfolio_matrix_summary(run_id)
+            if not saved_matrix:
+                return None
+            matrix = self.payloads._verified_matrix_metadata(run_id, saved_matrix)
+            metrics = self.payloads.saved_portfolio_candidate_metrics(
+                run_id, matrix, overview, candidate_id=candidate_id,
+            ).get(candidate_id)
+        if metrics is None:
+            return None
+        return {
+            "run_id": run_id,
+            "backtest_id": candidate_id,
+            "label": matching.get("label", candidate_id),
+            "result_type": "portfolio",
+            "data_delivery": {"mode": "portfolio_candidate_summary"},
+            "metrics_matrix": {"total_return": matching.get("total_return"), **metrics},
+            "data_quality": {"trade_outcome_basis": metrics["trade_outcome_basis"]},
+        }
 
     def perpetual_trade_report(self, run_id: str, backtest_id: str) -> Dict[str, Any]:
         candidate_id = self._canonical_backtest_id(run_id, backtest_id)
@@ -2583,9 +2737,13 @@ class AppAPIService:
             )
             payload.update(self._cash_policy_detail_metadata(run_id, backtest_id))
             return payload
-        if page < 1 or page_size < 1 or page_size > 500:
+        if page < 1 or page_size < 1:
             raise ValueError(
                 "detail section page must be positive and page_size <= 500"
+            )
+        if page_size > 500:
+            raise ResponseBudgetExceededError(
+                "detail section page_size exceeds maximum budget of 500"
             )
         canonical_id = self._canonical_backtest_id(run_id, backtest_id)
         try:
@@ -2920,6 +3078,7 @@ class AppAPIService:
                 except ResultPackageError as exc:
                     if not exc.is_preverification_absence:
                         raise
+                    continue
                 except ValueError:
                     continue
                 if metadata_path.is_file():
@@ -3138,12 +3297,30 @@ class AppAPIService:
 
     def _write_parameter_review_template_store(self, payload: Dict[str, Any]) -> None:
         path = self._parameter_review_templates_path()
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        parent = io_path(path.parent)
+        os.makedirs(parent, exist_ok=True)
+        encoded = json.dumps(payload, ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=parent,
         )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_name, io_path(path))
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def _default_parameter_review_overrides(self) -> Dict[str, Dict[str, Any]]:
-        store = self._load_parameter_review_template_store()
+        with self._parameter_review_templates_lock:
+            store = self._load_parameter_review_template_store()
         default_name = str(store.get("default_template_name", "") or "").strip().lower()
         templates = store.get("templates", []) if isinstance(store, dict) else []
         default_template = next(

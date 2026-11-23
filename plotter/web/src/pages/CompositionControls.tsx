@@ -22,3 +22,12 @@ export function CompositionPagination({ data, page, setPage }: {
     <button type="button" disabled={page >= pages} onClick={() => setPage(page + 1)}>{text('下一頁', 'Next')}</button>
   </div>
 }
+
+export function AllocationMeter({ total }: { total: number | null }) {
+  const text = useCompositionCopy()
+  return <div className="allocation-meter trade-analysis-panel" aria-live="polite">
+          <div className="benchmark-return-heading"><span>{text('配置合計', 'Total allocation')}</span><strong className="metric-value">{total === null ? '—' : `${total / 100}%`}</strong></div>
+          <div className="job-stage-meter" aria-hidden="true"><div className="job-stage-meter-fill" style={{backgroundColor:total !== null && total > 10000 ? 'var(--tone-negative, #e49386)' : undefined, width: `${Math.min(total ?? 0, 10000) / 100}%`}} /></div>
+          <small>{total === null ? text('請檢查配置比例', 'Check weights') : total === 10000 ? text('已全數分配', 'Fully allocated') : total < 10000 ? text(`待分配 ${(10000-total)/100}%`, `${(10000-total)/100}% available`) : text(`超出 ${(total-10000)/100}%`, `${(total-10000)/100}% over`)}</small>
+        </div>
+}

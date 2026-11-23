@@ -339,8 +339,11 @@ fn journal_fill_receipts_preserve_multiple_fills_and_reversal_account_deltas() {
     let path = dir.path().join("receipt.sqlite");
     let mut cost = DeterministicExecutionCost::zero();
     cost.fee.fixed_fee = 7;
+    let mut cfg = config();
+    cfg.initial_margin_bps = 1000;
     let mut matcher =
-        ExecutionMatcher::create_perpetual_journal(&path, config(), cost.clone(), SOURCE).unwrap();
+        ExecutionMatcher::create_perpetual_journal(&path, cfg.clone(), cost.clone(), SOURCE)
+            .unwrap();
     matcher.apply_mark("initial", key(1), Some(10000)).unwrap();
     matcher.admit(order("a", Side::Buy, 1, 2, 10000)).unwrap();
     matcher.admit(order("b", Side::Buy, 1, 3, 10000)).unwrap();
@@ -393,6 +396,6 @@ fn journal_fill_receipts_preserve_multiple_fills_and_reversal_account_deltas() {
     let head = matcher.journal_head().unwrap();
     drop(matcher);
     let resumed =
-        ExecutionMatcher::resume_perpetual_journal(&path, config(), cost, SOURCE, head).unwrap();
+        ExecutionMatcher::resume_perpetual_journal(&path, cfg, cost, SOURCE, head).unwrap();
     assert_eq!(resumed.perpetual_snapshot().unwrap(), expected);
 }

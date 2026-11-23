@@ -18,6 +18,10 @@ from app.runtime.artifact_coordination import coordinate
 
 SHARED_SERIES_SCHEMA_VERSION = "chart_shared_series.v1"
 SHARED_SERIES_CONTRACT_ID = "lo2cin4bt.chart_shared_series.v1"
+
+
+class ResponseBudgetExceededError(ValueError):
+    """Raised when an API payload request exceeds its explicit response budget."""
 SHARED_SERIES_REF_SCHEMA_VERSION = "chart_shared_series_ref.v1"
 METRICS_RESPONSE_BUDGET_SCHEMA_VERSION = "metrics_response_budget.v1"
 MAX_METRICS_SERIES_PER_REQUEST = 8
@@ -337,11 +341,15 @@ class SharedChartSeriesStore:
             schema_version="metrics_overview_index.v1",
             contract_id="lo2cin4bt.metrics_overview_index.v1",
         )
-        if point_limit < 1 or point_limit > 10000:
+        if point_limit < 1:
             raise ValueError("metrics series point_limit must be between 1 and 10000")
+        if point_limit > 10000:
+            raise ResponseBudgetExceededError(
+                "metrics series point_limit must be between 1 and 10000"
+            )
         requested = [str(value) for value in (candidate_ids or []) if str(value)]
         if len(requested) > MAX_METRICS_SERIES_PER_REQUEST:
-            raise ValueError(
+            raise ResponseBudgetExceededError(
                 f"metrics series request exceeds {MAX_METRICS_SERIES_PER_REQUEST} candidates"
             )
         by_id = {

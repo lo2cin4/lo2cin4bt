@@ -19,8 +19,8 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language,valueO
   const identity=detail.run_id===runId && detail.backtest_id===candidateId && Boolean(account?.identity?.base_currency && account?.scales)
   const summaryOnly=detail.result_materialization==='summary_only'
   const enabled=identity && !summaryOnly && !valueOnly
-  const equity=useQuery({queryKey:['perpetual-equity-report',runId,candidateId],queryFn:({signal})=>api.perpetualEquityReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
-  const trade=useQuery({queryKey:['perpetual-trade-report',runId,candidateId],queryFn:({signal})=>api.perpetualTradeReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000})
+  const equity=useQuery({queryKey:['perpetual-equity-report',runId,candidateId],queryFn:({signal})=>api.perpetualEquityReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000,gcTime:0})
+  const trade=useQuery({queryKey:['perpetual-trade-report',runId,candidateId],queryFn:({signal})=>api.perpetualTradeReport(runId,candidateId,signal),enabled,retry:false,staleTime:60000,gcTime:0})
   const reasonText=(reason?:string|null)=>({
     no_positive_running_peak:text('沒有正數歷史高點。','No positive peak.'),
     non_positive_opening_equity:text('期初淨值不是正數。','Non-positive opening equity.'),

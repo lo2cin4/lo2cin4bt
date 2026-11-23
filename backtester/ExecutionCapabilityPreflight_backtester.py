@@ -224,7 +224,7 @@ def _preflight_capability(engine_request: Mapping[str, Any], *, candidate_count:
                 materialization=requested_materialization,
             )
     usages = _validate_building_block_usages(decision_plan, authority)
-    _validate_actions(decision_plan, profile, profile_id)
+    _validate_actions(decision_plan, profile, profile_id, engine_request)
     selected = _select_materialization(
         authority=authority,
         profile=profile,
@@ -525,10 +525,12 @@ def _validate_reference_alignment_policies(
                 feature_id=feature_id,
                 policy=policy,
             )
-        if (
-            relation != declaration["session_relation"]
-            or carry_policy != declaration["carry_policy"]
-        ):
+        selection = (relation, carry_policy)
+        default_selection = (declaration["session_relation"], declaration["carry_policy"])
+        calendar_selection = policy == "asof_available.v1" and selection == (
+            "previous_source_session", "forbidden",
+        )
+        if selection != default_selection and not calendar_selection:
             _reject(
                 "execution_capability_alignment_policy_invalid",
                 "external feature alignment policy does not match its declared relation and carry mode",
@@ -548,15 +550,11 @@ def _validate_reference_alignment_policies(
             )
 
 
-def validate_sealed_v3_execution_route(
-    engine_request: Mapping[str, Any],
-    sealed_v3_manifest: Mapping[str, Any] | None,
-) -> None:
-    """Check the Python route envelope; Rust remains the route authority."""
+def _asof_feature_ids(engine_request: Mapping[str, Any]) -> list[str]:
     requirements = _mapping(engine_request.get("data_requirements"))
     raw_features = requirements.get("external_features")
     if raw_features in (None, []):
-        return
+        return []
     if not isinstance(raw_features, list):
         _reject(
             "execution_capability_sealed_v3_context_invalid",
@@ -572,6 +570,22 @@ def validate_sealed_v3_execution_route(
             "asof_available_v1",
         }:
             asof_feature_ids.append(str(feature.get("feature_id") or ""))
+    return asof_feature_ids
+
+
+def validate_asof_execution_request(engine_request: Mapping[str, Any]) -> None:
+    """Reject missing request fields without requiring a market-data bundle."""
+    feature_ids = _asof_feature_ids(engine_request)
+    if feature_ids:
+        _validate_asof_request_window(engine_request, feature_ids[0])
+
+
+def validate_sealed_v3_execution_route(
+    engine_request: Mapping[str, Any],
+    sealed_v3_manifest: Mapping[str, Any] | None,
+) -> None:
+    """Check the Python route envelope; Rust remains the route authority."""
+    asof_feature_ids = _asof_feature_ids(engine_request)
     if not asof_feature_ids:
         return
     if not isinstance(sealed_v3_manifest, Mapping):
@@ -617,6 +631,23 @@ def _validate_sealed_v3_route_context(
             "sealed route context must contain a sealed lowercase SHA-256 identity",
             feature_id=requested_feature_id,
         )
+    _validate_asof_request_window(engine_request, requested_feature_id)
+    reference_ids = {
+        str(item.get("feature_id") or "")
+        for item in manifest.get("reference_streams") or []
+        if isinstance(item, Mapping)
+    }
+    if requested_feature_id not in reference_ids:
+        _reject(
+            "execution_capability_sealed_v3_context_invalid",
+            "sealed route context does not declare the requested feature identity",
+            feature_id=requested_feature_id,
+        )
+
+
+def _validate_asof_request_window(
+    engine_request: Mapping[str, Any], requested_feature_id: str
+) -> None:
     if engine_request.get("schema_version") != "engine_request.v2":
         _reject(
             "execution_capability_sealed_v3_context_invalid",
@@ -658,17 +689,6 @@ def _validate_sealed_v3_route_context(
         _reject(
             "execution_capability_sealed_v3_context_invalid",
             "sealed v3 route window ordering is invalid",
-            feature_id=requested_feature_id,
-        )
-    reference_ids = {
-        str(item.get("feature_id") or "")
-        for item in manifest.get("reference_streams") or []
-        if isinstance(item, Mapping)
-    }
-    if requested_feature_id not in reference_ids:
-        _reject(
-            "execution_capability_sealed_v3_context_invalid",
-            "sealed route context does not declare the requested feature identity",
             feature_id=requested_feature_id,
         )
 
@@ -886,6 +906,7 @@ def _validate_actions(
     decision_plan: Mapping[str, Any],
     profile: Mapping[str, Any],
     profile_id: str,
+    engine_request: Mapping[str, Any],
 ) -> None:
     required = {str(item) for item in list(decision_plan.get("required_actions") or [])}
     allowed = {str(item) for item in list(profile.get("allowed_actions") or [])}
@@ -897,6 +918,32 @@ def _validate_actions(
             profile_id=profile_id,
             actions=undeclared,
         )
+    if profile_id == "selection_timing_portfolio" and "set_target_weights" in required:
+        from backtester.EngineRequest_backtester import strategy_run_from_engine_request
+        from backtester.ops.support_checker import timeline_action_has_deferred_asof_reference_dependency
+        simulation = _mapping(engine_request.get("simulation"))
+        strategy = _mapping(engine_request.get("strategy"))
+        binding = _mapping(strategy.get("stream_binding"))
+        symbols = list(_mapping(engine_request.get("data_requirements")).get("symbols") or [])
+        actions = list(_mapping(simulation.get("fill_model")).get("actions") or [])
+        workflow = _mapping(engine_request.get("workflow"))
+        if workflow.get("workflow_id") != "single_backtest" or workflow.get("run_scope") != "single":
+            _reject("execution_capability_unsupported_route", "preopen reference signal batches require sequential candidate index and audit aggregation; matrix summary-only and WFA IS/OOS publication are not integrated", profile_id=profile_id)
+        allowed = len(symbols) == 1 and len(actions) == 2 and not simulation.get("cash_quantity_capability") and not simulation.get("perpetual_execution_spec")
+        allowed = allowed and binding.get("execution_stream_id") == binding.get("decision_stream_id")
+        allowed = allowed and _mapping(decision_plan.get("allocation")).get("target_weight", 1.0) == 1.0
+        for signal, weight in (("entry", 1.0), ("exit", 0.0)):
+            matches = [action for action in actions if isinstance(action, Mapping) and action.get("signal") == signal]
+            allowed = allowed and len(matches) == 1
+            if len(matches) == 1:
+                action = matches[0]
+                allowed = allowed and action.get("action") == "set_target_weights" and action.get("offset_bars") == 0 and action.get("price") == "open"
+                allowed = allowed and action.get("weights") == {symbols[0]: weight} if symbols else False
+        if allowed:
+            config = strategy_run_from_engine_request(engine_request)
+            allowed = all(timeline_action_has_deferred_asof_reference_dependency(action, config) for action in actions)
+        if not allowed:
+            _reject("execution_capability_unsupported_route", "selection target weights require reference-only preopen entry/exit and one normalized-equity asset", profile_id=profile_id)
 
 
 def _validate_output_combination(

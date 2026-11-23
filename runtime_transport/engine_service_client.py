@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import queue
 import os
+import signal
 import subprocess
 import tempfile
 import threading
@@ -120,11 +121,12 @@ class EngineServiceClient:
                     "Rust engine service requires stdin and stdout pipes"
                 )
             self._process = process
+            startup_stderr: deque[str] = deque(maxlen=12)
             stderr = getattr(process, "stderr", None)
             if stderr is not None:
                 threading.Thread(
                     target=self._stderr_loop,
-                    args=(stderr,),
+                    args=(stderr, startup_stderr),
                     name="lo2cin4bt-engine-service-stderr",
                     daemon=True,
                 ).start()
@@ -136,7 +138,7 @@ class EngineServiceClient:
             ).start()
             if self._readiness_timeout is not None:
                 try:
-                    self._await_readiness(process, timeout=self._readiness_timeout)
+                    self._await_readiness(process, timeout=self._readiness_timeout, startup_stderr=startup_stderr)
                 except Exception:
                     if self._process is process:
                         self._process = None
@@ -144,8 +146,9 @@ class EngineServiceClient:
                     raise
             return process
 
-    def _await_readiness(self, process: subprocess.Popen[str], *, timeout: int) -> None:
+    def _await_readiness(self, process: subprocess.Popen[str], *, timeout: int, startup_stderr: deque[str] | None = None) -> None:
         timeout_seconds = max(1, int(timeout))
+        started = time.monotonic()
         request_id = f"python-readiness-{uuid.uuid4().hex}"
         response_queue: queue.Queue[Dict[str, Any]] = queue.Queue()
         self._register_pending(process, request_id, response_queue)
@@ -163,8 +166,12 @@ class EngineServiceClient:
             try:
                 response = response_queue.get(timeout=timeout_seconds)
             except queue.Empty as exc:
+                args = getattr(process, "args", None)
+                executable = args[0] if isinstance(args, (list, tuple)) and args else args
+                mode = "cargo" if executable and os.path.basename(str(executable)).lower() in {"cargo", "cargo.exe"} else "direct_or_unknown"
+                tail = " | ".join(list(startup_stderr or ())[-2:])[:400] or "unavailable"
                 raise subprocess.TimeoutExpired(
-                    "engine_service_cli readiness", timeout_seconds
+                    f"engine_service_cli readiness (mode={mode}, elapsed={time.monotonic()-started:.1f}s, service_started=unknown, stderr={tail})", timeout_seconds
                 ) from exc
             status = str(response.get("status") or "")
             if status == "error":
@@ -610,13 +617,17 @@ class EngineServiceClient:
                     self._process = None
             if invalid_frame and process.poll() is None:
                 self._terminate_process(process)
+            elif process.poll() is not None:
+                _close_process_pipes(process)
 
-    def _stderr_loop(self, stderr: Any) -> None:
+    def _stderr_loop(self, stderr: Any, startup_stderr: deque[str] | None = None) -> None:
         try:
             for line in stderr:
                 message = str(line).rstrip("\r\n")
                 if message:
                     self._recent_stderr.append(message)
+                    if startup_stderr is not None:
+                        startup_stderr.append(message)
         except (OSError, ValueError):
             return
 
@@ -650,7 +661,39 @@ class EngineServiceClient:
 
     @staticmethod
     def _terminate_process(process: subprocess.Popen[str]) -> None:
-        if process.poll() is not None:
+        terminate_process_tree(process)
+
+
+def _close_process_pipes(process: subprocess.Popen[str]) -> None:
+    for stream_name in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, stream_name, None)
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def _signal_posix_process_group(process: subprocess.Popen[str], sig: int) -> bool:
+    pid = getattr(process, "pid", None)
+    killpg = getattr(os, "killpg", None)
+    getpgid = getattr(os, "getpgid", None)
+    if not (isinstance(pid, int) and pid > 0 and callable(killpg) and callable(getpgid)):
+        return False
+    try:
+        pgid = getpgid(pid)
+        killpg(pgid, sig)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+def terminate_process_tree(process: Optional[subprocess.Popen[str]]) -> None:
+    if process is None:
+        return
+    try:
+        poll = getattr(process, "poll", None)
+        if callable(poll) and poll() is not None:
             return
         pid = getattr(process, "pid", None)
         if os.name == "nt" and isinstance(pid, int) and pid > 0:
@@ -668,8 +711,24 @@ class EngineServiceClient:
             except subprocess.TimeoutExpired:
                 pass
             return
-        process.terminate()
+        sigterm = getattr(signal, "SIGTERM", 15)
+        sigkill = getattr(signal, "SIGKILL", 9)
+        if not _signal_posix_process_group(process, sigterm):
+            try:
+                process.terminate()
+            except OSError:
+                pass
         try:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            process.kill()
+            if not _signal_posix_process_group(process, sigkill):
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        _close_process_pipes(process)

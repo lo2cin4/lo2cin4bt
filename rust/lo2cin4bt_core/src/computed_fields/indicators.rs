@@ -3,8 +3,10 @@ use super::{
     collect_history, collect_history_result, field, nan_history, quantile, ComputedFieldError,
     ComputedFieldSpec, DateView, NumericHistory, StoredField,
 };
+use crate::exchange_calendar::{parse_date_prefix, ExchangeCalendar};
 use std::collections::BTreeMap;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute(
     op: &str,
     spec: &ComputedFieldSpec,
@@ -12,6 +14,7 @@ pub(crate) fn compute(
     dates: &DateView<'_>,
     rows: usize,
     cols: usize,
+    asset_calendars: Option<&[ExchangeCalendar]>,
 ) -> Result<NumericHistory, ComputedFieldError> {
     let source_name = spec
         .source
@@ -42,6 +45,7 @@ pub(crate) fn compute(
                     "indicator.calendar_return requires end_lag".to_string(),
                 )
             })?,
+            asset_calendars,
         ),
         "indicator.volatility" => rolling_volatility(
             source,
@@ -219,6 +223,7 @@ fn momentum(
     Ok(output)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn calendar_return(
     source: &[f64],
     dates: &DateView<'_>,
@@ -227,6 +232,7 @@ fn calendar_return(
     sampling: &str,
     start_lag: usize,
     end_lag: usize,
+    asset_calendars: Option<&[ExchangeCalendar]>,
 ) -> Result<NumericHistory, ComputedFieldError> {
     if sampling.trim().to_lowercase() != "month_end" || dates.len() != rows || start_lag <= end_lag
     {
@@ -239,21 +245,36 @@ fn calendar_return(
     let mut completed_month_ends =
         super::RowHistory::filled(capacity, 0).map_err(ComputedFieldError::Resource)?;
     let mut completed_count = 0usize;
+    let default_calendar = ExchangeCalendar::weekday_only();
+
+    let month = |row| dates.at(row).get(..7).unwrap_or(dates.at(row));
     for row in 0..rows {
-        let current_month = dates.at(row).get(..7).unwrap_or(dates.at(row));
-        let is_month_end = row + 1 == rows
-            || current_month != dates.at(row + 1).get(..7).unwrap_or(dates.at(row + 1));
-        if is_month_end {
+        let final_bar = row + 1 == rows;
+        if !final_bar && month(row) != month(row + 1) {
             completed_month_ends[completed_count % capacity] = row;
             completed_count += 1;
         }
-        if completed_count <= start_lag {
+        let final_date = if final_bar { parse_date_prefix(dates.at(row)) } else { None };
+        if completed_count + usize::from(final_date.is_some()) <= start_lag {
             continue;
         }
-        let anchor = completed_count - 1;
-        let denominator_row = completed_month_ends[(anchor - start_lag) % capacity];
-        let numerator_row = completed_month_ends[(anchor - end_lag) % capacity];
         for col in 0..cols {
+            let include_final = final_date.is_some_and(|date| {
+                let calendar = asset_calendars
+                    .map_or(&default_calendar, |calendars| &calendars[col]);
+                calendar.is_month_end_trading_day(date)
+            });
+            let count = completed_count + usize::from(include_final);
+            if count <= start_lag {
+                continue;
+            }
+            let anchor = count - 1;
+            let denominator_row = completed_month_ends[(anchor - start_lag) % capacity];
+            let numerator_row = if include_final && end_lag == 0 {
+                row
+            } else {
+                completed_month_ends[(anchor - end_lag) % capacity]
+            };
             let denominator = source[denominator_row * cols + col];
             let numerator = source[numerator_row * cols + col];
             if denominator.is_finite() && denominator != 0.0 && numerator.is_finite() {
@@ -456,7 +477,11 @@ fn rolling_rsi(
                 let average_gain = gain / period as f64;
                 let average_loss = loss / period as f64;
                 output[row * cols + col] = if average_loss == 0.0 {
-                    100.0
+                    if average_gain == 0.0 {
+                        50.0
+                    } else {
+                        100.0
+                    }
                 } else {
                     100.0 - 100.0 / (1.0 + average_gain / average_loss)
                 };
@@ -695,5 +720,25 @@ mod xm0c_tests {
         with_nan[100] = f64::NAN;
         let invalid = rolling_zscore(&with_nan, 250, 1, 250).unwrap();
         assert!(invalid.iter().all(|value| value.is_nan()));
+    }
+
+    #[test]
+    fn rolling_rsi_returns_neutral_50_for_flat_window_and_100_for_pure_gains() {
+        let flat = vec![100.0; 6];
+        let rsi_flat = super::rolling_rsi(&flat, 6, 1, 3).unwrap();
+        assert!(rsi_flat[..3].iter().all(|v| v.is_nan()));
+        for &value in &rsi_flat[3..] {
+            assert_close(value, 50.0);
+        }
+
+        let rising = vec![100.0, 101.0, 102.0, 103.0, 104.0];
+        let rsi_rising = super::rolling_rsi(&rising, 5, 1, 3).unwrap();
+        assert_close(rsi_rising[3], 100.0);
+        assert_close(rsi_rising[4], 100.0);
+
+        let falling = vec![104.0, 103.0, 102.0, 101.0, 100.0];
+        let rsi_falling = super::rolling_rsi(&falling, 5, 1, 3).unwrap();
+        assert_close(rsi_falling[3], 0.0);
+        assert_close(rsi_falling[4], 0.0);
     }
 }

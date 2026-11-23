@@ -2058,7 +2058,18 @@ class UnifiedPortfolioWFARunner:
                 if isinstance(spec, dict) and isinstance(spec.get("values"), list):
                     lag = max(spec["values"])
                 elif isinstance(spec, dict) and spec.get("type") == "range":
-                    lag = spec.get("end")
+                    start = spec.get("start")
+                    end = spec.get("end")
+                    if (
+                        isinstance(start, bool)
+                        or isinstance(end, bool)
+                        or not isinstance(start, int)
+                        or not isinstance(end, int)
+                    ):
+                        raise ValueError(
+                            "calendar-return start_lag range start and end must be integers"
+                        )
+                    lag = max(start, end)
                 elif isinstance(spec, list) and spec:
                     lag = max(spec)
                 elif isinstance(spec, int) and not isinstance(spec, bool):

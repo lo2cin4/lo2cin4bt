@@ -50,8 +50,38 @@ def setup_logging(root: Path) -> logging.Logger:
     return logger
 
 
+def _normalize_loopback_host(raw_host: str) -> str | None:
+    text = str(raw_host or "").strip()
+    if not text or any(ch in text for ch in "@/?#\\ \t\r\n"):
+        return None
+    candidate = text[1:-1] if (text.startswith("[") and text.endswith("]")) else text
+    if candidate == "::1":
+        return "::1"
+    try:
+        parsed = urlsplit(f"//{text}")
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        hostname not in {"127.0.0.1", "localhost", "::1"}
+        or port is not None
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return hostname
+
+
 def app_url(host: str = APP_HOST, port: int = APP_PORT) -> str:
-    return f"http://{host}:{port}/"
+    normalized = str(host or "").strip()
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
+    url_host = f"[{normalized}]" if ":" in normalized else normalized
+    return f"http://{url_host}:{port}/"
 
 
 def open_browser(host: str = APP_HOST, port: int = APP_PORT) -> None:
@@ -67,10 +97,13 @@ def parse_args(argv: Sequence[str] | None = None) -> tuple[str, int, bool]:
     parser.add_argument("--port", type=int, default=APP_PORT)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    hostname = urlsplit(f"//{args.host}").hostname
-    if hostname not in {"127.0.0.1", "localhost", "::1"}:
+    normalized_host = _normalize_loopback_host(str(args.host))
+    if normalized_host is None:
         parser.error("--host must be a loopback address (127.0.0.1, localhost, or ::1)")
-    return str(args.host), int(args.port), bool(args.no_browser)
+    port = int(args.port)
+    if not (1 <= port <= 65535):
+        parser.error("--port must be between 1 and 65535")
+    return normalized_host, port, bool(args.no_browser)
 
 
 def console_ui_enabled(no_browser: bool) -> bool:
@@ -105,6 +138,7 @@ def run_server(root: Path, *, host: str, port: int, no_browser: bool) -> None:
     uvicorn = importlib.import_module("uvicorn")
     create_app = importlib.import_module("app.api").create_app
     app = create_app(root)
+    app.state.server_origin = app_url(host, port).rstrip("/")
     if AUTO_OPEN_BROWSER and not no_browser:
         Timer(1.2, open_browser, args=(host, port)).start()
     uvicorn.run(
@@ -152,11 +186,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             _, show_error, _, _ = ui_helpers()
             show_error("MAIN", f"Import failed: {exc}")
         logger.error("Import failed: %s", exc)
+        raise SystemExit(1) from exc
     except Exception as exc:  # pragma: no cover
         if show_console:
             _, show_error, _, _ = ui_helpers()
             show_error("MAIN", f"Launcher failed: {exc}")
         logger.exception("Launcher error")
+        raise SystemExit(1) from exc
     finally:
         logger.info("main.py exiting")
 

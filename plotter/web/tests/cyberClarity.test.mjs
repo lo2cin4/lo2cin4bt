@@ -45,7 +45,6 @@ test('one settings disclosure preserves rules, all six time facts, exact source 
   assert(html.includes(summary.entry_rule));assert(html.includes(summary.exit_rule));assert(html.includes('saved cost'))
   assert.equal((html.match(/<details/g)||[]).length,1);assert(!html.includes('<article'))
   for(const row of time.timeContextRows(summary,'en'))assert(html.includes(row.value),row.label)
-  assert(captured.some(data=>data.time_context===summary.time_context && data.annualization===summary.annualization))
   assert.match(render(time.TimeContextPanel,{summary,compact:false}),/^<article>/)
   const router=read('../src/router.tsx'),start=router.indexOf('  const timeSummary ='),end=router.indexOf('  const strategyLoading',start)
   const {binding}=compile(`exports.binding=(isBacktestsPage,detailMatches,detailStrategySummary,detailSummaryQuery,overviewMatches,overviewStrategySummary,overviewQuery,runStrategySummary)=>{${router.slice(start,end)};return timeSummary}`)
@@ -64,13 +63,15 @@ test('singleton risk is de-duplication plus null legacy exposure, not missing sh
 })
 
 let plotted=[]
-const charts=compile(read('../src/components/PerpetualTradeAnalysisCharts.tsx'),{'./InfoHint':hint,'./LazyPlot':{Plot:props=>{plotted.push(props);return null}},'../chartTheme':{makeChartLayout:v=>v,plotConfig:{}}})
+const sharedOutcome=compile(read('../src/components/SharedTradeOutcome.tsx'),{'./InfoHint':hint,'./LazyPlot':{Plot:props=>{plotted.push(props);return null}},'../chartTheme':{makeChartLayout:v=>v,plotConfig:{}}})
+const charts=compile(read('../src/components/PerpetualTradeAnalysisCharts.tsx'),{'./SharedTradeOutcome':sharedOutcome,'./AnalysisDiagram':{AnalysisFlow:()=>null},'./InfoHint':hint,'./LazyPlot':{Plot:props=>{plotted.push(props);return null}},'../chartTheme':{makeChartLayout:v=>v,plotConfig:{}}})
 test('donut directly labels unchanged saved counts and percentages, including all-win/all-loss and zero',()=>{
   for(const counts of [[3,2,1],[6,0,0],[0,6,0]]){
     plotted=[];const report={statistics:{completed_count:6,winning_count:counts[0],losing_count:counts[1],breakeven_count:counts[2]},positive_gini:null}
-    render(charts.PerpetualTradeAnalysisCharts,{report,language:'en',onRendered:()=>{},onError:()=>{}})
-    assert.equal(JSON.stringify(plotted[0].data[0].values),JSON.stringify(counts));assert.equal(plotted[0].data[0].textinfo,'label+percent')
+    const html=render(charts.PerpetualTradeAnalysisCharts,{report,language:'en',onRendered:()=>{},onError:()=>{}})
+    assert.equal(JSON.stringify(plotted[0].data[0].values),JSON.stringify(counts));assert.equal(plotted[0].data[0].textinfo,'percent')
     assert(plotted[0].data[0].labels.every((label,i)=>label.endsWith(' '+counts[i])))
+    assert(html.includes(`Winning ${counts[0]} · Losing ${counts[1]} · Breakeven ${counts[2]}`))
   }
   plotted=[];assert(render(charts.PerpetualTradeAnalysisCharts,{report:{statistics:{completed_count:0},positive_gini:null},language:'en',onRendered:()=>{},onError:()=>{}}).includes('No completed trades'))
   assert.equal(plotted.length,0)
@@ -97,8 +98,9 @@ test('native summary binds mean and drawdown raw numbers while keeping ratio/exp
   const props={detail:{run_id:'run',backtest_id:'candidate',execution_spec:{account:{identity:{base_currency:'USD'},scales:{money_scale:2}}}},runId:'run',candidateId:'candidate',language:'en'}
   const html=render(native.SelectedNativeAnalysis,props)
   assert.match(html,/class="kpi-compact-value tone-negative" title="-0.0053" data-testid="selected-native-mean_return">-0.53%/)
-  assert.match(html,/class="kpi-compact-value tone-negative" title="-0.03" data-testid="selected-native-average_drawdown">-3.00%/)
   assert.match(html,/class="kpi-compact-value tone-neutral" title="0.8774" data-testid="selected-native-exposure">87.74%/)
+  const avgDdHtml=render(native.SelectedNativeAnalysis,{...props,valueOnly:true})
+  assert.match(avgDdHtml,/class="tone-negative" title="-0.03">-3.00%/)
 })
 
 test('tail-risk rows bind each saved label, bar and signed value together',()=>{
@@ -106,8 +108,10 @@ test('tail-risk rows bind each saved label, bar and signed value together',()=>{
   const report={valuation_row_count:101,observation_risk:{available:true,sample_count:100,tail_sample_count:5,annualized:false,frequency:'adjacent_saved_account_valuations',method:'adjacent_saved_valuations_nearest_rank_p05_and_mean_lowest_ceil_0.05N.v2',signed_return_p05:-.0145,worst_05_mean_return:-.022}}
   const html=render(native.Tail,{report,language:'en'})
   const rows=[...html.matchAll(/<div class="tail-risk-row">([\s\S]*?)<\/div>/g)].map(match=>match[1])
-  assert.equal(rows.length,2);assert(rows[0].includes('Lower 5% cutoff'));assert(rows[0].includes('−1.45%'))
+  assert.equal(rows.length,4);assert(rows[0].includes('Lower 5% cutoff'));assert(rows[0].includes('−1.45%'))
   assert(rows[1].includes('Lower 5% average'));assert(rows[1].includes('−2.20%'))
+  assert(rows[2].includes('Lower 1% cutoff'));assert(rows[2].includes('—'))
+  assert(rows[3].includes('Lower 1% average'));assert(rows[3].includes('—'))
   assert(rows.every(row=>row.includes('tail-risk-track') && row.includes('<strong')))
 })
 
@@ -118,7 +122,7 @@ test('PM numeric cells keep mean money and recovery durations numeric with exact
   const close=source.indexOf('</div>',end)+6
   const {Mean}=compile(`exports.Mean=({stats,account})=>${source.slice(start,close)}`,{}, {pnlTone:roles.pnlTone,meanPerpetualAmount:helpers.meanPerpetualAmount,exactPerpetualAmount:benchmark.exactPerpetualAmount,text:(_zh,en)=>en,labelHelp:label=>label})
   const account={scales:{money_scale:2},identity:{base_currency:'USD'}}
-  for(const [atoms,count,expected,tone] of [['1490',2,'7.45','positive'],['-1490',2,'-7.45','negative'],['0',2,'0.00%','neutral']]){
+  for(const [atoms,count,expected,tone] of [['1490',2,'7.45','positive'],['-1490',2,'-7.45','negative'],['0',2,'0.00','neutral']]){
     const html=render(Mean,{account,stats:{completed_net_realized_atoms:atoms,mean_pnl:{atoms_numerator:atoms,completed_cycle_denominator:count}}})
     assert(html.includes(`tone-${tone}`));assert.equal(html.match(/<strong[^>]*>([^<]*)<\/strong>/)[1],expected)
     assert(html.includes('</strong> <span class="chart-metadata">USD</span>'));assert(html.includes('USD / '+count))

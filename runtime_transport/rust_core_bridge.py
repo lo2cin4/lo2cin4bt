@@ -216,24 +216,9 @@ def _close_engine_service() -> None:
 
 
 def _kill_process_tree(process: Optional[subprocess.Popen[str]]) -> None:
-    if process is None:
-        return
-    pid = process.pid
-    if process.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return
-    process.terminate()
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        process.kill()
+    from .engine_service_client import terminate_process_tree
+
+    terminate_process_tree(process)
 
 
 def _tracked_engine_processes() -> List[Optional[subprocess.Popen[str]]]:
@@ -970,6 +955,20 @@ def run_perpetual_benchmark_report_via_cli(payload, *, timeout=30):
     return _run_engine_service_operation("perpetual_benchmark_report", payload, timeout=timeout)
 
 
-def project_saved_composition(payload: Dict[str, Any]) -> Dict[str, Any]:
+DEFAULT_SAVED_COMPOSITION_PROJECTION_TIMEOUT_SECONDS = 120.0
+
+
+def project_saved_composition(
+    payload: Dict[str, Any],
+    *,
+    timeout: float = DEFAULT_SAVED_COMPOSITION_PROJECTION_TIMEOUT_SECONDS,
+) -> Dict[str, Any]:
     """Analyze verified saved tables with the existing native service."""
-    return _ENGINE_SERVICE_CLIENT.execute("strategy_composition_saved_projection", payload, timeout=None, max_payload_bytes=128 * 1024)
+    if timeout is None or timeout <= 0:
+        raise ValueError("project_saved_composition requires a positive finite timeout")
+    return _ENGINE_SERVICE_CLIENT.execute(
+        "strategy_composition_saved_projection",
+        payload,
+        timeout=float(timeout),
+        max_payload_bytes=128 * 1024,
+    )

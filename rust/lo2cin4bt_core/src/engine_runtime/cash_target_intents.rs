@@ -87,7 +87,9 @@ pub(super) fn prepare(
             let symbol=&bundle.symbols[0];let closes=table_price_column(&frame,symbol)?;
             let fields=feature_market_fields(bundle,&frame,required_market_field_names(std::iter::once(request)))?;
             let (start,_)=evaluation_row_range(request,bundle,&frame)?;
-            let candidate=super::super::super::position_decision::position_decision_same_session_candidate(request,&closes,&fields,start)?;
+            let candidate=super::super::super::position_decision::position_decision_same_session_candidate(
+                request, &closes, &fields, &crate::computed_fields::DateView::Slice(&dates), start,
+            )?;
             let coverage=bundle.build_coverage_facts(&request.request_hash,manifest).map_err(EngineRuntimeError::InvalidBundle)?;
             let computed=request.strategy.decision_plan.computed_fields.iter().find(|spec|spec["name"]==request.strategy.decision_plan.signals["position_decision"]["field"])
                 .ok_or_else(||error("same-session computed decision field missing"))?;
@@ -173,6 +175,12 @@ pub(super) fn prepare(
             }
         }
         RuntimeRoute::CalendarOverlay | RuntimeRoute::CalendarSameSession => {
+            let signals = &request.strategy.decision_plan.signals;
+            if signals["entry"]["op"] == "calendar.event_date"
+                && signals["exit"]["op"] == "calendar.event_date"
+            {
+                return explicit_session_targets(request, labels);
+            }
             let candidate = super::super::super::calendar_execution::calendar_overlay_candidate(
                 request,
                 request.strategy.strategy_id.clone(),
@@ -229,4 +237,105 @@ pub(super) fn prepare(
         return unsupported("cash target contains unknown instrument");
     }
     Ok(result)
+}
+
+fn explicit_session_targets(
+    request: &EngineRequestV2,
+    labels: &[String],
+) -> Result<Vec<Vec<TargetIntent>>, EngineRuntimeError> {
+    let signals = &request.strategy.decision_plan.signals;
+    let actions = request.simulation.fill_model["actions"]
+        .as_array()
+        .ok_or_else(|| error("explicit calendar actions missing"))?;
+    if actions.len() != 2 || request.simulation.cash_quantity_capability.as_ref()
+        .is_none_or(|capability| capability["schema_version"] != "cash_quantity_execution.v4")
+        || request.workflow.run_scope != crate::engine_request::RunScopeId::Single
+    {
+        return unsupported("explicit calendar requires a single cash v4 run and two actions");
+    }
+    let mut result = vec![Vec::new(); labels.len()];
+    for (signal, phase, price) in [("entry", Phase::Open, "open"), ("exit", Phase::Close, "close")] {
+        let condition = &signals[signal];
+        if condition.get("path").is_some()
+            || !matches!(condition.get("adjustment_policy").and_then(Value::as_str), None | Some("skip"))
+        {
+            return unsupported("explicit calendar requires pre-resolved inline session dates");
+        }
+        let dates = condition["dates"]
+            .as_array()
+            .filter(|dates| !dates.is_empty())
+            .ok_or_else(|| error("explicit calendar dates missing"))?;
+        let action = actions.iter().find(|action| action["signal"] == signal)
+            .filter(|action| action["offset_bars"].as_u64() == Some(0)
+                && action["price"] == price && action["action"] == "set_target_weights")
+            .ok_or_else(|| error("explicit calendar requires named offset-zero target actions"))?;
+        let target = weights(&action["weights"], false)?;
+        if target.keys().any(|symbol| !request.data_requirements.symbols.contains(symbol)) {
+            return unsupported("explicit calendar target contains unknown instrument");
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for date in dates {
+            let label = date.as_str().ok_or_else(|| error("invalid explicit session label"))?;
+            let parsed = chrono::NaiveDate::parse_from_str(label, "%Y-%m-%d")
+                .map_err(|_| error("invalid explicit session label"))?;
+            if parsed.to_string() != label || !seen.insert(label) {
+                return unsupported("explicit session labels must be canonical and unique");
+            }
+            match labels.binary_search_by(|session| session.as_str().cmp(label)) {
+                Ok(index) => result[index].push(TargetIntent {
+                    phase,
+                    previous_reference: phase == Phase::Open,
+                    weights: target.clone(),
+                    reason: signal.into(),
+                    selection: json!({}),
+                }),
+                Err(index) if index == 0 && labels.first().is_some_and(|first| label < first.as_str()) => {}
+                Err(index) if index == labels.len() && labels.last().is_some_and(|last| label > last.as_str()) => {}
+                Err(_) => return unsupported("explicit target date is absent from the execution calendar"),
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_calendar_targets_use_separate_open_and_close_sessions() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+        )).unwrap();
+        let mut request: EngineRequestV2 =
+            serde_json::from_value(fixture["requests"][5].clone()).unwrap();
+        request.workflow.run_scope = crate::engine_request::RunScopeId::Single;
+        let symbol = request.data_requirements.symbols[0].clone();
+        request.simulation.cash_quantity_capability =
+            Some(json!({"schema_version": "cash_quantity_execution.v4"}));
+        request.strategy.decision_plan.signals = json!({
+            "entry": {"op":"calendar.event_date", "dates":["2022-11-09"]},
+            "exit": {"op":"calendar.event_date", "dates":["2023-05-09"]}
+        });
+        request.simulation.fill_model["actions"] = json!([
+            {"signal":"entry", "price":"open", "action":"set_target_weights", "offset_bars":0, "weights":{(symbol.clone()):1}},
+            {"signal":"exit", "price":"close", "action":"set_target_weights", "offset_bars":0, "weights":{(symbol.clone()):0}}
+        ]);
+        let labels = ["2022-11-08", "2022-11-09", "2023-05-08", "2023-05-09"]
+            .map(str::to_owned);
+        assert_eq!(classify_runtime_route(&request).unwrap(), RuntimeRoute::CalendarOverlay);
+        let targets = explicit_session_targets(&request, &labels).unwrap();
+        assert!(targets[0].is_empty() && targets[2].is_empty());
+        assert_eq!(targets[1][0].phase, Phase::Open);
+        assert!(targets[1][0].previous_reference);
+        assert_eq!(targets[1][0].weights[&symbol], json!(1));
+        assert_eq!(targets[3][0].phase, Phase::Close);
+        assert!(!targets[3][0].previous_reference);
+        assert_eq!(targets[3][0].weights[&symbol], json!(0));
+        let truncated = explicit_session_targets(&request, &labels[..3]).unwrap();
+        assert!(truncated[2].is_empty());
+
+        request.strategy.decision_plan.signals["exit"]["dates"] = json!(["2023-05-07"]);
+        assert!(explicit_session_targets(&request, &labels).is_err());
+    }
 }

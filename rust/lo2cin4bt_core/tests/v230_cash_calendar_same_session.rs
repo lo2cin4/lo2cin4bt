@@ -61,8 +61,8 @@ fn portfolio_replay_observer_reports_real_work_and_preserves_results() {
     assert_eq!(original["cash_valuation_result"]["final_nav_atoms"], observed["cash_valuation_result"]["final_nav_atoms"]);
     assert_eq!(original["cash_ledger_result"]["cash_atoms"], observed["cash_ledger_result"]["cash_atoms"]);
     let events = events.borrow();
-    assert!(events.iter().any(|e| e["phase"] == "source_replay" && e["operation_phase"] == "portfolio_symbol_replay:SNDK" && e["rows_processed"].as_u64().is_some_and(|n| n > 0)));
-    for operation in ["prepare_runtime_streams", "symbol_replay:SNDK", "target_intents_prepare"] {
+    assert!(events.iter().any(|e| e["phase"] == "source_replay" && e["operation_phase"] == "portfolio_replay" && e["rows_processed"].as_u64().is_some_and(|n| n > 0)));
+    for operation in ["prepare_runtime_streams", "portfolio_replay", "target_intents_prepare"] {
         assert!(events.iter().any(|e| e["operation"] == operation && e["state"] == "started"));
         assert!(events.iter().any(|e| e["operation"] == operation && e["state"] == "completed"));
     }
@@ -78,7 +78,7 @@ fn portfolio_replay_observer_cancels_at_real_batch_boundary() {
             market_data_bundle: fixture.bundle, market_data_bundle_root: fixture.root,
             artifact_output_dir: Some(output.path().to_string_lossy().into_owned()), artifact_run_id: Some("portfolio-cancel".into()) },
         &|| canceled.get(), &|event| {
-            if event["phase"] == "source_replay" && event["operation_phase"] == "portfolio_symbol_replay:SNDK" { canceled.set(true); }
+            if event["phase"] == "source_replay" && event["operation_phase"] == "portfolio_replay" { canceled.set(true); }
         });
     assert!(matches!(result, Err(lo2cin4bt_core::EngineRuntimeError::Canceled)), "{result:?}");
 }

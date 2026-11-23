@@ -258,11 +258,21 @@ def run_ingress(request: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
         port=int(options.get("port", 11111)),
     )
 
+    producer_entered = False
+
     class Adapter:
         @staticmethod
         def produce_transport(
             payload: Mapping[str, Any], **producer_kwargs: Any
         ) -> dict[str, Any]:
+            nonlocal producer_entered
+            producer_entered = True
             return produce_transport(payload, quote_context=context, **producer_kwargs)
 
-    return run_python_arrow_ingress(request, adapter=Adapter(), **kwargs)
+    try:
+        return run_python_arrow_ingress(request, adapter=Adapter(), **kwargs)
+    finally:
+        if not producer_entered:
+            close = getattr(context, "close", None)
+            if callable(close):
+                close()

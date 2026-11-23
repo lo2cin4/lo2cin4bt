@@ -94,8 +94,12 @@ class ReportGenerator:
                 if isinstance(test_results, dict) and "error" not in test_results:
                     for key, value in test_results.items():
                         f.write(f"{key}: {value}\n")
-                else:
+                elif isinstance(test_results, dict):
                     f.write(f"Error: {test_results.get('error', 'Unknown')}\n")
+                else:
+                    f.write(
+                        f"Error: Invalid result payload ({type(test_results).__name__}): {test_results}\n"
+                    )
                 f.write("\n")
             # NOTE: translated to English.
             f.write("=== 策略建議 ===\n")
@@ -202,6 +206,9 @@ class ReportGenerator:
             adf_p = self._finite_number(
                 predictor.get("adf_p") if isinstance(predictor, dict) else None
             )
+            kpss_p = self._finite_number(
+                predictor.get("kpss_p") if isinstance(predictor, dict) else None
+            )
             if (
                 not isinstance(is_stationary, bool)
                 or not isinstance(kpss_stationary, bool)
@@ -209,12 +216,22 @@ class ReportGenerator:
             ):
                 rec.append("平穩性分析資料不完整，未作差分判斷")
             elif is_stationary and kpss_stationary:
+                kpss_detail = (
+                    f"KPSS p={kpss_p:.4f}" if kpss_p is not None else "KPSS p>0.05"
+                )
                 rec.append(
-                    f"因子平穩（ADF p={adf_p:.4f}，KPSS p>0.05） → 適合直接建模，無需差分"
+                    f"因子平穩（ADF p={adf_p:.4f}，{kpss_detail}） → 適合直接建模，無需差分"
                 )
             else:
+                adf_label = "平穩" if is_stationary else "非平穩"
+                kpss_label = "平穩" if kpss_stationary else "非平穩"
+                kpss_detail = (
+                    f"KPSS p={kpss_p:.4f}"
+                    if kpss_p is not None
+                    else ("KPSS p>0.05" if kpss_stationary else "KPSS p<=0.05")
+                )
                 rec.append(
-                    f"因子非平穩（ADF p={adf_p:.4f}，KPSS p<=0.05） → 建議進行一階或二階差分，或使用動態分位數閾值"
+                    f"因子非平穩（ADF {adf_label}, p={adf_p:.4f}；KPSS {kpss_label}, {kpss_detail}） → 建議進行一階或二階差分，或使用動態分位數閾值"
                 )
         else:
             rec.append("無平穩性分析結果")
@@ -231,11 +248,28 @@ class ReportGenerator:
             ):
                 rec.append("自相關分析資料不完整，未作模型判斷")
             elif has_autocorr:
-                p = max(pacf_lags[:5]) if pacf_lags else 0
-                q = max(acf_lags[:5]) if acf_lags else 0
-                rec.append(
-                    f"因子存在自相關（顯著 ACF 滯後：{acf_lags[:5]}，PACF 滯後：{pacf_lags[:5]}） → 建議使用 ARIMA(p={p}, q={q}) 模型"
-                )
+                numeric_pacf = [
+                    int(lag)
+                    for lag in pacf_lags[:5]
+                    if isinstance(lag, (int, float))
+                    and not isinstance(lag, bool)
+                    and math.isfinite(float(lag))
+                ]
+                numeric_acf = [
+                    int(lag)
+                    for lag in acf_lags[:5]
+                    if isinstance(lag, (int, float))
+                    and not isinstance(lag, bool)
+                    and math.isfinite(float(lag))
+                ]
+                if not numeric_pacf and not numeric_acf:
+                    rec.append("自相關分析資料不完整，未作模型判斷")
+                else:
+                    p = max(numeric_pacf) if numeric_pacf else 0
+                    q = max(numeric_acf) if numeric_acf else 0
+                    rec.append(
+                        f"因子存在自相關（顯著 ACF 滯後：{numeric_acf}，PACF 滯後：{numeric_pacf}） → 建議使用 ARIMA(p={p}, q={q}) 模型"
+                    )
             else:
                 rec.append("因子無顯著自相關 → 直接使用因子值建模，無需考慮歷史滯後")
         else:

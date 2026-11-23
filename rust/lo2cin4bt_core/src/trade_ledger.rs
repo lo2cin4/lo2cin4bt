@@ -259,7 +259,7 @@ impl AssetTradeLedger {
             return Err(fail("missing execution time/phase"));
         }
         finite(after_equity)?;
-        if before_equity <= 0.0 || after_equity <= 0.0 {
+        if before_equity < 0.0 || after_equity < 0.0 {
             return Err(fail("non-positive execution equity"));
         }
         let cost = before_equity - after_equity;
@@ -336,6 +336,9 @@ impl AssetTradeLedger {
             };
             let mut opened_id = None;
             if a.abs() > EPS && (b.abs() <= EPS || reversed) {
+                if before_equity <= 0.0 || after_equity <= 0.0 {
+                    return Err(fail("non-positive execution equity"));
+                }
                 let id = format!("position_{}", self.cycles.len() + 1);
                 let entry_weight = if reversed {
                     a.abs()
@@ -373,6 +376,9 @@ impl AssetTradeLedger {
                 cycle.fill_count += 1;
                 cycle.trade_cost += fee;
                 if a.abs() > b.abs() {
+                    if before_equity <= 0.0 || after_equity <= 0.0 {
+                        return Err(fail("non-positive execution equity"));
+                    }
                     cycle.entry_notional += before_equity * order.filled_delta.abs();
                 }
                 self.cycles.put(i,cycle)?;

@@ -1,3 +1,5 @@
+import { toFiniteNumber } from '../frontendTruth.js'
+
 export type StructuredRunProgress = {
   schema_version?: unknown
   substep_current?: unknown
@@ -21,26 +23,26 @@ export function formatStructuredProgressLabel(
 ): string | null {
   if (!progress || progress.schema_version !== 'run_progress.v1') return null
   const parts: string[] = []
-  const substepCurrent = Number(progress.substep_current)
-  const substepTotal = Number(progress.substep_total)
-  if (Number.isFinite(substepCurrent) && Number.isFinite(substepTotal)) {
+  const substepCurrent = toFiniteNumber(progress.substep_current)
+  const substepTotal = toFiniteNumber(progress.substep_total)
+  if (substepCurrent !== null && substepTotal !== null) {
     parts.push(language === 'zh-Hant'
       ? `步驟 ${substepCurrent}/${substepTotal}`
       : `step ${substepCurrent}/${substepTotal}`)
   }
   const unit = String(progress.unit || '').trim()
-  const unitCurrent = Number(progress.unit_current)
-  const unitTotal = Number(progress.unit_total)
-  if (unit && Number.isFinite(unitCurrent) && Number.isFinite(unitTotal)) {
+  const unitCurrent = toFiniteNumber(progress.unit_current)
+  const unitTotal = toFiniteNumber(progress.unit_total)
+  if (unit && unitCurrent !== null && unitTotal !== null) {
     const unitLabel = language === 'zh-Hant'
       ? ({ page: '頁', batch: '批次', candidate: '候選', result: '結果', row: '行', table: '表' } as Record<string, string>)[unit] || unit
       : unit
     parts.push(`${unitLabel} ${unitCurrent}/${unitTotal}`)
   }
-  const rowsCurrent = Number(progress.rows_current)
-  const rowsTotal = Number(progress.rows_total)
-  if (Number.isFinite(rowsCurrent) && rowsCurrent > 0) {
-    parts.push(Number.isFinite(rowsTotal) && rowsTotal > 0 ? `rows ${rowsCurrent}/${rowsTotal}` : `rows ${rowsCurrent}`)
+  const rowsCurrent = toFiniteNumber(progress.rows_current)
+  const rowsTotal = toFiniteNumber(progress.rows_total)
+  if (rowsCurrent !== null && rowsCurrent > 0) {
+    parts.push(rowsTotal !== null && rowsTotal > 0 ? `rows ${rowsCurrent}/${rowsTotal}` : `rows ${rowsCurrent}`)
   }
   const subject = String(progress.subject || '').trim()
   if (subject) parts.push(subject)

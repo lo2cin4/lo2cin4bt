@@ -414,23 +414,37 @@ pub(super) fn verify_derivation_input_with_checkpoint(
         return Err("stock source derivation input invalid".into());
     }
     let relative = Path::new(&input.path);
-    if relative.is_absolute()
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
         || relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
     {
         return Err("stock derivation path invalid".into());
     }
-    let path = root.join(relative);
-    if std::fs::symlink_metadata(&path)
-        .map_err(|e| e.to_string())?
-        .file_type()
-        .is_symlink()
-        || super::ingress_validation::sha256_file_with_checkpoint(&path, checkpoint)? != input.sha256
+    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let mut current = canonical_root.clone();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        let meta = std::fs::symlink_metadata(&current).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
+            return Err("stock derivation path contains symlink".into());
+        }
+    }
+    let leaf_meta = std::fs::symlink_metadata(&current).map_err(|e| e.to_string())?;
+    if !leaf_meta.is_file() {
+        return Err("stock derivation input must be a regular file".into());
+    }
+    let canonical_path = current.canonicalize().map_err(|e| e.to_string())?;
+    if !canonical_path.starts_with(&canonical_root) {
+        return Err("stock derivation path escapes root".into());
+    }
+    if super::ingress_validation::sha256_file_with_checkpoint(&canonical_path, checkpoint)?
+        != input.sha256
     {
         return Err("original cash derivation input SHA differs".into());
     }
-    Ok(Some(path))
+    Ok(Some(canonical_path))
 }
 
 #[cfg(test)]

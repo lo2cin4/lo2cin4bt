@@ -246,6 +246,7 @@ fn project_detail_with_curve_limit(
         .chain(input.contribution_series.values().flatten())
         .chain(input.weight_series.values().flatten())
         .any(|value| !value.is_finite())
+        || input.close.iter().any(|value| *value <= 0.0)
         || input.equity.iter().any(|value| *value <= 0.0)
         || (0..row_count).any(|index| {
             input.high[index] < input.open[index].max(input.close[index])
@@ -664,6 +665,9 @@ fn verified_detail_root(path: &str) -> Result<std::path::PathBuf, String> {
 
 fn reject_detail_symlinks(path: &std::path::Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
         if std::fs::symlink_metadata(ancestor).map_err(|e| e.to_string())?.file_type().is_symlink() {
             return Err("detail source contains a symlink".into());
         }
@@ -1135,11 +1139,11 @@ fn profit_concentration_diagnostics(returns: &[f64]) -> Value {
     let mut profits: Vec<f64> = returns
         .iter()
         .copied()
-        .filter(|value| *value > 0.0)
+        .filter(|value| value.is_finite() && *value > 0.0)
         .collect();
     profits.sort_by(f64::total_cmp);
     let total = profits.iter().sum::<f64>();
-    if profits.is_empty() || total <= 0.0 {
+    if profits.is_empty() || !total.is_finite() || total <= 0.0 {
         return serde_json::json!({
             "return_source": "closed_trades",
             "profitable_trade_count": 0,
@@ -1149,32 +1153,37 @@ fn profit_concentration_diagnostics(returns: &[f64]) -> Value {
         });
     }
     let mut cumulative = 0.0;
-    let mut lorenz = vec![serde_json::json!({"trade_share": 0.0, "profit_share": 0.0})];
+    let mut points = Vec::with_capacity(profits.len() + 1);
+    points.push((0.0_f64, 0.0_f64));
     for (index, profit) in profits.iter().enumerate() {
         cumulative += profit;
-        lorenz.push(serde_json::json!({
-            "trade_share": (index + 1) as f64 / profits.len() as f64,
-            "profit_share": cumulative / total,
-        }));
+        let trade_share = (index + 1) as f64 / profits.len() as f64;
+        let profit_share = cumulative / total;
+        if !trade_share.is_finite() || !profit_share.is_finite() {
+            return serde_json::json!({
+                "return_source": "closed_trades",
+                "profitable_trade_count": 0,
+                "top_20_contribution": null,
+                "gini": null,
+                "lorenz_curve": [],
+            });
+        }
+        points.push((trade_share, profit_share));
     }
-    let area = lorenz
+    let area = points
         .windows(2)
         .map(|pair| {
-            let x0 = pair[0]["trade_share"]
-                .as_f64()
-                .expect("generated Lorenz trade_share is numeric");
-            let x1 = pair[1]["trade_share"]
-                .as_f64()
-                .expect("generated Lorenz trade_share is numeric");
-            let y0 = pair[0]["profit_share"]
-                .as_f64()
-                .expect("generated Lorenz profit_share is numeric");
-            let y1 = pair[1]["profit_share"]
-                .as_f64()
-                .expect("generated Lorenz profit_share is numeric");
+            let (x0, y0) = pair[0];
+            let (x1, y1) = pair[1];
             (x1 - x0) * (y0 + y1) / 2.0
         })
         .sum::<f64>();
+    let lorenz: Vec<Value> = points
+        .into_iter()
+        .map(|(trade_share, profit_share)| {
+            serde_json::json!({"trade_share": trade_share, "profit_share": profit_share})
+        })
+        .collect();
     let top_count = ((profits.len() as f64 * 0.2).ceil() as usize).max(1);
     let top_share = profits.iter().rev().take(top_count).sum::<f64>() / total;
     serde_json::json!({
@@ -2043,5 +2052,69 @@ mod tests {
         let summary = asset_contribution_summary(&mut rows, &[100.0, 121.0]);
         assert_eq!(rows[0]["contribution_share"], 1.0);
         assert!((summary["portfolio_total_return"].as_f64().unwrap() - 0.21).abs() < 1e-12);
+    }
+
+    #[test]
+    fn h13_zero_close_rejected_and_profit_concentration_ignores_non_finite_without_panic() {
+        // Non-finite trade returns (e.g. f64::INFINITY or overflow sum) must never panic.
+        let inf_diag = profit_concentration_diagnostics(&[f64::INFINITY, f64::NAN, -1.0]);
+        assert_eq!(inf_diag["profitable_trade_count"], 0);
+        assert!(inf_diag["gini"].is_null());
+
+        let overflow_diag = profit_concentration_diagnostics(&[f64::MAX, f64::MAX]);
+        assert_eq!(overflow_diag["profitable_trade_count"], 0);
+        assert!(overflow_diag["gini"].is_null());
+
+        // Zero close price must be rejected upfront in project_backtest_detail_bundle.
+        let zero_close_input = BacktestDetailProjectionInput {
+            run_id: "run-1".to_string(),
+            backtest_id: "strat_a:single_backtest:fixed".to_string(),
+            label: "lbl".to_string(),
+            asset: "BTC".to_string(),
+            time: vec!["2024-01-01T00:00:00Z".into(), "2024-01-02T00:00:00Z".into()],
+            session_labels: vec!["2024-01-01".into(), "2024-01-02".into()],
+            open: vec![0.0, 100.0],
+            high: vec![0.0, 100.0],
+            low: vec![0.0, 100.0],
+            close: vec![0.0, 100.0],
+            equity: vec![100.0, 110.0],
+            benchmark_equity: vec![],
+            trade_action: vec![1, 4],
+            result_type: "single_asset".into(),
+            portfolio_returns: vec![],
+            turnover: vec![],
+            trade_cost: vec![],
+            gross_exposure: vec![],
+            selected_count: vec![],
+            asset_session_labels: vec![],
+            contribution_series: BTreeMap::new(),
+            weight_series: BTreeMap::new(),
+            holding_rows: vec![],
+            rebalance_rows: vec![],
+            allocation_change_rows: vec![],
+            strategy_summary: BTreeMap::new(),
+            parameter_summary: BTreeMap::new(),
+            semantic_fields: vec![],
+            data_quality: BTreeMap::new(),
+            risk_gate_rows: vec![],
+            risk_gate_summary: BTreeMap::new(),
+            ohlc_by_asset: BTreeMap::new(),
+            benchmark_label: String::new(),
+            metrics_matrix: BTreeMap::new(),
+            source_hashes: vec!["a".repeat(64)],
+            artifact_source_refs: vec!["ref".into()],
+            generated_at: "2024-01-02T00:00:00Z".into(),
+        };
+        assert_eq!(
+            project_backtest_detail_bundle(zero_close_input).unwrap_err(),
+            BacktestDetailProjectionError::InvalidValue
+        );
+    }
+
+    #[test]
+    fn m12_reject_detail_symlinks_accepts_valid_relative_path() {
+        // Cargo.toml is a valid relative path inside the crate directory during `cargo test`.
+        assert!(reject_detail_symlinks(std::path::Path::new("Cargo.toml")).is_ok());
+        assert!(reject_detail_symlinks(std::path::Path::new("src/detail.rs")).is_ok());
     }
 }

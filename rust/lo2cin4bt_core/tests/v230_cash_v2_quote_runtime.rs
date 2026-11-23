@@ -80,6 +80,13 @@ fn v2_request() -> EngineRequestV2 {
     request["simulation"]["cash_quantity_capability"] = strict_v2_capability();
     request["simulation"]["account"]["starting_balance"] = json!(60.0);
     request["simulation"]["account"]["starting_balance_atoms"] = json!("6000");
+    if let Some(simulation) = request["simulation"].as_object_mut() {
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     request["request_hash"] = json!("");
     let mut typed: EngineRequestV2 = serde_json::from_value(request).expect("v2 cash request");
     typed.request_hash = typed.computed_hash().expect("request hash");

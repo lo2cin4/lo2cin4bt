@@ -16,6 +16,7 @@ type CustomSelectProps = {
   className?: string
   placeholder?: string
   redactValues?: boolean
+  mosaic?: boolean
   wrapLabel?: boolean
   searchable?: boolean
   searchLabel?: string
@@ -29,6 +30,7 @@ export function CustomSelect({
   className = '',
   placeholder = 'Select',
   redactValues = false,
+  mosaic = false,
   wrapLabel = false,
   searchable = false,
   searchLabel = 'Search',
@@ -64,7 +66,7 @@ export function CustomSelect({
         className="custom-select-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={selected?.title}
+        title={mosaic && redactValues ? undefined : selected?.title}
         onClick={() => { if (!open) { onOpen?.(); setSearch('') }; setOpen(!open) }}
       >
         <span className="custom-select-label" style={wrapLabel?{whiteSpace:'normal',overflow:'visible',textOverflow:'clip',overflowWrap:'anywhere'}:undefined} data-private-strategy={redactValues ? 'identity' : undefined}>
@@ -77,7 +79,7 @@ export function CustomSelect({
           {searchable && <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={search} onChange={event => setSearch(event.target.value)} style={{width:'calc(100% - 1rem)',margin:'.5rem',padding:'.55rem .7rem',color:'var(--text-primary, #fff)',background:'var(--panel-bg, #171717)',border:'1px solid var(--panel-border)',borderRadius:6}} />}
           {visible.map((option, index) => (
             <div key={option.value}>
-            {option.group && option.group !== visible[index - 1]?.group && <div style={{padding:'.55rem .8rem .2rem',color:'var(--gold, #c5a76c)',fontSize:'.82rem'}}>{option.group}</div>}
+            {option.group && option.group !== visible[index - 1]?.group && <div className={redactValues ? 'mosaic-private-text' : undefined} data-private-strategy={redactValues ? 'identity' : undefined} style={{padding:'.55rem .8rem .2rem',color:'var(--gold, #c5a76c)',fontSize:'.82rem'}}>{option.group}</div>}
             <button
               type="button"
               key={option.value}
@@ -85,7 +87,7 @@ export function CustomSelect({
               data-private-strategy={redactValues ? 'identity' : undefined}
               role="option"
               aria-selected={option.value === value}
-              title={option.title || option.label}
+              title={mosaic && redactValues ? undefined : option.title || option.label}
               onClick={() => {
                 onChange(option.value)
                 setOpen(false)

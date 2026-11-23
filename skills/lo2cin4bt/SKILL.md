@@ -146,8 +146,11 @@ age, preserving source time/identity; it is not an execution-price fallback or
 publication proof.
 
 Rust bounded-as-of and explicit evaluation policy are bounded capabilities.
-Python normal/matrix and WFA have not completed effective_scoring_context.v1
-consumer binding; do not present this as full strategy-family or 2.3.0 support.
+On the supported sealed-v3 as-of route, Python ordinary and matrix consumers
+validate and retain effective_scoring_context.v1. WFA checks the supported IS
+comparison set and selected OOS result separately. Mixed supported and legacy
+sets, sets split across batches, and cash WFA as-of effective context are not
+supported. This is not full strategy-family or end-to-end UI support.
 Keep projection_admission.strict_coverage_status = unverified_expectations
 unverified when publication expectations are unknown.
 
@@ -158,17 +161,18 @@ app runtime API. Canonical artifacts belong to the run-scoped
 must use an explicit caller-owned output directory and must not recreate
 module-specific folders under `outputs/`.
 
-For matrix runs, `admission_budget_seconds` and `rust_timeout_seconds` are
-informational estimates only. They must not reject or terminate healthy work.
+For matrix runs, `admission_budget_seconds` is an informational estimate.
+On the cash matrix route, an explicitly configured `rust_timeout_seconds` sets
+a deadline for each engine request; without it, that overall deadline is absent.
 Manual cancel, idle-heartbeat/stall fail-closed detection, crash recovery, and
 bounded logs/retention remain mandatory. Run Center shows elapsed time, stage,
 latest progress/heartbeat, and estimate/budget when available.
 
 ## Result retention and selected replay
 
-Normal single backtests retain Full detail. Admitted parameter-matrix and WFA
-training candidates retain native Summary metrics and ranking; selected OOS
-results retain Full. Any committed supported Summary candidate can request
+Normal single backtests retain Full detail. On admitted routes, matrix and
+perpetual WFA training candidates can retain Summary metrics and ranking; cash
+WFA training uses Full artifacts. Selected OOS results retain Full. Any committed supported Summary candidate can request
 Full replay through the existing shared batch queue. Replay uses the saved
 resolved EngineRequest and sealed inputs, verifies the original financial
 facts, and publishes only after validation. Cancel or input mismatch preserves

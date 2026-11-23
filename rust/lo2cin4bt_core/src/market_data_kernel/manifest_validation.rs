@@ -1,5 +1,33 @@
 use super::*;
 
+#[derive(Deserialize)]
+struct SourceCalendarRegistration {
+    independent: bool,
+    timezone: String,
+    versions: Vec<String>,
+}
+
+fn validate_registered_source_schedule(calendar: &CalendarSpec) -> Result<(), String> {
+    static REGISTRY: std::sync::OnceLock<Result<BTreeMap<String, SourceCalendarRegistration>, String>> =
+        std::sync::OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../../runtime_contracts/calendar_registry.json"))
+            .map_err(|error| format!("source calendar registry is invalid: {error}"))
+    }).as_ref().map_err(|error| error.clone())?;
+    let accepted = registry.get(&calendar.calendar_id).is_some_and(|entry| {
+        entry.independent
+            && entry.timezone == calendar.timezone
+            && entry.versions.contains(&calendar.rules_version)
+    });
+    if !accepted {
+        return Err(format!(
+            "previous_source_session requires a registered independent source schedule: {} ({})",
+            calendar.calendar_id, calendar.rules_version
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Result<(), String> {
     if let Some(desc) = &manifest.execution_stream.account_inputs {
         if manifest.execution_stream.market_type != Some(crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual)
@@ -175,6 +203,11 @@ pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Resul
             &stream.session_window_table,
             &manifest.calendars,
         )?;
+        if stream.feature_identity.alignment.uses_previous_source_session() {
+            let calendar = manifest.calendars.get(&stream.calendar_id)
+                .ok_or("previous_source_session source calendar is missing")?;
+            validate_registered_source_schedule(calendar)?;
+        }
         let table = manifest
             .tables
             .reference_rows
@@ -458,8 +491,7 @@ pub(super) fn validate_external_feature_identity(
                 && alignment.carry_policy == "forbidden"
         }
         crate::engine_request::ExternalFeatureAlignmentPolicyV1::AsofAvailableV1 => {
-            alignment.session_relation == "latest_available_at_destination_cutoff"
-                && alignment.carry_policy == "bounded_by_max_age"
+            alignment.valid_asof_selection()
         }
     };
     if alignment.destination_execution_stream_id != execution.stream_id
@@ -971,18 +1003,30 @@ pub(super) fn recompute_seal_hash(manifest: &MarketDataBundleV3) -> Result<Strin
     let table_identities: Vec<Value> = flattened_tables(manifest)
         .into_iter()
         .map(|table| {
-            json!({
-                "table_id": table.table_id,
-                "role": table.role,
-                "transport": table.transport,
-                "row_count": table.row_count,
-                "ordered_fields": table.ordered_fields,
-                "logical_rows_hash_algorithm": table.logical_rows_hash_algorithm,
-                "logical_rows_hash": table.logical_rows_hash,
-            })
+            let mut entry = serde_json::Map::new();
+            entry.insert("table_id".to_string(), json!(table.table_id));
+            entry.insert("role".to_string(), json!(table.role));
+            entry.insert("transport".to_string(), json!(table.transport));
+            entry.insert("row_count".to_string(), json!(table.row_count));
+            entry.insert("ordered_fields".to_string(), json!(table.ordered_fields));
+            entry.insert(
+                "logical_rows_hash_algorithm".to_string(),
+                json!(table.logical_rows_hash_algorithm),
+            );
+            entry.insert(
+                "logical_rows_hash".to_string(),
+                json!(table.logical_rows_hash),
+            );
+            if let Some(derivation) = &table.source_derivation_input {
+                entry.insert("source_derivation_input".to_string(), json!(derivation));
+            }
+            if let Some(policy) = &table.stock_price_basis_policy {
+                entry.insert("stock_price_basis_policy".to_string(), policy.clone());
+            }
+            Value::Object(entry)
         })
         .collect();
-    let descriptor = json!({
+    let mut descriptor = json!({
         "descriptor_version": manifest.seal.descriptor_version,
         "schema_identity": {
             "schema_version": manifest.schema_version,
@@ -1004,6 +1048,11 @@ pub(super) fn recompute_seal_hash(manifest: &MarketDataBundleV3) -> Result<Strin
         "table_identities": table_identities,
         "compatibility_policy": manifest.compatibility_policy,
     });
+    if let Some(version) = &manifest.request_coverage_contract_version {
+        if let Value::Object(map) = &mut descriptor {
+            map.insert("request_coverage_contract_version".to_string(), json!(version));
+        }
+    }
     reject_non_nfc_or_float(&descriptor, "seal_descriptor")?;
     let canonical = serde_jcs::to_vec(&descriptor).map_err(|error| error.to_string())?;
     Ok(format!("{:x}", Sha256::digest(canonical)))
@@ -1016,6 +1065,28 @@ mod xm1b_tests {
     const MDB_V3_FIXTURE: &str = include_str!(
         "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
     );
+
+    #[test]
+    fn source_calendar_registry_requires_exact_id_version_and_timezone() {
+        let mut calendar = CalendarSpec {
+            calendar_id: "XNYS".into(),
+            timezone: "America/New_York".into(),
+            rules_version: "exchange_calendars-4.13.2".into(),
+            logical_rows_hash: String::new(),
+            session_window_table: "XNYS".into(),
+        };
+        assert!(validate_registered_source_schedule(&calendar).is_ok());
+        calendar.rules_version = "exchange_calendars-unregistered".into();
+        assert!(validate_registered_source_schedule(&calendar).is_err());
+        calendar.rules_version = "exchange_calendars-4.13.2".into();
+        calendar.timezone = "UTC".into();
+        assert!(validate_registered_source_schedule(&calendar).is_err());
+        calendar.timezone = "America/New_York".into();
+        calendar.calendar_id = "CBOE_VIX_HISTORY_20261118".into();
+        let registry: Value = serde_json::from_str(include_str!("../../../../runtime_contracts/calendar_registry.json")).unwrap();
+        calendar.rules_version = registry[&calendar.calendar_id]["versions"][0].as_str().unwrap().into();
+        assert!(validate_registered_source_schedule(&calendar).is_err());
+    }
 
     #[test]
     fn xm1b_production_seal_hash_changes_for_alignment_policy_identity() {

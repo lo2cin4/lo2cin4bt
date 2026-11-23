@@ -111,6 +111,16 @@ fn freshness_engine_request(manifest: &MarketDataBundleV3) -> Value {
     let fixture: Value =
         serde_json::from_str(ENGINE_REQUEST_FIXTURES).expect("EngineRequest fixture");
     let mut request = fixture["requests"][0].clone();
+    if let Some(simulation) = request["simulation"].as_object_mut() {
+        simulation.remove("cash_quantity_capability");
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.insert("starting_balance".to_string(), json!(100.0));
+        account.remove("starting_balance_atoms");
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     let strategy_id = "reference-freshness-review:single_backtest:fixed";
     request["request_id"] = json!(strategy_id);
     request["strategy"]["base_strategy_id"] = json!("reference-freshness-review");

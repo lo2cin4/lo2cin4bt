@@ -27,6 +27,7 @@ pub mod detail;
 pub mod engine_request;
 pub mod engine_runtime;
 pub mod engine_service;
+pub mod exchange_calendar;
 pub use cash_quantity::cash_event_sink;
 pub mod cash_execution_matcher;
 pub mod cash_financial_artifact_writer;
@@ -157,6 +158,11 @@ pub use engine_service::{
     EngineServiceRequest, EngineServiceResponse, EngineServiceStatus, MeasuredEngineServiceRequest,
     ENGINE_SERVICE_MAX_PAYLOAD_BYTES, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES,
     ENGINE_SERVICE_PROTOCOL_VERSION, MARKET_DATA_BUNDLE_V3_MAX_PAYLOAD_BYTES,
+};
+pub use exchange_calendar::{
+    canonical_calendars_cache_key, easter_sunday, parse_strict_iso_date, resolve_asset_calendars,
+    validate_data_requirements_calendars, CalendarOverrideV1, ExchangeCalendar, ExchangeCalendarId,
+    SUPPORTED_CALENDAR_IDS,
 };
 pub use file_market_data_ingress::FileIngressEvent;
 pub use market_data_kernel::{

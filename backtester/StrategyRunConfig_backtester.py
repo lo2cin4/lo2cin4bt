@@ -17,11 +17,12 @@ import json
 import math
 import re
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from backtester.ops.support_checker import (
     StrategyBuildingBlockSupportError,
     timeline_action_has_sealed_pre_session_proof,
+    timeline_action_has_deferred_asof_reference_dependency,
     timeline_action_is_pre_session_known,
     timeline_action_is_sealed_same_session_flatten,
     validate_strategy_run_support,
@@ -107,6 +108,17 @@ LEGACY_DATA_TIME_FIELDS = {
     "calendar",
     "timezone",
 }
+
+SUPPORTED_EXCHANGE_CALENDAR_IDS: tuple[str, ...] = (
+    "CRYPTO_24_7",
+    "XNYS",
+    "XHKG",
+    "WEEKDAY_ONLY",
+    "EXPLICIT",
+)
+_SUPPORTED_EXCHANGE_CALENDAR_ID_SET = frozenset(SUPPORTED_EXCHANGE_CALENDAR_IDS)
+DATA_CALENDAR_FIELDS = ("calendar", "asset_calendars", "calendar_overrides")
+_STRICT_ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 COMPUTED_FIELD_SOURCE_KEYS = (
     "source",
@@ -590,6 +602,10 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     out["schema_version"] = SCHEMA_VERSION
     out["platform"] = _dict(out.get("platform"))
     out["data"] = _dict(out.get("data"))
+    workflow_id = str(out["platform"].get("workflow_id") or "").strip().lower()
+    if workflow_id not in WORKFLOW_IDS:
+        raise StrategyRunConfigError(f"Unknown workflow_id: {workflow_id}")
+    out["platform"]["workflow_id"] = workflow_id
     if "tradable_benchmark" in out["data"]:
         from backtester.PerpetualBenchmark_backtester import validate_declaration
 
@@ -714,7 +730,6 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     platform["strategy_preset_id"] = str(
         platform.get("strategy_preset_id") or ""
     ).strip()
-    platform["workflow_id"] = str(platform.get("workflow_id") or "").strip().lower()
     if platform["strategy_mode_id"] not in STRATEGY_MODE_IDS:
         raise StrategyRunConfigError(
             f"Unknown strategy_mode_id: {platform['strategy_mode_id']}"
@@ -727,8 +742,6 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
         raise StrategyRunConfigError(
             f"Unknown strategy_preset_id: {platform['strategy_preset_id']}"
         )
-    if platform["workflow_id"] not in WORKFLOW_IDS:
-        raise StrategyRunConfigError(f"Unknown workflow_id: {platform['workflow_id']}")
     if (
         platform["workflow_id"] == "walk_forward_analysis"
         and not out["parameter_domains"]
@@ -742,6 +755,12 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     out["universe"]["symbols"] = [
         str(item).strip().upper() for item in symbols if str(item).strip()
     ]
+    validate_data_calendar_config(
+        out["data"],
+        out["universe"]["symbols"],
+        field_prefix="data",
+        error_type=StrategyRunConfigError,
+    )
     if "perpetual_execution_config" not in out["simulation"]:
         runtime_cost = _dict(_dict(out.get("fill_model")).get("cost"))
         runtime_cost.setdefault("short_borrow_rate_annual", 0.0)
@@ -756,6 +775,105 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
     except StrategyBuildingBlockSupportError as exc:
         raise StrategyRunConfigError(str(exc)) from exc
     return out
+
+
+def _validate_strict_iso_date(value: Any, *, field_path: str, error_type: type[Exception]) -> str:
+    if not isinstance(value, str) or not _STRICT_ISO_DATE_RE.fullmatch(value):
+        raise error_type(f"{field_path} must be a strict YYYY-MM-DD date string, got {value!r}")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise error_type(f"{field_path} is not a valid calendar date: {value!r}") from exc
+    if parsed.isoformat() != value:
+        raise error_type(f"{field_path} must be a strict YYYY-MM-DD date string, got {value!r}")
+    return value
+
+
+def validate_data_calendar_config(
+    data: Mapping[str, Any],
+    symbols: Sequence[str],
+    *,
+    field_prefix: str = "data",
+    error_type: type[Exception] = StrategyRunConfigError,
+) -> None:
+    """Validate optional month-end calendars against the canonical symbol list."""
+    known_symbols = set(symbols)
+    if "calendar" in data:
+        calendar = data["calendar"]
+        if not isinstance(calendar, str) or calendar not in _SUPPORTED_EXCHANGE_CALENDAR_ID_SET:
+            raise error_type(f"{field_prefix}.calendar unsupported calendar id {calendar!r}")
+
+    if "asset_calendars" in data:
+        asset_calendars = data["asset_calendars"]
+        if not isinstance(asset_calendars, Mapping):
+            raise error_type(f"{field_prefix}.asset_calendars must be an object")
+        for raw_symbol, raw_cal in asset_calendars.items():
+            if not isinstance(raw_symbol, str) or not raw_symbol.strip():
+                raise error_type(
+                    f"{field_prefix}.asset_calendars contains an empty symbol key"
+                )
+            if raw_symbol not in known_symbols:
+                raise error_type(
+                    f"{field_prefix}.asset_calendars references unknown symbol {raw_symbol!r}"
+                )
+            if not isinstance(raw_cal, str) or raw_cal not in _SUPPORTED_EXCHANGE_CALENDAR_ID_SET:
+                raise error_type(
+                    f"{field_prefix}.asset_calendars[{raw_symbol!r}] unsupported calendar id {raw_cal!r}; "
+                    f"supported: {', '.join(SUPPORTED_EXCHANGE_CALENDAR_IDS)}"
+                )
+
+    if "calendar_overrides" in data:
+        overrides = data["calendar_overrides"]
+        if not isinstance(overrides, Mapping):
+            raise error_type(f"{field_prefix}.calendar_overrides must be an object")
+        allowed_override_fields = {"extra_holidays", "extra_trading_days"}
+        for raw_key, raw_spec in overrides.items():
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                raise error_type(
+                    f"{field_prefix}.calendar_overrides contains an empty key"
+                )
+            is_known_cal = raw_key in _SUPPORTED_EXCHANGE_CALENDAR_ID_SET
+            is_known_sym = raw_key in known_symbols
+            if not is_known_cal and not is_known_sym:
+                raise error_type(
+                    f"{field_prefix}.calendar_overrides[{raw_key!r}] must be a supported calendar id or declared symbol"
+                )
+            if not isinstance(raw_spec, Mapping):
+                raise error_type(
+                    f"{field_prefix}.calendar_overrides[{raw_key!r}] must be an object"
+                )
+            unknown_keys = sorted(set(raw_spec) - allowed_override_fields)
+            if unknown_keys:
+                raise error_type(
+                    f"{field_prefix}.calendar_overrides[{raw_key!r}] contains unsupported fields: "
+                    + ", ".join(unknown_keys)
+                )
+            seen_holidays: set[str] = set()
+            seen_trading: set[str] = set()
+            for list_field, target_set in (
+                ("extra_holidays", seen_holidays),
+                ("extra_trading_days", seen_trading),
+            ):
+                if list_field not in raw_spec or raw_spec[list_field] is None:
+                    continue
+                entries = raw_spec[list_field]
+                if not isinstance(entries, list):
+                    raise error_type(
+                        f"{field_prefix}.calendar_overrides[{raw_key!r}].{list_field} must be a list"
+                    )
+                for idx, entry in enumerate(entries):
+                    normalized_date = _validate_strict_iso_date(
+                        entry,
+                        field_path=f"{field_prefix}.calendar_overrides[{raw_key!r}].{list_field}[{idx}]",
+                        error_type=error_type,
+                    )
+                    target_set.add(normalized_date)
+            overlap = sorted(seen_holidays & seen_trading)
+            if overlap:
+                raise error_type(
+                    f"{field_prefix}.calendar_overrides[{raw_key!r}] cannot declare dates in both "
+                    f"extra_holidays and extra_trading_days: {', '.join(overlap)}"
+                )
 
 
 def _validate_sealed_bundle_reuse_contract(payload: Any) -> None:
@@ -820,6 +938,7 @@ def _validate_timeline_target_action_contract(config: Mapping[str, Any]) -> None
             offset == 0
             and not timeline_action_is_pre_session_known(action, config)
             and not timeline_action_has_sealed_pre_session_proof(action, config)
+            and not timeline_action_has_deferred_asof_reference_dependency(action, config)
             and not timeline_action_is_sealed_same_session_flatten(action, config)
         ):
             raise StrategyRunConfigError(
@@ -975,12 +1094,17 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
             "action": "apply_position_decision",
         }
     ]
-    if actions not in (same_session_actions, next_open_actions):
+    preopen_actions = [same_session_actions[0]]
+    preopen_persistent = actions == preopen_actions and (
+        timeline_action_has_sealed_pre_session_proof(actions[0], config)
+        or timeline_action_has_deferred_asof_reference_dependency(actions[0], config)
+    )
+    if actions not in (same_session_actions, next_open_actions) and not preopen_persistent:
         raise StrategyRunConfigError(
             "position_decision requires either same-session open/close actions "
             "or one next-open apply_position_decision action"
         )
-    if same_target_policy == "hold_until_change" and actions != next_open_actions:
+    if same_target_policy == "hold_until_change" and actions != next_open_actions and not preopen_persistent:
         raise StrategyRunConfigError(
             "signals.position_decision.same_target_policy=hold_until_change requires next-open actions"
         )
@@ -1002,7 +1126,7 @@ def _validate_position_decision_contract(config: Mapping[str, Any]) -> None:
 
 
 def _validate_data_time_contract(data: Mapping[str, Any]) -> None:
-    legacy_fields = sorted(set(data) & LEGACY_DATA_TIME_FIELDS)
+    legacy_fields = sorted((set(data) & LEGACY_DATA_TIME_FIELDS) - {"calendar"})
     if legacy_fields:
         raise StrategyRunConfigError(
             "data.bar_time is the only time contract; legacy time fields are not "
@@ -2553,13 +2677,25 @@ def _parameter_domain_type(spec: Any) -> str:
     return "object"
 
 
+MAX_PARAMETER_AXIS_VALUES = 100_000
+
+
 def parameter_domain_values(spec: Any) -> List[Any]:
     if isinstance(spec, list):
+        if len(spec) > MAX_PARAMETER_AXIS_VALUES:
+            raise ValueError(
+                f"parameter domain axis has {len(spec)} values, exceeding the maximum of {MAX_PARAMETER_AXIS_VALUES}"
+            )
         return list(spec)
     if not isinstance(spec, Mapping):
         return []
     if isinstance(spec.get("values"), list):
-        return list(spec["values"])
+        raw_values = spec["values"]
+        if len(raw_values) > MAX_PARAMETER_AXIS_VALUES:
+            raise ValueError(
+                f"parameter domain axis has {len(raw_values)} values, exceeding the maximum of {MAX_PARAMETER_AXIS_VALUES}"
+            )
+        return list(raw_values)
     if str(spec.get("type") or "").strip().lower() == "range" or {
         "start",
         "end",
@@ -2584,6 +2720,16 @@ def parameter_domain_values(spec: Any) -> List[Any]:
         ascending = start_decimal <= end_decimal and step_decimal > 0
         descending = start_decimal >= end_decimal and step_decimal < 0
         if ascending or descending:
+            span = (
+                (end_decimal - start_decimal)
+                if ascending
+                else (start_decimal - end_decimal)
+            )
+            step_abs = abs(step_decimal)
+            if span >= step_abs * MAX_PARAMETER_AXIS_VALUES:
+                raise ValueError(
+                    f"parameter domain range exceeds the maximum of {MAX_PARAMETER_AXIS_VALUES} values"
+                )
             values: List[Any] = []
             current = start_decimal
             comparison = (

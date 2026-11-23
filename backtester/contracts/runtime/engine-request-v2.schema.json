@@ -484,6 +484,27 @@
             "null"
           ]
         },
+        "calendar": {
+          "description": "Default month-end calendar for computed fields. Execution sessions use bar_time.",
+          "$ref": "#/$defs/monthEndCalendarId"
+        },
+        "asset_calendars": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/monthEndCalendarId"
+          }
+        },
+        "calendar_overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "extra_holidays": { "$ref": "#/$defs/calendarOverrideDates" },
+              "extra_trading_days": { "$ref": "#/$defs/calendarOverrideDates" }
+            }
+          }
+        },
         "evaluation_policy": {
           "$ref": "#/$defs/evaluationStartPolicy"
         },
@@ -494,6 +515,16 @@
           }
         },
         "benchmark": {}
+      }
+    },
+    "monthEndCalendarId": {
+      "enum": ["CRYPTO_24_7", "XNYS", "XHKG", "WEEKDAY_ONLY", "EXPLICIT"]
+    },
+    "calendarOverrideDates": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
       }
     },
     "simulation": {
@@ -570,7 +601,7 @@
               "cash_quantity_capability": {
                 "properties": {
                   "schema_version": {
-                    "const": "cash_quantity_execution.v3"
+                    "enum": ["cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"]
                   }
                 },
                 "required": [
@@ -599,7 +630,7 @@
               "cash_quantity_capability": {
                 "properties": {
                   "schema_version": {
-                    "const": "cash_quantity_execution.v3"
+                    "enum": ["cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5"]
                   }
                 },
                 "required": [

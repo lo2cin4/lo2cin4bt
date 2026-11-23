@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, AppApiError } from '../api'
 import { useAppStore } from '../store'
-import { CompositionPagination, useCompositionCopy } from './CompositionControls'
-import { candidateParameterLabel, sourceKey } from './compositionModel'
+import { AllocationMeter, CompositionPagination, useCompositionCopy } from './CompositionControls'
+import { allocationTotal, candidateParameterLabel, sourceKey } from './compositionModel'
 import type { Allocation, Candidate, CatalogRun } from './compositionModel'
 import { CompositionSelectionCart, pendingKey, type PendingSource } from './CompositionSelectionCart'
 
@@ -96,7 +96,7 @@ export function CompositionSourcePicker({ allocations, onAdd, onClose }: {
       if (controller.signal.aborted) return
       if (sourceKey(selection.identity) !== key) throw new Error(text('來源識別資料不一致。', 'Source identity mismatch.'))
       setPending(rows => rows.some(row => pendingKey(row) === key) || rows.length + allocations.length >= 32
-        ? rows : [...rows, { run: item.run, candidate: item.candidate, selection }])
+        ? rows : [...rows, { run: item.run, candidate: item.candidate, selection, percent: '' }])
     } catch (err) {
       if (!controller.signal.aborted) setIssues(rows => ({ ...rows, [key]: compatibilityIssue(err, zh) }))
     } finally {
@@ -120,7 +120,7 @@ export function CompositionSourcePicker({ allocations, onAdd, onClose }: {
   function addSelected() {
     if (busy || !pending.length) return
     onAdd(pending.map(item => ({ ...item.selection, label: item.run.label,
-      parameterLabel: candidateParameterLabel(item.candidate, zh), percent: '' })))
+      parameterLabel: candidateParameterLabel(item.candidate, zh), percent: item.percent })))
     onClose()
   }
   const queryError = (err: unknown) => err instanceof AppApiError ? err.detail : String(err instanceof Error ? err.message : err)
@@ -184,9 +184,10 @@ export function CompositionSourcePicker({ allocations, onAdd, onClose }: {
         </div>
         {run && <CompositionPagination data={candidates.data} page={candidatePage} setPage={setCandidatePage} />}
       </section>
-      <CompositionSelectionCart rows={pending} busy={busy} zh={zh} onRemove={removePending} onBack={() => setView('browse')} />
+      <CompositionSelectionCart rows={pending} onPercent={(key, percent) => setPending(rows => rows.map(row => pendingKey(row) === key ? { ...row, percent } : row))} busy={busy} zh={zh} onRemove={removePending} onBack={() => setView('browse')} />
     </div>
     <footer className="composition-picker-footer">
+      <AllocationMeter total={allocationTotal([...allocations, ...pending].map(row => ({ percent: row.percent || '0' })))} />
       <div><span role="status">{busy ? text('正在檢查來源相容性…', 'Checking source compatibility…')
         : text(`已選 ${pending.length} 組參數 · 主頁已有 ${allocations.length} / 32`, `${pending.length} selected · ${allocations.length} / 32 already added`)}</span>
         <div className="composition-picker-footer-actions"><button type="button" className="composition-cart-toggle" aria-controls="composition-cart-title" aria-expanded={view === 'cart'} onClick={() => setView(view === 'cart' ? 'browse' : 'cart')}>{view === 'cart' ? text('繼續選擇', 'Continue choosing') : text(`已選清單（${pending.length}）`, `Selected list (${pending.length})`)}</button>

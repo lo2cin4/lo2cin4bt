@@ -25,6 +25,7 @@ import pandas as pd
 
 from runtime_contracts.candidate_detail_locator import (
     CandidateDetailLocatorError,
+    load_candidate_detail_index,
     load_validated_shared_locator,
     write_candidate_detail_index,
 )
@@ -2103,6 +2104,7 @@ class UnifiedBacktestRunnerBacktester:
             or is_calendar_overlay
             or allocation_method == "equal_weight"
             or (len(symbols) == 1 and is_signal_timing)
+            or (len(symbols) == 1 and allocation_method == "position_state" and isinstance(signals.get("position_decision"), dict))
             or (len(symbols) == 1 and "session.same_session_close" in operations)
         )
         if not groupable:
@@ -2168,7 +2170,11 @@ class UnifiedBacktestRunnerBacktester:
                 artifact_run_id=storage_run_id,
                 result_materialization=result_materialization,
                 timeout=None,
-                idle_heartbeat_timeout=STALL_HEARTBEAT_TIMEOUT_SECONDS,
+                idle_heartbeat_timeout=max(
+                    STALL_HEARTBEAT_TIMEOUT_SECONDS,
+                    self._positive_int(fill_model.get("rust_timeout_seconds"))
+                    or STALL_HEARTBEAT_TIMEOUT_SECONDS,
+                ),
                 workload_plan=workload_plan or None,
                 progress_callback=progress_callback,
             )
@@ -2279,6 +2285,13 @@ class UnifiedBacktestRunnerBacktester:
                         "feature_producer": "rust_engine_request_decision_fields_v1",
                         "derived_bar_cache": copy.deepcopy(derived_bar_cache),
                     }
+                elif shape == "position_decision_next_open":
+                    fast_path = "position_decision_rust_engine_request_batch"
+                    backend = "rust_timeline"
+                    kernel = "rust_timeline_v1"
+                    producer_fields = {
+                        "timeline_producer": "rust_engine_request_position_decision_next_open_batch_v1",
+                    }
                 elif shape == "calendar_same_session":
                     fast_path = "calendar_rust_engine_request_batch"
                     backend = "rust_timeline"
@@ -2354,6 +2367,8 @@ class UnifiedBacktestRunnerBacktester:
                     compact_backend = "signal_rust_engine_request_batch"
                 elif shape == "reset_timer":
                     compact_backend = "reset_timer_rust_engine_request_batch"
+                elif managed_full_matrix and shape == "position_decision_next_open":
+                    compact_backend = "position_decision_rust_engine_request_batch"
                 elif managed_full_matrix and shape in {"calendar_same_session", "calendar_overlay"}:
                     compact_backend = (
                         "calendar_rust_engine_request_batch" if shape == "calendar_same_session"
@@ -2596,6 +2611,7 @@ class UnifiedBacktestRunnerBacktester:
         results: List[MultiAssetBacktestResult] = []
         rows: List[Dict[str, Any]] = []
         exported_files: List[str] = []
+        singleton_parts = []
         manifest = market_data_bundle.read_manifest()
         supports_effective_context = _supports_rust_effective_context_route(
             engine_request, manifest
@@ -2693,7 +2709,7 @@ class UnifiedBacktestRunnerBacktester:
                     "effective_scoring_context_verified": True,
                 }
             if not temporary_output:
-                self._capture_shared_artifact_metadata(
+                part_metadata = self._capture_shared_artifact_metadata(
                     artifact_bundle=artifact_bundle,
                     managed_root=Path(str(output_dir_raw)).resolve(),
                     expected_candidate_ids={expected_candidate_id},
@@ -2718,11 +2734,35 @@ class UnifiedBacktestRunnerBacktester:
             if output is None:
                 return None
             candidate_results, candidate_rows, candidate_files = output
+            if not temporary_output:
+                if len(candidate_rows) != 1:
+                    raise ValueError("sequential candidate result row is not unique")
+                singleton_parts.append((expected_candidate_id, part_metadata, candidate_rows[0].get("result_validation") or {},
+                    candidate_rows[0].get("execution_identity") or {}, str(request.get("request_hash") or ""),
+                    candidate_rows[0].get("effective_scoring_context.v1") or {}))
             results.extend(candidate_results)
             rows.extend(candidate_rows)
-            exported_files.extend(candidate_files)
+            for path in candidate_files:
+                if not temporary_output and str(path).lower().endswith(".json"):
+                    try:
+                        with open(io_path(path), "r", encoding="utf-8") as source:
+                            body = json.load(source)
+                        if (isinstance(body, dict) and body.get("schema_version") == "canonical_result_bundle.v1"
+                                and [item.get("strategy_id") for item in body.get("candidates", [])] == [expected_candidate_id]):
+                            continue
+                    except (OSError, ValueError, TypeError):
+                        pass
+                exported_files.append(path)
         if len(results) != len(variants) or len(rows) != len(variants):
             return None
+        if not temporary_output:
+            from backtester.SequentialMatrixAssembly_backtester import assemble_sequential_full_indexes
+            metadata = assemble_sequential_full_indexes(singleton_parts, managed_root=Path(str(output_dir_raw)).resolve(), storage_run_id=storage_run_id,
+                source_content_hash=market_data_bundle.content_hash)
+            self._last_shared_artifact_metadata = metadata
+            combined = load_candidate_detail_index(metadata, managed_root=Path(str(output_dir_raw)).resolve())
+            exported_files.append(metadata["index_path"])
+            exported_files.extend(path for paths in combined["table_paths"].values() for path in paths)
         return results, rows, list(dict.fromkeys(exported_files))
 
     def _resolved_engine_requests_for_variants(

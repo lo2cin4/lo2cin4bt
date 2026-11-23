@@ -599,6 +599,123 @@ fn quarterly_return_is_not_mislabeled_as_a_single_month_return() {
 }
 
 #[test]
+fn period_cash_attribution_matches_attributed_trades_scope_classification() {
+    let day = 86_400_000_i64;
+    let mut value = input();
+    value.config.rebalance_fee_bps = 0;
+    value.sources[0] = source("a", &[100.0, 110.0, 120.0], 86_400, 10_000);
+    value.sources.truncate(1);
+    // Trade 1: entered before start (day 0) and STILL OPEN at end (day 2) -> "open_at_end"
+    // Trade 2: entered at start (day 0) and closed before end (day 1) -> "closed" in compose,
+    //          "boundary_closed" in analysis/reconfigure.
+    value.sources[0].attribution = Some(SourceAttribution {
+        starting_nav: 100.0,
+        cycles: vec![
+            AttributionCycle {
+                trade_id: "pre_start_still_open".into(),
+                asset: "A".into(),
+                side: "long".into(),
+                entry_time_ms: -day,
+                exit_time_ms: None,
+            },
+            AttributionCycle {
+                trade_id: "at_start_closed_before_end".into(),
+                asset: "B".into(),
+                side: "long".into(),
+                entry_time_ms: 0,
+                exit_time_ms: Some(day),
+            },
+        ],
+        flows: vec![
+            SourcePnl {
+                observation_index: 1,
+                cycle_index: 0,
+                gross_pnl: 4.0,
+                trade_cost: 0.0,
+                borrow_cost: 0.0,
+                entry_notional: 0.0,
+                funding_pnl: 0.0,
+            },
+            SourcePnl {
+                observation_index: 1,
+                cycle_index: 1,
+                gross_pnl: 6.0,
+                trade_cost: 0.0,
+                borrow_cost: 0.0,
+                entry_notional: 50.0,
+                funding_pnl: 0.0,
+            },
+            SourcePnl {
+                observation_index: 2,
+                cycle_index: 0,
+                gross_pnl: 10.0,
+                trade_cost: 0.0,
+                borrow_cost: 0.0,
+                entry_notional: 0.0,
+                funding_pnl: 0.0,
+            },
+        ],
+        account_income: vec![],
+    });
+
+    // 1. Compose + period_cash_attribution parity (exclude_entry_at_start = false)
+    let composed = run(value.clone());
+    let period = super::period_cash_attribution(&value, &composed.rows, &|| false).unwrap();
+    let trade_scope_by_id: BTreeMap<_, _> = composed
+        .attributed_trades
+        .iter()
+        .map(|t| (t.trade_id.as_str(), t.scope))
+        .collect();
+    assert_eq!(trade_scope_by_id["pre_start_still_open"], "open_at_end");
+    assert_eq!(trade_scope_by_id["at_start_closed_before_end"], "closed");
+    for row in &period {
+        let tid = row.trade_id.as_deref().unwrap();
+        assert_eq!(
+            row.scope, trade_scope_by_id[tid],
+            "period row scope must match attributed_trades scope for {tid}"
+        );
+    }
+
+    // 2. Reconfigure / analysis parity (exclude_entry_at_start = true)
+    let risk_free_rate_annual = value.config.risk_free_rate_annual;
+    let reconfigured = super::reconfigure(
+        value,
+        AnalysisWindow {
+            start_time_ms: 0,
+            end_time_ms: 2 * day,
+        },
+        AnalysisCalculation {
+            schema_version: ANALYSIS_CONTRACT.into(),
+            risk_free_rate_annual,
+            minimum_acceptable_return_annual: 0.0,
+            interval_boundary: "left_open_right_closed".into(),
+            initial_allocation_fee_policy: "no_initial_allocation_fee".into(),
+        },
+        &|| false,
+        &|_, _, _| {},
+    )
+    .unwrap();
+    let analysis_scope_by_id: BTreeMap<_, _> = reconfigured
+        .composition
+        .attributed_trades
+        .iter()
+        .map(|t| (t.trade_id.as_str(), t.scope))
+        .collect();
+    assert_eq!(analysis_scope_by_id["pre_start_still_open"], "open_at_end");
+    assert_eq!(
+        analysis_scope_by_id["at_start_closed_before_end"],
+        "boundary_closed"
+    );
+    for row in &reconfigured.period_cash_attribution {
+        let tid = row.trade_id.as_deref().unwrap();
+        assert_eq!(
+            row.scope, analysis_scope_by_id[tid],
+            "reconfigured period row scope must match analysis attributed_trades scope for {tid}"
+        );
+    }
+}
+
+#[test]
 fn covariance_contributions_reconcile_with_cost_as_separate_component() {
     let mut value = input();
     value.sources[0] = source("a", &[100., 120., 115., 130., 125.], 86400, 5000);

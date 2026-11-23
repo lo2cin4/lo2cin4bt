@@ -3,9 +3,9 @@ import test from 'node:test'
 import { percentBps, sourceSearch, metricText, candidateParameterLabel, equalAllocationPercents, calendarMatrix, groupCompositionMetrics, compositionReadiness } from '../src/pages/compositionModel.ts'
 
 test('composition readiness explains incomplete input and accepts zero cost', () => {
-  const base = { operation: 'v1' as const, editable: true, name: 'test', allocations: ['50', '50'], acknowledged: true, mode: 'periodic' as const, fee: '0', riskFree: '4', windowSize: '60', benchmarkReady: true, savedReady: false, start: '', end: '', mar: '0' }
+  const base = { operation: 'v1' as const, editable: true, name: 'test', allocations: ['50', '50'], mode: 'periodic' as const, fee: '0', riskFree: '4', windowSize: '60', benchmarkReady: true, savedReady: false, start: '', end: '', mar: '0' }
   assert.deepEqual(compositionReadiness(base), [])
-  assert.deepEqual(compositionReadiness({ ...base, name: '', allocations: [], acknowledged: false }), ['name', 'sources', 'acknowledgement'])
+  assert.deepEqual(compositionReadiness({ ...base, name: '', allocations: [] }), ['name', 'sources'])
   assert.ok(compositionReadiness({ ...base, allocations: ['0', '100'] }).includes('allocations'))
   assert.ok(compositionReadiness({ ...base, allocations: ['50'] }).includes('allocations'))
   assert.ok(compositionReadiness({ ...base, fee: 'bad' }).includes('fee'))

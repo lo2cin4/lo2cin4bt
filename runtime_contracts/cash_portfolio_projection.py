@@ -42,7 +42,7 @@ def validate_portfolio_row(row: Mapping[str, Any], currency: str, *, signed: boo
     event = exact_atom(row.get("event_time_ns"), "event_time_ns")
     available = exact_atom(row.get("available_time_ns"), "available_time_ns")
     sequence = exact_atom(row.get("sequence_decimal"), "sequence_decimal")
-    if event < 0 or available < event or sequence < 0 or row["price_basis"] != "raw_tradable":
+    if available < event or sequence < 0 or row["price_basis"] != "raw_tradable":
         raise ValueError("native portfolio row source time/basis differs")
     positions = validate_positions(json.loads(str(row.get("positions_json") or "")),signed=signed)
     for name in ("mark_price_atoms", "position_quantity_atoms", "position_basis_atoms", "entry_fee_pool_atoms", "price_scale"):

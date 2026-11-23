@@ -132,6 +132,8 @@ impl EngineRequestV2 {
             &self.data_requirements.provider,
             &self.strategy.stream_binding,
         )?;
+        crate::exchange_calendar::validate_data_requirements_calendars(&self.data_requirements)
+            .map_err(ConfigError::InvalidEngineRequest)?;
         if let Some(policy) = self.data_requirements.evaluation_policy.as_ref() {
             policy.validate()?;
         }
@@ -1203,7 +1205,20 @@ pub struct ExternalFeatureAlignmentV1 {
     pub missing_destination_close: String,
 }
 
+pub(crate) fn uses_previous_source_session(relation: &str, carry: &str) -> bool {
+    relation == "previous_source_session" && carry == "forbidden"
+}
+
+pub(crate) fn valid_asof_selection(relation: &str, carry: &str) -> bool {
+    uses_previous_source_session(relation, carry)
+        || (relation == "latest_available_at_destination_cutoff" && carry == "bounded_by_max_age")
+}
+
 impl ExternalFeatureAlignmentV1 {
+    pub(crate) fn valid_asof_selection(&self) -> bool {
+        valid_asof_selection(&self.session_relation, &self.carry_policy)
+    }
+
     fn validate(
         &self,
         feature_id: &str,
@@ -1216,8 +1231,7 @@ impl ExternalFeatureAlignmentV1 {
                     && self.carry_policy == "forbidden"
             }
             ExternalFeatureAlignmentPolicyV1::AsofAvailableV1 => {
-                self.session_relation == "latest_available_at_destination_cutoff"
-                    && self.carry_policy == "bounded_by_max_age"
+                self.valid_asof_selection()
             }
         };
         ensure(
@@ -1828,6 +1842,12 @@ pub struct DataRequirementsV2 {
         deserialize_with = "deserialize_optional_request_coverage"
     )]
     pub request_coverage: Option<RequestCoverageContractV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::exchange_calendar::present_value")]
+    pub calendar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::exchange_calendar::present_value")]
+    pub asset_calendars: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::exchange_calendar::present_value")]
+    pub calendar_overrides: Option<BTreeMap<String, crate::exchange_calendar::CalendarOverrideV1>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2290,6 +2310,13 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
         && actions[0].get("action").and_then(Value::as_str) == Some("apply_position_decision")
         && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(1)
         && actions[0].get("price").and_then(Value::as_str) == Some("open");
+    let preopen_persistent_actions = actions.len() == 1
+        && actions[0].get("signal").and_then(Value::as_str) == Some("position_decision")
+        && actions[0].get("action").and_then(Value::as_str) == Some("apply_position_decision")
+        && actions[0].get("offset_bars").and_then(Value::as_u64) == Some(0)
+        && actions[0].get("price").and_then(Value::as_str) == Some("open")
+        && (timeline_action_has_sealed_pre_session_proof(&actions[0], request)
+            || timeline_action_has_deferred_asof_reference_dependency(&actions[0], request));
     if let Some(capability) = &request.simulation.cash_quantity_capability {
         ensure(capability.get("schema_version").and_then(Value::as_str) == Some("cash_quantity_execution.v3")
             && long_flat && same_target_policy == "hold_until_change" && next_open_actions
@@ -2298,11 +2325,11 @@ fn validate_position_decision_contract(request: &EngineRequestV2) -> Result<(), 
             "cash position_decision requires v3 long_flat, hold_until_change, next-open and long_weight=1")?;
     }
     ensure(
-        same_session_actions || next_open_actions,
+        same_session_actions || next_open_actions || preopen_persistent_actions,
         "position_decision requires same-session open/close actions or one next-open apply_position_decision action",
     )?;
     ensure(
-        same_target_policy != "hold_until_change" || next_open_actions,
+        same_target_policy != "hold_until_change" || next_open_actions || preopen_persistent_actions,
         "signals.position_decision.same_target_policy=hold_until_change requires next-open actions",
     )?;
     Ok(())
@@ -2389,13 +2416,19 @@ fn condition_has_sealed_reference_proof(
     if let Some(child) = condition.get("not") {
         return condition_has_sealed_reference_proof(Some(child), request);
     }
-    condition
-        .get("field")
-        .and_then(Value::as_str)
-        .is_some_and(|field| field_has_sealed_reference_proof(field, request))
+    if condition.get("left").is_some() || condition.get("right").is_some() {
+        return false;
+    }
+    let left = condition.get("field").and_then(Value::as_str)
+        .is_some_and(|field| field_has_sealed_reference_proof(field, request));
+    let right = condition.get("right_field").map_or(true, |value| value.as_str()
+        .is_some_and(|field| field_has_sealed_reference_proof(field, request)));
+    let constant = condition.get("value").map_or(true, |value| value.is_number()
+        || value.as_object().is_some_and(|object| object.len() == 1 && object.get("param_ref").is_some_and(Value::is_string)));
+    left && right && constant
 }
 
-fn timeline_action_has_deferred_asof_reference_dependency(
+pub(crate) fn timeline_action_has_deferred_asof_reference_dependency(
     action: &Value,
     request: &EngineRequestV2,
 ) -> bool {
@@ -2444,17 +2477,23 @@ fn condition_has_deferred_asof_reference_dependency(
     if let Some(child) = condition.get("not") {
         return condition_has_deferred_asof_reference_dependency(Some(child), request);
     }
-    condition
-        .get("field")
-        .and_then(Value::as_str)
-        .is_some_and(|field| field_has_deferred_asof_reference_dependency(field, request))
+    if condition.get("left").is_some() || condition.get("right").is_some() {
+        return false;
+    }
+    let left = condition.get("field").and_then(Value::as_str)
+        .is_some_and(|field| field_has_deferred_asof_reference_dependency(field, request));
+    let right = condition.get("right_field").map_or(true, |value| value.as_str()
+        .is_some_and(|field| field_has_deferred_asof_reference_dependency(field, request)));
+    let constant = condition.get("value").map_or(true, |value| value.is_number()
+        || value.as_object().is_some_and(|object| object.len() == 1 && object.get("param_ref").is_some_and(Value::is_string)));
+    left && right && constant
 }
 
 fn field_has_deferred_asof_reference_dependency(
     field_name: &str,
     request: &EngineRequestV2,
 ) -> bool {
-    let feature_id = request
+    let Some(feature_id) = request
         .strategy
         .decision_plan
         .computed_fields
@@ -2463,8 +2502,7 @@ fn field_has_deferred_asof_reference_dependency(
         .and_then(|field| field.get("evaluation_domain"))
         .filter(|domain| domain.get("kind").and_then(Value::as_str) == Some("reference_stream"))
         .and_then(|domain| domain.get("feature_id"))
-        .and_then(Value::as_str)
-        .unwrap_or(field_name);
+        .and_then(Value::as_str) else { return false; };
     request
         .data_requirements
         .external_features
@@ -2475,7 +2513,7 @@ fn field_has_deferred_asof_reference_dependency(
                     feature.alignment.policy_version,
                     ExternalFeatureAlignmentPolicyV1::AsofAvailableV1
                 )
-                && feature.alignment.carry_policy == "bounded_by_max_age"
+                && feature.alignment.valid_asof_selection()
                 && feature.alignment.order_cutoff.comparison
                     == EXTERNAL_FEATURE_ORDER_CUTOFF_COMPARISON
         })
@@ -2539,9 +2577,11 @@ fn collect_deferred_condition_fields(
     if let Some(child) = condition.get("not") {
         collect_deferred_condition_fields(child, request, fields);
     }
-    if let Some(field) = condition.get("field").and_then(Value::as_str) {
-        if field_has_deferred_asof_reference_dependency(field, request) {
-            fields.insert(field.to_string());
+    for key in ["field", "right_field"] {
+        if let Some(field) = condition.get(key).and_then(Value::as_str) {
+            if field_has_deferred_asof_reference_dependency(field, request) {
+                fields.insert(field.to_string());
+            }
         }
     }
 }
@@ -3291,6 +3331,78 @@ mod tests {
 
     fn request_v2_value() -> Value {
         fixture_requests().remove(0)
+    }
+
+    #[test]
+    fn month_end_calendar_request_fields_validate_and_preserve_the_wire_hash() {
+        let mut value = request_v2_value();
+        let legacy: EngineRequestV2 = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(legacy.computed_hash().unwrap(), legacy.request_hash);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        for field in ["calendar", "asset_calendars", "calendar_overrides"] {
+            assert!(serialized["data_requirements"].get(field).is_none());
+        }
+
+        let symbol = value["data_requirements"]["symbols"][0].as_str().unwrap().to_owned();
+        value["data_requirements"]["calendar"] = serde_json::json!("CRYPTO_24_7");
+        value["data_requirements"]["asset_calendars"] = serde_json::json!({&symbol: "XHKG"});
+        value["data_requirements"]["calendar_overrides"] = serde_json::json!({
+            "XHKG": {"extra_holidays": ["2024-09-30"]},
+            &symbol: {"extra_holidays": [], "extra_trading_days": ["2024-09-30"]},
+        });
+        let request: EngineRequestV2 = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap()["data_requirements"], value["data_requirements"]);
+        let calendars = crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements).unwrap();
+        let date = crate::exchange_calendar::parse_strict_iso_date("2024-09-30").unwrap();
+        assert_eq!(calendars[0].id().as_str(), "XHKG");
+        assert!(calendars[0].is_trading_day(date));
+
+        let mut request = request;
+        request.request_hash = request.computed_hash().unwrap();
+        request.validate().unwrap();
+    }
+
+    #[test]
+    fn month_end_calendar_request_rejects_invalid_fields() {
+        for (field, invalid, message) in [
+            ("calendar", serde_json::json!("NYSE"), "unsupported exchange calendar"),
+            ("asset_calendars", serde_json::json!({"NOT_IN_UNIVERSE": "XNYS"}), "unknown symbol"),
+            ("calendar_overrides", serde_json::json!({"XHKG": {"extra_holidays": ["2024-2-29"]}}), "invalid date"),
+        ] {
+            let mut value = request_v2_value();
+            value["data_requirements"][field] = invalid;
+            let request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+            let error = request.validate().unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+        for field in ["calendar", "asset_calendars", "calendar_overrides"] {
+            let mut value = request_v2_value();
+            value["data_requirements"][field] = Value::Null;
+            assert!(serde_json::from_value::<EngineRequestV2>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn asof_preopen_proves_both_reference_operands_and_rejects_execution_rhs() {
+        let mut value = fixture_requests().into_iter().find(|v| v["data_requirements"]["external_features"].as_array().is_some_and(|a| !a.is_empty())).unwrap();
+        let feature = value["data_requirements"]["external_features"][0]["feature_id"].as_str().unwrap().to_string();
+        value["data_requirements"]["external_features"][0]["alignment"]["policy_version"] = serde_json::json!("asof_available.v1");
+        value["data_requirements"]["external_features"][0]["alignment"]["carry_policy"] = serde_json::json!("bounded_by_max_age");
+        value["data_requirements"]["external_features"][0]["alignment"]["session_relation"] = serde_json::json!("latest_available_at_destination_cutoff");
+        value["strategy"]["decision_plan"]["computed_fields"] = serde_json::json!([
+            {"name":"left_ref","op":"math.multiply","source":feature,"value":1,"evaluation_domain":{"kind":"reference_stream","feature_id":feature}},
+            {"name":"right_ref","op":"math.multiply","source":feature,"value":1,"evaluation_domain":{"kind":"reference_stream","feature_id":feature}}
+        ]);
+        value["strategy"]["decision_plan"]["signals"] = serde_json::json!({"entry":{"field":"left_ref","op":"gt","right_field":"right_ref"}});
+        value["simulation"]["fill_model"]["actions"] = serde_json::json!([{"signal":"entry","offset_bars":0,"price":"open","action":"set_target_weights","weights":{"SPY":1}}]);
+        let mut request: EngineRequestV2 = serde_json::from_value(value).unwrap();
+        let action = &request.simulation.fill_model["actions"][0];
+        assert!(timeline_action_has_deferred_asof_reference_dependency(action, &request));
+        let fields = v3_deferred_reference_dependency_fields(&request);
+        assert_eq!(fields, BTreeSet::from(["left_ref".to_string(),"right_ref".to_string()]));
+        request.strategy.decision_plan.signals["entry"]["right_field"] = serde_json::json!("close");
+        let action = &request.simulation.fill_model["actions"][0];
+        assert!(!timeline_action_has_deferred_asof_reference_dependency(action, &request));
     }
 
     #[test]

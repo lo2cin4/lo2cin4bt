@@ -198,8 +198,32 @@ def publish_progress(
         structured(stage, message, validated)
 
 
+def prepared_progress_should_publish(event, last):
+    phase = event.get('phase')
+    if phase not in {'source_candidate_binding', 'source_candidate_materialization'}:
+        return True
+    prepared, total = event.get('candidate_prepared'), event.get('candidate_total')
+    if type(prepared) is not int or type(total) is not int or not 0 <= prepared <= total <= _MAX_UNIT_TOTAL or total == 0:
+        return last is None or last[0] != phase
+    if last == (phase, prepared):
+        return False
+    step = max(1, (total + 19) // 20)
+    return last is None or last[0] != phase or prepared in {1, total} or prepared % step == 0
+
+
 def native_backtest_work_progress(event):
     """Present completed native work prefixes without inventing finished candidates."""
+    phase = event.get('phase')
+    if phase in {'source_preparation_complete', 'source_candidate_binding', 'source_candidate_materialization'}:
+        message = {
+            'source_preparation_complete': 'Source data preparation complete',
+            'source_candidate_binding': 'Preparing candidate source bindings',
+            'source_candidate_materialization': 'Preparing candidate source data',
+        }[phase]
+        prepared, total = event.get('candidate_prepared'), event.get('candidate_total')
+        counts = ({'unit': 'candidate', 'current': prepared, 'total': total}
+                  if type(prepared) is int and type(total) is int and 0 <= prepared <= total <= _MAX_UNIT_TOTAL and total > 0 else {})
+        return dict(substep='engine_prepare', substep_current=1, status='running', message=message, **counts)
     if event.get('phase') in {'source_replay', 'source_preparation_work'}:
         parts = [str(event[key]) for key in ('phase', 'operation_phase', 'operation', 'state', 'table_id') if event.get(key) is not None]
         rows = event.get('rows_processed')

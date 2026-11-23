@@ -55,9 +55,16 @@ def test_cash_wfa_admission_uses_bounded_full_and_rejects_unsupported():
 
     loaded = ConfigLoader().load_config(str(REPO_ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
     assert loaded is not None
-    request = WalkForwardEngine.admission_request(loaded.backtester_config["strategy_run_config"], loaded.wfa_config)
+    from backtester.EngineRequest_backtester import build_engine_request
+
+    config = loaded.backtester_config["strategy_run_config"]
+    admission = WalkForwardEngine.admission_request(config, loaded.wfa_config)
+    assert admission["workflow"]["run_scope"] == "single"
+    assert admission["workflow"]["window"] is None
+    window = {"history_start": "2024-01-02", "start": "2024-01-03", "end": "2024-01-04"}
+    request = build_engine_request(config, run_scope="validation_train_window", window=window)
     assert request["workflow"]["run_scope"] == "validation_train_window"
-    assert request["workflow"]["window"]["start"]
+    assert request["workflow"]["window"] == window
     assert _preflight(engine_request=request, requested_materialization="full").result_materialization == "full"
     for change in ("summary", "schema", "scope", "asof", "profile", "timing"):
         altered = deepcopy(request)
@@ -71,7 +78,7 @@ def test_cash_wfa_admission_uses_bounded_full_and_rejects_unsupported():
         if change == "asof":
             altered["data_requirements"]["external_features"] = [{"alignment": {"policy_version": "asof_available.v1"}}]
         if change == "profile":
-            altered["strategy"]["strategy_profile_id"] = "pair_spread_portfolio"
+            altered["strategy"]["strategy_profile_id"] = "unknown_test_profile"
         if change == "timing":
             altered["simulation"]["cash_quantity_capability"]["execution_timing"]["mode"] = "scheduled_bar_proxy"
         with pytest.raises(ExecutionCapabilityPreflightError):

@@ -10,6 +10,11 @@ fn request() -> EngineRequestV2 {
     let mut r: EngineRequestV2 = serde_json::from_value(fixtures["requests"][0].clone()).unwrap();
     r.simulation.account.base_currency = "USDT".into();
     r.simulation.account.starting_balance = 1000.0;
+    r.simulation.account.starting_balance_atoms = None;
+    r.simulation.account.dividend_settlement_policy = None;
+    r.simulation.account.dividend_reinvestment_policy = None;
+    r.simulation.cash_quantity_capability = None;
+    r.simulation.instrument_terms = None;
     r.data_requirements.symbols = vec!["QQQ".into()];
     r.request_hash = r.computed_hash().unwrap();
     r

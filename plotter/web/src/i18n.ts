@@ -187,7 +187,7 @@ const copy = {
     'nav.walkForward': '前向分析 (WFA)',
     'sidebarCta.label': 'lo2cin4 會籍與社群',
     'sidebarCta.question': '想學會如何開發策略？',
-    'sidebarCta.copy': '加入限量攞錢終身會籍，與其他交易員一同進步。',
+    'sidebarCta.copy': '了解政府資助線下量化課程。',
     'sidebarCta.membership': '立即了解',
     'sidebarCta.community': 'Telegram / Discord 免費群組交流',
     'language.en': 'EN',

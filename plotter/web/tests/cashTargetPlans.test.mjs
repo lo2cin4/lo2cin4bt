@@ -6,16 +6,22 @@ import test from 'node:test'
 import ts from 'typescript'
 import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
-import {cashTargetPlans,cashPlanReason,sampleCashTargetPlans} from '../src/components/cashTargetPlanModel.ts'
+import {cashTargetPlans,cashPlanReason,cashPlanTime,sampleCashTargetPlans,cashTargetPlanTraces} from '../src/components/cashTargetPlanModel.ts'
 const source=readFileSync(new URL('../src/components/CashTargetPlans.tsx',import.meta.url),'utf8')
 const wrapper=({children,title,subtitle})=>React.createElement('section',null,title,subtitle,children)
 let state=[],plotted=[],advanced=null
 const context={exports:{},React,require:name=>name==='react'?{useMemo:fn=>fn(),useState:initial=>[state.length?state.shift():initial,()=>{}]}:
-  name==='./cashTargetPlanModel'?{cashTargetPlans,cashPlanReason,sampleCashTargetPlans}:name==='./SectionCard'?{SectionCard:wrapper}:
+  name==='./cashTargetPlanModel'?{cashTargetPlans,cashPlanReason,cashPlanTime,sampleCashTargetPlans,cashTargetPlanTraces}:name==='./SectionCard'?{SectionCard:wrapper}:
   name==='./InfoHint'?{InfoHint:()=>'?'}:name==='./LazyPlot'?{Plot:props=>{plotted=props.data;return null}}:name==='../chartTheme'?{makeChartLayout:value=>value,plotConfig:{}}:{ResultSource:({data})=>{advanced=data;return null}}}
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,context)
 const render=(audit,verified=true,page=1,size=10)=>{state=[page,size];return renderToStaticMarkup(React.createElement(context.exports.CashTargetPlans,{audit,verified,language:'zh-Hant'}))}
 const rowCount=html=>(html.match(/<tbody>[\s\S]*?<\/tbody>/)?.[0].match(/<tr>/g)||[]).length
+
+test('table displays saved time with timezone without inventing missing time',()=>{
+  const html=render([{session:'2015-01-16',prepared_at:'1421418600000000000',target_weights:{GLD:.5,TLT:.5}},{session:'2015-01-16',target_weights:{QQQ:1}}])
+  assert.match(html,/14:30 UTC/)
+  assert.equal(rowCount(html),2)
+})
 
 test('planning-only grouping preserves distinct same-session targets and bounds table DOM',()=>{
   const audit=[{session:'2026-01-01',reason:'entry',target_weights:{A:1,B:0},selection:{selected_assets:['A']}},

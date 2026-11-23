@@ -939,6 +939,8 @@ fn reference_mapping_and_availability_identity_are_explicit_and_preserved() {
 fn connector_does_not_own_ohlcv_quality_policy() {
     let temp = tempfile::tempdir().unwrap();
     let input = execution_input(&temp, 2);
+    // Cross-field OHLCV envelope policy (high < low/open/close) remains owned
+    // by the downstream kernel, so positive finite inverted high still passes.
     write_wide(
         &temp.path().join("high.csv"),
         &[
@@ -948,8 +950,16 @@ fn connector_does_not_own_ohlcv_quality_policy() {
         ],
         "AAA",
     );
+
+    let result = run_csv_market_data_ingress(input).unwrap();
+    assert_eq!(result.row_count, 3);
+
+    // Scalar domain invariants (negative volume, NaN/Inf, <=0 price) fail closed
+    // at the CSV connector boundary just like Parquet/Binance/Coinbase ingress (H11).
+    let neg_temp = tempfile::tempdir().unwrap();
+    let neg_input = execution_input(&neg_temp, 2);
     write_wide(
-        &temp.path().join("volume.csv"),
+        &neg_temp.path().join("volume.csv"),
         &[
             ("2024-03-08", "-10"),
             ("2024-03-11", "-20"),
@@ -957,9 +967,11 @@ fn connector_does_not_own_ohlcv_quality_policy() {
         ],
         "AAA",
     );
-
-    let result = run_csv_market_data_ingress(input).unwrap();
-    assert_eq!(result.row_count, 3);
+    let err = run_csv_market_data_ingress(neg_input).unwrap_err();
+    assert!(
+        err.to_string().contains("csv_volume_invalid"),
+        "expected csv_volume_invalid for negative volume, got: {err}"
+    );
 }
 
 #[test]

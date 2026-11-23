@@ -76,17 +76,18 @@ def validate_authoring(config: Mapping[str, Any]) -> bool:
 
 
 def _verify_source_file(receipt: Mapping[str, Any], verified: dict | None = None) -> str:
-    from runtime_contracts.windows_path_io import io_path
+    from runtime_contracts.windows_path_io import assert_no_symlink_ancestry, io_path
 
-    path = Path(str(receipt.get("path") or "")).resolve(strict=True)
+    raw_path = str(receipt.get("path") or "")
+    path = assert_no_symlink_ancestry(
+        raw_path,
+        error_message="stock_source_binding_file_hash_differs",
+    )
     digest = str(receipt.get("sha256") or "")
     key = (path, digest)
     if verified is not None and key in verified:
         return verified[key]
-    if (
-        path.is_symlink()
-        or hashlib.sha256(Path(io_path(path)).read_bytes()).hexdigest() != digest
-    ):
+    if hashlib.sha256(Path(io_path(path)).read_bytes()).hexdigest() != digest:
         raise ValueError("stock_source_binding_file_hash_differs")
     if verified is not None:
         verified[key] = digest

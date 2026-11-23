@@ -15,12 +15,7 @@ pub(super) fn new_scratch_owner_token(bundle_id: &str) -> Result<String, String>
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-pub(super) fn recover_stale_scratch(temp_root: &Path) -> Result<usize, String> {
-    // Recovery scans the shared OS temp root.  The per-directory owner lock
-    // protects one scratch directory, but two workers can otherwise both
-    // enumerate and release that lock before deleting the same files.  A
-    // fixed lock in the shared root serializes the scan/delete transaction;
-    // the owner lock remains the authority check for each directory.
+pub(super) fn lock_scratch_global(temp_root: &Path) -> Result<File, String> {
     let global_lock_path = temp_root.join(SCRATCH_GLOBAL_LOCK_NAME);
     let global_lock = OpenOptions::new()
         .read(true)
@@ -32,17 +27,33 @@ pub(super) fn recover_stale_scratch(temp_root: &Path) -> Result<usize, String> {
     global_lock
         .lock_exclusive()
         .map_err(|error| format!("scratch recovery lock: {error}"))?;
-    let result = recover_stale_scratch_locked(temp_root);
-    let unlock_result = FileExt::unlock(&global_lock);
+    Ok(global_lock)
+}
+
+pub(super) fn unlock_scratch_global(global_lock: File) -> Result<(), String> {
+    FileExt::unlock(&global_lock).map_err(|error| format!("scratch recovery unlock: {error}"))?;
     drop(global_lock);
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn recover_stale_scratch(temp_root: &Path) -> Result<usize, String> {
+    // Recovery scans the shared OS temp root.  The per-directory owner lock
+    // protects one scratch directory, but two workers can otherwise both
+    // enumerate and release that lock before deleting the same files.  A
+    // fixed lock in the shared root serializes the scan/delete transaction;
+    // the owner lock remains the authority check for each directory.
+    let global_lock = lock_scratch_global(temp_root)?;
+    let result = recover_stale_scratch_locked(temp_root);
+    let unlock_result = unlock_scratch_global(global_lock);
     match (result, unlock_result) {
         (Ok(recovered), Ok(())) => Ok(recovered),
         (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(format!("scratch recovery unlock: {error}")),
+        (Ok(_), Err(error)) => Err(error),
     }
 }
 
-fn recover_stale_scratch_locked(temp_root: &Path) -> Result<usize, String> {
+pub(super) fn recover_stale_scratch_locked(temp_root: &Path) -> Result<usize, String> {
     let mut recovered = 0usize;
     let mut inspected = 0usize;
     for entry in std::fs::read_dir(temp_root)
@@ -147,19 +158,23 @@ fn recover_stale_scratch_locked(temp_root: &Path) -> Result<usize, String> {
             continue;
         }
         drop(marker_file);
-        FileExt::unlock(&lock)
-            .map_err(|error| format!("stale scratch lock cannot be released: {error}"))?;
-        drop(lock);
-        for child_name in file_names {
+        for child_name in file_names.iter().filter(|name| name.as_str() != "owner.lock") {
             match std::fs::remove_file(directory.join(child_name)) {
                 Ok(()) => {}
-                // Another owner-valid recovery worker may have completed this
-                // exact cleanup after we released the owner lock.  ENOENT is
-                // therefore idempotent here; all other errors remain visible.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(format!("stale scratch file cannot be removed: {error}"));
                 }
+            }
+        }
+        FileExt::unlock(&lock)
+            .map_err(|error| format!("stale scratch lock cannot be released: {error}"))?;
+        drop(lock);
+        match std::fs::remove_file(directory.join("owner.lock")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("stale scratch file cannot be removed: {error}"));
             }
         }
         match std::fs::remove_dir(&directory) {
@@ -439,19 +454,26 @@ pub(super) fn seal_sidecar_is_active(sidecar: &Path) -> Result<bool, String> {
 
 pub(super) fn cleanup_seal_sidecar(sidecar: &Path) -> Result<(), String> {
     for name in [
-        SEAL_INITIAL_MARKER_NAME,
         SEAL_READY_MARKER_NAME,
-        SEAL_INITIAL_MARKER_TEMP_NAME,
         SEAL_READY_MARKER_TEMP_NAME,
+        SEAL_INITIAL_MARKER_NAME,
+        SEAL_INITIAL_MARKER_TEMP_NAME,
         "owner.lock",
     ] {
         let path = sidecar.join(name);
-        if path.try_exists().unwrap_or(false) {
-            std::fs::remove_file(path)
-                .map_err(|error| format!("seal sidecar recovery cleanup: {error}"))?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("seal sidecar recovery cleanup: {error}"));
+            }
         }
     }
-    std::fs::remove_dir(sidecar).map_err(|error| format!("seal sidecar recovery cleanup: {error}"))
+    match std::fs::remove_dir(sidecar) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("seal sidecar recovery cleanup: {error}")),
+    }
 }
 
 pub(super) fn cleanup_final_seal_markers(final_root: &Path) -> Result<(), String> {

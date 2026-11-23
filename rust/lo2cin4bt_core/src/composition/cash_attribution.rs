@@ -75,6 +75,23 @@ fn validate(
     Ok(())
 }
 
+fn classify_cycle_scope(
+    cycle: &AttributionCycle,
+    start: i64,
+    end: i64,
+    exclude_entry_at_start: bool,
+) -> &'static str {
+    if cycle.exit_time_ms.is_none_or(|exit| exit > end) {
+        "open_at_end"
+    } else if cycle.entry_time_ms < start
+        || (exclude_entry_at_start && cycle.entry_time_ms == start)
+    {
+        "boundary_closed"
+    } else {
+        "closed"
+    }
+}
+
 pub(super) fn attribute(
     input: &CompositionInput,
     aligned: &Alignment,
@@ -188,15 +205,7 @@ fn attribute_with_boundary(
         for c in seen {
             let cycle = &ledger.cycles[c];
             let a = amounts[c];
-            let scope = if cycle.exit_time_ms.is_none_or(|exit| exit > end) {
-                "open_at_end"
-            } else if cycle.entry_time_ms < start
-                || (exclude_entry_at_start && cycle.entry_time_ms == start)
-            {
-                "boundary_closed"
-            } else {
-                "closed"
-            };
+            let scope = classify_cycle_scope(cycle, start, end, exclude_entry_at_start);
             trades.push(AttributedTrade {
                 source_index: s,
                 trade_id: cycle.trade_id.clone(),
@@ -314,6 +323,25 @@ pub(super) fn period_rows(
     rows: &[CompositionRow],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<PeriodCashAttributionRow>, CompositionError> {
+    period_rows_with_boundary(input, aligned, rows, false, cancelled)
+}
+
+pub(super) fn period_rows_analysis(
+    input: &CompositionInput,
+    aligned: &Alignment,
+    rows: &[CompositionRow],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<PeriodCashAttributionRow>, CompositionError> {
+    period_rows_with_boundary(input, aligned, rows, true, cancelled)
+}
+
+fn period_rows_with_boundary(
+    input: &CompositionInput,
+    aligned: &Alignment,
+    rows: &[CompositionRow],
+    exclude_entry_at_start: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<PeriodCashAttributionRow>, CompositionError> {
     let start = aligned.times[0];
     let end = *aligned.times.last().expect("nonempty alignment");
     let mut output = Vec::new();
@@ -361,13 +389,7 @@ pub(super) fn period_rows(
                     time_ms: rows[interval].time_ms,
                     source_index,
                     trade_id: Some(cycle.trade_id.clone()),
-                    scope: if cycle.entry_time_ms <= start {
-                        "boundary"
-                    } else if cycle.exit_time_ms.is_none_or(|time| time > end) {
-                        "open_at_end"
-                    } else {
-                        "closed"
-                    },
+                    scope: classify_cycle_scope(cycle, start, end, exclude_entry_at_start),
                     gross_pnl: gross,
                     source_trade_cost: trade_cost,
                     source_borrow_cost: borrow_cost,

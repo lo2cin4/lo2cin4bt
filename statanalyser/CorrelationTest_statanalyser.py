@@ -44,14 +44,15 @@ flowchart TD
 - 專案 README
 """
 
+import math
 from typing import Dict
 
 import numpy as np
 import pandas as pd
 from rich.table import Table
+from scipy.stats import pearsonr, rankdata, spearmanr
 
 from utils import show_info, show_step_panel, show_warning
-from scipy.stats import pearsonr, spearmanr
 
 from .Base_statanalyser import BaseStatAnalyser
 
@@ -104,23 +105,36 @@ class CorrelationTest(BaseStatAnalyser):
 
     def _cal_maxCCC(self, X: np.ndarray, Y: np.ndarray) -> float:
         """
-        計算 Chatterjee 相關系數 (ξ) 的簡潔實現
+        計算 Chatterjee 相關系數 (ξ)，依 Chatterjee (2021) Eq. (1.2) 處理結值（ties）與常數序列。
 
         Args:
             X: 第一個變數的數組
             Y: 第二個變數的數組
 
         Returns:
-            Chatterjee 相關系數值 (0 到 1 之間)
+            Chatterjee 相關系數值（常數序列回傳 0.0）
         """
+        x_arr = np.asarray(X, dtype=float)
+        y_arr = np.asarray(Y, dtype=float)
+        n = len(x_arr)
+        if n < 2 or len(y_arr) != n:
+            return 0.0
+        if not (np.all(np.isfinite(x_arr)) and np.all(np.isfinite(y_arr))):
+            return 0.0
+        if np.all(x_arr == x_arr[0]) or np.all(y_arr == y_arr[0]):
+            return 0.0
 
-        def _CCC(X, Y):
-            Y_sort_by_X = Y[np.argsort(X)]
-            Y_ranks = np.argsort(np.argsort(Y_sort_by_X))
-            ccc = 1 - 3 * np.abs(np.diff(Y_ranks)).sum() / (len(Y) ** 2 - 1)
-            return ccc
+        def _ccc(a: np.ndarray, b: np.ndarray) -> float:
+            b_sorted = b[np.argsort(a, kind="mergesort")]
+            r_ranks = rankdata(b_sorted, method="max")
+            l_ranks = rankdata(-b_sorted, method="max")
+            denom = 2.0 * float(np.sum(l_ranks * (n - l_ranks)))
+            if denom <= 0.0:
+                return 0.0
+            numer = float(n) * float(np.sum(np.abs(np.diff(r_ranks))))
+            return float(1.0 - numer / denom)
 
-        return max(_CCC(X, Y), _CCC(Y, X))
+        return float(max(_ccc(x_arr, y_arr), _ccc(y_arr, x_arr)))
 
     def analyze(self) -> Dict:
         # NOTE: translated to English.
@@ -146,6 +160,7 @@ class CorrelationTest(BaseStatAnalyser):
         )
         correlation_results = {}
         skipped_lags = []
+        skipped_lag_counts: dict[int, int] = {}
         for lag in self.lags:
             return_series = (
                 self.data[self.return_col]
@@ -157,6 +172,7 @@ class CorrelationTest(BaseStatAnalyser):
             ).dropna()
             if len(temp_df) < 30:
                 skipped_lags.append(lag)
+                skipped_lag_counts[lag] = len(temp_df)
                 continue
             try:
                 pearson_corr, pearson_p = pearsonr(temp_df["factor"], temp_df["return"])
@@ -175,14 +191,16 @@ class CorrelationTest(BaseStatAnalyser):
                 }
             except ValueError:
                 skipped_lags.append(lag)
+                skipped_lag_counts[lag] = len(temp_df)
                 continue
         # NOTE: translated to English.
         for lag in skipped_lags:
             if lag in correlation_results:
                 continue
+            valid_pairs = skipped_lag_counts.get(lag, 0)
             show_warning(
                 "STATANALYSER",
-                f"滯後期 {lag} 日的數據不足（{len(self.data) if lag == 0 else len(self.data) - lag} 筆，需至少 30 筆），跳過此滯後期。",
+                f"滯後期 {lag} 日的數據不足（{valid_pairs} 筆，需至少 30 筆），跳過此滯後期。",
             )
         # NOTE: translated to English.
         corr_df = pd.DataFrame(correlation_results).T.round(4)
@@ -205,17 +223,34 @@ class CorrelationTest(BaseStatAnalyser):
         console.print(table)
         # NOTE: translated to English.
         best_lag = None
-        best_spearman = 0
+        best_spearman_val: float | None = None
         for lag, vals in correlation_results.items():
-            if abs(vals["Spearman"]) > abs(best_spearman):
-                best_spearman = vals["Spearman"]
+            raw_spearman = vals.get("Spearman")
+            try:
+                spearman_num = float(raw_spearman)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(spearman_num):
+                continue
+            if best_spearman_val is None or abs(spearman_num) > abs(best_spearman_val):
+                best_spearman_val = spearman_num
                 best_lag = lag
+        best_spearman = 0.0 if best_spearman_val is None else best_spearman_val
+
         best_chatterjee_lag = None
-        best_chatterjee = 0
+        best_chatterjee_val: float | None = None
         for lag, vals in correlation_results.items():
-            if vals["Chatterjee"] > best_chatterjee:
-                best_chatterjee = vals["Chatterjee"]
+            raw_chatterjee = vals.get("Chatterjee")
+            try:
+                chatterjee_num = float(raw_chatterjee)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(chatterjee_num):
+                continue
+            if best_chatterjee_val is None or chatterjee_num > best_chatterjee_val:
+                best_chatterjee_val = chatterjee_num
                 best_chatterjee_lag = lag
+        best_chatterjee = 0.0 if best_chatterjee_val is None else best_chatterjee_val
         # NOTE: translated to English.
         summary = ""
         if best_lag is None:
@@ -238,11 +273,12 @@ class CorrelationTest(BaseStatAnalyser):
                 summary += f"因子具有{strength}預測能力（最佳 Spearman = {best_spearman:.4f} @ lag={best_lag}, p 值={spearman_p:.4f}，統計{significance}）\n"
             # NOTE: translated to English.
             if best_chatterjee is not None:
-                if abs(best_chatterjee) < 0.2:
+                c_strength = max(0.0, best_chatterjee)
+                if c_strength < 0.2:
                     c_level = "極弱"
-                elif abs(best_chatterjee) < 0.4:
+                elif c_strength < 0.4:
                     c_level = "較弱"
-                elif abs(best_chatterjee) < 0.7:
+                elif c_strength < 0.7:
                     c_level = "中等"
                 else:
                     c_level = "強"

@@ -324,16 +324,110 @@ class AppBatchScheduler:
                 )
                 threading.Thread(
                     target=self._run_job,
-                    args=(next_ref["batch_id"], job["job_id"]),
+                    args=(next_ref["batch_id"], job["job_id"], int(job["weight"])),
                     daemon=True,
                 ).start()
 
-    def _run_job(self, batch_id: str, job_id: str) -> None:
-        job = self._locate_job(batch_id, job_id)
-        if job is None:
-            return
+    def _finalize_canceled_job(
+        self,
+        batch_id: str,
+        job_id: str,
+        *,
+        fallback_message: str,
+        explicit_run_id: str = "",
+    ) -> None:
+        with self._lock:
+            live_job = self._locate_job(batch_id, job_id)
+            if live_job is None:
+                return
+            now = self._now_iso()
+            cancellation_message = self._cancellation_message(
+                live_job,
+                fallback=fallback_message,
+                now=now,
+            )
+            self._record_stage_duration(live_job, now)
+            module = live_job.get("module")
+            replay_plan = live_job.get("replay_plan")
+            cleanup_run_id = explicit_run_id or str(live_job.get("run_id") or "")
+
+        cleanup_log = ""
+        cleanup_warning = ""
+        if module == "selected_replay":
+            from app.runtime.selected_replay import SelectedReplayService, _read_json
+
+            try:
+                if replay_plan is None:
+                    raise ValueError("selected replay plan is missing")
+                if (
+                    _read_json(replay_plan.stage_dir / "status.json").get("status")
+                    == "active"
+                ):
+                    SelectedReplayService(self.registry).cancel(
+                        replay_plan, reason=cancellation_message
+                    )
+            except Exception as close_error:
+                with self._lock:
+                    live_job = self._locate_job(batch_id, job_id)
+                    if live_job is not None:
+                        live_job.update(
+                            status="failed",
+                            stage="failed",
+                            stage_message=str(close_error),
+                            error=str(close_error),
+                            updated_at=now,
+                            completed_at=now,
+                        )
+                        self._append_job_log(live_job, "failed", str(close_error))
+                        self._append_event(
+                            batch_id,
+                            "job_finished",
+                            {"job_id": job_id, "status": "failed"},
+                        )
+                return
+        elif cleanup_run_id:
+            try:
+                removed_paths = self.registry.delete_run_artifacts(cleanup_run_id)
+                if removed_paths:
+                    cleanup_log = (
+                        f"Removed {len(removed_paths)} partial run artifact path(s) "
+                        f"for {cleanup_run_id}"
+                    )
+            except Exception as cleanup_exc:
+                cleanup_warning = (
+                    f"Partial run artifact cleanup failed for {cleanup_run_id}: {cleanup_exc}"
+                )
+
+        with self._lock:
+            live_job = self._locate_job(batch_id, job_id)
+            if live_job is None:
+                return
+            if module != "selected_replay" and cleanup_run_id:
+                live_job["run_id"] = None
+            live_job["status"] = "canceled"
+            live_job["stage"] = "canceled"
+            live_job["stage_message"] = cancellation_message
+            live_job["error"] = None
+            live_job["updated_at"] = now
+            live_job["completed_at"] = now
+            self._append_job_log(live_job, "canceled", cancellation_message)
+            if cleanup_log:
+                self._append_job_log(live_job, "canceled", cleanup_log)
+            if cleanup_warning:
+                self._append_job_log(live_job, "warning", cleanup_warning)
+            self._append_event(
+                batch_id,
+                "job_canceled",
+                {"job_id": job_id, "message": cancellation_message},
+            )
+
+    def _run_job(
+        self, batch_id: str, job_id: str, job_weight: int | None = None
+    ) -> None:
         heartbeat_stop = threading.Event()
         registry_entry: Dict[str, Any] = {}
+        weight = int(job_weight) if job_weight is not None else 0
+        progress_tracker = ProgressTracker()
 
         def heartbeat() -> None:
             while not heartbeat_stop.wait(5.0):
@@ -383,19 +477,23 @@ class AppBatchScheduler:
         # Keep the existing two-argument callback contract for runtime modules;
         # newer stages can opt into the versioned structured channel.
         emit.progress = publish_progress  # type: ignore[attr-defined]
-        progress_tracker = ProgressTracker()
         emit.progress_tracker = progress_tracker  # type: ignore[attr-defined]
 
         try:
-            threading.Thread(target=heartbeat, daemon=True).start()
             with self._lock:
-                live_job = self._locate_job(batch_id, job_id)
-                if live_job is None or live_job.get("cancel_requested"):
+                job = self._locate_job(batch_id, job_id)
+                if job is None:
+                    return
+                if job_weight is None:
+                    weight = int(job["weight"])
+                if job.get("cancel_requested"):
                     raise BatchCancellationRequested("Canceled by user request")
-            module = str(job["module"])
-            config_path = str(job["config_path"])
+                module = str(job["module"])
+                config_path = str(job["config_path"])
+                replay_plan = job.get("replay_plan")
+            threading.Thread(target=heartbeat, daemon=True).start()
             if module == 'selected_replay':
-                result = self.runtime.run_selected_replay(job['replay_plan'], emit)
+                result = self.runtime.run_selected_replay(replay_plan, emit)
                 payload_module = None
             elif module == "autorunner":
                 result = self.runtime.run_autorunner_config(config_path, emit)
@@ -485,96 +583,53 @@ class AppBatchScheduler:
                         {"job_id": job_id, "run_id": run_id, "status": status},
                     )
         except BatchCancellationRequested as exc:
-            with self._lock:
-                live_job = self._locate_job(batch_id, job_id)
-                if live_job is not None:
-                    now = self._now_iso()
-                    cancellation_message = self._cancellation_message(
-                        live_job,
-                        fallback=str(exc),
-                        now=now,
-                    )
-                    self._record_stage_duration(live_job, now)
-                    cleanup_run_id = exc.run_id or str(live_job.get("run_id") or "")
-                    cleanup_log = ""
-                    if live_job.get("module") == "selected_replay":
-                        from app.runtime.selected_replay import SelectedReplayService, _read_json
-                        plan = live_job["replay_plan"]
-                        try:
-                            if _read_json(plan.stage_dir / "status.json").get("status") == "active":
-                                SelectedReplayService(self.registry).cancel(
-                                    plan, reason=cancellation_message
-                                )
-                        except Exception as close_error:
-                            live_job.update(status="failed", stage="failed",
-                                            stage_message=str(close_error), error=str(close_error),
-                                            updated_at=now, completed_at=now)
-                            self._append_job_log(live_job, "failed", str(close_error))
-                            self._append_event(batch_id, "job_finished", {
-                                "job_id": job_id, "status": "failed"
-                            })
-                            return
-                    elif cleanup_run_id:
-                        removed_paths = self.registry.delete_run_artifacts(
-                            cleanup_run_id
-                        )
-                        live_job["run_id"] = None
-                        if removed_paths:
-                            cleanup_log = (
-                                f"[canceled] Removed {len(removed_paths)} partial run artifact path(s) "
-                                f"for {cleanup_run_id}"
-                            )
-                    live_job["status"] = "canceled"
-                    live_job["stage"] = "canceled"
-                    live_job["stage_message"] = cancellation_message
-                    live_job["error"] = None
-                    live_job["updated_at"] = now
-                    live_job["completed_at"] = now
-                    self._append_job_log(
-                        live_job, "canceled", cancellation_message
-                    )
-                    if cleanup_log:
-                        self._append_job_log(
-                            live_job,
-                            "canceled",
-                            cleanup_log.removeprefix("[canceled] "),
-                        )
-                    self._append_event(
-                        batch_id,
-                        "job_canceled",
-                        {"job_id": job_id, "message": cancellation_message},
-                    )
+            self._finalize_canceled_job(
+                batch_id,
+                job_id,
+                fallback_message=str(exc),
+                explicit_run_id=exc.run_id or "",
+            )
         except Exception as exc:
             with self._lock:
                 live_job = self._locate_job(batch_id, job_id)
-                if live_job is not None:
-                    now = self._now_iso()
-                    self._record_stage_duration(live_job, now)
-                    live_job["status"] = "failed"
-                    live_job["stage"] = "failed"
-                    live_job["stage_message"] = str(exc)
-                    if isinstance(live_job.get("progress"), dict):
-                        progress_event = dict(live_job["progress"])
-                        if progress_tracker.last_successful_substep:
-                            progress_event["last_successful_substep"] = (
-                                progress_tracker.last_successful_substep
-                            )
-                        live_job["progress"] = {
-                            **progress_event,
-                            "status": "failed",
-                            "failure_substep": progress_event.get("failure_substep")
-                            or progress_event.get("substep"),
-                            "message": str(exc),
-                        }
-                    live_job["error"] = str(exc)
-                    live_job["updated_at"] = now
-                    live_job["completed_at"] = now
-                    self._append_job_log(live_job, "failed", str(exc))
-                    self._append_event(
-                        batch_id,
-                        "job_failed",
-                        {"job_id": job_id, "error": str(exc)},
-                    )
+                cancel_requested = bool(live_job and live_job.get("cancel_requested"))
+            if cancel_requested:
+                self._finalize_canceled_job(
+                    batch_id,
+                    job_id,
+                    fallback_message=str(exc) or "Canceled by user request",
+                )
+            else:
+                with self._lock:
+                    live_job = self._locate_job(batch_id, job_id)
+                    if live_job is not None:
+                        now = self._now_iso()
+                        self._record_stage_duration(live_job, now)
+                        live_job["status"] = "failed"
+                        live_job["stage"] = "failed"
+                        live_job["stage_message"] = str(exc)
+                        if isinstance(live_job.get("progress"), dict):
+                            progress_event = dict(live_job["progress"])
+                            if progress_tracker.last_successful_substep:
+                                progress_event["last_successful_substep"] = (
+                                    progress_tracker.last_successful_substep
+                                )
+                            live_job["progress"] = {
+                                **progress_event,
+                                "status": "failed",
+                                "failure_substep": progress_event.get("failure_substep")
+                                or progress_event.get("substep"),
+                                "message": str(exc),
+                            }
+                        live_job["error"] = str(exc)
+                        live_job["updated_at"] = now
+                        live_job["completed_at"] = now
+                        self._append_job_log(live_job, "failed", str(exc))
+                        self._append_event(
+                            batch_id,
+                            "job_failed",
+                            {"job_id": job_id, "error": str(exc)},
+                        )
         finally:
             heartbeat_stop.set()
             receipt = None
@@ -595,7 +650,7 @@ class AppBatchScheduler:
                             "primary_completed_at": registry_entry.get("completed_at"),
                             "stage_durations": dict(live_job.get("stage_durations") or {}),
                         }
-                self._active_weight = max(0, self._active_weight - int(job["weight"]))
+                self._active_weight = max(0, self._active_weight - weight)
                 self._refresh_batch_status(batch_id)
                 self._prune_terminal_batches_locked()
                 self._condition.notify_all()

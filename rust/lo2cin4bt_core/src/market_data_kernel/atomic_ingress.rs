@@ -126,10 +126,14 @@ pub(super) fn validate_atomic_ingress_descriptor(
     let root = Path::new(&artifact.artifact_root);
     let relative = Path::new(&artifact.artifact_relative_path);
     if !root.is_absolute()
+        || relative.as_os_str().is_empty()
         || relative.is_absolute()
-        || relative
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
     {
         return Err("atomic ingress artifact path is not contained by its root".to_string());
     }
@@ -306,9 +310,10 @@ fn validate_manifest_request_coverage(
     Ok(())
 }
 pub(super) fn atomic_ingress_parquet_rows(path: &Path) -> Result<usize, String> {
-    let file = File::open(path).map_err(|error| format!("atomic ingress open: {error}"))?;
+    let file = open_preflighted_parquet_with_id(path, "atomic_ingress")?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|error| format!("atomic ingress parquet metadata: {error}"))?;
+    validate_parquet_row_group_budgets_with_id(builder.metadata().row_groups(), "atomic_ingress")?;
     usize::try_from(builder.metadata().file_metadata().num_rows())
         .map_err(|_| "atomic ingress row_count exceeds platform limits".to_string())
 }
@@ -387,29 +392,8 @@ pub(super) fn write_atomic_session_windows(
     session_kind: &str,
     windows: &[Value],
 ) -> Result<(), String> {
-    if windows.is_empty() || windows.len() > MAX_BATCH_ROWS {
+    if windows.is_empty() {
         return Err("atomic ingress session window batch is invalid".to_string());
-    }
-    let labels: Vec<String> = windows
-        .iter()
-        .map(|item| {
-            item.get("session_label")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| "atomic ingress session_label is required".to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    let opens: Vec<i64> = windows
-        .iter()
-        .map(|item| atomic_window_timestamp(item, "open_timestamp"))
-        .collect::<Result<_, _>>()?;
-    let closes: Vec<i64> = windows
-        .iter()
-        .map(|item| atomic_window_timestamp(item, "close_timestamp"))
-        .collect::<Result<_, _>>()?;
-    if opens.iter().zip(&closes).any(|(open, close)| close <= open) {
-        return Err("atomic ingress session window is not ordered".to_string());
     }
     let schema = Arc::new(Schema::new(vec![
         Field::new("calendar_id", DataType::Utf8, false),
@@ -426,18 +410,6 @@ pub(super) fn write_atomic_session_windows(
         ),
         Field::new("session_kind", DataType::Utf8, false),
     ]));
-    let count = windows.len();
-    let batch = RecordBatch::try_new(
-        Arc::clone(&schema),
-        vec![
-            Arc::new(StringArray::from(vec![calendar_id; count])) as ArrayRef,
-            Arc::new(StringArray::from(labels)) as ArrayRef,
-            Arc::new(TimestampNanosecondArray::from(opens).with_timezone("UTC")) as ArrayRef,
-            Arc::new(TimestampNanosecondArray::from(closes).with_timezone("UTC")) as ArrayRef,
-            Arc::new(StringArray::from(vec![session_kind; count])) as ArrayRef,
-        ],
-    )
-    .map_err(|error| format!("atomic ingress session batch: {error}"))?;
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -446,11 +418,43 @@ pub(super) fn write_atomic_session_windows(
     let properties = WriterProperties::builder()
         .set_max_row_group_row_count(Some(MAX_BATCH_ROWS))
         .build();
-    let mut writer = ArrowWriter::try_new(file, schema, Some(properties))
+    let mut writer = ArrowWriter::try_new(file, Arc::clone(&schema), Some(properties))
         .map_err(|error| format!("atomic ingress session writer: {error}"))?;
-    writer
-        .write(&batch)
-        .map_err(|error| format!("atomic ingress session write: {error}"))?;
+    for chunk in windows.chunks(MAX_BATCH_ROWS) {
+        let mut labels = Vec::with_capacity(chunk.len());
+        let mut opens = Vec::with_capacity(chunk.len());
+        let mut closes = Vec::with_capacity(chunk.len());
+        for item in chunk {
+            let label = item
+                .get("session_label")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "atomic ingress session_label is required".to_string())?;
+            let open = atomic_window_timestamp(item, "open_timestamp")?;
+            let close = atomic_window_timestamp(item, "close_timestamp")?;
+            if close <= open {
+                return Err("atomic ingress session window is not ordered".to_string());
+            }
+            labels.push(label);
+            opens.push(open);
+            closes.push(close);
+        }
+        let count = chunk.len();
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(StringArray::from(vec![calendar_id; count])) as ArrayRef,
+                Arc::new(StringArray::from(labels)) as ArrayRef,
+                Arc::new(TimestampNanosecondArray::from(opens).with_timezone("UTC")) as ArrayRef,
+                Arc::new(TimestampNanosecondArray::from(closes).with_timezone("UTC")) as ArrayRef,
+                Arc::new(StringArray::from(vec![session_kind; count])) as ArrayRef,
+            ],
+        )
+        .map_err(|error| format!("atomic ingress session batch: {error}"))?;
+        writer
+            .write(&batch)
+            .map_err(|error| format!("atomic ingress session write: {error}"))?;
+    }
     writer
         .close()
         .map_err(|error| format!("atomic ingress session close: {error}"))?;

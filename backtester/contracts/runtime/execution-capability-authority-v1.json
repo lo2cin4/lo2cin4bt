@@ -42,7 +42,8 @@
         "apply_position_decision",
         "enter",
         "exit",
-        "flatten"
+        "flatten",
+        "set_target_weights"
       ],
       "materializations": [
         "full",

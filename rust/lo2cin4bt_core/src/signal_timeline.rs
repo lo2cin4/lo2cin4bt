@@ -730,13 +730,14 @@ fn run_single_asset_next_open_signal_timeline_with_returns(
     returns: std::sync::Arc<SessionReturnSeries>,
 ) -> Result<TimelineAccountingSummary, SignalTimelineError> {
     let config=std::sync::Arc::new(std::mem::take(&mut input.config));
-    Ok(crate::timeline::run_timeline_accounting_with_control(build_next_open_signal_input(input,returns,config),&||false,&|_,_|{})?)
+    Ok(crate::timeline::run_timeline_accounting_with_control(build_next_open_signal_input(input,returns,config,1),&||false,&|_,_|{})?)
 }
 
 struct NextOpenSignalCheckpointSource {
     input:SingleAssetNextOpenSignalInput,
     returns:std::sync::Arc<SessionReturnSeries>,
     order:Vec<usize>,
+    decision_lag:usize,
 }
 impl crate::timeline::checkpoint_sources::OrderedCheckpointSource for NextOpenSignalCheckpointSource {
     fn len(&self)->usize {self.order.len()}
@@ -744,12 +745,12 @@ impl crate::timeline::checkpoint_sources::OrderedCheckpointSource for NextOpenSi
         Box::new(self.order.iter().map(|index| {
             let row=*index/2;let open=*index%2==0;
             let asset=self.input.asset.trim();let mut actions=Vec::new();
-            if open && row>0 {
-                if self.input.entry_signal[row-1] {actions.push(TimelineActionInput {
-                    action:"enter".into(),target_weights:weights(asset,self.input.target_weight),reason:Some("entry +1 open".into()),
+            if let Some(decision_row) = open.then(||row.checked_sub(self.decision_lag)).flatten() {
+                if self.input.entry_signal[decision_row] {actions.push(TimelineActionInput {
+                    action:"enter".into(),target_weights:weights(asset,self.input.target_weight),reason:Some(format!("entry +{} open",self.decision_lag)),
                 });}
-                if self.input.exit_signal[row-1] {actions.push(TimelineActionInput {
-                    action:"exit".into(),target_weights:BTreeMap::new(),reason:Some("exit +1 open".into()),
+                if self.input.exit_signal[decision_row] {actions.push(TimelineActionInput {
+                    action:"exit".into(),target_weights:BTreeMap::new(),reason:Some(format!("exit +{} open",self.decision_lag)),
                 });}
             }
             Ok(TimelineCheckpointInput {date:self.input.dates[row].clone(),phase:if open {"open"} else {"close"}.into(),
@@ -757,14 +758,14 @@ impl crate::timeline::checkpoint_sources::OrderedCheckpointSource for NextOpenSi
         }))
     }
 }
-fn build_next_open_signal_input(mut input:SingleAssetNextOpenSignalInput,returns:std::sync::Arc<SessionReturnSeries>,config:std::sync::Arc<TimelineAccountingConfig>)
+fn build_next_open_signal_input(mut input:SingleAssetNextOpenSignalInput,returns:std::sync::Arc<SessionReturnSeries>,config:std::sync::Arc<TimelineAccountingConfig>,decision_lag:usize)
     ->crate::timeline::checkpoint_sources::TimelineExecutionInput {
     let order=checkpoint_recipes::stable_checkpoint_order(&input.dates);
     // Stable compact indices retain the old ordering even for duplicate dates;
     // each financial checkpoint is constructed only when its iterator requests it.
     drop(std::mem::take(&mut input.open));drop(std::mem::take(&mut input.close));
     crate::timeline::checkpoint_sources::TimelineExecutionInput::Sequential {config,
-        source:Box::new(NextOpenSignalCheckpointSource {input,returns,order})}
+        source:Box::new(NextOpenSignalCheckpointSource {input,returns,order,decision_lag})}
 }
 
 pub fn run_single_asset_next_open_signal_batch(
@@ -810,9 +811,23 @@ pub(crate) fn run_single_asset_next_open_signal_batch_with_control_and_observer_
     chunk_size: usize,
     canceled: &dyn Fn() -> bool,
     on_candidate_completed: &dyn Fn(usize),
-    mut candidate_observer: Option<&mut CandidateObserver<'_>>,
+    candidate_observer: Option<&mut CandidateObserver<'_>>,
     artifact_writer: Option<Rc<RefCell<StreamingArtifactWriter>>>,
 ) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    run_single_asset_signal_batch_with_decision_lag(input, chunk_size, canceled,
+        on_candidate_completed, candidate_observer, artifact_writer, 1)
+}
+
+pub(crate) fn run_single_asset_signal_batch_with_decision_lag(
+    input: SingleAssetSignalBatchInput,
+    chunk_size: usize,
+    canceled: &dyn Fn() -> bool,
+    on_candidate_completed: &dyn Fn(usize),
+    mut candidate_observer: Option<&mut CandidateObserver<'_>>,
+    artifact_writer: Option<Rc<RefCell<StreamingArtifactWriter>>>,
+    decision_lag: usize,
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    if decision_lag > 1 { return Err(SignalTimelineError::InvalidLength); }
     let row_count = input.dates.len();
     validate_common_series(&input.asset, &input.dates, &input.open, &input.close)?;
     let mut seen_ids = HashSet::new();
@@ -863,7 +878,7 @@ pub(crate) fn run_single_asset_next_open_signal_batch_with_control_and_observer_
             && !(input.include_full_results && !export_artifacts);
         let spool=if staged {Some(artifact_writer.as_ref().unwrap().borrow().candidate_spool_path(candidate_index)?)} else {None};
         let mut summary=financial_result::CandidateFinancialResult::run(
-            build_next_open_signal_input(timeline_input,returns.clone(),shared_config.clone()),spool.as_deref(),canceled,&|_,_|{})?;
+            build_next_open_signal_input(timeline_input,returns.clone(),shared_config.clone(),decision_lag),spool.as_deref(),canceled,&|_,_|{})?;
         let mut result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,
             input.include_full_results && !export_artifacts)?;
         let audit = if let Some(observer) = candidate_observer.as_deref_mut() {
@@ -928,6 +943,13 @@ pub(crate) fn run_single_asset_next_open_signal_batch_with_control_and_observer_
 pub fn run_single_asset_position_decision_batch(
     input: SingleAssetPositionDecisionBatchInput,
 ) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    run_single_asset_preopen_position_decision_batch(input, true)
+}
+
+pub(crate) fn run_single_asset_preopen_position_decision_batch(
+    input: SingleAssetPositionDecisionBatchInput,
+    flatten_at_close: bool,
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
     let row_count = input.dates.len();
     validate_common_series(&input.asset, &input.dates, &input.open, &input.close)?;
     let asset = input.asset.trim().to_string();
@@ -967,7 +989,7 @@ pub fn run_single_asset_position_decision_batch(
         }
         let candidate_id = register_candidate_id(candidate.candidate_id, &mut seen_ids)?;
         let financial_input=context.position(shared_config.clone(),candidate.entry_signal,
-            candidate.position_weight_series,candidate.hold_same_direction,false,&||false)?;
+            candidate.position_weight_series,candidate.hold_same_direction,false,flatten_at_close,&||false)?;
         let spool=artifact_writer.as_ref().map(|writer|writer.candidate_spool_path(results.len())).transpose()?;
         let mut summary=financial_result::CandidateFinancialResult::run(financial_input,spool.as_deref(),&||false,&|_,_|{})?;
         let result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,
@@ -1073,7 +1095,7 @@ pub(crate) fn run_single_asset_next_open_position_decision_batch_with_control(
             context=Some(checkpoint_recipes::SingleAssetCheckpointContext::new(asset.clone(),dates.take().unwrap(),returns));
         }
         let financial_input=context.as_ref().unwrap().position(shared_config.clone(),candidate.entry_signal,
-            candidate.position_weight_series,candidate.hold_same_direction,true,canceled)?;
+            candidate.position_weight_series,candidate.hold_same_direction,true,false,canceled)?;
         let spool=artifact_writer.as_ref().map(|writer|writer.candidate_spool_path(candidate_index)).transpose()?;
         let mut summary=financial_result::CandidateFinancialResult::run(financial_input,spool.as_deref(),canceled,&|_,_|{})?;
         let result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,
@@ -2249,6 +2271,50 @@ mod tests {
         assert!(matches!(result,Err(SignalTimelineError::Canceled)));
         assert_eq!(completed.get(),1);
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(),0);
+    }
+
+    #[test]
+    fn preopen_entry_exit_uses_current_row_without_automatic_close() {
+        let input = SingleAssetNextOpenSignalInput {
+            config: TimelineAccountingConfig::default(), asset: "AAA".into(),
+            dates: vec!["2024-01-02".into(), "2024-01-03".into(), "2024-01-04".into()],
+            open: vec![100.0, 110.0, 120.0], close: vec![105.0, 115.0, 118.0],
+            entry_signal: vec![true, false, false], exit_signal: vec![false, false, true],
+            target_weight: 1.0,
+        };
+        let returns = std::sync::Arc::new(session_return_series(&input.open, &input.close).unwrap());
+        let config = std::sync::Arc::new(input.config.clone());
+        let output = crate::timeline::run_timeline_accounting_with_control(
+            build_next_open_signal_input(input, returns, config, 0), &||false, &|_,_|{}
+        ).unwrap();
+        assert_eq!(output.events[0].actions[0].action, "enter");
+        assert!(output.events[1].actions.is_empty());
+        assert_eq!(output.events[3].active_positions, 1);
+        assert_eq!(output.events[4].actions[0].action, "exit");
+        assert_eq!(output.events[5].active_positions, 0);
+    }
+
+    #[test]
+    fn preopen_position_persists_without_close_flatten_and_does_not_shift() {
+        let input = SingleAssetPositionDecisionBatchInput {
+            config: TimelineAccountingConfig::default(), asset: "AAA".into(),
+            dates: vec!["2024-01-02".into(), "2024-01-03".into(), "2024-01-04".into()],
+            open: vec![100.0, 110.0, 120.0], close: vec![105.0, 115.0, 118.0],
+            include_full_results: true, artifact_output_dir: None, artifact_run_id: None,
+            candidates: vec![SingleAssetPositionDecisionCandidateInput {
+                candidate_id: "probe:single_backtest:preopen".into(), resolved_params: BTreeMap::new(),
+                entry_signal: vec![true, false, true], position_weight_series: vec![1.0, f64::NAN, 0.0],
+                hold_same_direction: true,
+            }],
+        };
+        let summary = run_single_asset_preopen_position_decision_batch(input, false).unwrap();
+        let events = &summary.results[0].timeline.as_ref().unwrap().events;
+        assert_eq!(events[0].actions[0].target_weights["AAA"], 1.0);
+        assert!(events[1].actions.is_empty());
+        assert!(events[2].actions.is_empty());
+        assert_eq!(events[3].active_positions, 1);
+        assert!(events[4].actions[0].target_weights.is_empty());
+        assert_eq!(events[5].active_positions, 0);
     }
 
     #[test]

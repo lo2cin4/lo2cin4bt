@@ -313,6 +313,7 @@ def build_wfa_contract_run(root: Path) -> tuple[AppAPIService, str]:
         wfa_metadata_path,
         {
             "row_contract": "selected_optimum_per_window",
+            "workflow": "rolling_validation",
             "annualization": {
                 "schema_version": "metrics_annualization.v1",
                 "basis": "session_close_projection",

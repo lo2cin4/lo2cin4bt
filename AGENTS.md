@@ -26,7 +26,15 @@ is helping with this repository.
 ## Useful Entry Points
 
 - App launcher: `uv run --locked --exact python main.py`
-- User configs: `workspace/runs/`, `workspace/wfa/`, `workspace/strategies/`
+- Run Center Backtests and Parameter Matrix read only top-level `*.json`
+  files in `workspace/runs/`. Put validated, selectable `strategy_run`
+  configs directly there. Discovery does not scan subdirectories.
+- Run Center WFA reads top-level `wfa_run` wrappers in `workspace/wfa/`.
+  Give each wrapper an explicit repo-relative `strategy_run_path`.
+- `workspace/strategies/` holds strategy definitions and historical drafts,
+  outside Run Center discovery. Use `workspace/runs/_execution/<task-id>/`
+  for validation drafts and temporary strategy copies. Keep them out of the
+  selectable root until the applicable checks pass.
 - Repo-local Codex skill: `skills/lo2cin4bt/SKILL.md`
 - AI operation manual: `docs/ai/AI_MANUAL_SKILL.md`
 - AI teaching guide: `docs/ai/AI_SKILL_LECTURE_GUIDE.md`

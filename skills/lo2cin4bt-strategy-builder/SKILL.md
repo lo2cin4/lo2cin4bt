@@ -83,7 +83,7 @@ Return one verdict before writing any runnable config:
 6. For same-session fills, prove the signal is known before the fill or reject it.
 7. Do not write a runnable config for unsupported behavior.
 8. Treat `platform.display_label` as a concise human summary only; never place executable behavior solely in the label or `metadata.notes`.
-9. Derive `result_selector_preview` and `strategy_logic_preview` from the completed config before calling it runnable.
+9. Derive `result_selector_preview` and `strategy_logic_preview` from the completed config before calling it runnable. Check that the short label omits the app-added execution date and run ID; preview the app-generated date and full run suffix separately as specified in the identity contract.
 10. Treat every profile as an authoring and validation shape that compiles into the same engine request. Never add a per-family runtime path or a Python strategy calculator.
 
 ## Strategy Coverage Contract
@@ -110,6 +110,15 @@ Return one verdict before writing any runnable config:
     `history_start` as separate provenance. Do not let comparison-only
     references narrow a strategy window, and do not treat shared required-raw
     coverage as indicator readiness.
+## 2.3.0 authoring and admission
+
+- Use the product `backtester/contracts/strategy/` schemas and `skills/lo2cin4bt/references/strategy-config-fields.md` as the canonical field contract. Define typed execution and decision `BarSpec` in `data.bar_time`, bind streams with `data.stream_binding`, and specify exchange session calendar/timezone in `data.bar_time.session_model`. Check provider interval support; use 1m only when required and supported, not as a universal default.
+- For a concrete daily QQQ matrix, see `backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json`; its `wfa_run` wrapper is `backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json`. The strategy declares 1,000,000 initial capital, a QQQ benchmark and whole-share sizing floored to the quantity increment. The wrapper references the strategy via repo-relative `strategy_run_path`; each window selects parameters in-sample (IS), then evaluates the selected result out-of-sample (OOS). These examples are daily, not 1m, and loading them does not establish strategy validity.
+- Load `strategy_run` using `autorunner.ConfigLoader_autorunner.ConfigLoader`; load `wfa_run` using `validation_workflow.ConfigLoader_validation_workflow.ConfigLoader`. Loading checks the relevant configuration contract; it does not run a backtest or prove execution capability. Before describing a config as runnable, validate schema/support, compile the actual EngineRequest and pass it to `backtester.ExecutionCapabilityPreflight_backtester.preflight_execution_capability`; reject unsupported combinations. Preserve data, timing and risk gates.
+
+- A `strategy_contract` is a source draft, not a `strategy_run` accepted by Autorunner. Validate the authored `strategy_run` itself; do not count a source draft or schema-only load as an execution preflight.
+- For previous-N-session statistics exclude the signal row explicitly: current-row inclusive `indicator.zscore` does not implement that rule. Check reference-domain operation support, timestamp availability, alignment, missing data, and execution preflight. For reset-timer portfolios declare the actual baseline and exact entry/restore action timing; do not substitute an unregistered timer condition or silently shift holding periods. A matrix is admitted only for the actual resolved candidates and supported route, not merely the arithmetic candidate count. A reference-only as-of open target is a deferred structural admission, not a sealed proof or a runnable claim: Rust must materialize and verify every operand and its source evidence before execution. The existing single-asset signal route still requires offset 1; as-of offset 0 is not supported there. `max_age` does not prove that the selected row is the preceding source session. For strategies requiring it, `risk.requires_previous_source_session_proof` requests a sealed source-session check; the current candidate implementation only covers matching source/destination calendars and remains subject to its Rust verification. Never create availability evidence by moving an open timestamp earlier.
+
 ## Missing OP / Building Block Flow
 When an idea needs a missing OP, unsupported pattern/setup, order model, or calendar rule:
 
@@ -154,8 +163,9 @@ not_trading_advice_notice:
 
 ## Path Rules
 
-- Schemas and examples: `Repo\backtester\contracts\`.
-- Local runnable configs: ignored `Repo\workspace\runs\`.
+- Paths in this section are relative to the product repository root. Schemas and examples: `backtester/contracts/`.
+- Authored selectable strategy configs: ignored `workspace/runs/` root; WFA wrappers: `workspace/wfa/` root.
+- Agent-created temporary execution copies: `workspace/runs/_execution/<task-id>/` for strategies and `workspace/wfa/_execution/<task-id>/` for wrappers. Point wrappers to the actual repo-relative strategy path; record source paths, hashes and intended differences. Preserve historical inputs and saved run snapshots.
 - Never create a new strategy-family source folder or compatibility config mapper.
 
 ## Validation
@@ -173,9 +183,23 @@ For a `reset_timer` profile, a missing baseline is a preflight failure, not a ru
 Rust `bounded_by_max_age` / `asof_available.v1` carry is a causal
 source-alignment policy, not an executable-price policy. Preserve source time
 and identity, and require explicit publication evidence before any strict
-certification claim. Python normal/matrix and WFA consumer binding remains an
-integration task; this skill must not call it full 2.3.0 support.
+certification claim. On the supported sealed-v3 as-of route, ordinary and
+matrix consumers validate and retain effective scoring context; WFA validates
+the supported IS comparison set and selected OOS result separately. Mixed
+supported and legacy sets, sets split across batches, and cash WFA as-of
+effective context are not supported. This is not full strategy-family or
+end-to-end UI support; see `docs/ai/AI_MANUAL_SKILL.md`.
 
 ## Report Requirements
 
 Record the capability verdict, building blocks checked, config paths, semantic summary, validation commands, quant-review trigger, and unresolved assumptions.
+
+### 共用 strategy_run 靜態入口（2026-11-18）
+
+對正式 `strategy_run`，從產品 Repo 使用 `autorunner.StrategyPreparation_autorunner.prepare_strategy_run(path)`：它依序調用正式格式驗證、ConfigLoader 編譯及同一 request 的 execution capability preflight，回傳載入結果和靜態檢查結果。此結果仍須等資料封存及可用時點證明，不能當成回測已可執行；資料階段的實際交集可能進一步決定有效視窗。`wfa_run` 沿用其既有 loader 和視窗流程。
+
+### 編輯與儲存入口
+
+在產品 Repo 使用 `python -m scripts.strategy_config check workspace/runs/<檔名>.json` 檢查現有 CONFIG。用文字編輯器編寫 draft 後，使用 `python -m scripts.strategy_config save workspace/runs/<檔名>.json --draft <draft路徑>`：程式以目標路徑語義驗證 draft 的同一份 bytes，經共用 `prepare_strategy_run` 靜態預檢後才寫入；替換前的檔案移至 Company `.trash`，輸出 backup 路徑與 content/request hash。錯誤或資料待核對不可稱已完成回測。這是 CLI 檔案入口，非圖形編輯器。
+
+Company 之外的獨立 Repo 若沒有 Company 根目錄，儲存前版本保留於目標旁的隱藏 `.backup` 檔；寫入失敗時如原路徑仍空，程式恢復原檔。

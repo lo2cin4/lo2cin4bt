@@ -23,7 +23,53 @@ def is_file(value: Path | str) -> bool:
 
 
 def is_symlink(value: Path | str) -> bool:
-    return os.path.islink(io_path(value))
+    path = Path(value)
+    target = io_path(value)
+    return (
+        path.is_symlink()
+        or os.path.islink(target)
+        or (hasattr(os.path, "isjunction") and os.path.isjunction(target))
+    )
+
+
+def assert_no_symlink_ancestry(
+    raw_path: Path | str,
+    *,
+    root: Path | str | None = None,
+    error_message: str = "path ancestry contains a symlink",
+) -> Path:
+    """Reject symlinks/junctions on raw_path and its ancestors up to root before resolving."""
+    root_keys: set[str] = set()
+    if root is not None:
+        raw_root = io_path(root)
+        resolved_root = io_path(Path(raw_root).resolve())
+        root_keys.add(os.path.normcase(raw_root))
+        root_keys.add(os.path.normcase(resolved_root))
+
+    original = Path(raw_path)
+    if ".." in original.parts:
+        probe = Path(original.anchor) if original.is_absolute() else Path.cwd()
+        start_idx = 1 if original.is_absolute() else 0
+        inside_root = root is None
+        for part in original.parts[start_idx:]:
+            if part == ".":
+                continue
+            if part == "..":
+                probe = probe.parent
+                continue
+            probe = probe / part
+            if not inside_root and os.path.normcase(io_path(probe)) in root_keys:
+                inside_root = True
+            if inside_root and is_symlink(probe):
+                raise ValueError(error_message)
+
+    unresolved = Path(io_path(raw_path))
+    for ancestor in [unresolved, *unresolved.parents]:
+        if is_symlink(ancestor):
+            raise ValueError(error_message)
+        if root_keys and os.path.normcase(io_path(ancestor)) in root_keys:
+            break
+    return unresolved.resolve(strict=True)
 
 
 def read_bytes(value: Path | str) -> bytes:

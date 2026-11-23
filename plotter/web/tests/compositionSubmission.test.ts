@@ -1,7 +1,36 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { prepareComposition, saveCompositionSubmission, pendingComposition, clearCompositionSubmission } from '../src/pages/compositionSubmission.ts'
+import vm from 'node:vm'
+import ts from 'typescript'
+import * as compositionModel from '../src/pages/compositionModel.ts'
 import type { CompositionJob } from '../src/pages/compositionModel.ts'
+
+const submissionSource = readFileSync(
+  new URL('../src/pages/compositionSubmission.ts', import.meta.url),
+  'utf8',
+)
+const submissionExports: Record<string, any> = {}
+const submissionModule = vm.runInThisContext(
+  `(function(exports, require) {\n${
+    ts.transpileModule(submissionSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+      },
+    }).outputText
+  }\n})`,
+)
+submissionModule(submissionExports, (name: string) => {
+  if (name === './compositionModel') return compositionModel
+  throw new Error(`unexpected dependency: ${name}`)
+})
+const {
+  prepareComposition,
+  saveCompositionSubmission,
+  pendingComposition,
+  clearCompositionSubmission,
+} = submissionExports
 
 function storage() {
   const values = new Map<string, string>()

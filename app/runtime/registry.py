@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import threading
 from json import JSONDecodeError
 from pathlib import Path
@@ -44,9 +45,26 @@ class AppRegistry:
 
     @staticmethod
     def _write_json(path: Path, payload: Any) -> None:
-        os.makedirs(io_path(path.parent), exist_ok=True)
-        with open(io_path(path), 'w', encoding='utf-8') as stream:
-            stream.write(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+        parent = io_path(path.parent)
+        os.makedirs(parent, exist_ok=True)
+        encoded = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=parent,
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_name, io_path(path))
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def build_run_paths(self, run_id: str) -> Dict[str, Path]:
         return build_app_run_paths(self.repo_root, run_id, create=True)

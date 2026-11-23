@@ -4,13 +4,14 @@ import { candidateParameterLabel, sourceKey, type Candidate, type CatalogRun, ty
 
 // Only compatibility-checked sources may enter the cart. The server repeats
 // the exact identity check when a composition is finally submitted.
-export type PendingSource = { run: CatalogRun; candidate: Candidate; selection: Selection }
+export type PendingSource = { run: CatalogRun; candidate: Candidate; selection: Selection; percent: string }
 export const pendingKey = ({ run, candidate }: Pick<PendingSource, 'run' | 'candidate'>) => sourceKey({ run_id: run.run_id, candidate_id: candidate.candidate_id })
 
 // The picker owns the one selection list. This panel stores only the temporary
 // removal checkmarks; removing a row also unchecks its original candidate card.
-export function CompositionSelectionCart({ rows, busy, zh, onRemove, onBack }: {
+export function CompositionSelectionCart({ rows, busy, zh, onRemove, onBack, onPercent }: {
   rows: PendingSource[]; busy: boolean; zh: boolean;
+  onPercent: (key: string, percent: string) => void
   onRemove: (keys: Set<string>) => void; onBack: () => void
 }) {
   const text = useCompositionCopy()
@@ -62,6 +63,7 @@ export function CompositionSelectionCart({ rows, busy, zh, onRemove, onBack }: {
               {!Object.keys(item.candidate.parameters).length && <small>{item.candidate.candidate_id}</small>}
             </span>
           </label>
+          <label>{text('配置 %', 'Weight %')}<input aria-label={text(`策略 ${index + 1} 配置 %`, `Source ${index + 1} weight %`)} inputMode="decimal" maxLength={6} placeholder="0" value={item.percent} disabled={busy} onChange={e => onPercent(key, e.target.value)} /></label>
           <button type="button" className="composition-cart-remove" disabled={busy} aria-label={text(`移除此參數 ${index + 1}`, `Remove parameter ${index + 1}`)}
             onClick={() => remove(new Set([key]))}>×</button>
         </li>

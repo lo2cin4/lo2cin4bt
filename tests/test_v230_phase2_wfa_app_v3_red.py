@@ -531,25 +531,22 @@ def test_package5_admission_preserves_validation_pair(workflow):
     config["data"].update(start_date="2025-04-01", end_date="2025-04-15")
     request = WalkForwardEngine.admission_request(config, {"workflow_id": workflow})
     assert request["workflow"]["workflow_id"] == workflow
-    assert request["workflow"]["run_scope"] == "validation_train_window"
-    assert request["workflow"]["window"] == {
-        "history_start": "2025-04-01",
-        "start": "2025-04-01",
-        "end": "2025-04-15",
-    }
-    with pytest.raises(ValueError, match="selection constraints"):
-        WalkForwardEngine.admission_request(
-            config,
-            {
-                "workflow_id": workflow,
-                "optimizer": {
-                    "selection_constraints": {
-                        "enabled": True,
-                        "min_is_active_rebalances": 1,
-                    }
-                },
+    assert request["workflow"]["run_scope"] == "single"
+    assert request["workflow"]["window"] is None
+    constrained = WalkForwardEngine.admission_request(
+        config,
+        {
+            "workflow_id": workflow,
+            "optimizer": {
+                "selection_constraints": {
+                    "enabled": True,
+                    "min_is_active_rebalances": 1,
+                }
             },
-        )
+        },
+    )
+    assert constrained["workflow"]["run_scope"] == "single"
+    assert constrained["workflow"]["window"] is None
     config["data"]["evaluation_window"] = {
         "history_start": "2025-04-01",
         "score_start": "2025-04-02",

@@ -158,25 +158,21 @@ Absent fields mean `not generated` or `not available`, not zero.
 
 ## BTCUSDT Intraday Drop/Hold Matrix And WFA
 
-Goal: test a completed one-minute drop threshold from 2.0% to 5.0% in 0.1%
-steps against holding windows from 1 to 20 bars.
+Goal: test a completed one-minute drop greater than 1% with a hold of 1 or 20 bars.
 
-Expected config shape:
+The current public matrix config has two candidates: `entry_drop_pct` is 1.0
+and `hold_bars` is 1 or 20. It uses `template.intraday_drop_hold`, enters at
+the next eligible one-minute open and restores cash after the chosen holding
+window. `reset_timer` extends an active window when a new entry signal occurs.
+The old 2.0–5.0% by 0.1 × 1–20 grid had 620 candidates; it is not the
+current public example. Retention and replay depend on the admitted account
+route; see `docs/ai/AI_MANUAL_SKILL.md`. WFA selects on IS and evaluates the
+selected candidate OOS. A best Matrix row alone is not OOS evidence.
 
-- Use `template.intraday_drop_hold` as the authoring scaffold.
-- Compute one-bar momentum on the completed one-minute close, convert it to a
-  positive drop percentage, and compare it with `entry_drop_pct`.
-- Enter at the next eligible one-minute open; restore cash after
-  `hold_bars`; explicitly use `reset_timer` when a new signal should extend
-  the active holding window.
-- The exact 31 × 20 domain contains 620 candidates. Matrix first-pass
-  evaluation stays summary-only and replays only the global top ten.
-- WFA evaluates the same candidate identities inside each train window and
-  executes only the selected candidate OOS.
-
-Do not describe the best Matrix row as OOS evidence. The public templates are
+The public templates are
 `strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json`
-and `wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json`.
+and `wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json`; their
+filenames are retained although their current domains differ from the old grid.
 
 ## Cross-Market Reference Position Decision
 

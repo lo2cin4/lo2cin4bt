@@ -47,7 +47,9 @@ pub(super) fn prepare(
     if window.as_ref().is_some_and(|window|labels.get(timeline.height()-1) != Some(window.end.as_str())) {
         return Err(invalid("account attachment must end at the scoring window, not future history"));
     }
-    let sparse = super::super::perpetual_timeline::prepare_sparse_targets(request, &closes, &fields, first)?;
+    let sparse = super::super::perpetual_timeline::prepare_sparse_targets(
+        request, &closes, &fields, &crate::computed_fields::DateView::Chunked(labels), first,
+    )?;
     let rows = compact_rows(opens, available, &sequence, &fields["open"], &closes, &fields["volume"], &config)?;
     let mut display_timing = super::super::workflow_window::perpetual_display_timing(request, bundle.effective_scoring_context.as_ref())?;
     set_display_readiness(&mut display_timing, None, "direct_timeline_readiness_not_retained");

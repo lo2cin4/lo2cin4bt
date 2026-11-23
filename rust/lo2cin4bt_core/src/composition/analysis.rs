@@ -247,7 +247,7 @@ pub fn reconfigure(
         indices,
     };
     let period_cash_attribution =
-        cash_attribution::period_rows(&input, &aligned, &analysis.rows, cancelled)?;
+        cash_attribution::period_rows_analysis(&input, &aligned, &analysis.rows, cancelled)?;
     let cumulative_sleeve_pnl = (0..input.sources.len())
         .map(|source| analysis.rows.iter().map(|row| row.sleeve_pnl[source]).sum())
         .collect();

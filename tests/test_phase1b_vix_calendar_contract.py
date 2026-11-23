@@ -35,6 +35,20 @@ def _vix_like_config() -> dict:
     return config
 
 
+def test_preopen_persistent_position_requires_reference_proof() -> None:
+    from backtester.StrategyRunConfig_backtester import _validate_position_decision_contract
+    from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
+    config = _vix_like_config()
+    config["fill_model"]["actions"] = config["fill_model"]["actions"][:1]
+    config["signals"]["position_decision"]["same_target_policy"] = "hold_until_change"
+    _validate_position_decision_contract(config)
+    preflight_execution_capability(build_engine_request(config))
+    bad = deepcopy(config)
+    bad["data"]["external_features"][0]["alignment"]["order_cutoff"]["comparison"] = "unknown"
+    with pytest.raises(ValueError):
+        _validate_position_decision_contract(bad)
+
+
 def test_external_feature_window_outside_supported_timestamp_range_fails_at_engine_request() -> None:
     config = _vix_like_config()
     config["data"]["external_features"][0]["source"]["window"]["start"] = (

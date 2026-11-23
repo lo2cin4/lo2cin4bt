@@ -252,8 +252,15 @@ pub(super) fn summarize(values: &[f64]) -> Value {
     } else {
         0.0
     };
+    let acf = percentage_acf(values);
+    json!({"mean_net_fraction":if n>0 {Some(center)} else {None},"mean_net_fraction_reason":if n==0 {Some("no_completed_cycles")} else {None},"mean_winning_fraction":mean(true),"mean_losing_fraction":mean(false),"histogram":histogram,"acf":acf})
+}
+
+pub(crate) fn percentage_acf(values: &[f64]) -> serde_json::Value {
+    let n=values.len();
+    let center=if n>0 {values.iter().sum::<f64>() / n as f64} else {0.0};
     let variance = values.iter().map(|x| (x - center).powi(2)).sum::<f64>();
-    let acf = if n < 5 {
+    if n < 5 {
         json!({"available":false,"reason":"fewer_than_five_completed_cycles"})
     } else if values.iter().all(|x| *x == values[0]) || variance == 0.0 {
         json!({"available":false,"reason":"zero_variance"})
@@ -267,8 +274,7 @@ pub(super) fn summarize(values: &[f64]) -> Value {
             })
             .collect();
         json!({"available":true,"reason":null,"points":points,"reference_band":1.96/(n as f64).sqrt()})
-    };
-    json!({"mean_net_fraction":if n>0 {Some(center)} else {None},"mean_net_fraction_reason":if n==0 {Some("no_completed_cycles")} else {None},"mean_winning_fraction":mean(true),"mean_losing_fraction":mean(false),"histogram":histogram,"acf":acf})
+    }
 }
 
 #[cfg(test)]

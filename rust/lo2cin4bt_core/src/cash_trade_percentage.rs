@@ -146,13 +146,15 @@ fn calculate(input:&trade::TradeReportInput,e:&Value,include_all:bool)->EResult<
             if positions[i]!=0 || exit!=last_time[i] {return Err(Invalid("cash_completed_cycle_not_closed"));}
             let net=atom(c,"net_realized_atoms")?;let ratio=net as f64/gross[i] as f64;
             if !ratio.is_finite() {return Err(Unavailable("return_not_finite"));}
-            sequence.push((exit,text(c,"instrument")?,text(c,"cycle_id")?,gross[i],net,ratio));
+            sequence.push((exit,text(c,"instrument")?,text(c,"cycle_id")?,gross[i],net,ratio,i));
         } else if positions[i]==0 || !c["exit_time_ns"].is_null() {return Err(Invalid("cash_open_cycle_identity_mismatch"));}
     }
     if sequence.len() as u64!=input.expected_summary.completed_count {return Err(Invalid("cash_completed_population_mismatch"));}
     sequence.sort_by(|a,b|a.0.cmp(&b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)));
     let values:Vec<_>=sequence.iter().map(|x|x.5).collect();
     let mut out=trade::summarize_percentages(&values);
+    let by_index: HashMap<_,_> = sequence.iter().map(|row|(row.6,row.5)).collect();
+    apply_verified_acf(&mut out,input,e,&by_index);
     let samples:Vec<_>=sequence.iter().take(20).map(|x|json!({"instrument":x.1,"cycle_id":x.2,"exit_time_ns":x.0.to_string(),"opening_notional_atoms":x.3.to_string(),"net_realized_atoms":x.4.to_string(),"net_return_fraction":x.5})).collect();
     for (key,value) in [("available",json!(true)),("reason",Value::Null),("definition",json!("cash_cycle_native_net_over_opening_gross_consideration.v1")),("source_hashes",e["source_hashes"].clone()),("cycle_row_count",json!(cycles.len())),("fill_row_count",json!(fills.len())),("completed_count",json!(sequence.len())),("audit_samples",json!(samples))] {out[key]=value;}
     if include_all {
@@ -164,9 +166,48 @@ fn calculate(input:&trade::TradeReportInput,e:&Value,include_all:bool)->EResult<
     Ok(out)
 }
 
+fn apply_verified_acf(out:&mut Value,input:&trade::TradeReportInput,e:&Value,by_index:&HashMap<usize,f64>) {
+    out["acf"] = match trade::verified_close_order(input,Some(e),true) {
+        Ok((ordered,chronology)) => {
+            let ordered_returns: Option<Vec<_>> = ordered.iter().map(|(index,_)|by_index.get(index).copied()).collect();
+            let Some(ordered_returns)=ordered_returns else {out["acf"]=json!({"available":false,"reason":"chronology_return_population_mismatch","population":"cross_asset_completed_cycles"});return;};
+            let mut acf=trade::percentage_acf(&ordered_returns);
+            acf["chronology"]=json!(chronology);
+            acf["population"]=json!("cross_asset_completed_cycles");
+            acf
+        },
+        Err(reason) => json!({"available":false,"reason":reason,"population":"cross_asset_completed_cycles"}),
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acf_uses_attested_tie_order_and_missing_chronology_only_disables_acf() {
+        let h=format!("sha256:{}","a".repeat(64));
+        let names=["B","A","C","D","E"];
+        let returns=[0.1,-0.2,0.3,-0.4,0.5];
+        let cycles:Vec<_>=names.iter().enumerate().map(|(i,n)|json!({"instrument":n,"cycle_id":"1","completed":true,"net_realized_atoms":(i as i64+1).to_string(),"exit_time_ns":if i<2 {"2".to_string()} else {(i+1).to_string()},"fill_id":format!("f{i}")})).collect();
+        let fills:Vec<_>=cycles.iter().enumerate().map(|(i,c)|json!({"fill_id":format!("f{i}"),"instrument":c["instrument"],"cycle_id":"1","event_time_ns":c["exit_time_ns"],"position_quantity_atoms":"0","financial_order":i+1})).collect();
+        let saved:Vec<_>=cycles.iter().map(|c|json!({"completed":true,"net_realized_atoms":c["net_realized_atoms"]})).collect();
+        let input:trade::TradeReportInput=serde_json::from_value(json!({"run_id":"r","candidate_id":"c","source_hash":h,"currency":"USD","money_scale":0,"cycles":saved,"expected_summary":{"completed_count":5,"winning_count":5,"completed_net_realized_atoms":"15"}})).unwrap();
+        let mut evidence=json!({"source_hashes":{"cycles":h},"cycles":cycles,"fills":fills});
+        let values:HashMap<usize,f64>=returns.iter().copied().enumerate().collect();
+        let mut output=trade::summarize_percentages(&[-0.2,0.1,0.3,-0.4,0.5]);
+        let histogram=output["histogram"].clone();
+        apply_verified_acf(&mut output,&input,&evidence,&values);
+        let expected=trade::summarize_percentages(&returns);
+        assert_eq!(output["acf"]["points"],expected["acf"]["points"]);
+        assert_eq!(output["acf"]["chronology"],"native_exit_time_then_attested_closing_fill_financial_order");
+        assert_eq!(output["histogram"],histogram);
+        evidence["fills"][0].as_object_mut().unwrap().remove("financial_order");
+        apply_verified_acf(&mut output,&input,&evidence,&values);
+        assert_eq!(output["acf"]["available"],false);
+        assert_eq!(output["acf"]["reason"],"chronology_closing_order_unattested");
+        assert_eq!(output["histogram"],histogram);
+        assert!((output["mean_net_fraction"].as_f64().unwrap()-expected["mean_net_fraction"].as_f64().unwrap()).abs()<1e-12);
+    }
     fn fixture()->(trade::TradeReportInput,Value) {
         let h=format!("sha256:{}","a".repeat(64));
         let cycle=|instrument,completed,net,entry,exit,pos|json!({"instrument":instrument,"cycle_id":"1","completed":completed,"net_realized_atoms":net,"entry_time_ns":entry,"exit_time_ns":exit,"position_quantity_atoms":pos,"quantity_scale":0,"currency":"USD","money_scale":0});

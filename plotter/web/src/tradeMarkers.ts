@@ -1,6 +1,21 @@
+import { escapePlotlyText, toFiniteNumber } from './frontendTruth.js'
+
 type EquityPoint = {
   time?: unknown
   value?: unknown
+}
+
+/** Read a complete saved section independently of any table pagination. */
+export async function loadPortfolioMarkerRows(fetchPage:(page:number)=>Promise<any>, total:number):Promise<any[]> {
+  if (!Number.isSafeInteger(total) || total < 0) throw new Error('Invalid marker row count')
+  const rows:any[]=[]
+  for (let page=1; rows.length<total; page++) {
+    const result=await fetchPage(page)
+    const expected=Math.min(500,total-rows.length)
+    if (result?.pagination?.page!==page || result.pagination.total_rows!==total || !Array.isArray(result.rows) || result.rows.length!==expected) throw new Error('Incomplete marker rows')
+    rows.push(...result.rows)
+  }
+  return rows
 }
 
 type TradeMarkerOptions = {
@@ -41,8 +56,7 @@ function firstValue(row: any, keys: string[]) {
 }
 
 function numericValue(value: unknown): number | null {
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : null
+  return toFiniteNumber(value)
 }
 
 function timestampKey(value: unknown): string {
@@ -124,15 +138,15 @@ function markerText(row: any, side: 'buy' | 'sell', language: 'en' | 'zh-Hant', 
   const weightLabel = language === 'zh-Hant' ? '權重' : 'Weight'
   const phaseLabel = language === 'zh-Hant' ? '時點' : 'Phase'
   const lines = [
-    `${timeLabel}: ${displayTime(row)}`,
-    `${assetLabel}: ${asset}`,
-    `${actionLabel}: ${action}`,
+    `${timeLabel}: ${escapePlotlyText(displayTime(row))}`,
+    `${assetLabel}: ${escapePlotlyText(asset)}`,
+    `${actionLabel}: ${escapePlotlyText(action)}`,
   ]
   if (includePrice) lines.push(`${priceLabel}: ${price === null ? '-' : price.toFixed(4)}`)
   if (before !== null || target !== null) {
     lines.push(`${weightLabel}: ${before === null ? '-' : `${(before * 100).toFixed(1)}%`} -> ${target === null ? '-' : `${(target * 100).toFixed(1)}%`}`)
   }
-  if (phase) lines.push(`${phaseLabel}: ${phase}`)
+  if (phase) lines.push(`${phaseLabel}: ${escapePlotlyText(phase)}`)
   return lines.join('<br>')
 }
 

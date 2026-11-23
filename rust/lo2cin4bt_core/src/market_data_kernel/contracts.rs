@@ -449,6 +449,16 @@ pub struct ExternalFeatureAlignmentIdentity {
     pub missing_destination_close: String,
 }
 
+impl ExternalFeatureAlignmentIdentity {
+    pub(crate) fn uses_previous_source_session(&self) -> bool {
+        crate::engine_request::uses_previous_source_session(&self.session_relation, &self.carry_policy)
+    }
+
+    pub(super) fn valid_asof_selection(&self) -> bool {
+        crate::engine_request::valid_asof_selection(&self.session_relation, &self.carry_policy)
+    }
+}
+
 fn deserialize_external_feature_alignment_identity_policy_version<'de, D>(
     deserializer: D,
 ) -> Result<ExternalFeatureAlignmentPolicyV1, D::Error>

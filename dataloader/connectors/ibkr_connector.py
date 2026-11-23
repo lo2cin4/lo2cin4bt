@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import sys
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
@@ -102,6 +104,105 @@ def _bar_rows(
     return rows
 
 
+_IBKR_BAR_SIZES: dict[tuple[int, str], str] = {
+    (1, "day"): "1 day",
+    (1, "hour"): "1 hour",
+    (30, "minute"): "30 mins",
+    (15, "minute"): "15 mins",
+    (5, "minute"): "5 mins",
+    (1, "minute"): "1 min",
+}
+_IBKR_WHAT_TO_SHOW: dict[str, str] = {
+    "split_adjusted": "TRADES",
+    "split_dividend_adjusted": "ADJUSTED_LAST",
+}
+
+
+def _duration_str(window: Any) -> str:
+    if not isinstance(window, Mapping):
+        raise MarketDataContractError(
+            "ibkr_invalid_window",
+            "IBKR request window must be a mapping with start and end_exclusive",
+            provider=PROVIDER_ID,
+            details={"connector_id": CONNECTOR_ID},
+        )
+    try:
+        start_dt = datetime.fromisoformat(str(window["start"]).replace("Z", "+00:00"))
+        end_dt = datetime.fromisoformat(
+            str(window["end_exclusive"]).replace("Z", "+00:00")
+        )
+    except (KeyError, ValueError, TypeError) as exc:
+        raise MarketDataContractError(
+            "ibkr_invalid_window",
+            "IBKR request window start and end_exclusive must be ISO-8601 timestamps",
+            provider=PROVIDER_ID,
+            details={"connector_id": CONNECTOR_ID},
+        ) from exc
+    seconds = (end_dt - start_dt).total_seconds()
+    if seconds <= 0:
+        raise MarketDataContractError(
+            "ibkr_invalid_window",
+            "IBKR request window end_exclusive must be after start",
+            provider=PROVIDER_ID,
+            details={"connector_id": CONNECTOR_ID},
+        )
+    days = max(math.ceil(seconds / 86_400), 1)
+    if days <= 7:
+        return f"{days} D"
+    if days <= 31:
+        return "1 M"
+    if days <= 365:
+        return "1 Y"
+    return f"{math.ceil(days / 365)} Y"
+
+
+def _bar_size_setting(bar_spec: Any) -> str:
+    if not isinstance(bar_spec, Mapping):
+        raise MarketDataContractError(
+            "ibkr_unsupported_bar_spec",
+            "IBKR requires a typed bar_spec mapping",
+            provider=PROVIDER_ID,
+            details={"connector_id": CONNECTOR_ID},
+        )
+    aggregation = bar_spec.get("aggregation", "time")
+    step = bar_spec.get("step")
+    unit = bar_spec.get("unit")
+    if (
+        aggregation != "time"
+        or not isinstance(step, int)
+        or isinstance(step, bool)
+        or step <= 0
+        or not isinstance(unit, str)
+    ):
+        raise MarketDataContractError(
+            "ibkr_unsupported_bar_spec",
+            "IBKR requires a positive time-aggregated bar_spec",
+            provider=PROVIDER_ID,
+            details={"connector_id": CONNECTOR_ID, "bar_spec": dict(bar_spec)},
+        )
+    bar_size = _IBKR_BAR_SIZES.get((step, unit))
+    if bar_size is None:
+        raise MarketDataContractError(
+            "ibkr_unsupported_bar_spec",
+            f"IBKR does not support bar_spec step={step}, unit={unit}",
+            provider=PROVIDER_ID,
+            details={"connector_id": CONNECTOR_ID, "bar_spec": dict(bar_spec)},
+        )
+    return bar_size
+
+
+def _what_to_show(price_basis: Any) -> str:
+    what = _IBKR_WHAT_TO_SHOW.get(str(price_basis or ""))
+    if what is None:
+        raise MarketDataContractError(
+            "ibkr_unsupported_price_basis",
+            f"IBKR does not support price_basis={price_basis!r}",
+            provider=PROVIDER_ID,
+            details={"connector_id": CONNECTOR_ID, "price_basis": price_basis},
+        )
+    return what
+
+
 def produce_transport(
     request: Mapping[str, Any],
     *,
@@ -118,6 +219,9 @@ def produce_transport(
     max_bytes = 0
     contract_identities: list[dict[str, Any]] = []
     try:
+        duration_str = _duration_str(request.get("window"))
+        bar_size_setting = _bar_size_setting(request.get("bar_spec"))
+        what_to_show = _what_to_show(request.get("price_basis"))
         for source_ordinal, symbol in enumerate(request["symbols"], start=1):
             if cancellation_check():
                 raise MarketDataContractError(
@@ -147,9 +251,9 @@ def produce_transport(
                 client.reqHistoricalData(
                     contract,
                     endDateTime=request["window"]["end_exclusive"],
-                    durationStr="1 Y",
-                    barSizeSetting="1 day",
-                    whatToShow="ADJUSTED_LAST",
+                    durationStr=duration_str,
+                    barSizeSetting=bar_size_setting,
+                    whatToShow=what_to_show,
                     useRTH=True,
                     formatDate=2,
                     keepUpToDate=False,
@@ -273,11 +377,15 @@ def run_ingress(request: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
     def contract_factory(symbol: str) -> Any:
         return Stock(symbol, "SMART", str(options.get("currency", "USD")))
 
+    producer_entered = False
+
     class Adapter:
         @staticmethod
         def produce_transport(
             payload: Mapping[str, Any], **producer_kwargs: Any
         ) -> dict[str, Any]:
+            nonlocal producer_entered
+            producer_entered = True
             return produce_transport(
                 payload,
                 client=client,
@@ -285,4 +393,10 @@ def run_ingress(request: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
                 **producer_kwargs,
             )
 
-    return run_python_arrow_ingress(request, adapter=Adapter(), **kwargs)
+    try:
+        return run_python_arrow_ingress(request, adapter=Adapter(), **kwargs)
+    finally:
+        if not producer_entered:
+            disconnect = getattr(client, "disconnect", None)
+            if callable(disconnect):
+                disconnect()

@@ -7,6 +7,7 @@ import { subscribeBatchSocket } from './batchSocketSubscriptions'
 import { useCopy } from '../i18n'
 import { SectionCard } from '../components/SectionCard'
 import { StatusBadge } from '../components/StatusBadge'
+import { StrategyConfigEditor } from '../components/StrategyConfigEditor'
 import { useAppStore } from '../store'
 import type { Language } from '../i18n'
 import { badgeLabel, jobLogLineLabel, operationErrorLabel } from '../uiVocabulary'
@@ -616,8 +617,8 @@ export function RunCenterPage() {
     staleTime: 15000,
   })
   const commandCenterQuery = useQuery({
-    queryKey: ['command-center'],
-    queryFn: api.commandCenter,
+    queryKey: ['live-status'],
+    queryFn: api.liveStatus,
     staleTime: 1000,
     refetchInterval: 1500,
   })
@@ -630,6 +631,7 @@ export function RunCenterPage() {
       setRunCenterFeedback('')
       setLastDebugError(null)
       queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
     },
     onError: (error: unknown) => {
       console.debug('[RunCenter] run_center_batch_submit_failed', error)
@@ -656,6 +658,7 @@ export function RunCenterPage() {
       )
       setLastDebugError(null)
       queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
     },
     onError: (error: unknown) => {
       console.debug('[RunCenter] run_center_batch_cancel_failed', error)
@@ -723,6 +726,7 @@ export function RunCenterPage() {
       }
       queryClient.invalidateQueries({ queryKey: ['metrics-runs'] })
       queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
     }
 
     if (wfaJobs.length > 0) {
@@ -732,6 +736,7 @@ export function RunCenterPage() {
       }
       queryClient.invalidateQueries({ queryKey: ['wfa-runs'] })
       queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
     }
   }, [queryClient, setSelectedMetricsRunId, setSelectedWfaRunId])
 
@@ -948,6 +953,8 @@ export function RunCenterPage() {
             emptyMessage={backtestConfigEmptyMessage(language)}
             noMatchingMessage={language === 'zh-Hant' ? '沒有符合搜尋的回測 config。' : 'No matching backtest configs.'}
           />
+          <StrategyConfigEditor selectedPath={selectedAutorunner.length === 1 ? selectedAutorunner[0] : null}
+            language={language} onSaved={() => { void queryClient.invalidateQueries({ queryKey: ['run-center-configs'] }) }} />
         </div>
         <div hidden={activeModule !== 'wfa'}>
           <ConfigSelector

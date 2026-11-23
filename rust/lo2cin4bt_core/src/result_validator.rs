@@ -336,9 +336,9 @@ pub(crate) fn validate_cash_account_projection(
                         "dividend_simulated_settlement" => {
                             let policy=settlement_policy.ok_or_else(||ResultValidationError("settlement policy missing".into()))?;
                             let days=crate::cash_quantity_contract::validate_dividend_settlement_policy(policy).map_err(cash_validation_error)?;
-                            let sessions=sources.values().map(|bar|bar.session_label.clone()).collect::<BTreeSet<_>>();
+                            let sessions=sources.iter().filter(|(row_id,_)|financial_stock.get(*row_id).is_some_and(|row|row.symbol==config.identity.instrument)).map(|(_,bar)|bar.session_label.clone()).collect::<BTreeSet<_>>();
                             let (due,label)=crate::market_data_kernel::first_dividend_settlement_session(&source.session_label,days,&sessions).map_err(cash_validation_error)?.ok_or_else(||ResultValidationError("settlement has no later execution session".into()))?;
-                            let bar=sources.values().find(|bar|bar.session_label==label).ok_or_else(||ResultValidationError("settlement session missing".into()))?;
+                            let bar=sources.iter().find(|(row_id,bar)|bar.session_label==label && financial_stock.get(*row_id).is_some_and(|row|row.symbol==config.identity.instrument)).map(|(_,bar)|bar).ok_or_else(||ResultValidationError("settlement session missing".into()))?;
                             let meta=action.simulated_settlement.as_ref().ok_or_else(||ResultValidationError("settlement metadata missing".into()))?;
                             let parent=format!("{}::dividend_exdate",source.source_row_id);
                             if action.source_action_id!=format!("{}::dividend_simulated_settlement",source.source_row_id) || action.parent_action_id.as_deref()!=Some(parent.as_str()) || meta.schema_version!="simulated_dividend_settlement.v1" || meta.delay_calendar_days!=days || meta.due_calendar_date!=due || meta.effective_session_label!=label || meta.settlement_source!="simulation_policy_not_provider_payment" || meta.effective_time_ns!=envelope.effective_time || parse_utc_nanos(&bar.bar_open_timestamp).map_err(cash_validation_error)?!=envelope.effective_time || action.settlement_money_atoms.is_none() {
@@ -603,6 +603,302 @@ mod cash_projection_tests {
         assert!(validate_cash_account_projection(config.clone(),&context,&cost,&path,&sources,&[row.clone()],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None).is_ok());
         row.nav_atoms="10001".into();
         assert!(validate_cash_account_projection(config,&context,&cost,&path,&sources,&[row],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None).unwrap_err().0.contains("NAV/source/position"));
+    }
+
+    #[test]
+    fn multi_symbol_dividend_simulated_settlement_validates_against_owning_instrument_bar() {
+        use crate::cash_quantity::*;
+        use crate::cash_quantity::cash_event_sink::*;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("multi_div.sqlite3");
+        let scales = ScaleSpec {
+            money_scale: 2,
+            price_scale: 2,
+            quantity_scale: 0,
+            money_increment: 1,
+            price_increment: 1,
+            quantity_increment: 1,
+        };
+        let id_for = |sym: &str| ReducerIdentity {
+            execution_id: "exec-div".into(),
+            candidate_id: "cand-div".into(),
+            account_id: "acct-div".into(),
+            strategy_id: "strat-div".into(),
+            base_currency: "USD".into(),
+            instrument: sym.into(),
+        };
+        let cfg_a = ReducerConfig {
+            initial_cash: 100_00,
+            scales: scales.clone(),
+            identity: id_for("AAA"),
+        };
+        let cfg_b = ReducerConfig {
+            initial_cash: 100_00,
+            scales: scales.clone(),
+            identity: id_for("BBB"),
+        };
+        let context = CanonicalContext {
+            model_key: "cash_quantity.v230".into(),
+            source_key: "cash_quantity.reducer".into(),
+            currency_key: "USD".into(),
+            cost_policy_key: "reducer.fee.input".into(),
+            reservation_policy_key: "reducer.none".into(),
+            account_state_key: "acct-div:10000".into(),
+            scales_key: "2:2:0:1:1:1".into(),
+        };
+        let settlement_policy = serde_json::json!({
+            "schema_version": "dividend_settlement_policy.v2",
+            "kind": "simulated_after_ex_date",
+            "delay_calendar_days": 1
+        });
+        let ex_open_b = parse_utc_nanos("2024-01-02T14:30:00Z").unwrap();
+        let settle_open_b = parse_utc_nanos("2024-01-03T14:30:00Z").unwrap();
+        let close_b = parse_utc_nanos("2024-01-03T21:00:00Z").unwrap();
+
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(
+            CashEventSink::open_with_context(&path, RetentionMode::Full, context.clone()).unwrap(),
+        ));
+        let wallet = crate::cash_wallet::CashWallet::new(100_00, "USD".into(), &scales).unwrap();
+        let mut red_a = CashQuantityReducer::new(cfg_a.clone()).unwrap();
+        red_a.attach_shared_account(wallet.clone(), Some(sink.clone())).unwrap();
+        let mut red_b = CashQuantityReducer::new(cfg_b.clone()).unwrap();
+        red_b.attach_shared_account(wallet.clone(), Some(sink.clone())).unwrap();
+
+        // Recognize BBB dividend at 2024-01-02T14:30:00Z (0 shares -> 0 amount, exercises full validator path)
+        // and settle BBB dividend at 2024-01-03T14:30:00Z while AAA has an EARLIER open time (09:00:00Z)
+        // on the same session_label "2024-01-03" so an unfiltered sources.values().find() picks AAA and fails!
+        let ex_action: CorporateActionPayloadV1 = serde_json::from_value(serde_json::json!({
+            "kind": "dividend_receivable",
+            "source_action_id": "bbb-day1::dividend_exdate",
+            "source_row_id": "bbb-day1",
+            "per_share_money_atoms": "100",
+            "per_share_money_scale": 2,
+            "split_numerator": 0,
+            "split_denominator": 0,
+            "eligible_quantity_atoms": "0",
+            "corporate_action_knowledge": "assumed_at_effective_open",
+            "settlement_policy": settlement_policy,
+        }))
+        .unwrap();
+        let settle_action: CorporateActionPayloadV1 = serde_json::from_value(serde_json::json!({
+            "kind": "dividend_simulated_settlement",
+            "source_action_id": "bbb-day1::dividend_simulated_settlement",
+            "parent_action_id": "bbb-day1::dividend_exdate",
+            "source_row_id": "bbb-day1",
+            "per_share_money_atoms": null,
+            "per_share_money_scale": 0,
+            "split_numerator": 0,
+            "split_denominator": 0,
+            "eligible_quantity_atoms": "0",
+            "settlement_money_atoms": "0",
+            "corporate_action_knowledge": "assumed_at_effective_open",
+            "settlement_policy": settlement_policy,
+            "simulated_settlement": {
+                "schema_version": "simulated_dividend_settlement.v1",
+                "settlement_source": "simulation_policy_not_provider_payment",
+                "delay_calendar_days": 1,
+                "due_calendar_date": "2024-01-03",
+                "effective_session_label": "2024-01-03",
+                "effective_time_ns": settle_open_b
+            }
+        }))
+        .unwrap();
+        red_b
+            .apply(ReducerEvent::CorporateAction {
+                envelope: EventEnvelope {
+                    event_id: "bbb-div-ex".into(),
+                    effective_time: ex_open_b,
+                    sequence: 1,
+                    identity: cfg_b.identity.clone(),
+                },
+                action: ex_action,
+            })
+            .unwrap();
+        red_b
+            .apply(ReducerEvent::CorporateAction {
+                envelope: EventEnvelope {
+                    event_id: "bbb-div-settle".into(),
+                    effective_time: settle_open_b,
+                    sequence: 2,
+                    identity: cfg_b.identity.clone(),
+                },
+                action: settle_action,
+            })
+            .unwrap();
+        red_b
+            .apply(ReducerEvent::Mark {
+                envelope: EventEnvelope {
+                    event_id: "bbb-mark".into(),
+                    effective_time: close_b,
+                    sequence: 3,
+                    identity: cfg_b.identity.clone(),
+                },
+                price: Some(100_00),
+            })
+            .unwrap();
+        let term_a = red_a.snapshot();
+        let term_b = red_b.snapshot();
+        drop(red_a);
+        drop(red_b);
+        drop(sink);
+
+        // AAA sorts BEFORE BBB in BTreeMap and has a DIFFERENT bar_open_timestamp on 2024-01-03!
+        let sources = BTreeMap::from([
+            (
+                "aaa-day2".into(),
+                SourceBar {
+                    stream_id: "daily".into(),
+                    external_execution_sequence: 0,
+                    bar_open_timestamp: "2024-01-03T09:00:00Z".into(),
+                    event_timestamp: "2024-01-03T15:00:00Z".into(),
+                    available_timestamp: "2024-01-03T15:00:00Z".into(),
+                    session_label: "2024-01-03".into(),
+                    open: 50.0,
+                    high: 50.0,
+                    low: 50.0,
+                    close: 50.0,
+                    volume: 100.0,
+                },
+            ),
+            (
+                "bbb-day1".into(),
+                SourceBar {
+                    stream_id: "daily".into(),
+                    external_execution_sequence: 0,
+                    bar_open_timestamp: "2024-01-02T14:30:00Z".into(),
+                    event_timestamp: "2024-01-02T21:00:00Z".into(),
+                    available_timestamp: "2024-01-02T21:00:00Z".into(),
+                    session_label: "2024-01-02".into(),
+                    open: 100.0,
+                    high: 100.0,
+                    low: 100.0,
+                    close: 100.0,
+                    volume: 100.0,
+                },
+            ),
+            (
+                "bbb-day2".into(),
+                SourceBar {
+                    stream_id: "daily".into(),
+                    external_execution_sequence: 1,
+                    bar_open_timestamp: "2024-01-03T14:30:00Z".into(),
+                    event_timestamp: "2024-01-03T21:00:00Z".into(),
+                    available_timestamp: "2024-01-03T21:00:00Z".into(),
+                    session_label: "2024-01-03".into(),
+                    open: 100.0,
+                    high: 100.0,
+                    low: 100.0,
+                    close: 100.0,
+                    volume: 100.0,
+                },
+            ),
+        ]);
+        let stock = BTreeMap::from([
+            (
+                "aaa-day2".into(),
+                crate::market_data_kernel::StockBasisRow {
+                    source_row_id: "aaa-day2".into(),
+                    symbol: "AAA".into(),
+                    session_label: "2024-01-03".into(),
+                    scope: "execution_parent".into(),
+                    source_basis: "raw_tradable".into(),
+                    basis_asof: "2024-01-03".into(),
+                    quote_open: 50.0,
+                    quote_high: 50.0,
+                    quote_low: 50.0,
+                    quote_close: 50.0,
+                    quote_volume: 100.0,
+                    adj_close: Some(50.0),
+                    dividends: Some(0.0),
+                    stock_splits: Some(0.0),
+                },
+            ),
+            (
+                "bbb-day1".into(),
+                crate::market_data_kernel::StockBasisRow {
+                    source_row_id: "bbb-day1".into(),
+                    symbol: "BBB".into(),
+                    session_label: "2024-01-02".into(),
+                    scope: "execution_parent".into(),
+                    source_basis: "raw_tradable".into(),
+                    basis_asof: "2024-01-03".into(),
+                    quote_open: 100.0,
+                    quote_high: 100.0,
+                    quote_low: 100.0,
+                    quote_close: 100.0,
+                    quote_volume: 100.0,
+                    adj_close: Some(100.0),
+                    dividends: Some(1.0),
+                    stock_splits: Some(0.0),
+                },
+            ),
+            (
+                "bbb-day2".into(),
+                crate::market_data_kernel::StockBasisRow {
+                    source_row_id: "bbb-day2".into(),
+                    symbol: "BBB".into(),
+                    session_label: "2024-01-03".into(),
+                    scope: "execution_parent".into(),
+                    source_basis: "raw_tradable".into(),
+                    basis_asof: "2024-01-03".into(),
+                    quote_open: 100.0,
+                    quote_high: 100.0,
+                    quote_low: 100.0,
+                    quote_close: 100.0,
+                    quote_volume: 100.0,
+                    adj_close: Some(100.0),
+                    dividends: Some(0.0),
+                    stock_splits: Some(0.0),
+                },
+            ),
+        ]);
+        let mark_row = crate::cash_financial_artifact_writer::CashValuationSeriesRow {
+            positions: None,
+            stable_mark_event_id: "bbb-mark".into(),
+            source_row_id: "bbb-day2".into(),
+            source_identity: "raw".into(),
+            event_time_ns: close_b.to_string(),
+            available_time_ns: close_b.to_string(),
+            sequence_decimal: "3".into(),
+            mark_price_atoms: "10000".into(),
+            cash_atoms: "10000".into(),
+            position_quantity_atoms: "0".into(),
+            position_basis_atoms: "0".into(),
+            entry_fee_pool_atoms: "0".into(),
+            market_value_atoms: "0".into(),
+            receivable_atoms: "0".into(),
+            unrealized_atoms: "0".into(),
+            nav_atoms: "10000".into(),
+            currency: "USD".into(),
+            currency_source_identity: "currency".into(),
+            price_scale: "2".into(),
+            price_basis: "raw_tradable".into(),
+            corporate_action_status: "none".into(),
+        };
+        let configs = BTreeMap::from([("AAA".into(), cfg_a.clone()), ("BBB".into(), cfg_b.clone())]);
+        let terminals = BTreeMap::from([("AAA".into(), term_a), ("BBB".into(), term_b.clone())]);
+        let cost = crate::cash_execution_matcher::DeterministicExecutionCost::zero();
+        validate_cash_account_projection(
+            cfg_b,
+            &context,
+            &cost,
+            &path,
+            &sources,
+            &[mark_row],
+            &[],
+            &term_b,
+            "sourcehash",
+            "requesthash",
+            "digest",
+            "raw",
+            &stock,
+            false,
+            Some(&settlement_policy),
+            Some((&configs, &terminals, &[])),
+            None,
+            None,
+        )
+        .expect("multi-symbol dividend settlement must validate against owning instrument bar");
     }
 }
 
@@ -1575,7 +1871,7 @@ fn value_is_finite(value: &Value) -> bool {
 fn equity_values_are_positive(rows: &[BTreeMap<String, Value>]) -> bool {
     rows.iter().all(|row| {
         numeric_field(row, &["Equity_value", "Equity_after_trade"])
-            .is_some_and(|value| value.is_finite() && value > 0.0)
+            .is_some_and(|value| value.is_finite() && value >= 0.0)
     })
 }
 

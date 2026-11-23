@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 #[path = "perpetual_trade_percentage.rs"]
 mod percentage;
+pub(crate) use percentage::percentage_acf;
 
 pub(crate) fn verified_percentage_cycles(input:&TradeReportInput,e:&serde_json::Value)->Result<serde_json::Value,String> {
     percentage::verified_cycles(input,e).map_err(str::to_owned)
@@ -596,59 +597,66 @@ mod tests {
     }
 }
 
+/// Verify the same close chronology for all account statistics.
+pub(crate) fn verified_close_order(input: &TradeReportInput, evidence: Option<&serde_json::Value>, cash: bool) -> Result<(Vec<(usize,i128)>, &'static str), &'static str> {
+    let count=input.expected_summary.completed_count;
+    let saved=input.cycles.as_ref().ok_or("cycles_not_generated")?;
+    if saved.len()>MAX_REPORT_CYCLES {return Err("cycle_budget_exceeded");}
+    if count==0 {return Ok((Vec::new(),"no_completed_cycles"));}
+    let e=evidence.ok_or("chronology_evidence_not_generated")?;
+    let hash=e["source_hashes"]["cycles"].as_str().ok_or("chronology_source_hash_missing")?;
+    if hash.trim_start_matches("sha256:")!=input.source_hash.trim_start_matches("sha256:") {return Err("chronology_source_hash_mismatch");}
+    let cycles=e["cycles"].as_array().ok_or("chronology_cycles_not_generated")?;
+    if cycles.len()!=saved.len() {return Err("chronology_population_mismatch");}
+    let mut closing_fills=std::collections::HashMap::new();
+    if cash {
+        let fills=e["fills"].as_array().ok_or("chronology_closing_fills_missing")?;
+        if fills.len()>80_000 {return Err("chronology_fill_budget_exceeded");}
+        for f in fills {
+            let id=f["fill_id"].as_str().ok_or("chronology_closing_fill_identity_mismatch")?;
+            if closing_fills.insert(id,f).is_some() {return Err("chronology_duplicate_fill_id");}
+        }
+    }
+    let mut sequence=Vec::new();
+    let mut identities=std::collections::HashSet::new();
+    for (index,(cycle,s)) in cycles.iter().zip(saved).enumerate() {
+        if cycle["completed"].as_bool()!=Some(s.completed) || cycle["net_realized_atoms"].as_str()!=Some(s.net_realized_atoms.as_str()) {return Err("chronology_cycle_net_mismatch");}
+        if !s.completed {continue;}
+        let id=cycle["cycle_id"].as_str().ok_or("chronology_cycle_id_missing")?;
+        let instrument=cycle["instrument"].as_str().unwrap_or("");
+        if !identities.insert((instrument,id)) {return Err("chronology_duplicate_cycle");}
+        let time=cycle["exit_time_ns"].as_str().and_then(|v|v.parse::<i64>().ok()).ok_or("chronology_exit_time_missing")?;
+        let net=i64::try_from(exact_integer(&s.net_realized_atoms).map_err(|_|"chronology_invalid_net_atoms")?).map_err(|_|"chronology_invalid_net_atoms")? as i128;
+        let order=if cash {
+            let fill_id=cycle["fill_id"].as_str().ok_or("chronology_closing_fill_missing")?;
+            let f=*closing_fills.get(fill_id).ok_or("chronology_closing_fill_identity_mismatch")?;
+            if f["instrument"]!=cycle["instrument"] || f["cycle_id"]!=cycle["cycle_id"]
+                || f["event_time_ns"]!=cycle["exit_time_ns"] || f["position_quantity_atoms"]!="0" {return Err("chronology_closing_fill_mismatch");}
+            Some(f["financial_order"].as_u64().ok_or("chronology_closing_order_unattested")?)
+        } else { None }; // Current perpetual evidence does not attest a tie sequence.
+        sequence.push((time,order,net,index));
+    }
+    if sequence.len() as u64!=count {return Err("chronology_completed_population_mismatch");}
+    if sequence.iter().map(|r|r.2).sum::<i128>()!=exact_integer(&input.expected_summary.completed_net_realized_atoms).map_err(|_|"chronology_invalid_net_atoms")? {return Err("chronology_net_summary_mismatch");}
+    sequence.sort_by_key(|r|(r.0,r.1));
+    for pair in sequence.windows(2) {
+        if pair[0].0==pair[1].0 && (pair[0].1.is_none() || pair[1].1.is_none() || pair[0].1==pair[1].1) {return Err("chronology_tie_order_unavailable");}
+    }
+    Ok((sequence.into_iter().map(|row|(row.3,row.2)).collect(),if cash {"native_exit_time_then_attested_closing_fill_financial_order"} else {"distinct_native_exit_times"}))
+}
+
 /// Exact native net outcomes in attested account close order, never file/ID order.
 pub(crate) fn project_streaks(input: &TradeReportInput, evidence: Option<&serde_json::Value>, cash: bool) -> serde_json::Value {
     use serde_json::{Value, json};
     let count=input.expected_summary.completed_count;
     let calculate=|| -> Result<(u64,u64,&'static str), &'static str> {
-        let saved=input.cycles.as_ref().ok_or("cycles_not_generated")?;
-        if saved.len()>MAX_REPORT_CYCLES {return Err("cycle_budget_exceeded");}
-        if count==0 {return Ok((0,0,"no_completed_cycles"));}
-        let e=evidence.ok_or("chronology_evidence_not_generated")?;
-        let hash=e["source_hashes"]["cycles"].as_str().ok_or("chronology_source_hash_missing")?;
-        if hash.trim_start_matches("sha256:")!=input.source_hash.trim_start_matches("sha256:") {return Err("chronology_source_hash_mismatch");}
-        let cycles=e["cycles"].as_array().ok_or("chronology_cycles_not_generated")?;
-        if cycles.len()!=saved.len() {return Err("chronology_population_mismatch");}
-        let mut closing_fills=std::collections::HashMap::new();
-        if cash {
-            let fills=e["fills"].as_array().ok_or("chronology_closing_fills_missing")?;
-            if fills.len()>80_000 {return Err("chronology_fill_budget_exceeded");}
-            for f in fills {
-                let id=f["fill_id"].as_str().ok_or("chronology_closing_fill_identity_mismatch")?;
-                if closing_fills.insert(id,f).is_some() {return Err("chronology_duplicate_fill_id");}
-            }
-        }
-        let mut sequence=Vec::new();
-        let mut identities=std::collections::HashSet::new();
-        for (cycle,s) in cycles.iter().zip(saved) {
-            if cycle["completed"].as_bool()!=Some(s.completed) || cycle["net_realized_atoms"].as_str()!=Some(s.net_realized_atoms.as_str()) {return Err("chronology_cycle_net_mismatch");}
-            if !s.completed {continue;}
-            let id=cycle["cycle_id"].as_str().ok_or("chronology_cycle_id_missing")?;
-            let instrument=cycle["instrument"].as_str().unwrap_or("");
-            if !identities.insert((instrument,id)) {return Err("chronology_duplicate_cycle");}
-            let time=cycle["exit_time_ns"].as_str().and_then(|v|v.parse::<i64>().ok()).ok_or("chronology_exit_time_missing")?;
-            let net=i64::try_from(exact_integer(&s.net_realized_atoms).map_err(|_|"chronology_invalid_net_atoms")?).map_err(|_|"chronology_invalid_net_atoms")? as i128;
-            let order=if cash {
-                let fill_id=cycle["fill_id"].as_str().ok_or("chronology_closing_fill_missing")?;
-                let f=*closing_fills.get(fill_id).ok_or("chronology_closing_fill_identity_mismatch")?;
-                if f["instrument"]!=cycle["instrument"] || f["cycle_id"]!=cycle["cycle_id"]
-                    || f["event_time_ns"]!=cycle["exit_time_ns"] || f["position_quantity_atoms"]!="0" {return Err("chronology_closing_fill_mismatch");}
-                Some(f["financial_order"].as_u64().ok_or("chronology_closing_order_unattested")?)
-            } else { None }; // Current perpetual evidence does not attest a tie sequence.
-            sequence.push((time,order,net));
-        }
-        if sequence.len() as u64!=count {return Err("chronology_completed_population_mismatch");}
-        if sequence.iter().map(|r|r.2).sum::<i128>()!=exact_integer(&input.expected_summary.completed_net_realized_atoms).map_err(|_|"chronology_invalid_net_atoms")? {return Err("chronology_net_summary_mismatch");}
-        sequence.sort_by_key(|r|(r.0,r.1));
-        for pair in sequence.windows(2) {
-            if pair[0].0==pair[1].0 && (pair[0].1.is_none() || pair[1].1.is_none() || pair[0].1==pair[1].1) {return Err("chronology_tie_order_unavailable");}
-        }
+        let (sequence,chronology)=verified_close_order(input,evidence,cash)?;
         let (mut wins,mut losses,mut max_wins,mut max_losses)=(0u64,0u64,0u64,0u64);
-        for (_,_,net) in sequence {
+        for (_,net) in sequence {
             if net>0 {wins+=1;losses=0;} else if net<0 {losses+=1;wins=0;} else {wins=0;losses=0;}
             max_wins=max_wins.max(wins);max_losses=max_losses.max(losses);
         }
-        Ok((max_wins,max_losses,if cash {"native_exit_time_then_attested_closing_fill_financial_order"} else {"distinct_native_exit_times"}))
+        Ok((max_wins,max_losses,chronology))
     };
     let mut result=json!({"method":"closed_cycle_net_realized_streaks.v1","sample_count":count,
         "population":"all_completed_native_cycles_excluding_open_cycles","unit":"completed_cycles",

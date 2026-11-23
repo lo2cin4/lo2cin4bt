@@ -5,7 +5,10 @@ use crate::artifact_tables::{shared_locator_manifest, write_result_rows_parquet}
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::simple_return;
 use crate::computed_fields::StoredField;
-use crate::computed_fields::{compute_fields, ComputedFieldError, ComputedFieldSpec};
+use crate::computed_fields::{
+    compute_fields_with_calendars, ComputedFieldError, ComputedFieldSpec,
+};
+use crate::exchange_calendar::ExchangeCalendar;
 use crate::metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsError};
 use crate::result_validator::{
     validate_result_tables, ResultTableView, ResultValidationError, ResultValidationReport,
@@ -1209,8 +1212,36 @@ pub(crate) fn compute_feature_fields_with_dates_and_market_fields(
     cols: usize,
     feature_specs: &[DailyRankFeatureSpec],
 ) -> Result<BTreeMap<String, StoredField>, DailyRankAccountingError> {
-    compute_fields(close, market_fields, dates, rows, cols, feature_specs)
-        .map_err(map_computed_field_error)
+    compute_feature_fields_with_dates_calendars_and_market_fields(
+        close,
+        market_fields,
+        dates,
+        rows,
+        cols,
+        feature_specs,
+        None,
+    )
+}
+
+pub(crate) fn compute_feature_fields_with_dates_calendars_and_market_fields(
+    close: &[f64],
+    market_fields: &BTreeMap<String, Vec<f64>>,
+    dates: &[String],
+    rows: usize,
+    cols: usize,
+    feature_specs: &[DailyRankFeatureSpec],
+    asset_calendars: Option<&[ExchangeCalendar]>,
+) -> Result<BTreeMap<String, StoredField>, DailyRankAccountingError> {
+    compute_fields_with_calendars(
+        close,
+        market_fields,
+        dates,
+        rows,
+        cols,
+        feature_specs,
+        asset_calendars,
+    )
+    .map_err(map_computed_field_error)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

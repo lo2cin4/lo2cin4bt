@@ -285,6 +285,8 @@ class _ProviderIngressMixin:
             feature_spec=feature_spec,
             request_coverage=request.get("request_coverage"),
         )
+        if feature_spec is not None:
+            self._bind_v3_reference_calendar(descriptor, feature_spec, request["window"])
         cash_parent_row_count: int | None = None
         if cash_issued is not None and cash_root is not None:
             raw_parent_count = result.get("row_count", result.get("rows_completed"))

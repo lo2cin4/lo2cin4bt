@@ -26,9 +26,9 @@ pub(crate) fn compute(
             let upper = spec.upper.ok_or_else(|| {
                 ComputedFieldError::InvalidParameter("math.clip requires upper".to_string())
             })?;
-            if lower > upper {
+            if !lower.is_finite() || !upper.is_finite() || lower > upper {
                 return Err(ComputedFieldError::InvalidParameter(
-                    "math.clip requires lower <= upper".to_string(),
+                    "math.clip requires finite lower <= upper".to_string(),
                 ));
             }
             collect_history(left.iter().map(|value| value.clamp(lower, upper)), len)
@@ -53,5 +53,40 @@ pub(crate) fn compute(
             )
         }
         _ => Err(ComputedFieldError::UnsupportedOperation(op.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::computed_fields::NumericHistory;
+
+    #[test]
+    fn math_clip_rejects_nan_and_infinite_bounds_without_panicking() {
+        let fields = BTreeMap::from([(
+            "close".to_string(),
+            StoredField::new(NumericHistory::from_slice(&[1.0, 2.0, 3.0]).unwrap()),
+        )]);
+        for (lower, upper) in [
+            (f64::NAN, 2.0),
+            (0.0, f64::NAN),
+            (f64::NEG_INFINITY, 2.0),
+            (0.0, f64::INFINITY),
+            (5.0, 1.0),
+        ] {
+            let spec = ComputedFieldSpec {
+                name: "clipped".to_string(),
+                op: "math.clip".to_string(),
+                source: Some("close".to_string()),
+                lower: Some(lower),
+                upper: Some(upper),
+                ..ComputedFieldSpec::default()
+            };
+            let err = compute("math.clip", &spec, &fields, 3).unwrap_err();
+            assert!(
+                matches!(err, ComputedFieldError::InvalidParameter(_)),
+                "expected InvalidParameter for ({lower}, {upper}), got {err:?}"
+            );
+        }
     }
 }

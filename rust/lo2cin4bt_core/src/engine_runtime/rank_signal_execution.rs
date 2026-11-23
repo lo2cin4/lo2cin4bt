@@ -326,13 +326,17 @@ pub(super) fn materialize_daily_rank_candidate_for_evaluation(
     evaluation_rows: usize,
 ) -> Result<(), EngineRuntimeError> {
     let expected_len = history_rows * columns;
-    let fields = compute_feature_fields_with_dates_and_market_fields(
+    let asset_calendars =
+        crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements)
+            .map_err(EngineRuntimeError::InvalidRequest)?;
+    let fields = crate::daily_rank::compute_feature_fields_with_dates_calendars_and_market_fields(
         history_close,
         history_market_fields,
         history_dates,
         history_rows,
         columns,
         &candidate.feature_specs,
+        Some(&asset_calendars),
     )
     .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
     if let Some(rank_by) = candidate.rank_by.as_deref() {

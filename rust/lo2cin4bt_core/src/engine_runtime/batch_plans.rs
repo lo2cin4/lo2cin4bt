@@ -95,6 +95,7 @@ pub(super) fn execute_runtime_engine_request_batch_with_control(
         && routes
             .iter()
             .all(|route| *route == RuntimeRoute::SingleAssetSignal)
+        && !input.engine_requests.iter().any(is_preopen_reference_signal_actions)
         && signal_requests_share_prepared_stream_contract(&input.engine_requests)?
     {
         return execute_signal_request_batch_with_control(input, control);
@@ -264,18 +265,19 @@ pub(super) fn validate_batch_bundle_and_requests_with_control(
             })
             .unwrap_or(&input.market_data_bundle);
         validate_runtime_request_for_bundle(request, candidate_bundle)?;
-        if request.data_requirements.symbols != input.market_data_bundle.symbols {
+        if request.data_requirements.symbols != candidate_bundle.symbols {
             return Err(EngineRuntimeError::InvalidBundle(
                 "bundle symbols do not match EngineRequest batch".to_string(),
             ));
         }
-        validate_bundle_request_binding(request, &input.market_data_bundle)?;
+        validate_bundle_request_binding(request, candidate_bundle)?;
         let key = serde_json::to_string(&(
             &request.data_requirements,
             &request.strategy.stream_binding,
+            &candidate_bundle.content_hash,
         )).map_err(|error| EngineRuntimeError::InvalidRequest(error.to_string()))?;
         if prepared_contracts.insert(key) {
-            validate_runtime_streams(request, &input.market_data_bundle)?;
+            validate_runtime_streams(request, candidate_bundle)?;
         }
         (control.progress)(serde_json::json!({
             "request_id": control.request_id,

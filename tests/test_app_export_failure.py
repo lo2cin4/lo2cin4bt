@@ -22,7 +22,7 @@ def test_export_failure_closes_registry_and_preserves_completed_compute(tmp_path
         def read_manifest(self):
             return {"schema_version": "market_data_bundle.v3", "bundle_id": self.bundle_id, "tables": []}
 
-        def primary_frame(self):
+        def primary_frame(self, *, financial_window=None):
             return pd.DataFrame({"Time": pd.to_datetime(["2026-01-01"])})
 
         def artifact_paths(self):

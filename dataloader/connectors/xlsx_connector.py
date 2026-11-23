@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -85,6 +86,59 @@ def _iter_xls_rows(sheet: Any, *, datemode: int) -> Any:
         yield tuple(values)
 
 
+def _cell_at(
+    values: tuple[Any, ...],
+    pos: int,
+    *,
+    code: str,
+    message: str,
+    details: dict[str, Any],
+) -> Any:
+    if pos < 0 or pos >= len(values):
+        raise MarketDataContractError(
+            code,
+            message,
+            provider=PROVIDER_ID,
+            details=details,
+        )
+    return values[pos]
+
+
+def _finite_float_cell(
+    values: tuple[Any, ...],
+    pos: int,
+    *,
+    code: str,
+    message: str,
+    details: dict[str, Any],
+) -> float:
+    raw = _cell_at(values, pos, code=code, message=message, details=details)
+    if isinstance(raw, bool):
+        raise MarketDataContractError(
+            code,
+            message,
+            provider=PROVIDER_ID,
+            details=details,
+        )
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise MarketDataContractError(
+            code,
+            message,
+            provider=PROVIDER_ID,
+            details=details,
+        ) from exc
+    if not math.isfinite(parsed):
+        raise MarketDataContractError(
+            code,
+            message,
+            provider=PROVIDER_ID,
+            details=details,
+        )
+    return parsed
+
+
 def _transport_rows(
     data_rows: list[tuple[Any, ...]],
     *,
@@ -118,23 +172,36 @@ def _transport_rows(
         )
         explicit_output: list[dict[str, Any]] = []
         for native_ordinal, values in enumerate(data_rows, start=1):
-            try:
-                value = float(values[positions["value"]])
-            except (TypeError, ValueError) as exc:
-                raise MarketDataContractError(
-                    "xlsx_reference_value_invalid",
-                    "Spreadsheet reference values must be numeric",
-                    provider=PROVIDER_ID,
-                    details={"row": native_ordinal},
-                ) from exc
+            row_details = {"row": native_ordinal}
+            event_cell = _cell_at(
+                values,
+                positions["event"],
+                code="xlsx_reference_value_invalid",
+                message="Spreadsheet reference row is missing event timestamp",
+                details=row_details,
+            )
+            available_cell = _cell_at(
+                values,
+                positions["available"],
+                code="xlsx_reference_value_invalid",
+                message="Spreadsheet reference row is missing available timestamp",
+                details=row_details,
+            )
+            value = _finite_float_cell(
+                values,
+                positions["value"],
+                code="xlsx_reference_value_invalid",
+                message="Spreadsheet reference values must be finite numbers",
+                details=row_details,
+            )
             explicit_output.append(
                 {
                     "source_unit_id": unit_id,
                     "source_unit_ordinal": 1,
                     "feature_id": str(request["feature_id"]),
                     "symbol": symbol,
-                    "native_event_key": str(values[positions["event"]]),
-                    "native_available_key": str(values[positions["available"]]),
+                    "native_event_key": str(event_cell),
+                    "native_available_key": str(available_cell),
                     "value": value,
                     "availability_evidence": "explicit_available_time",
                     "native_row_ordinal": native_ordinal,
@@ -155,31 +222,44 @@ def _transport_rows(
                 details={"missing_columns": missing_columns},
             )
         positions = {column: names.index(column) for column in required}
-        requested_symbols = {str(symbol) for symbol in request["symbols"]}
+        requested_map: dict[str, str] = {}
+        for raw_symbol in request["symbols"]:
+            canonical = str(raw_symbol)
+            requested_map.setdefault(canonical.strip().upper(), canonical)
         target_output: list[dict[str, Any]] = []
         unit_id = f"xlsx:{request['provider_options']['path']}:{request['provider_options']['sheet']}"
         for native_ordinal, values in enumerate(data_rows, start=1):
-            symbol = str(values[positions["Symbol"]]).strip().upper()
-            if symbol not in requested_symbols:
+            sym_pos = positions["Symbol"]
+            if sym_pos >= len(values) or values[sym_pos] is None:
                 continue
-            try:
-                ohlcv = {
-                    field.lower(): float(values[positions[field]])
-                    for field in ("Open", "High", "Low", "Close", "Volume")
-                }
-            except (TypeError, ValueError) as exc:
-                raise MarketDataContractError(
-                    "xlsx_execution_ohlcv_value_invalid",
-                    "Target XLSX execution OHLCV values must be numeric",
-                    provider=PROVIDER_ID,
-                    details={"symbol": symbol, "row": native_ordinal},
-                ) from exc
+            normalized_symbol = str(values[sym_pos]).strip().upper()
+            if normalized_symbol not in requested_map:
+                continue
+            canonical_symbol = requested_map[normalized_symbol]
+            row_details = {"symbol": canonical_symbol, "row": native_ordinal}
+            time_cell = _cell_at(
+                values,
+                positions["Time"],
+                code="xlsx_execution_ohlcv_value_invalid",
+                message="Target XLSX execution row is missing Time value",
+                details=row_details,
+            )
+            ohlcv = {
+                field.lower(): _finite_float_cell(
+                    values,
+                    positions[field],
+                    code="xlsx_execution_ohlcv_value_invalid",
+                    message="Target XLSX execution OHLCV values must be finite numbers",
+                    details=row_details,
+                )
+                for field in ("Open", "High", "Low", "Close", "Volume")
+            }
             target_output.append(
                 {
                     "source_unit_id": unit_id,
                     "source_unit_ordinal": 1,
-                    "symbol": symbol,
-                    "native_event_key": str(values[positions["Time"]]),
+                    "symbol": canonical_symbol,
+                    "native_event_key": str(time_cell),
                     **ohlcv,
                     "native_row_ordinal": native_ordinal,
                 }
@@ -189,14 +269,22 @@ def _transport_rows(
                 "xlsx_execution_symbols_empty",
                 "Target XLSX execution sheet has no requested symbols",
                 provider=PROVIDER_ID,
-                details={"symbols": sorted(requested_symbols)},
+                details={"symbols": sorted(requested_map.values())},
             )
         return target_output
     time_column = 0
-    requested = list(request["symbols"])
-    column_by_symbol = {
-        symbol: names.index(symbol) for symbol in requested if symbol in names
-    }
+    requested = [str(symbol) for symbol in request["symbols"]]
+    upper_name_positions: dict[str, int] = {}
+    for idx, name in enumerate(names):
+        upper_name_positions.setdefault(name.strip().upper(), idx)
+    column_by_symbol: dict[str, int] = {}
+    for symbol in requested:
+        if symbol in names:
+            column_by_symbol[symbol] = names.index(symbol)
+        else:
+            key = symbol.strip().upper()
+            if key in upper_name_positions:
+                column_by_symbol[symbol] = upper_name_positions[key]
     missing = [symbol for symbol in requested if symbol not in column_by_symbol]
     if missing:
         raise MarketDataContractError(
@@ -208,11 +296,24 @@ def _transport_rows(
     output: list[dict[str, Any]] = []
     native_ordinal = 0
     unit_id = f"xlsx:{request['provider_options']['path']}:{request['provider_options']['sheet']}"
-    for values in data_rows:
-        event_key = str(values[time_column])
+    for row_index, values in enumerate(data_rows, start=1):
+        event_cell = _cell_at(
+            values,
+            time_column,
+            code="xlsx_value_invalid",
+            message="XLSX row is missing timestamp cell",
+            details={"row": row_index},
+        )
+        event_key = str(event_cell)
         for symbol in requested:
             native_ordinal += 1
-            value = float(values[column_by_symbol[symbol]])
+            value = _finite_float_cell(
+                values,
+                column_by_symbol[symbol],
+                code="xlsx_value_invalid",
+                message="XLSX cell value must be a finite number",
+                details={"symbol": symbol, "row": row_index},
+            )
             if request["stream_role"] == "reference":
                 output.append(
                     {

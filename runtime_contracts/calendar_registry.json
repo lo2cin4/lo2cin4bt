@@ -1,0 +1,37 @@
+{
+  "XNYS": {
+    "timezone": "America/New_York",
+    "source": "exchange_calendars:XNYS",
+    "resolver": "exchange_calendars",
+    "versions": ["exchange_calendars-4.13.2"],
+    "independent": true,
+    "execution": true
+  },
+  "XKRX": {
+    "timezone": "Asia/Seoul",
+    "source": "exchange_calendars:XKRX",
+    "resolver": "exchange_calendars",
+    "versions": ["exchange_calendars-4.13.2"],
+    "independent": true,
+    "execution": true
+  },
+  "CRYPTO_24_7": {
+    "timezone": "UTC",
+    "source": "lo2cin4bt:continuous-utc-days",
+    "resolver": "continuous_utc",
+    "versions": ["crypto_24_7.v1"],
+    "independent": true,
+    "execution": true
+  },
+  "CBOE_VIX_HISTORY_20261118": {
+    "timezone": "America/New_York",
+    "source": "https://www.cboe.com/tradable-products/vix/vix-historical-data/",
+    "resolver": "observed_dates",
+    "versions": ["cboe-vix-observed-dates-model-v1-sha256:6a80de0d46497181c18b11ea044aff7f7070d1b900b0b339049d8713dcb5a0cd"],
+    "independent": false,
+    "execution": false,
+    "path": "VIX_History_CBOE_20261118.csv",
+    "sha256": "6a80de0d46497181c18b11ea044aff7f7070d1b900b0b339049d8713dcb5a0cd",
+    "source_session_column": "source_session_label"
+  }
+}

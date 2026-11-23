@@ -15,6 +15,15 @@ const REQUEST_FIXTURE: &str = include_str!(
 fn fixture_request(manifest: &MarketDataBundleV3) -> EngineRequestV2 {
     let fixture: Value = serde_json::from_str(REQUEST_FIXTURE).expect("request fixture");
     let mut request = fixture["requests"][0].clone();
+    if let Some(simulation) = request["simulation"].as_object_mut() {
+        simulation.remove("cash_quantity_capability");
+        simulation.remove("instrument_terms");
+    }
+    if let Some(account) = request["simulation"]["account"].as_object_mut() {
+        account.remove("starting_balance_atoms");
+        account.remove("dividend_settlement_policy");
+        account.remove("dividend_reinvestment_policy");
+    }
     request["strategy"]["stream_binding"]["execution_stream_id"] = json!("execution_1d");
     request["strategy"]["stream_binding"]["decision_stream_id"] = json!("execution_1d");
     request["strategy"]["decision_plan"]["computed_fields"] = json!([]);
@@ -65,6 +74,7 @@ fn explicit_policy_without_workflow_window_fails_before_runtime_replay() {
         artifact_run_id: None,
         result_materialization: ResultMaterializationV1::Full,
         workload_plan: None,
+        candidate_artifact_run_ids: None,
     })
     .expect_err("explicit policy without window must fail closed in batch admission");
     assert!(

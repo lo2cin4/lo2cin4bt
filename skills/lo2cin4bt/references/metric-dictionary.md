@@ -13,7 +13,7 @@ and annual risk-free rate; consumers must not infer them from bar frequency.
 
 ## Core Performance Metrics
 
-The in-development strategy-composition core uses the same NAV performance
+The unreleased 2.3.0 strategy-composition research core uses the same NAV performance
 formulas but declares a separate, coarsest-period UTC observation grid. It must
 not silently borrow a component's 252/365 session annualization. Its unconverted
 return-index mode is not an FX-converted capital portfolio. Cross-strategy win

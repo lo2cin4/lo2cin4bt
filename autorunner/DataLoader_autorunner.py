@@ -21,6 +21,7 @@ from dataloader.market_data_loader import (
 )
 from runtime_contracts.provider_authority import canonical_provider_id
 from runtime_contracts.timeframe_contracts import validate_bar_time_contract
+from runtime_contracts.calendar_windows import validate_execution_calendar_id
 from utils import show_error, show_info
 
 console = get_console()
@@ -68,6 +69,9 @@ class DataLoaderAutorunner:
         requirements = engine_request.get("data_requirements")
         if not isinstance(requirements, dict):
             raise ValueError("EngineRequest data_requirements must be an object")
+        validate_execution_calendar_id(
+            ((requirements.get("bar_time") or {}).get("session_model") or {}).get("calendar_id")
+        )
         strategy = engine_request.get("strategy")
         if not isinstance(strategy, dict):
             raise ValueError("EngineRequest strategy must be an object")

@@ -8,7 +8,7 @@ import { verifyFrontendPerformanceBudget } from '../scripts/performanceBudget.mj
 
 async function createFixture({
   dependencies = {
-    'plotly.js-dist-min': '^3.1.0',
+    'plotly.js': '^3.5.0',
     'react-plotly.js': '^2.6.0',
   },
   html = '<script type="module" src="/assets/index.js"></script>',
@@ -42,7 +42,7 @@ test('accepts the local Plotly-only build within the resource budget', async () 
 test('rejects an external CDN or a second chart framework', async () => {
   const root = await createFixture({
     dependencies: {
-      'plotly.js-dist-min': '^3.1.0',
+      'plotly.js': '^3.5.0',
       'react-plotly.js': '^2.6.0',
       echarts: '^5.6.0',
     },
@@ -52,6 +52,23 @@ test('rejects an external CDN or a second chart framework', async () => {
     await assert.rejects(
       verifyFrontendPerformanceBudget(root),
       /external asset|second chart framework/i,
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('rejects re-introducing the monolithic plotly.js-dist-min dependency', async () => {
+  const root = await createFixture({
+    dependencies: {
+      'plotly.js-dist-min': '^3.5.0',
+      'react-plotly.js': '^2.6.0',
+    },
+  })
+  try {
+    await assert.rejects(
+      verifyFrontendPerformanceBudget(root),
+      /second chart framework is forbidden: plotly\.js-dist-min/i,
     )
   } finally {
     await rm(root, { recursive: true, force: true })

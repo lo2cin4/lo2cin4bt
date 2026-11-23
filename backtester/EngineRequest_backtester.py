@@ -19,11 +19,13 @@ from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from backtester.ops.registry import build_registry
 from backtester.ops.support_checker import SUPPORTED_TIMELINE_ACTIONS
 from backtester.StrategyRunConfig_backtester import (
+    DATA_CALENDAR_FIELDS,
     STRATEGY_MODE_IDS,
     STRATEGY_PRESET_IDS,
     STRATEGY_PROFILE_IDS,
     WORKFLOW_IDS,
     StrategyRunConfigError,
+    validate_data_calendar_config,
     validate_evaluation_policy_contract,
     normalize_strategy_run_config,
     plan_strategy_execution,
@@ -112,7 +114,7 @@ def build_engine_request(
     from backtester.PerpetualConfig_backtester import validate_authoring
 
     validate_authoring(raw_config)
-    _reject_legacy_time_fields(raw_data)
+    _reject_legacy_time_fields(raw_data, allow_month_end_calendar=True)
     bar_time = _dict(raw_data.get("bar_time"))
     if not bar_time:
         raise ValueError(
@@ -156,6 +158,17 @@ def build_engine_request(
             workflow_id == "parameter_matrix"
             and resolved_scope == "matrix_batch"
             and "perpetual_execution_config" in simulation
+        ) or (
+            workflow_id == "parameter_matrix"
+            and resolved_scope == "matrix_batch"
+            and not simulation.get("cash_quantity_capability")
+            and "perpetual_execution_config" not in simulation
+            and _dict(data.get("evaluation_policy")).get("start_mode") == "cold_start"
+            and any(
+                _dict(_dict(feature).get("alignment")).get("policy_version")
+                == "asof_available.v1"
+                for feature in data.get("external_features", [])
+            )
         )
         if not supported_window:
             raise ValueError(
@@ -312,6 +325,9 @@ def build_engine_request(
         request["data_requirements"]["evaluation_policy"] = deepcopy(
             data["evaluation_policy"]
         )
+    for field in DATA_CALENDAR_FIELDS:
+        if field in data:
+            request["data_requirements"][field] = deepcopy(data[field])
     request["request_hash"] = engine_request_hash(request)
     validate_engine_request(request)
     return request
@@ -751,7 +767,7 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
         ),
         field="EngineRequest data_requirements.start_date",
     )
-    _reject_legacy_time_fields(data_requirements)
+    _reject_legacy_time_fields(data_requirements, allow_month_end_calendar=True)
     expected_data_fields = {
         "bundle_schema_version",
         "provider",
@@ -772,6 +788,10 @@ def validate_engine_request(request: Mapping[str, Any]) -> None:
         expected_data_fields.add("request_coverage")
         if data_requirements.get("request_coverage") is not None:
             validate_request_coverage_contract(data_requirements["request_coverage"])
+    expected_data_fields.update(data_requirements.keys() & DATA_CALENDAR_FIELDS)
+    validate_data_calendar_config(
+        data_requirements, symbols, field_prefix="EngineRequest data_requirements", error_type=ValueError
+    )
     _validate_exact_fields(
         data_requirements,
         expected_data_fields,
@@ -1011,6 +1031,8 @@ def strategy_run_from_engine_request(request: Mapping[str, Any]) -> Dict[str, An
             "strategy_id": validate_base_strategy_id(strategy.get("base_strategy_id"))
         },
     }
+    if workflow.get("run_scope") in {"validation_train_window", "validation_test_window"}:
+        config["combo_limits"].pop("execution_selection", None)
     if "cash_quantity_capability" in simulation:
         config["simulation"]["cash_quantity_capability"] = deepcopy(
             simulation["cash_quantity_capability"]
@@ -1027,11 +1049,14 @@ def strategy_run_from_engine_request(request: Mapping[str, Any]) -> Dict[str, An
         )
     config["data"]["bar_time"] = deepcopy(_dict(data_requirements.get("bar_time")))
     config["data"]["stream_binding"] = deepcopy(_dict(strategy.get("stream_binding")))
+    for field in DATA_CALENDAR_FIELDS:
+        if field in data_requirements:
+            config["data"][field] = deepcopy(data_requirements[field])
     resolved_parameters = _dict(workflow.get("resolved_parameters"))
     if resolved_parameters:
         config = _replace_parameter_refs(config, resolved_parameters)
         if not (
-            workflow.get("workflow_id") == "parameter_matrix"
+            platform["workflow_id"] == "parameter_matrix"
             and (
                 simulation.get("cash_quantity_capability") is not None
                 or _dict(simulation.get("perpetual_execution_spec")).get(
@@ -1306,10 +1331,13 @@ def _validate_simulation_request(simulation: Mapping[str, Any]) -> None:
         raise ValueError("simulation.risk.allow_short must be explicit")
 
 
-def _reject_legacy_time_fields(payload: Mapping[str, Any]) -> None:
-    legacy_fields = sorted(
-        set(payload) & {"frequency", "interval", "calendar", "timezone"}
-    )
+def _reject_legacy_time_fields(
+    payload: Mapping[str, Any], *, allow_month_end_calendar: bool = False
+) -> None:
+    legacy_time_fields = {"frequency", "interval", "timezone"}
+    if not allow_month_end_calendar:
+        legacy_time_fields.add("calendar")
+    legacy_fields = sorted(set(payload) & legacy_time_fields)
     if legacy_fields:
         raise ValueError(
             "data.bar_time is the only time contract; legacy frequency fields are not "
@@ -1349,7 +1377,13 @@ def _provider_config(data: Mapping[str, Any]) -> Dict[str, Any]:
     provider_config = {
         key: deepcopy(value)
         for key, value in data.items()
-        if key not in {"bar_time", "stream_binding", "evaluation_window"}
+        if key
+        not in {
+            "bar_time",
+            "stream_binding",
+            "evaluation_window",
+            *DATA_CALENDAR_FIELDS,
+        }
     }
     legacy_paths = _legacy_time_field_paths(provider_config)
     if legacy_paths:

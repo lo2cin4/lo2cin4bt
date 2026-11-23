@@ -343,62 +343,92 @@ impl Drop for SealStagingGuard {
 }
 
 struct SealSidecar {
+    output_root: PathBuf,
     path: PathBuf,
     lock_path: PathBuf,
     lock: Option<File>,
     recovery_required: bool,
+    cleaned_up: bool,
 }
 
 impl SealSidecar {
-    fn cleanup(mut self) -> Result<(), String> {
-        if let Some(lock) = self.lock.take() {
-            FileExt::unlock(&lock).map_err(|error| format!("seal sidecar unlock: {error}"))?;
-            drop(lock);
-        }
+    fn remove_markers(&self) -> Result<(), String> {
         for marker_name in [
-            SEAL_INITIAL_MARKER_NAME,
             SEAL_READY_MARKER_NAME,
-            SEAL_INITIAL_MARKER_TEMP_NAME,
             SEAL_READY_MARKER_TEMP_NAME,
+            SEAL_INITIAL_MARKER_NAME,
+            SEAL_INITIAL_MARKER_TEMP_NAME,
         ] {
             let path = self.path.join(marker_name);
-            if path.try_exists().unwrap_or(false) {
-                std::fs::remove_file(&path)
-                    .map_err(|error| format!("seal sidecar cleanup: {error}"))?;
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("seal sidecar cleanup: {error}")),
             }
         }
-        if self.lock_path.try_exists().unwrap_or(false) {
-            std::fs::remove_file(&self.lock_path)
-                .map_err(|error| format!("seal sidecar cleanup: {error}"))?;
-        }
-        if self.path.try_exists().unwrap_or(false) {
-            std::fs::remove_dir(&self.path)
-                .map_err(|error| format!("seal sidecar cleanup: {error}"))?;
-        }
-        self.recovery_required = false;
         Ok(())
+    }
+
+    fn cleanup(mut self) -> Result<(), String> {
+        // Remove transaction markers while still holding owner.lock so no
+        // concurrent recovery worker can observe a partial marker set (e.g.,
+        // ready.json without staging).
+        self.remove_markers()?;
+        let global_lock = lock_seal_global(&self.output_root)?;
+        let cleanup_result = (|| -> Result<(), String> {
+            if let Some(lock) = self.lock.take() {
+                FileExt::unlock(&lock).map_err(|error| format!("seal sidecar unlock: {error}"))?;
+                drop(lock);
+            }
+            match std::fs::remove_file(&self.lock_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("seal sidecar cleanup: {error}")),
+            }
+            match std::fs::remove_dir(&self.path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("seal sidecar cleanup: {error}")),
+            }
+            Ok(())
+        })();
+        let unlock_result = unlock_seal_global(global_lock);
+        self.recovery_required = false;
+        self.cleaned_up = true;
+        match (cleanup_result, unlock_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), _) => Err(error),
+            (Ok(()), Err(error)) => Err(error),
+        }
     }
 }
 
 impl Drop for SealSidecar {
     fn drop(&mut self) {
+        if self.cleaned_up {
+            return;
+        }
+        if self.recovery_required {
+            if let Some(lock) = self.lock.take() {
+                FileExt::unlock(&lock).ok();
+                drop(lock);
+            }
+            return;
+        }
+        // Remove marker files BEFORE unlocking owner.lock so concurrent
+        // recovery never sees ready/initial markers after staging was dropped.
+        let _ = self.remove_markers();
+        let global_lock = lock_seal_global(&self.output_root).ok();
         if let Some(lock) = self.lock.take() {
             FileExt::unlock(&lock).ok();
             drop(lock);
         }
-        if self.recovery_required {
-            return;
-        }
-        for marker_name in [
-            SEAL_INITIAL_MARKER_NAME,
-            SEAL_READY_MARKER_NAME,
-            SEAL_INITIAL_MARKER_TEMP_NAME,
-            SEAL_READY_MARKER_TEMP_NAME,
-        ] {
-            std::fs::remove_file(self.path.join(marker_name)).ok();
-        }
         std::fs::remove_file(&self.lock_path).ok();
         std::fs::remove_dir(&self.path).ok();
+        if let Some(global_lock) = global_lock {
+            let _ = unlock_seal_global(global_lock);
+        }
+        self.cleaned_up = true;
     }
 }
 

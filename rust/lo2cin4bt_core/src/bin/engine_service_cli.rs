@@ -6,7 +6,7 @@ use lo2cin4bt_core::{
     ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES, ENGINE_SERVICE_PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
-use std::io::{self, BufRead, Stdout, Write};
+use std::io::{self, BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -113,6 +113,12 @@ impl ServerResources {
         true
     }
 
+    fn request_cancel_all(&mut self) {
+        for record in self.active.values_mut() {
+            record.cancel_requested = true;
+        }
+    }
+
     fn finish(&mut self, request_id: &str, payload_bytes: usize, is_mdb_v3: bool) -> bool {
         let record = self
             .active
@@ -213,188 +219,237 @@ fn consumes_worker_resources(command: EngineServiceCommand) -> bool {
     )
 }
 
+fn prune_finished_workers(workers: &mut Vec<thread::JoinHandle<()>>) {
+    let mut active = Vec::with_capacity(workers.len());
+    for handle in workers.drain(..) {
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else {
+            active.push(handle);
+        }
+    }
+    *workers = active;
+}
+
 fn run_server() -> Result<(), String> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = Arc::new(Mutex::new(io::stdout()));
     let resources = Arc::new(Mutex::new(ServerResources::default()));
+    run_server_io(&mut input, stdout, resources)
+}
 
-    loop {
-        let input_text = match read_bounded_line(&mut input, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES)?
-        {
-            None => break,
-            Some(Ok(value)) => value,
-            Some(Err(message)) => {
-                write_response(&stdout, &invalid_envelope(&message))?;
-                continue;
-            }
-        };
-        if input_text.trim().is_empty() {
-            continue;
-        }
-        let request = match serde_json::from_str::<EngineServiceRequest>(&input_text) {
-            Ok(request) => request,
-            Err(exc) => {
-                write_response(&stdout, &invalid_envelope(&exc.to_string()))?;
-                continue;
-            }
-        };
-        drop(input_text);
-        let measured = match MeasuredEngineServiceRequest::new(request) {
-            Ok(measured) => measured,
-            Err(error) => {
-                write_response(
-                    &stdout,
-                    &EngineServiceResponse::failure(
-                        &error.0,
-                        "invalid_request",
-                        format!("unable to size request payload: {}", error.1),
-                    ),
-                )?;
-                continue;
-            }
-        };
+fn run_server_io<R: BufRead, W: Write + Send + 'static>(
+    input: &mut R,
+    stdout: Arc<Mutex<W>>,
+    resources: Arc<Mutex<ServerResources>>,
+) -> Result<(), String> {
+    let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
 
-        match measured.request().command {
-            command if consumes_worker_resources(command) => {
-                let payload_bytes = measured.payload_bytes();
-                if payload_bytes > ENGINE_SERVICE_MAX_PAYLOAD_BYTES {
+    let loop_result: Result<(), String> = (|| {
+        loop {
+            prune_finished_workers(&mut workers);
+            let input_text =
+                match read_bounded_line(input, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES)? {
+                    None => break,
+                    Some(Ok(value)) => value,
+                    Some(Err(message)) => {
+                        write_response(&stdout, &invalid_envelope(&message))?;
+                        continue;
+                    }
+                };
+            if input_text.trim().is_empty() {
+                continue;
+            }
+            let request = match serde_json::from_str::<EngineServiceRequest>(&input_text) {
+                Ok(request) => request,
+                Err(exc) => {
+                    write_response(&stdout, &invalid_envelope(&exc.to_string()))?;
+                    continue;
+                }
+            };
+            drop(input_text);
+            let measured = match MeasuredEngineServiceRequest::new(request) {
+                Ok(measured) => measured,
+                Err(error) => {
                     write_response(
                         &stdout,
                         &EngineServiceResponse::failure(
-                            measured.request(),
-                            "resource_budget_exceeded",
-                            format!(
-                                "payload uses {payload_bytes} bytes; server ceiling is {ENGINE_SERVICE_MAX_PAYLOAD_BYTES}"
-                            ),
+                            &error.0,
+                            "invalid_request",
+                            format!("unable to size request payload: {}", error.1),
                         ),
                     )?;
                     continue;
                 }
-                let is_mdb_v3 = matches!(
-                    measured.request().operation,
-                    Some(
-                        EngineOperation::MarketDataBundleV3Replay
-                            | EngineOperation::MarketDataBundleV3Seal
-                            | EngineOperation::MarketDataBundleV3AtomicIngressSeal
-                    )
-                );
-                let reservation = match ResourceReservation::acquire(
-                    Arc::clone(&resources),
-                    &measured.request().request_id,
-                    payload_bytes,
-                    is_mdb_v3,
-                ) {
-                    Ok(reservation) => reservation,
-                    Err(message) => {
+            };
+
+            match measured.request().command {
+                command if consumes_worker_resources(command) => {
+                    let payload_bytes = measured.payload_bytes();
+                    if payload_bytes > ENGINE_SERVICE_MAX_PAYLOAD_BYTES {
                         write_response(
                             &stdout,
                             &EngineServiceResponse::failure(
                                 measured.request(),
                                 "resource_budget_exceeded",
-                                message.to_string(),
+                                format!(
+                                    "payload uses {payload_bytes} bytes; server ceiling is {ENGINE_SERVICE_MAX_PAYLOAD_BYTES}"
+                                ),
                             ),
                         )?;
                         continue;
                     }
-                };
-                write_response(
-                    &stdout,
-                    &EngineServiceResponse::progress(
-                        measured.request(),
-                        serde_json::json!({"stage": "accepted"}),
-                    ),
-                )?;
-                let worker_stdout = Arc::clone(&stdout);
-                let request_id = measured.request().request_id.clone();
-                let operation = measured.request().operation;
-                let deadline_unix_ms = measured.request().deadline_unix_ms;
-                let cancellation_resources = Arc::clone(&resources);
-                let cancellation_request_id = request_id.clone();
-                let failure_id = request_id.clone();
-                let failure_operation = operation;
-                let worker = spawn_worker(move || {
-                        let mut reservation = reservation;
-                        let response = match catch_unwind(AssertUnwindSafe(|| {
-                            handle_measured_engine_service_request_with_cancellation_and_progress(
-                                measured,
-                                || {
-                                    cancellation_resources
-                                        .lock()
-                                        .unwrap_or_else(|error| error.into_inner())
-                                        .active
-                                        .get(&cancellation_request_id)
-                                        .is_some_and(|record| record.cancel_requested)
-                                },
-                                |progress| {
-                                    let _ = write_response(&worker_stdout, &progress);
-                                },
-                            )
-                        })) {
-                            Ok(response) => response,
-                            Err(_) => failure_for_identity(
-                                &request_id,
-                                operation,
-                                "worker_panic",
-                                "Rust engine worker panicked".to_string(),
-                            ),
-                        };
-                        let was_canceled = reservation.terminal_finish();
-                        let deadline_expired =
-                            deadline_unix_ms.is_some_and(|deadline| current_unix_ms() > deadline);
-                        let final_response = if was_canceled || deadline_expired {
-                            failure_for_identity(
-                                &request_id,
-                                operation,
-                                if deadline_expired {
-                                    "deadline_exceeded"
-                                } else {
-                                    "canceled"
-                                },
-                                if deadline_expired {
-                                    "request deadline elapsed during execution".to_string()
-                                } else {
-                                    "request canceled by control command".to_string()
-                                },
-                            )
-                        } else {
-                            response
-                        };
-                        let _ = write_response(&worker_stdout, &final_response);
-                    }, false);
-                if let Err(error) = worker {
-                    write_response(&stdout, &worker_spawn_failure(&failure_id, failure_operation, error))?;
+                    let is_mdb_v3 = matches!(
+                        measured.request().operation,
+                        Some(
+                            EngineOperation::MarketDataBundleV3Replay
+                                | EngineOperation::MarketDataBundleV3Seal
+                                | EngineOperation::MarketDataBundleV3AtomicIngressSeal
+                        )
+                    );
+                    let reservation = match ResourceReservation::acquire(
+                        Arc::clone(&resources),
+                        &measured.request().request_id,
+                        payload_bytes,
+                        is_mdb_v3,
+                    ) {
+                        Ok(reservation) => reservation,
+                        Err(message) => {
+                            write_response(
+                                &stdout,
+                                &EngineServiceResponse::failure(
+                                    measured.request(),
+                                    "resource_budget_exceeded",
+                                    message.to_string(),
+                                ),
+                            )?;
+                            continue;
+                        }
+                    };
+                    write_response(
+                        &stdout,
+                        &EngineServiceResponse::progress(
+                            measured.request(),
+                            serde_json::json!({"stage": "accepted"}),
+                        ),
+                    )?;
+                    let worker_stdout = Arc::clone(&stdout);
+                    let request_id = measured.request().request_id.clone();
+                    let operation = measured.request().operation;
+                    let deadline_unix_ms = measured.request().deadline_unix_ms;
+                    let cancellation_resources = Arc::clone(&resources);
+                    let cancellation_request_id = request_id.clone();
+                    let failure_id = request_id.clone();
+                    let failure_operation = operation;
+                    let worker = spawn_worker(
+                        move || {
+                            let mut reservation = reservation;
+                            let response = match catch_unwind(AssertUnwindSafe(|| {
+                                handle_measured_engine_service_request_with_cancellation_and_progress(
+                                    measured,
+                                    || {
+                                        cancellation_resources
+                                            .lock()
+                                            .unwrap_or_else(|error| error.into_inner())
+                                            .active
+                                            .get(&cancellation_request_id)
+                                            .is_some_and(|record| record.cancel_requested)
+                                    },
+                                    |progress| {
+                                        let _ = write_response(&worker_stdout, &progress);
+                                    },
+                                )
+                            })) {
+                                Ok(response) => response,
+                                Err(_) => failure_for_identity(
+                                    &request_id,
+                                    operation,
+                                    "worker_panic",
+                                    "Rust engine worker panicked".to_string(),
+                                ),
+                            };
+                            let was_canceled = reservation.terminal_finish();
+                            let deadline_expired = deadline_unix_ms
+                                .is_some_and(|deadline| current_unix_ms() > deadline);
+                            let final_response = if was_canceled || deadline_expired {
+                                failure_for_identity(
+                                    &request_id,
+                                    operation,
+                                    if deadline_expired {
+                                        "deadline_exceeded"
+                                    } else {
+                                        "canceled"
+                                    },
+                                    if deadline_expired {
+                                        "request deadline elapsed during execution".to_string()
+                                    } else {
+                                        "request canceled by control command".to_string()
+                                    },
+                                )
+                            } else {
+                                response
+                            };
+                            let _ = write_response(&worker_stdout, &final_response);
+                        },
+                        false,
+                    );
+                    match worker {
+                        Ok(handle) => workers.push(handle),
+                        Err(error) => {
+                            write_response(
+                                &stdout,
+                                &worker_spawn_failure(&failure_id, failure_operation, error),
+                            )?;
+                        }
+                    }
                 }
-            }
-            EngineServiceCommand::Cancel => {
-                let target = measured
-                    .request()
-                    .payload
-                    .get("target_request_id")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_string);
-                if let Some(target) = target {
-                    resources
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .request_cancel(&target);
+                EngineServiceCommand::Cancel => {
+                    let target = measured
+                        .request()
+                        .payload
+                        .get("target_request_id")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .map(str::to_string);
+                    let response = handle_measured_engine_service_request(measured);
+                    if response.status == EngineServiceStatus::Ok {
+                        if let Some(target) = target {
+                            resources
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .request_cancel(&target);
+                        }
+                    }
+                    write_response(&stdout, &response)?;
                 }
-                let response = handle_measured_engine_service_request(measured);
-                write_response(&stdout, &response)?;
-            }
-            EngineServiceCommand::Shutdown => {
-                let response = handle_measured_engine_service_request(measured);
-                write_response(&stdout, &response)?;
-                break;
-            }
-            _ => {
-                let response = handle_measured_engine_service_request(measured);
-                write_response(&stdout, &response)?;
+                EngineServiceCommand::Shutdown => {
+                    let response = handle_measured_engine_service_request(measured);
+                    let should_shutdown = response.status == EngineServiceStatus::ShuttingDown;
+                    write_response(&stdout, &response)?;
+                    if should_shutdown {
+                        break;
+                    }
+                }
+                _ => {
+                    let response = handle_measured_engine_service_request(measured);
+                    write_response(&stdout, &response)?;
+                }
             }
         }
+        Ok(())
+    })();
+
+    // Signal cancellation to all still-active workers and join them before
+    // exiting so no background worker is killed mid-write on Shutdown or EOF.
+    resources
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .request_cancel_all();
+    for handle in workers {
+        let _ = handle.join();
     }
-    Ok(())
+    loop_result
 }
 
 fn failure_for_identity(
@@ -472,13 +527,14 @@ fn read_bounded_line<R: BufRead>(
     if bytes.last() == Some(&b'\r') {
         bytes.pop();
     }
-    String::from_utf8(bytes)
-        .map(|value| Some(Ok(value)))
-        .map_err(|error| format!("stdin frame is not UTF-8: {error}"))
+    match String::from_utf8(bytes) {
+        Ok(value) => Ok(Some(Ok(value))),
+        Err(error) => Ok(Some(Err(format!("stdin frame is not UTF-8: {error}")))),
+    }
 }
 
-fn write_response(
-    stdout: &Arc<Mutex<Stdout>>,
+fn write_response<W: Write>(
+    stdout: &Arc<Mutex<W>>,
     response: &EngineServiceResponse,
 ) -> Result<(), String> {
     let timing_enabled = std::env::var_os("LO2CIN4BT_ENGINE_PHASE_TIMINGS").is_some();
@@ -818,7 +874,7 @@ mod tests {
         let source = include_str!("engine_service_cli.rs");
         let forbidden = ["request", ".clone()"].concat();
         assert!(!source.contains(&forbidden));
-        let worker_index = source.find(".spawn(move ||").unwrap();
+        let worker_index = source.find("spawn_worker(\n").or_else(|| source.find("spawn_worker(move ||")).unwrap();
         let handler_index = worker_index
             + source[worker_index..]
                 .find("handle_measured_engine_service_request_with_cancellation_and_progress(")
@@ -833,5 +889,145 @@ mod tests {
         let core_source = include_str!("../engine_service.rs");
         let payload_clone = ["request.payload", ".clone()"].concat();
         assert!(!core_source.contains(&payload_clone));
+    }
+
+    #[test]
+    fn h12_invalid_cancel_and_shutdown_do_not_apply_side_effects_and_non_utf8_recovers() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        // Pre-reserve an active request to verify invalid Cancel does NOT mark it canceled.
+        let active_reservation =
+            ResourceReservation::acquire(Arc::clone(&resources), "active-job", 32, false).unwrap();
+
+        let bad_cancel = serde_json::json!({
+            "protocol_version": "wrong-version",
+            "request_id": "bad-cancel-1",
+            "command": "cancel",
+            "payload": {"target_request_id": "active-job"}
+        });
+        let bad_shutdown = serde_json::json!({
+            "protocol_version": "wrong-version",
+            "request_id": "bad-shutdown-1",
+            "command": "shutdown",
+            "payload": {}
+        });
+        let health = serde_json::json!({
+            "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION,
+            "request_id": "health-after-errors",
+            "command": "health",
+            "payload": {}
+        });
+        let good_cancel = serde_json::json!({
+            "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION,
+            "request_id": "good-cancel-1",
+            "command": "cancel",
+            "payload": {"target_request_id": "active-job"}
+        });
+        let good_shutdown = serde_json::json!({
+            "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION,
+            "request_id": "good-shutdown-1",
+            "command": "shutdown",
+            "payload": {}
+        });
+
+        let trailing_health = serde_json::json!({
+            "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION,
+            "request_id": "health-after-shutdown-ignored",
+            "command": "health",
+            "payload": {}
+        });
+
+        let mut stream = Vec::new();
+        stream.extend_from_slice(bad_cancel.to_string().as_bytes());
+        stream.push(b'\n');
+        stream.extend_from_slice(bad_shutdown.to_string().as_bytes());
+        stream.push(b'\n');
+        // Invalid UTF-8 line must return a single invalid_envelope error, not abort the server.
+        stream.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        stream.extend_from_slice(health.to_string().as_bytes());
+        stream.push(b'\n');
+        stream.extend_from_slice(good_cancel.to_string().as_bytes());
+        stream.push(b'\n');
+        stream.extend_from_slice(good_shutdown.to_string().as_bytes());
+        stream.push(b'\n');
+        // Must never be processed because valid Shutdown exits the server loop.
+        stream.extend_from_slice(trailing_health.to_string().as_bytes());
+        stream.push(b'\n');
+
+        let mut input = Cursor::new(stream);
+        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        run_server_io(&mut input, Arc::clone(&output), Arc::clone(&resources)).unwrap();
+
+        let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let responses: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 6, "got responses: {responses:?}");
+        assert_eq!(responses[0]["request_id"], "bad-cancel-1");
+        assert_eq!(responses[0]["status"], "error");
+        assert_eq!(responses[1]["request_id"], "bad-shutdown-1");
+        assert_eq!(responses[1]["status"], "error");
+        assert_eq!(responses[2]["status"], "error");
+        assert_eq!(responses[2]["error"]["code"], "invalid_envelope");
+        assert_eq!(responses[3]["request_id"], "health-after-errors");
+        assert_eq!(responses[3]["status"], "ok");
+        assert_eq!(responses[4]["request_id"], "good-cancel-1");
+        assert_eq!(responses[4]["status"], "ok");
+        assert_eq!(responses[5]["request_id"], "good-shutdown-1");
+        assert_eq!(responses[5]["status"], "shutting_down");
+
+        // Now verify independently that an invalid Cancel followed by no valid
+        // Cancel (and before shutdown) leaves `cancel_requested == false`.
+        let resources2 = Arc::new(Mutex::new(ServerResources::default()));
+        let mut r2 =
+            ResourceReservation::acquire(Arc::clone(&resources2), "active-job", 32, false).unwrap();
+        let req = serde_json::from_value::<EngineServiceRequest>(bad_cancel).unwrap();
+        let measured = MeasuredEngineServiceRequest::new(req).unwrap();
+        let resp = handle_measured_engine_service_request(measured);
+        assert_eq!(resp.status, EngineServiceStatus::Error);
+        assert!(!r2.terminal_finish());
+
+        drop(active_reservation);
+    }
+
+    #[test]
+    fn h12_clean_shutdown_joins_spawned_workers_before_exiting() {
+        let resources = Arc::new(Mutex::new(ServerResources::default()));
+        let validate_req = serde_json::json!({
+            "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION,
+            "request_id": "worker-job-1",
+            "command": "validate_engine_request",
+            "payload": {}
+        });
+        let shutdown_req = serde_json::json!({
+            "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION,
+            "request_id": "shutdown-join-1",
+            "command": "shutdown",
+            "payload": {}
+        });
+        let mut stream = Vec::new();
+        stream.extend_from_slice(validate_req.to_string().as_bytes());
+        stream.push(b'\n');
+        stream.extend_from_slice(shutdown_req.to_string().as_bytes());
+        stream.push(b'\n');
+
+        let mut input = Cursor::new(stream);
+        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        run_server_io(&mut input, Arc::clone(&output), Arc::clone(&resources)).unwrap();
+
+        // Because run_server_io joins all active workers before returning,
+        // `resources.active` must be completely empty and the worker's terminal
+        // response must already be written to `output`.
+        assert!(resources.lock().unwrap().active.is_empty());
+        let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let responses: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // Progress ("accepted"), shutdown ("shutting_down"), and worker's terminal response ("error" or "canceled").
+        assert_eq!(responses.len(), 3, "got responses: {responses:?}");
+        assert!(responses.iter().any(|r| {
+            r["request_id"] == "worker-job-1" && r["status"] == "error"
+        }));
     }
 }

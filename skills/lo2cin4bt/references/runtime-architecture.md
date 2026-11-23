@@ -32,10 +32,10 @@ backtest path.
 
 ## Language Boundaries
 
-### Strategy composition development boundary
+### Strategy composition research boundary
 
 The new `rust/lo2cin4bt_core/src/composition/` module is an in-memory research
-core under development, not a shipped second backtest route. Initial allocation
+core in the unreleased 2.3.0 draft, not a second backtest route. Initial allocation
 and periodic NAV-sleeve rebalancing are both implemented in the core. Ordinary
 backtests and composition share `metrics::nav_performance`; composition does not
 invent benchmark curves or market OHLC. `composition_files` now connects verified
@@ -43,7 +43,7 @@ committed sources to the existing service, complete Parquet publication and the
 existing single FIFO lane. Per-valuation asset P&L now supports actual sleeve-unit
 trade attribution, separate boundary/open-cycle reconciliation and capital-weighted
 profit factor. These amounts are unconverted research-index units, not FX-converted
-cash. The development app now exposes `/compositions` and the dedicated
+cash. The draft app exposes `/compositions` and the dedicated
 `/api/app/compositions` adapter. It queues through the same FIFO, never an HTTP
 calculation loop or a new worker pool. `composition_queries.py` verifies saved
 artifacts and serves bounded views; it does not calculate financial values.

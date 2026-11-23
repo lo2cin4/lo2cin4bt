@@ -1,7 +1,7 @@
 # 多周期／頻率 Contract 升級
 
-狀態：Phase 0 contract foundation
-正式功能狀態：尚未啟用 sub-daily 或多周期 runtime
+歷史紀錄：以下是 Phase 0 contract foundation 當時的狀態，並非現行功能裁定。
+Phase 0 當時尚未啟用 sub-daily 或多周期 runtime；現行路線請見 [AI 手冊](../ai/AI_MANUAL_SKILL.md)及 [資料載入說明](../../dataloader/README.md)。
 
 ## 目的
 

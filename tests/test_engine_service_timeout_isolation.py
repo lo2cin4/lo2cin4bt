@@ -155,6 +155,18 @@ def test_readiness_eof_wakes_without_lifecycle_lock_wait():
         assert getattr(error.value, 'code', None) == 'service_exited'
 
 
+def test_readiness_timeout_reports_cargo_mode_and_observed_stderr():
+    process = ControlledService()
+    process.args = ["cargo", "run"]
+    process.stderr = iter(["Compiling example\n"])
+    client = EngineServiceClient(lambda: process, availability_check=lambda: True, readiness_timeout=1)
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        client.start()
+    message = str(error.value)
+    assert "mode=cargo" in message and "service_started=unknown" in message
+    assert "elapsed=" in message and "Compiling example" in message
+
+
 def test_old_finally_preserves_new_generation_active_id():
     old, new = ControlledService(), ControlledService()
     client = EngineServiceClient(lambda: old, availability_check=lambda: True)

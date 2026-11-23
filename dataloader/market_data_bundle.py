@@ -1711,6 +1711,16 @@ def build_v3_atomic_draft_manifest(
             raise ValueError(
                 f"v3 atomic ingress calendars disagree for {registered_id}"
             )
+        existing = calendars.get(registered_id)
+        if existing is not None:
+            if existing["timezone"] != registered_timezone:
+                raise ValueError(f"v3 atomic ingress calendar timezone disagrees for {registered_id}")
+            previous_version = existing["rules_version"]
+            if previous_version != rules_version:
+                if rules_version == "runtime-v1":
+                    rules_version = previous_version
+                elif previous_version != "runtime-v1":
+                    raise ValueError(f"v3 atomic ingress calendar rules disagree for {registered_id}")
         calendar_windows[registered_id] = values
         calendars[registered_id] = {
             "calendar_id": registered_id,

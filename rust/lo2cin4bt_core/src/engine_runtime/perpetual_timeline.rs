@@ -36,13 +36,31 @@ pub(crate) fn sparse_targets(entry: &[bool], exit: Option<&[bool]>, hold: Option
     Ok(out)
 }
 
-pub(crate) fn prepare_sparse_targets(request:&EngineRequestV2,close:&[f64],market:&BTreeMap<String,Vec<f64>>,first:usize)->Result<Vec<SparseTarget>,EngineRuntimeError> {
+pub(super) fn prepare_sparse_targets(
+    request: &EngineRequestV2,
+    close: &[f64],
+    market: &BTreeMap<String, Vec<f64>>,
+    dates: &crate::computed_fields::DateView<'_>,
+    first: usize,
+) -> Result<Vec<SparseTarget>, EngineRuntimeError> {
     validate_timeline_actions(request)?;
     if classify_route(request).map_err(|e|invalid(&format!("{e:?}")))?==RuntimeRoute::FixedAllocation {
         let target=initial_hold_target(&request.strategy.decision_plan.allocation,&request.strategy.decision_plan.rebalance,&request.simulation.fill_model["actions"],&request.data_requirements.symbols,first,close.len())?;
         return Ok(vec![target]);
     }
-    let prepared=prepare_computed_fields(close,market,&[],close.len(),1,&feature_specs(request)?).map_err(|e|invalid(&e.to_string()))?;
+    let asset_calendars =
+        crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements)
+            .map_err(EngineRuntimeError::InvalidRequest)?;
+    let prepared = crate::computed_fields::prepare_computed_fields_backed_with_calendars(
+        close,
+        market,
+        dates,
+        close.len(),
+        1,
+        &feature_specs(request)?,
+        Some(&asset_calendars),
+    )
+    .map_err(|e| invalid(&e.to_string()))?;
     let signals=&request.strategy.decision_plan.signals;
     let mut entry_rule=condition_from_value(&signals["entry"]);
     if signals["entry"].get("value").is_some() {entry_rule.value=Some(resolved_f64(signals["entry"].get("value"),request)?);}

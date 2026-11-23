@@ -55,6 +55,30 @@ from .Base_statanalyser import BaseStatAnalyser
 class SeasonalAnalysis(BaseStatAnalyser):
     """季節性分析模組，檢測時間序列的週期性模式"""
 
+    @staticmethod
+    def _compute_seasonal_strength(series: pd.Series, period: int) -> float:
+        """Compute Hyndman seasonal strength: max(0, 1 - Var(R_t) / Var(S_t + R_t))."""
+        from statsmodels.tsa.seasonal import seasonal_decompose
+
+        result = seasonal_decompose(series, model="additive", period=period)
+        seasonal_arr = np.asarray(result.seasonal, dtype=float)
+        resid_arr = np.asarray(result.resid, dtype=float)
+        valid = np.isfinite(seasonal_arr) & np.isfinite(resid_arr)
+        if not np.any(valid):
+            return 0.0
+        var_residual = float(np.var(resid_arr[valid]))
+        detrended = seasonal_arr[valid] + resid_arr[valid]
+        var_detrended = float(np.var(detrended))
+        var_total = float(np.var(np.asarray(series, dtype=float)))
+        # Guard against pure floating-point rounding dust on exact linear trends
+        if (
+            not np.isfinite(var_residual)
+            or not np.isfinite(var_detrended)
+            or var_detrended <= 1e-24 * max(var_total, 1.0)
+        ):
+            return 0.0
+        return float(max(0.0, 1.0 - var_residual / var_detrended))
+
     def analyze(self) -> Dict:
         from utils import show_error, show_info, show_step_panel
 
@@ -110,15 +134,8 @@ class SeasonalAnalysis(BaseStatAnalyser):
             show_error("STATANALYSER", msg)
             return {"success": False, "has_seasonal": False, "period": 0}
 
-        from statsmodels.tsa.seasonal import seasonal_decompose
-
         try:
-            result = seasonal_decompose(series, model="additive", period=best_period)
-            var_residual = float(np.nanvar(result.resid))
-            var_total = float(np.asarray(series, dtype=float).var())
-            seasonal_strength = float(
-                max(0, 1 - var_residual / var_total) if var_total > 0 else 0
-            )
+            seasonal_strength = self._compute_seasonal_strength(series, best_period)
         except ValueError as e:
             msg = f"分解失敗，錯誤訊息：{e}。請檢查數據品質或週期設置。"
             show_error("STATANALYSER", msg)

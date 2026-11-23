@@ -1,4 +1,4 @@
-"""Current 75-field transport contract; no engine or financial oracle execution."""
+"""Current metric transport contract; no engine or financial oracle execution."""
 import copy
 import hashlib
 import json
@@ -48,7 +48,7 @@ def saved(tmp_path, monkeypatch):
         })
     raw = (Path(__file__).parents[1] / 'rust/lo2cin4bt_core/src/composition/metric_catalog.rs').read_text()
     catalog = json.loads(raw[raw.index('r#"') + 3:raw.rindex('"#;')])
-    assert len(catalog) == 75
+    assert len(catalog) == 77
     manifest.update(aligned_period={'kind': 'fixed', 'seconds': 1},
                     source_currencies=['USD'], source_file_hashes=['PRIVATE'],
                     metric_definitions={})
@@ -84,7 +84,7 @@ def snapshot(root):
             for p in root.rglob('*') if p.is_file()}
 
 
-def test_all_75_roundtrip_and_repeated_reads_do_not_write(saved):
+def test_all_metrics_roundtrip_and_repeated_reads_do_not_write(saved):
     client, registry, run, manifest, _, _ = saved
     overview = CompositionQueries(registry).overview(run)
     # Warm metadata is created by fixture publication, before the read snapshot.
@@ -94,7 +94,7 @@ def test_all_75_roundtrip_and_repeated_reads_do_not_write(saved):
             response = client.get(f'/api/app/compositions/{run}/{route}')
             assert response.status_code == 200, response.text
             data = response.json()
-            assert len(data['metric_values']) == 75
+            assert len(data['metric_values']) == 77
             assert data['metric_definitions'] == manifest['metric_definitions'] == overview['metric_definitions']
             for identity, value in data['metric_values'].items():
                 namespace, key = identity.split('.')

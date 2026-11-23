@@ -1,6 +1,30 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { api } from '../src/api.ts'
+import vm from 'node:vm'
+import ts from 'typescript'
+import * as metricsSeriesDelivery from '../src/metricsSeriesDelivery.ts'
+
+const apiSource = readFileSync(
+  new URL('../src/api.ts', import.meta.url),
+  'utf8',
+)
+const apiContext = {
+  exports: {} as Record<string, any>,
+  require: (name: string) => {
+    if (name === './metricsSeriesDelivery') return metricsSeriesDelivery
+    throw new Error(`unexpected dependency: ${name}`)
+  },
+}
+vm.runInNewContext(
+  ts.transpileModule(apiSource, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+    },
+  }).outputText,
+  apiContext,
+)
+const { api } = apiContext.exports
 
 const pageSource = readFileSync(
   new URL('../src/pages/BacktestsPage.tsx', import.meta.url),

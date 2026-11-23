@@ -1264,17 +1264,8 @@ fn apply_gate_action(
             .filter_map(|asset| {
                 let target_value = *target.get(asset).unwrap_or(&0.0);
                 let before_value = *before.get(asset).unwrap_or(&0.0);
-                let same_direction = target_value.signum()
-                    == if before_value != 0.0 {
-                        before_value.signum()
-                    } else {
-                        target_value.signum()
-                    };
-                let adjusted = if target_value.abs() > before_value.abs() && same_direction {
-                    before_value
-                } else {
-                    target_value
-                };
+                let adjusted =
+                    crate::accounting::clamp_block_new_orders_weight(before_value, target_value);
                 if adjusted.abs() > 1e-12 {
                     Some((asset.clone(), adjusted))
                 } else {
@@ -2384,13 +2375,17 @@ fn execute_validated_checkpoints(
             .filter(|weight| **weight < 0.0)
             .map(|weight| weight.abs())
             .sum::<f64>();
-        let borrow_cost =
-            if charge_borrow && short_gross > 0.0 && config.short_borrow_rate_annual > 0.0 {
-                equity * short_gross * config.short_borrow_rate_annual
-                    / config.borrow_day_count as f64
-            } else {
-                0.0
-            };
+        let borrow_cost = if charge_borrow
+            && equity > 0.0
+            && short_gross > 0.0
+            && config.short_borrow_rate_annual > 0.0
+        {
+            (equity * short_gross * config.short_borrow_rate_annual
+                / config.borrow_day_count as f64)
+                .min(equity)
+        } else {
+            0.0
+        };
         equity = (equity - borrow_cost).max(0.0);
         let equity_before_return = equity;
         let assets = asset_union(&previous_weights, &checkpoint.returns, &checkpoint.actions);
@@ -2804,6 +2799,50 @@ mod kernel_spool_tests {
         assert_eq!(result.intraday_max_drawdown,intraday_max_drawdown(&events,result.daily_events.len(),result.start_equity));
         assert_eq!(result.intraday_max_drawdown,baseline.intraday_max_drawdown);
         assert!(result.intraday_max_drawdown.is_some());
+    }
+
+    #[test]
+    fn timeline_block_new_orders_clamps_zero_crossing_reversals_to_flat() {
+        let symbols = BTreeSet::from([
+            "LONG_TO_SHORT".to_string(),
+            "SHORT_TO_LONG".to_string(),
+            "FLAT_TO_NEW".to_string(),
+        ]);
+        let gates = TimelineRiskGateConfig {
+            max_daily_loss: Some(0.05),
+            gate_action: Some("block_new_orders".to_string()),
+            ..TimelineRiskGateConfig::default()
+        };
+        let before = BTreeMap::from([
+            ("LONG_TO_SHORT".to_string(), 0.2),
+            ("SHORT_TO_LONG".to_string(), -0.2),
+        ]);
+        let target_reversal = BTreeMap::from([
+            ("LONG_TO_SHORT".to_string(), -0.8),
+            ("SHORT_TO_LONG".to_string(), 0.5),
+            ("FLAT_TO_NEW".to_string(), -0.4),
+        ]);
+        let adjusted = apply_gate_action(&gates, &target_reversal, &before, &symbols);
+        assert!(
+            adjusted.is_empty(),
+            "timeline block_new_orders must clamp zero-crossing reversals and fresh entries to 0.0, got {adjusted:?}"
+        );
+
+        let target_partial = BTreeMap::from([
+            ("LONG_TO_SHORT".to_string(), 0.1),
+            ("SHORT_TO_LONG".to_string(), -0.1),
+        ]);
+        let adjusted_partial = apply_gate_action(&gates, &target_partial, &before, &symbols);
+        assert!((adjusted_partial["LONG_TO_SHORT"] - 0.1).abs() <= 1e-12);
+        assert!((adjusted_partial["SHORT_TO_LONG"] + 0.1).abs() <= 1e-12);
+
+        let target_increase = BTreeMap::from([
+            ("LONG_TO_SHORT".to_string(), 0.5),
+            ("SHORT_TO_LONG".to_string(), -0.5),
+        ]);
+        let adjusted_increase = apply_gate_action(&gates, &target_increase, &before, &symbols);
+        assert!((adjusted_increase["LONG_TO_SHORT"] - 0.2).abs() <= 1e-12);
+        assert!((adjusted_increase["SHORT_TO_LONG"] + 0.2).abs() <= 1e-12);
     }
 }
 

@@ -232,6 +232,11 @@ fn expected_mapping_row_count(
             let cutoff = open_ns
                 .checked_sub(1_000_000_000)
                 .ok_or_else(|| "destination cutoff underflow".to_string())?;
+            if stream.feature_identity.alignment.uses_previous_source_session() {
+                let label: String = row.get(0).map_err(|error| error.to_string())?;
+                count += i64::from(previous_session_row(stream, database, &label, cutoff)?.is_some());
+                continue;
+            }
             let candidate: Option<i64> = database
                 .query_row(
                     "SELECT 1 FROM reference_rows WHERE feature_id=?1 AND available_ns<=?2 LIMIT 1",
@@ -334,6 +339,51 @@ fn validated_asof_candidates(
     Ok(())
 }
 
+type SelectedReferenceRow = (String, String, i64, i64);
+
+fn previous_session_row(
+    stream: &ReferenceStream,
+    database: &Connection,
+    destination: &str,
+    cutoff: i64,
+) -> Result<Option<SelectedReferenceRow>, String> {
+    let mut previous_query = database.prepare_cached(
+        "SELECT session_label FROM sessions WHERE calendar_id=?1 AND session_label<?2
+         ORDER BY session_label DESC LIMIT 1",
+    ).map_err(|error| error.to_string())?;
+    let previous: Option<String> = previous_query
+        .query_row(params![stream.calendar_id, destination], |row| row.get(0))
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(previous) = previous else { return Ok(None); };
+    let mut coverage_query = database.prepare_cached(
+        "SELECT 1 FROM sessions WHERE calendar_id=?1 AND session_label>=?2 LIMIT 1",
+    ).map_err(|error| error.to_string())?;
+    if !coverage_query.exists(params![stream.calendar_id, destination])
+        .map_err(|error| error.to_string())?
+    {
+        return Err(format!(
+            "previous_source_session outside source schedule coverage: {}:{destination}",
+            stream.feature_id
+        ));
+    }
+    let mut selection_query = database.prepare_cached(
+        "SELECT source_row_id, session_label, event_ns, available_ns FROM reference_rows
+         WHERE feature_id=?1 AND session_label=?2 AND available_ns<=?3
+         ORDER BY available_ns DESC, event_ns DESC, source_row_id ASC LIMIT 1",
+    ).map_err(|error| error.to_string())?;
+    let row = selection_query
+        .query_row(params![stream.feature_id, previous, cutoff], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()
+        .map_err(|error| error.to_string())?;
+    row.map(Some).ok_or_else(|| format!(
+        "previous_source_session missing or unavailable by cutoff: {}:{destination}:expected {previous}",
+        stream.feature_id
+    ))
+}
+
 fn asof_expected_row(
     stream: &ReferenceStream,
     database: &Connection,
@@ -343,22 +393,30 @@ fn asof_expected_row(
     let cutoff = destination_open
         .checked_sub(1_000_000_000)
         .ok_or_else(|| "destination cutoff underflow".to_string())?;
-    let max_age_ns = parse_external_feature_max_age_ns(stream.availability_identity.max_age())
-        .map_err(str::to_string)?;
-    let selected: Option<(String, String, i64, i64)> = database
-        .query_row(
+    let previous_session = stream.feature_identity.alignment.uses_previous_source_session();
+    let selected = if previous_session {
+        previous_session_row(stream, database, destination_label, cutoff)?
+    } else {
+        database.query_row(
             "SELECT source_row_id, session_label, event_ns, available_ns FROM reference_rows WHERE feature_id=?1 AND available_ns<=?2 ORDER BY available_ns DESC, event_ns DESC, source_row_id COLLATE BINARY ASC LIMIT 1",
             params![stream.feature_id, cutoff],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+    };
     let Some((source_row_id, source_session_label, selected_event_ns, selected_available_ns)) =
         selected
     else {
         return Ok(None);
     };
-    let fresh = reference_is_fresh(destination_open, selected_available_ns, max_age_ns)?;
+    let fresh = if previous_session {
+        true
+    } else {
+        let max_age_ns = parse_external_feature_max_age_ns(stream.availability_identity.max_age())
+            .map_err(str::to_string)?;
+        reference_is_fresh(destination_open, selected_available_ns, max_age_ns)?
+    };
     Ok(Some(DerivedEligibilityRow {
         feature_id: stream.feature_id.clone(),
         source_row_id,
@@ -1088,6 +1146,46 @@ mod tests {
         provider_bar_close_reference_evidence_is_valid,
         provider_session_close_reference_evidence_is_valid, BarSpec, ProviderBarCloseEvidence,
     };
+
+    #[test]
+    fn previous_source_session_survives_holiday_and_rejects_missing_or_late_row() {
+        use super::*;
+        let fixture = include_str!(
+            "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
+        );
+        let mut manifest: MarketDataBundleV3 = serde_json::from_str(fixture).unwrap();
+        let stream = &mut manifest.reference_streams[0];
+        stream.feature_identity.alignment.session_relation = "previous_source_session".into();
+        stream.feature_identity.alignment.carry_policy = "forbidden".into();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions(calendar_id TEXT, session_label TEXT);
+             CREATE TABLE reference_rows(feature_id TEXT, session_label TEXT,
+                 source_row_id TEXT, event_ns INTEGER, available_ns INTEGER);",
+        ).unwrap();
+        for label in ["2024-01-01", "2024-01-02", "2024-01-10"] {
+            db.execute("INSERT INTO sessions VALUES (?1,?2)", params![stream.calendar_id, label]).unwrap();
+        }
+        let open = 9 * 86_400_000_000_000_i64;
+        db.execute(
+            "INSERT INTO reference_rows VALUES (?1,'2024-01-01','older',0,0),
+                 (?1,'2024-01-10','same_day',1,1)",
+            params![stream.feature_id],
+        ).unwrap();
+        let check = || asof_expected_row(stream, &db, "2024-01-10", open);
+        assert!(check().unwrap_err().contains("expected 2024-01-02"));
+        db.execute(
+            "INSERT INTO reference_rows VALUES (?1,'2024-01-02','expected',1,?2)",
+            params![stream.feature_id, open],
+        ).unwrap();
+        assert!(check().unwrap_err().contains("unavailable by cutoff"));
+        db.execute("UPDATE reference_rows SET available_ns=1 WHERE source_row_id='expected'", []).unwrap();
+        let row = check().unwrap().unwrap();
+        assert!(row.eligible);
+        assert_eq!(row.source_row_id, "expected");
+        assert!(asof_expected_row(stream, &db, "2024-01-11", open)
+            .unwrap_err().contains("outside source schedule coverage"));
+    }
 
     fn intraday_spec() -> BarSpec {
         BarSpec {

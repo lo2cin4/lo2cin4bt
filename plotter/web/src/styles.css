@@ -1328,6 +1328,7 @@ input {
 
 .cash-performance-board { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(300px,1fr); gap:12px; align-items:start; }
 .cash-performance-curve { min-width:0; }
+.backtest-performance-board .cash-performance-curve > .section-card { border:0; background:transparent; box-shadow:none; padding:0; }
 @media (max-width:1200px) { .cash-performance-board { grid-template-columns:1fr; } }
 .account-benchmark-comparison { margin: 12px 0; border-radius: 8px; }
 .benchmark-return-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:10px 20px; }
@@ -1384,6 +1385,8 @@ input {
 .portfolio-headline-strip {
 
   display: flex;
+
+  flex-wrap: wrap;
 
   align-items: stretch;
 
@@ -7811,9 +7814,7 @@ input {
 
 .composition-allocation-footer { position: sticky; bottom: 12px; z-index: 10; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; background: #121922; border: 1px solid #56472f; border-radius: 14px; padding: 16px 24px; margin-top: 20px; box-shadow: 0 8px 28px #0008; }
 
-.composition-allocation-footer > div { min-width: 0; }
 
-.composition-allocation-footer small { margin-top: 4px; }
 
 .composition-inline, .composition-options { display: flex; align-items: center; gap: 16px; }
 
@@ -7905,7 +7906,7 @@ input {
 
 .composition-picker-footer { flex-shrink: 0; padding: 16px 26px; border-top: 1px solid #29313e; background: #151c26; }
 
-.composition-picker-footer > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.composition-picker-footer > div:not(.allocation-meter) { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 
 .composition-picker-footer [role=status] { font-size: 14px; color: #c5ccd6; }
 
@@ -7954,8 +7955,6 @@ input {
 .composition-metrics > div { border: 1px solid #29313e; padding: 16px; border-radius: 12px; }
 
 .composition-metrics strong { display:block; font-size:24px; margin-top:8px; color:var(--text-white); font-family:var(--font-mono); }
-.composition-trade-primary { grid-template-columns:repeat(4,minmax(0,1fr)); }
-@media(max-width:640px) { .composition-trade-primary { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 
 .composition-table-scroll { overflow: auto; max-height: 420px; }
 
@@ -8023,7 +8022,6 @@ input {
 
   .composition-allocation-footer > button { width: 100%; }
 
-  .composition-allocation-footer small { font-size: 12px; }
 
 }
 
@@ -8184,11 +8182,11 @@ input {
 
 .account-records[open] > summary { margin-bottom: 16px; }
 
-.analysis-group .metric-card, .performance-secondary .metric-card { border: 0; border-radius: 0; background: transparent; padding: 8px; box-shadow: none; }
+.analysis-group .metric-card, .performance-secondary .metric-card, .drawdown-metrics .metric-card { border: 0; border-radius: 0; background: transparent; padding: 8px; box-shadow: none; }
 
-.analysis-group .metric-value, .performance-secondary .metric-value { font-size: 18px; }
+.analysis-group .metric-value, .performance-secondary .metric-value, .drawdown-metrics .metric-value { font-size: 18px; }
 
-.risk-focus [data-testid="equity-report-mdd"] { font-size: 26px; }
+
 
 .trade-board-main { grid-column:span 2; }
 .trade-board :is(.trade-stat-group .metric-card,.trade-analysis-stat,.trade-board-streak .metric-card) { order:7; min-width:0; padding:8px; border:0; background:transparent; box-shadow:none; }
@@ -8495,7 +8493,7 @@ input {
 
 .drawdown-summary { display: flex; flex-wrap: wrap; gap: 24px; align-items: end; }
 
-.drawdown-primary [data-testid="equity-report-mdd"] { font-size: 36px; }
+.drawdown-primary .metric-value { font-size: 26px; }
 
 .drawdown-equity { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
@@ -8667,3 +8665,10 @@ input {
 .run-center-page { font-family:system-ui,sans-serif; font-variant-numeric:tabular-nums; }
 .run-center-page .run-module-tabs [aria-pressed="true"] { background:rgba(var(--brand-champagne-rgb),.18); }
 .run-center-page .checkbox-label-main { overflow-wrap:anywhere; }
+
+@media(min-width:1201px){.iv-outcome{grid-column:span 1}.iv-chart{grid-column:span 3}}
+
+@media(prefers-reduced-motion:reduce){.allocation-meter .job-stage-meter-fill{transition:none}}
+
+.composition-picker-footer .allocation-meter { padding: 6px 12px; margin-bottom: 8px; }
+.composition-cart-item input[inputmode=decimal] { width: 5em; }

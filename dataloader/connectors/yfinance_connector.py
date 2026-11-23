@@ -34,6 +34,7 @@ from dataloader.cash_execution_evidence import (
     materialize_cash_execution_evidence_v3,
 )
 from runtime_contracts.provider_authority import MarketDataContractError
+from runtime_contracts.windows_path_io import assert_no_symlink_ancestry, is_symlink
 
 
 PROVIDER_ID = "yfinance"
@@ -115,6 +116,12 @@ def _native_symbols(frame: pd.DataFrame) -> list[str]:
     )
 
 
+def _has_field(frame: pd.DataFrame, field: str, symbol: str) -> bool:
+    if isinstance(frame.columns, pd.MultiIndex):
+        return (field, symbol) in frame.columns or (symbol, field) in frame.columns
+    return field in frame.columns
+
+
 def _series(frame: pd.DataFrame, field: str, symbol: str) -> pd.Series:
     if isinstance(frame.columns, pd.MultiIndex):
         if (field, symbol) in frame.columns:
@@ -190,7 +197,7 @@ def _rows_from_frame(
         if (
             not reference
             and actions.get("mode") == "disabled"
-            and "Stock Splits" in frame.columns
+            and _has_field(frame, "Stock Splits", symbol)
         ):
             known_splits = _series(frame, "Stock Splits", symbol)
             if (known_splits.fillna(0) != 0).any():
@@ -379,17 +386,23 @@ def _download(
                 else stamp.tz_convert("UTC")
             )
 
+        cache_root = (
+            Path(request["provider_source_cache_root"])
+            if request.get("provider_source_cache_root")
+            else None
+        )
         for cached in stock.get("source_cache_units", []):
             if cache_boundary(cached.get("window", {}).get("start")) == cache_boundary(
                 unit["window"]["start"]
             ) and cache_boundary(
                 cached.get("window", {}).get("end_exclusive")
             ) == cache_boundary(unit["window"]["end_exclusive"]):
-                path = Path(cached["path"]).resolve(strict=True)
-                if (
-                    path.is_symlink()
-                    or hashlib.sha256(path.read_bytes()).hexdigest() != cached["sha256"]
-                ):
+                path = assert_no_symlink_ancestry(
+                    cached["path"],
+                    root=cache_root,
+                    error_message="stock accepted source cache identity differs",
+                )
+                if hashlib.sha256(path.read_bytes()).hexdigest() != cached["sha256"]:
                     raise ValueError("stock accepted source cache identity differs")
                 frame = pd.read_parquet(path)
                 frame.attrs["stock_source_sha256"] = cached["sha256"]
@@ -438,27 +451,56 @@ def _download(
     ).hexdigest()
     if root is not None:
         root.mkdir(parents=True, exist_ok=True)
-        receipts = []
+        resolved_root = assert_no_symlink_ancestry(
+            root, error_message="yfinance source cache root contains a symlink"
+        )
+        receipts: list[tuple[dict[str, Any], Path]] = []
         for receipt_path in root.glob(cache_key + "-*.json"):
+            if is_symlink(receipt_path):
+                raise ValueError("yfinance source cache receipt is a symlink")
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            source_path = root / receipt["relative_path"]
+            rel_raw = receipt.get("relative_path")
+            if (
+                not isinstance(rel_raw, str)
+                or not rel_raw.strip()
+                or Path(rel_raw).is_absolute()
+                or ".." in Path(rel_raw).parts
+            ):
+                raise ValueError("yfinance source cache receipt escapes cache root")
+            raw_source = root / rel_raw
+            if not raw_source.exists():
+                if is_symlink(raw_source):
+                    raise ValueError("yfinance source cache entry is a symlink")
+                continue
+            source_path = assert_no_symlink_ancestry(
+                raw_source,
+                root=root,
+                error_message="yfinance source cache entry contains a symlink",
+            )
+            try:
+                source_path.relative_to(resolved_root)
+            except ValueError as exc:
+                raise ValueError(
+                    "yfinance source cache receipt escapes cache root"
+                ) from exc
             if (
                 receipt.get("parameters") == parameters
                 and source_path.is_file()
-                and not source_path.is_symlink()
                 and hashlib.sha256(source_path.read_bytes()).hexdigest()
                 == receipt.get("sha256")
             ):
-                receipts.append(receipt)
+                receipts.append((receipt, source_path))
         if receipts:
-            receipt = max(receipts, key=lambda item: item["retrieved_at_utc"])
-            frame = pd.read_parquet(root / receipt["relative_path"])
+            receipt, verified_source_path = max(
+                receipts, key=lambda item: item[0]["retrieved_at_utc"]
+            )
+            frame = pd.read_parquet(verified_source_path)
             frame.attrs["stock_source_sha256"] = receipt["sha256"]
             if stock_authoring:
                 request.setdefault("stock_source_cache_receipts", []).append(
                     {
                         "window": unit["window"],
-                        "path": str((root / receipt["relative_path"]).resolve()),
+                        "path": str(verified_source_path),
                         "sha256": receipt["sha256"],
                         "provider_parameters": parameters,
                         "retrieved_at_utc": receipt["retrieved_at_utc"],
@@ -477,7 +519,8 @@ def _download(
             progress=False,
         )
     if root is not None:
-        stage = root / (cache_key + "-" + __import__("uuid").uuid4().hex + ".parquet")
+        unique_id = __import__("uuid").uuid4().hex
+        stage = root / (cache_key + "-" + unique_id + ".parquet")
         frame.to_parquet(stage)
         sha = hashlib.sha256(stage.read_bytes()).hexdigest()
         receipt = {
@@ -487,9 +530,17 @@ def _download(
             "sha256": sha,
             "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
         }
-        receipt_path = root / (cache_key + "-" + stage.stem.split("-")[-1] + ".json")
-        with receipt_path.open("x", encoding="utf-8") as stream:
-            json.dump(receipt, stream, indent=2)
+        receipt_path = root / (cache_key + "-" + unique_id + ".json")
+        tmp_receipt = root / (f".{receipt_path.name}.{unique_id}.tmp")
+        try:
+            with tmp_receipt.open("w", encoding="utf-8") as stream:
+                json.dump(receipt, stream, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_receipt, receipt_path)
+        except Exception:
+            tmp_receipt.unlink(missing_ok=True)
+            raise
         frame.attrs["stock_source_sha256"] = sha
         if stock_authoring:
             request.setdefault("stock_source_cache_receipts", []).append(
@@ -994,11 +1045,17 @@ class _StockBasisActionTee:
             }
         else:
             tail = self.policy["basis_tail"]
-        path = Path(tail["path"]).resolve(strict=True)
-        if (
-            path.is_symlink()
-            or hashlib.sha256(path.read_bytes()).hexdigest() != tail["sha256"]
-        ):
+        cache_root = (
+            Path(self.request["provider_source_cache_root"])
+            if self.request.get("provider_source_cache_root")
+            else None
+        )
+        path = assert_no_symlink_ancestry(
+            tail["path"],
+            root=cache_root,
+            error_message="stock basis tail accepted source identity differs",
+        )
+        if hashlib.sha256(path.read_bytes()).hexdigest() != tail["sha256"]:
             raise ValueError("stock basis tail accepted source identity differs")
         frame = pd.read_parquet(path)
         bars = []

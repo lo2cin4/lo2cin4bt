@@ -1,20 +1,21 @@
-"""Isolated, explicit calendar-window resolution for XM2B-B1a.
-
-This module deliberately has no import-time calendar construction and is not
-connected to any existing caller.  It resolves only the three calendars
-approved for this isolated contract.
-"""
+"""Registered source and execution calendars with explicit window coverage."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from functools import lru_cache
+from functools import cached_property, lru_cache
+import hashlib
+import io
+import json
+from pathlib import Path
 import re
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
 import pandas as pd
+from pandas.tseries.offsets import CustomBusinessDay
 from exchange_calendars.errors import NoSessionsError
 from exchange_calendars.exchange_calendar_xkrx import XKRXExchangeCalendar
 from exchange_calendars.exchange_calendar_xnys import XNYSExchangeCalendar
@@ -60,18 +61,140 @@ class CalendarWindowResolution:
     materialized_last_session: str | None
 
 
+class _BoundedXNYSCalendar(XNYSExchangeCalendar):
+    def __init__(self, *, start: date, end: date) -> None:
+        self._holiday_bounds = pd.Timestamp(start), pd.Timestamp(end)
+        super().__init__(start=start, end=end)
+
+    @cached_property
+    def day(self) -> CustomBusinessDay:
+        # Materialize regular closures over the same bounds as the schedule.
+        regular = self.regular_holidays.holidays(*self._holiday_bounds)
+        return CustomBusinessDay(
+            holidays=[*self.adhoc_holidays, *regular], weekmask=self.weekmask
+        )
+
+
 _CALENDAR_CLASS_MAP: dict[str, type[Any]] = {
-    "XNYS": XNYSExchangeCalendar,
+    "XNYS": _BoundedXNYSCalendar,
     "XKRX": XKRXExchangeCalendar,
 }
-_CALENDAR_TIMEZONE_MAP = {
-    "XNYS": "America/New_York",
-    "XKRX": "Asia/Seoul",
-}
+
+
+@dataclass(frozen=True)
+class CalendarRegistration:
+    timezone: str
+    source: str
+    resolver: str
+    versions: tuple[str, ...]
+    independent: bool
+    execution: bool
+    path: str | None = None
+    sha256: str | None = None
+    source_session_column: str = "__event_date__"
+    coverage_start: str | None = None
+    coverage_end_exclusive: str | None = None
+
+    @property
+    def version(self) -> str:
+        return self.versions[-1]
 
 
 def _error(code: str, message: str) -> CalendarWindowError:
     return CalendarWindowError(code, message)
+
+
+@lru_cache(maxsize=1)
+def _calendar_registry() -> dict[str, CalendarRegistration]:
+    payload = json.loads(Path(__file__).with_name("calendar_registry.json").read_text(encoding="utf-8"))
+    registrations = {}
+    for calendar_id, record in payload.items():
+        entry = CalendarRegistration(**{**record, "versions": tuple(record["versions"])})
+        ZoneInfo(entry.timezone)
+        if (not re.fullmatch(r"[A-Z][A-Z0-9_]*", calendar_id)
+            or not entry.source.strip()
+            or not entry.versions or any(not version.strip() for version in entry.versions)
+            or len(set(entry.versions)) != len(entry.versions)):
+            raise _error("calendar_registration_invalid", f"{calendar_id} has invalid identity metadata")
+        if entry.resolver in {"observed_dates", "session_csv"}:
+            if not entry.path or not re.fullmatch(r"[a-f0-9]{64}", entry.sha256 or ""):
+                raise _error("calendar_registration_invalid", f"{calendar_id} requires a pinned schedule file")
+        if entry.resolver == "observed_dates" and (entry.independent or entry.execution):
+            raise _error("calendar_registration_invalid", f"{calendar_id} observations cannot establish a schedule")
+        if entry.resolver == "session_csv":
+            left = date.fromisoformat(entry.coverage_start or "")
+            right = date.fromisoformat(entry.coverage_end_exclusive or "")
+            if left >= right:
+                raise _error("calendar_registration_invalid", f"{calendar_id} coverage window is invalid")
+        registrations[calendar_id] = entry
+    return registrations
+
+
+def calendar_registration(calendar_id: Any) -> CalendarRegistration:
+    """Return the single code-managed authority for a calendar."""
+    if not isinstance(calendar_id, str) or calendar_id.strip() not in _calendar_registry():
+        raise _error("unknown_calendar", f"unsupported calendar {calendar_id}")
+    return _calendar_registry()[calendar_id.strip()]
+
+
+def validate_calendar_id(calendar_id: Any) -> None:
+    calendar_registration(calendar_id)
+
+
+def validate_independent_source_calendar_id(calendar_id: Any) -> None:
+    if not calendar_registration(calendar_id).independent:
+        raise _error("source_schedule_required", f"{calendar_id} does not have an independent source schedule")
+
+
+def validate_execution_calendar_id(calendar_id: Any) -> None:
+    if not calendar_registration(calendar_id).execution:
+        raise _error("not_execution_calendar", f"{calendar_id} is not an execution calendar")
+
+
+def source_session_column_for_calendar(calendar_id: str) -> str:
+    return calendar_registration(calendar_id).source_session_column
+
+
+def _workflow_bounds(window: Any) -> tuple[pd.Timestamp, pd.Timestamp]:
+    if not isinstance(window, dict) or not window.get("history_start") or not window.get("end"):
+        raise _error("calendar_window_missing", "workflow requires history_start and end")
+    return _to_utc_timestamp(window["history_start"]), _to_utc_timestamp(window["end"]) + pd.Timedelta(days=1)
+
+
+def validate_bounded_reference_window(calendar_id: str, window: Any) -> None:
+    if calendar_registration(calendar_id).resolver in {"observed_dates", "session_csv"}:
+        start, end = _workflow_bounds(window)
+        resolve_calendar_window(calendar_id, start.isoformat(), end.isoformat())
+
+
+def validate_previous_source_calendar(
+    calendar_id: str,
+    timezone: str,
+    execution_calendar_id: str,
+    workflow_window: dict[str, Any],
+    source_window: dict[str, Any] | None,
+) -> None:
+    """Verify calendar coverage before requesting market data."""
+    validate_independent_source_calendar_id(calendar_id)
+    if timezone != calendar_registration(calendar_id).timezone:
+        raise _error("calendar_timezone_mismatch", f"{calendar_id} uses a different timezone")
+    start, end = _workflow_bounds(workflow_window)
+    execution = resolve_calendar_window(execution_calendar_id, start.isoformat(), end.isoformat())
+    if not execution.sessions:
+        raise _error("calendar_window_empty", f"{execution_calendar_id} has no execution sessions")
+    source = resolve_calendar_window(
+        calendar_id,
+        source_window.get("start") if source_window else start.isoformat(),
+        source_window.get("end_exclusive") if source_window else end.isoformat(),
+    )
+    first = execution.sessions[0].session_label
+    last = execution.sessions[-1].session_label
+    if (
+        not source.sessions
+        or source.sessions[0].session_label > first
+        or source.sessions[-1].session_label < last
+    ):
+        raise _error("source_schedule_coverage", f"{calendar_id} does not bracket execution sessions {first} through {last}")
 
 
 def _parse_utc_instant(value: Any, *, field: str) -> pd.Timestamp:
@@ -237,7 +360,7 @@ def _cached_exchange_resolution(
         schedule = None
     if schedule is None:
         rows: list[SessionWindow] = []
-        timezone = _CALENDAR_TIMEZONE_MAP[calendar_id]
+        timezone = calendar_registration(calendar_id).timezone
     else:
         rows = [
             SessionWindow(
@@ -297,6 +420,99 @@ def _crypto_resolution(
     )
 
 
+def _registered_schedule_bytes(entry: CalendarRegistration) -> bytes:
+    root = Path(__file__).resolve().parents[1] / "workspace/datasets"
+    path = (root / (entry.path or "")).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise _error("calendar_registration_invalid", "schedule path must stay in workspace/datasets")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise _error("calendar_source_missing", f"schedule unavailable: {path}") from exc
+    if hashlib.sha256(raw).hexdigest() != entry.sha256:
+        raise _error("calendar_source_hash", f"schedule hash mismatch: {path}")
+    return raw
+
+
+@lru_cache(maxsize=16)
+def _registered_session_rows(entry: CalendarRegistration) -> tuple[SessionWindow, ...]:
+    frame = pd.read_csv(io.BytesIO(_registered_schedule_bytes(entry)), dtype=str, keep_default_na=False)
+    required = ("session_label", "open_timestamp", "close_timestamp")
+    if tuple(frame.columns) != required:
+        raise _error("calendar_source_invalid", "schedule requires session_label, open_timestamp and close_timestamp")
+    coverage_start = date.fromisoformat(entry.coverage_start or "")
+    coverage_end = date.fromisoformat(entry.coverage_end_exclusive or "")
+    rows = []
+    previous = ""
+    for label, opened, closed in frame.itertuples(index=False, name=None):
+        if not _DATE_RE.fullmatch(label) or label <= previous:
+            raise _error("calendar_source_invalid", f"invalid or unordered schedule label {label}")
+        try:
+            day = date.fromisoformat(label)
+        except ValueError as exc:
+            raise _error("calendar_source_invalid", f"invalid schedule label {label}") from exc
+        if not (coverage_start <= day < coverage_end):
+            raise _error("calendar_source_invalid", f"schedule label {label} is outside declared coverage")
+        if not _DATETIME_RE.fullmatch(opened) or not _DATETIME_RE.fullmatch(closed):
+            raise _error("calendar_source_invalid", f"session {label} requires timezone-aware timestamps")
+        open_time = _parse_utc_instant(opened, field="open_timestamp")
+        close_time = _parse_utc_instant(closed, field="close_timestamp")
+        if open_time >= close_time:
+            raise _error("calendar_source_invalid", f"session {label} open must precede close")
+        rows.append(SessionWindow(label, open_time, close_time))
+        previous = label
+    return tuple(rows)
+
+
+def _session_csv_resolution(
+    calendar_id: str, entry: CalendarRegistration, start: pd.Timestamp, end_exclusive: pd.Timestamp,
+) -> CalendarWindowResolution:
+    first, last = _session_label_bounds(start, end_exclusive)
+    coverage_start = date.fromisoformat(entry.coverage_start or "")
+    coverage_end = date.fromisoformat(entry.coverage_end_exclusive or "")
+    if first < coverage_start or last >= coverage_end:
+        raise _error("calendar_out_of_bounds", f"{calendar_id} request exceeds registered schedule coverage")
+    rows = tuple(row for row in _registered_session_rows(entry) if first.isoformat() <= row.session_label <= last.isoformat())
+    return CalendarWindowResolution(
+        calendar_id=calendar_id, requested_start=start, requested_end_exclusive=end_exclusive,
+        sessions=rows, timezone=entry.timezone, calendar_rules_version=entry.version,
+        package_bound_min=pd.Timestamp(coverage_start, tz="UTC"),
+        package_bound_max=pd.Timestamp(coverage_end, tz="UTC"),
+        construction_start=None, construction_end_inclusive=None,
+        materialized_first_session=rows[0].session_label if rows else None,
+        materialized_last_session=rows[-1].session_label if rows else None,
+    )
+
+
+def _observed_resolution(calendar_id: str, entry: CalendarRegistration, start: pd.Timestamp, end_exclusive: pd.Timestamp) -> CalendarWindowResolution:
+    """Bounded observed-date authority, with modeled day bounds, not a release schedule."""
+    raw = _registered_schedule_bytes(entry)
+    dates = pd.to_datetime(pd.read_csv(io.BytesIO(raw), usecols=["DATE"])["DATE"], format="%m/%d/%Y")
+    if dates.empty or dates.duplicated().any() or not dates.is_monotonic_increasing:
+        raise _error("calendar_source_invalid", "bounded VIX observation dates are invalid")
+    # Observations are labeled by New York date, while the ingress window is
+    # UTC. Include every modeled local-day session intersecting that same
+    # half-open window, including the local date before a UTC-midnight start.
+    first = start.tz_convert(entry.timezone).date()
+    last = (end_exclusive - _NANOSECOND).tz_convert(entry.timezone).date()
+    if first < dates.iloc[0].date() or last > dates.iloc[-1].date():
+        raise _error("calendar_out_of_bounds", "requested window exceeds bounded VIX observations")
+    rows = []
+    for value in dates:
+        day = value.date()
+        if first <= day <= last:
+            opening = pd.Timestamp(day).tz_localize(entry.timezone)
+            closing = (pd.Timestamp(day + timedelta(days=1)).tz_localize(entry.timezone) - pd.Timedelta(seconds=1))
+            rows.append(SessionWindow(day.isoformat(), opening.tz_convert("UTC"), closing.tz_convert("UTC")))
+    return CalendarWindowResolution(
+        calendar_id=calendar_id, requested_start=start, requested_end_exclusive=end_exclusive,
+        sessions=tuple(rows), timezone=entry.timezone,
+        calendar_rules_version=entry.version,
+        package_bound_min=pd.Timestamp(dates.iloc[0], tz="UTC"), package_bound_max=pd.Timestamp(dates.iloc[-1], tz="UTC"),
+        construction_start=None, construction_end_inclusive=None,
+        materialized_first_session=rows[0].session_label if rows else None,
+        materialized_last_session=rows[-1].session_label if rows else None,
+    )
 def resolve_calendar_window(
     calendar_id: Any,
     start: Any,
@@ -304,15 +520,11 @@ def resolve_calendar_window(
 ) -> CalendarWindowResolution:
     """Resolve an explicit left-closed/right-open calendar window.
 
-    This is an isolated B1a API.  It does not infer legacy execution
-    end_date semantics and does not connect to existing callers.
+    The caller supplies both boundaries explicitly.
     """
 
-    if not isinstance(calendar_id, str) or not calendar_id.strip():
-        raise _error("unknown_calendar", "calendar_id must be a supported string")
+    entry = calendar_registration(calendar_id)
     normalized_calendar = calendar_id.strip()
-    if normalized_calendar not in {*_CALENDAR_CLASS_MAP, "CRYPTO_24_7"}:
-        raise _error("unknown_calendar", f"unsupported calendar {normalized_calendar}")
     requested_start = _parse_utc_instant(start, field="start")
     requested_end = _parse_utc_instant(end_exclusive, field="end_exclusive")
     if requested_start >= requested_end:
@@ -320,11 +532,23 @@ def resolve_calendar_window(
             "window_order",
             "start must be strictly earlier than end_exclusive",
         )
-    if normalized_calendar == "CRYPTO_24_7":
-        return _crypto_resolution(requested_start, requested_end)
-    return _exchange_resolution(
-        normalized_calendar, requested_start, requested_end
-    )
+    if entry.resolver == "continuous_utc":
+        resolution = _crypto_resolution(requested_start, requested_end)
+    elif entry.resolver == "observed_dates":
+        resolution = _observed_resolution(normalized_calendar, entry, requested_start, requested_end)
+    elif entry.resolver == "session_csv":
+        resolution = _session_csv_resolution(normalized_calendar, entry, requested_start, requested_end)
+    elif entry.resolver == "exchange_calendars":
+        resolution = _exchange_resolution(normalized_calendar, requested_start, requested_end)
+    else:
+        raise _error("calendar_registration_invalid", f"{normalized_calendar} has an unknown resolver")
+    if (
+        resolution.calendar_id != normalized_calendar
+        or resolution.timezone != entry.timezone
+        or resolution.calendar_rules_version != entry.version
+    ):
+        raise _error("calendar_identity_mismatch", f"{normalized_calendar} resolved identity differs from registry")
+    return resolution
 
 
 def validate_calendar_window_start(
