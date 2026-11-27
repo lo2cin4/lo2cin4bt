@@ -244,7 +244,7 @@ class AppBatchScheduler:
                         job, "canceled", "Canceled before execution"
                     )
                     canceled_jobs += 1
-                elif status == "running":
+                elif status == "running" and not job.get("cancel_requested"):
                     job["cancel_requested"] = True
                     job["cancel_requested_at"] = now
                     job["stage_message"] = (
@@ -267,11 +267,32 @@ class AppBatchScheduler:
                     "cancel_requested_jobs": cancel_requested_jobs,
                 },
             )
-            if cancel_requested_jobs:
-                self._request_runtime_cancellation()
             self._refresh_batch_status(batch_id)
+            payload = self._public_batch(batch, include_events=True)
+            if cancel_requested_jobs:
+                # The bridge stops process-wide Rust work. Keep the sequential
+                # lane occupied until it returns, even if the old worker exits.
+                self._active_weight += 1
             self._condition.notify_all()
-            return self._public_batch(batch, include_events=True)
+
+        if cancel_requested_jobs:
+            def release_lane() -> None:
+                with self._condition:
+                    self._active_weight -= 1
+                    self._condition.notify_all()
+
+            def request_stop() -> None:
+                try:
+                    self._request_runtime_cancellation()
+                finally:
+                    release_lane()
+
+            try:
+                threading.Thread(target=request_stop, daemon=True).start()
+            except RuntimeError:
+                # The cancellation flag still lets the worker stop cooperatively.
+                release_lane()
+        return payload
 
     @staticmethod
     def _request_runtime_cancellation() -> None:

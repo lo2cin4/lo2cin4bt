@@ -7,21 +7,44 @@ import {Plot} from './LazyPlot'
 import {makeChartLayout,plotConfig} from '../chartTheme'
 import {percentageAnalysis,percentageReason} from './perpetualPercentage'
 
+function returnSampleBins(samples: number[]) {
+  let low = Infinity
+  let high = -Infinity
+  for (const value of samples) {
+    if (!Number.isFinite(value)) continue
+    low = Math.min(low, value)
+    high = Math.max(high, value)
+  }
+  if (!Number.isFinite(low)) return {start:0,end:.01,size:.01}
+  const target = Math.max(.01, (high-low)/Math.min(20,Math.max(5,Math.ceil(Math.sqrt(samples.length)))))
+  const magnitude = 10 ** Math.floor(Math.log10(target))
+  const size = ([1,2,5,10].find(step=>step*magnitude>=target) ?? 10) * magnitude
+  const start = Math.floor(low/size + 1e-10)*size
+  const end = (Math.floor(high/size + 1e-10)+1)*size
+  return {start,end,size}
+}
+
 export function SharedReturnHistogram({histogram,samples,language,onRendered,onError,basisLabel,countLabel}:{histogram?:Array<{lower_fraction:number;upper_fraction:number;count:number}>;samples?:number[];language:'en'|'zh-Hant';onRendered:()=>void;onError:()=>void;basisLabel?:string;countLabel?:string}) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const percent=(n:number)=>new Intl.NumberFormat(language,{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2}).format(n)
-  if(samples) return <Plot onInitialized={onRendered} onUpdate={onRendered} onError={onError}
-    data={[{type:'histogram',x:samples,nbinsx:Math.min(40,Math.max(10,Math.ceil(Math.sqrt(samples.length)))),marker:{color:'#e1b12c'},hovertemplate:'%{x:.2%}<br>%{y}<extra></extra>'}]}
-    layout={makeChartLayout({autosize:true,xTitle:basisLabel || text('交易報酬百分比區間','Trade return percentage range'),yTitle:countLabel || text('已平倉交易數','Completed trade count'),xaxis:{tickformat:'.1%'},shapes:[{type:'line',x0:0,x1:0,y0:0,y1:1,xref:'x',yref:'paper',line:{color:'rgba(223,230,245,0.55)',width:1,dash:'dot'}}],margin:{l:60,r:20,t:20,b:65}})}
-    config={plotConfig} className="trade-analysis-plot" useResizeHandler style={{width:'100%',height:'340px'}} />
+  if (samples) {
+    const bins = returnSampleBins(samples)
+    return <Plot onInitialized={onRendered} onUpdate={onRendered} onError={onError}
+      data={[{type:'histogram', x:samples, xbins:bins, autobinx:false, marker:{color:'#e1b12c'},
+        xhoverformat:'.2%', hovertemplate:language==='zh-Hant'?'[%{x}]：%{y:,d} 筆<extra></extra>':'[%{x}]: %{y:,d} trades<extra></extra>'}]}
+      layout={makeChartLayout({autosize:true,xTitle:basisLabel || text('交易報酬百分比區間','Trade return percentage range'),yTitle:countLabel || text('已平倉交易數','Completed trade count'),
+        xaxis:{tickformat:bins.size<.01?'.2%':'.0%',tick0:0,dtick:bins.size*Math.max(1,Math.ceil((bins.end-bins.start)/bins.size/7))},
+        shapes:[{type:'line',x0:0,x1:0,y0:0,y1:1,xref:'x',yref:'paper',line:{color:'#a8a29e',width:1,dash:'dot'}}],margin:{l:60,r:20,t:20,b:65}})}
+      config={plotConfig} className="trade-analysis-plot" useResizeHandler />
+  }
   const bins=histogram || []
   return <Plot
         onInitialized={()=>onRendered()} onUpdate={()=>onRendered()} onError={onError}
-        data={[{type:'bar',x:bins.map((_,i)=>i),y:bins.map(b=>b.count),marker:{color:'#e1b12c'},customdata:bins.map(b=>percent(b.lower_fraction)+' → '+percent(b.upper_fraction)),hovertemplate:'%{customdata}<br>%{y}<extra></extra>'}]}
+        data={[{type:'bar',x:bins.map((_,i)=>i),y:bins.map(b=>b.count),marker:{color:'#e1b12c'},customdata:bins.map(b=>percent(b.lower_fraction)+' → '+percent(b.upper_fraction)),hovertemplate:language==='zh-Hant'?'[%{customdata}]：%{y:,d} 筆<extra></extra>':'[%{customdata}]: %{y:,d} trades<extra></extra>'}]}
         layout={makeChartLayout({autosize:true,xTitle:text('淨報酬百分比區間','Net return percentage range'),yTitle:text('已平倉交易數','Completed trade count'),
           yaxis:{dtick:Math.max(...bins.map(row=>row.count),0)<=5 ? 1 : undefined},
           xaxis:{type:'linear',tickmode:'array',tickvals:bins.map((_,i)=>i).filter(i=>i===0||i===bins.length-1||i%Math.ceil(bins.length/4)===0),
-            ticktext:bins.filter((_,i)=>i===0||i===bins.length-1||i%Math.ceil(bins.length/4)===0).map(b=>new Intl.NumberFormat(language,{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2}).format(b.lower_fraction)),tickangle:0,automargin:true},margin:{l:60,r:20,t:20,b:65}})}
+            ticktext:bins.filter((_,i)=>i===0||i===bins.length-1||i%Math.ceil(bins.length/4)===0).map(b=>percent(b.lower_fraction)),tickangle:0,automargin:true},margin:{l:60,r:20,t:20,b:65}})}
         config={plotConfig} className="trade-analysis-plot" useResizeHandler style={{width:'100%',height:'340px'}} />
 }
 

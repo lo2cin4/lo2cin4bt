@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import type { PropsWithChildren } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useIsFetching, useQuery } from '@tanstack/react-query'
 
 import { api } from './api'
 import { AppShell } from './components/AppShell'
@@ -35,7 +35,7 @@ const CompositionPage = lazy(() => import('./pages/CompositionPage').then(module
 
 function RouteFallback() {
   const language=useAppStore(state=>state.language)
-  return <div className="page-loading">{language==='zh-Hant'?'載入頁面中…':'Loading page...'}</div>
+  return <div className="page-loading" role="status">{language==='zh-Hant'?'載入頁面中…':'Loading page...'}</div>
 }
 
 function lazyPage(element: JSX.Element) {
@@ -111,9 +111,41 @@ export function candidateDisplayOptions(rows: any[], summary: any, language: Lan
   return options.map((option,index) => counts.get(option.label)! > 1 ? {...option,label:`${option.label} · #${index+1}`} : option)
 }
 
+function MetricsSelectionLoading({ runId, language }: { runId: string; language: Language }) {
+  const fetching = useIsFetching({ predicate: ({ queryKey }) =>
+    queryKey[1] === runId && queryKey[0] !== 'selected-replay-batch',
+  })
+  return fetching ? <span className="inline-loading metrics-selector-loading" role="status">{language === 'zh-Hant' ? '載入中…' : 'Loading…'}</span> : null
+}
+
 function MetricsLayout({ children }: PropsWithChildren) {
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const isOverview = pathname === '/metrics'
+  useEffect(() => {
+    if (!isOverview || !window.matchMedia('(min-width: 1201px)').matches) return
+    const root = document.documentElement
+    if (root.hasAttribute('data-overview-font-ready')) return
+    const displayFont = '700 1em "Shippori Mincho"'
+    if (document.fonts.check(displayFont, 'lo2cin4bt')) {
+      root.setAttribute('data-overview-font-ready', '')
+      return
+    }
+
+    // Use the already active UI font for the first paint before decoding the display face.
+    let loadFrame = 0
+    const paintFrame = requestAnimationFrame(() => {
+      loadFrame = requestAnimationFrame(() => {
+        void document.fonts.load(displayFont, 'lo2cin4bt').then(() => {
+          root.setAttribute('data-overview-font-ready', '')
+        }).catch(() => { /* Keep the UI font if the local display font cannot load. */ })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(paintFrame)
+      cancelAnimationFrame(loadFrame)
+    }
+  }, [isOverview])
   const search = useRouterState({ select: (state) => state.location.search }) as Record<string, string | undefined>
   const runId = useAppStore((state) => state.selectedMetricsRunId)
   const setSelectedMetricsRunId = useAppStore((state) => state.setSelectedMetricsRunId)
@@ -139,7 +171,6 @@ function MetricsLayout({ children }: PropsWithChildren) {
   const resolvedRunId = requestedRunId
   const selectedMetricsRun = (runsQuery.data || []).find((run: any) => run.run_id === resolvedRunId) || {}
   const isBacktestsPage = pathname === '/metrics/backtests'
-  const compactMetricsPage = pathname === '/metrics' || isBacktestsPage
   const needsHeaderForLayout = isBacktestsPage || pathname === '/metrics/parameter-matrix'
   const fullOverviewQuery = useQuery({
     queryKey: ['metrics-overview', resolvedRunId],
@@ -212,19 +243,19 @@ function MetricsLayout({ children }: PropsWithChildren) {
 
   return (
     <div
-      className={`page-stack metrics-cosmos ${compactMetricsPage ? 'metrics-compact-page' : ''} ${isBacktestsPage ? 'metrics-compact-backtests' : ''} ${shareMosaicMode || captureMosaicMode ? 'share-mosaic-mode' : ''} ${screenshotCaptureMode ? 'screenshot-capture-mode' : ''}`}
+      className={`page-stack metrics-cosmos metrics-compact-page ${isOverview ? 'metrics-home' : ''} ${isBacktestsPage ? 'metrics-compact-backtests' : ''} ${shareMosaicMode || captureMosaicMode ? 'share-mosaic-mode' : ''} ${screenshotCaptureMode ? 'screenshot-capture-mode' : ''}`}
       data-share-capture-root
     >
       <div className="metrics-header-shell">
         <div className="metrics-header-top">
         <div className="metrics-header-title">{t('metrics.title')}</div>
-        <ShareToolbar />
-        <div className="metrics-subnav">
+        <nav className="metrics-subnav segmented-control" aria-label={t('metrics.title')}>
           <Link
             className={`subnav-link ${pathname === '/metrics' ? 'active' : ''}`}
             to="/metrics"
             search={resolvedRunId ? { runId: resolvedRunId } : {}}
             activeOptions={{ exact: true }}
+            aria-current={pathname === '/metrics' ? 'page' : undefined}
           >
             {t('metrics.overview')}
           </Link>
@@ -233,6 +264,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
             to="/metrics/parameter-matrix"
             search={resolvedRunId ? { runId: resolvedRunId, ...(resolvedBacktestId ? { backtestId: resolvedBacktestId } : {}) } : {}}
             activeOptions={{ exact: true }}
+            aria-current={pathname === '/metrics/parameter-matrix' ? 'page' : undefined}
           >
             {t('workflow.parameterMatrix')}
           </Link>
@@ -241,20 +273,23 @@ function MetricsLayout({ children }: PropsWithChildren) {
             to="/metrics/backtests"
             search={resolvedRunId ? { runId: resolvedRunId, ...(resolvedBacktestId ? { backtestId: resolvedBacktestId } : {}) } : {}}
             activeOptions={{ exact: true }}
+            aria-current={isBacktestsPage ? 'page' : undefined}
           >
             {t('workflow.backtests')}
           </Link>
-        </div>
+        </nav>
+        <ShareToolbar />
         </div>
         <div className="metrics-header-controls">
           <div className="metrics-selector-stack">
             <div className="metrics-header-field">
               <div className="metrics-header-label">{t('metrics.metricsFileSelection')}</div>
-              <div className="metrics-name-rules" style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center'}}><div style={{flex:'1 1 20rem',minWidth:0}}><CustomSelect
+              <CustomSelect
                 className="metrics-header-select"
-                wrapLabel
                 searchable
                 searchLabel={language==='zh-Hant'?'搜尋':'Search'}
+                loading={runsQuery.isFetching}
+                loadingLabel={language==='zh-Hant'?'正在載入回測清單…':'Loading results…'}
                 value={resolvedRunId}
                 onOpen={() => setRunSelectorOpened(true)}
                 placeholder={!resolvedRunId ? (language==='zh-Hant'?'請選擇回測結果':'Select a result') : (language==='zh-Hant'?'載入結果名稱…':'Loading result name…')}
@@ -272,12 +307,13 @@ function MetricsLayout({ children }: PropsWithChildren) {
                     search: { runId: nextRunId },
                   })
                 }}
-              /></div>{!compactMetricsPage && <div style={{flex:'1 1 100%',minWidth:0}}><StrategyRulesPanel summary={strategySummary} timeSummary={timeSummary} loading={strategyLoading} collapsible includeTime /></div>}</div>
+              />
+              {(runSelectorOpened || isBacktestsPage) && <MetricsSelectionLoading runId={resolvedRunId} language={language} />}
             </div>
             {isBacktestsPage && resolvedRunId ? (
               <div className="metrics-header-field">
                 <div className="metrics-header-label">{t('metrics.backtestSelection')}</div>
-                <div className="metrics-name-rules" style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center'}}><div style={{flex:'1 1 20rem',minWidth:0}}><CustomSelect
+                <CustomSelect
                   className="metrics-header-select"
                   value={resolvedBacktestId}
                   placeholder={language==='zh-Hant'?'載入候選名稱…':'Loading candidate name…'}
@@ -290,10 +326,10 @@ function MetricsLayout({ children }: PropsWithChildren) {
                       search: { runId: resolvedRunId, backtestId: nextBacktestId },
                     })
                   }}
-                /></div></div>
+                />
               </div>
             ) : null}
-            {compactMetricsPage && <StrategyRulesPanel summary={strategySummary} timeSummary={timeSummary} loading={strategyLoading} collapsible includeTime />}
+            <StrategyRulesPanel summary={strategySummary} timeSummary={timeSummary} loading={strategyLoading} collapsible includeTime />
           </div>
         </div>
       </div>

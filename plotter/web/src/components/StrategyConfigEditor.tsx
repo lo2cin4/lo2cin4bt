@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api, AppApiError } from '../api'
 
-type Props = { selectedPath: string | null; language: string; onSaved: () => void }
+type Props = { selectedPath: string | null; language: string; onSaved: () => void; children: ReactNode }
 
-export function StrategyConfigEditor({ selectedPath, language, onSaved }: Props) {
+export function StrategyConfigEditor({ selectedPath, language, onSaved, children }: Props) {
   const zh = language === 'zh-Hant'
   const [path, setPath] = useState('')
   const [content, setContent] = useState('')
@@ -42,11 +42,14 @@ export function StrategyConfigEditor({ selectedPath, language, onSaved }: Props)
     } catch (error) { setFeedback(errorText(error)) } finally { setBusy(false) }
   }
 
-  return <div style={{ display:'grid', gap:10, marginTop:16 }}>
-    <button type="button" className="ghost-button" disabled={!selectedPath || busy || Boolean(path)} onClick={open}>
-      {zh ? '編輯已選設定' : 'Edit selected config'}
-    </button>
-    {!selectedPath && <span className="section-subtitle">{zh ? '請選擇一份回測設定。' : 'Select one backtest config.'}</span>}
+  return <>
+    <div className="selector-footer selector-header">
+      {children}
+      <button type="button" className="secondary-button" disabled={!selectedPath || busy || Boolean(path)} onClick={open}>
+        {zh ? '編輯已選設定' : 'Edit selected config'}
+      </button>
+    </div>
+    {!selectedPath && <span className="section-subtitle">{zh ? '選取一份回測設定即可編輯。' : 'Select one backtest config to edit.'}</span>}
     {path && <div style={{ display:'grid', gap:10, padding:16, border:'1px solid rgba(var(--brand-champagne-rgb),.3)', borderRadius:12 }}>
       <label htmlFor="strategy-config-editor-content" style={{ overflowWrap:'anywhere' }}>{zh ? '策略設定 JSON' : 'Strategy config JSON'} <span>{path}</span></label>
       <textarea id="strategy-config-editor-content" value={content} readOnly={busy} disabled={busy} spellCheck={false} rows={18} style={{ width:'100%', boxSizing:'border-box', padding:12, resize:'vertical', font:'0.85rem/1.5 monospace', color:'inherit', background:'rgba(0,0,0,.16)' }}
@@ -59,5 +62,5 @@ export function StrategyConfigEditor({ selectedPath, language, onSaved }: Props)
       {feedback && <p role="status">{feedback}</p>}
     </div>}
     {!path && feedback && <p role="alert">{feedback}</p>}
-  </div>
+  </>
 }

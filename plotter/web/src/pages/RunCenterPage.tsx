@@ -7,7 +7,6 @@ import { subscribeBatchSocket } from './batchSocketSubscriptions'
 import { useCopy } from '../i18n'
 import { SectionCard } from '../components/SectionCard'
 import { StatusBadge } from '../components/StatusBadge'
-import { StrategyConfigEditor } from '../components/StrategyConfigEditor'
 import { useAppStore } from '../store'
 import type { Language } from '../i18n'
 import { badgeLabel, jobLogLineLabel, operationErrorLabel } from '../uiVocabulary'
@@ -119,36 +118,13 @@ function readableStageName(stage: string, language: Language) {
   return names[stage] || stage.replace(/_/g, ' ')
 }
 
-function jobCountLabel(count: number, language: Language) {
-  if (language === 'zh-Hant') return `${count} 個子任務`
-  return `${count} ${count === 1 ? 'job' : 'jobs'}`
-}
-
-function subsetSizeLabel(jobCount: number, totalWeight: number, language: Language) {
-  const size = jobCount >= 3 || totalWeight >= 4 ? 'large' : jobCount === 2 ? 'medium' : 'small'
-  if (language === 'zh-Hant') {
-    if (size === 'large') return '大型子集'
-    if (size === 'medium') return '中型子集'
-    return '小型子集'
-  }
-  if (size === 'large') return 'Large subset'
-  if (size === 'medium') return 'Medium subset'
-  return 'Small subset'
-}
-
-function batchSizeClass(jobCount: number, totalWeight: number) {
-  if (jobCount >= 3 || totalWeight >= 4) return 'batch-card-large'
-  if (jobCount === 2) return 'batch-card-medium'
-  return 'batch-card-small'
-}
-
 function jobStatusClass(status: unknown) {
   const normalized = String(status || 'unknown').toLowerCase()
   if (normalized === 'completed') return 'job-row-completed'
   if (normalized === 'partial') return 'job-row-partial'
   if (normalized === 'failed') return 'job-row-failed'
   if (normalized === 'canceled') return 'job-row-canceled'
-  if (normalized === 'canceling') return 'job-row-canceled'
+  if (normalized === 'canceling') return 'job-row-canceling'
   if (normalized === 'running') return 'job-row-running'
   if (normalized === 'queued' || normalized === 'pending') return 'job-row-queued'
   return 'job-row-neutral'
@@ -171,15 +147,7 @@ function mergeBatch(previous: any, incoming: any) {
 }
 
 function isActiveBatchStatus(status: unknown) {
-  return ['queued', 'running'].includes(String(status || '').toLowerCase())
-}
-
-function isTrackedBatchStatus(status: unknown) {
-  return isActiveBatchStatus(status) || isTerminalBatchStatus(status)
-}
-
-function isCollapsedBatchStatus(status: unknown) {
-  return String(status || '').toLowerCase() === 'canceled'
+  return ['queued', 'running', 'canceling'].includes(String(status || '').toLowerCase())
 }
 
 function isCancelRequested(job: Record<string, any>) {
@@ -199,11 +167,8 @@ function batchProgress(batch: Record<string, any>) {
   const jobs = Array.isArray(batch.jobs) ? batch.jobs : []
   const total = jobs.length
   const done = jobs.filter((job: any) => isTerminalBatchStatus(job?.status)).length
-  const running = jobs.filter((job: any) => String(job?.status || '').toLowerCase() === 'running').length
-  const failed = jobs.filter((job: any) => String(job?.status || '').toLowerCase() === 'failed').length
   const percent = total > 0 ? Math.round((done / total) * 100) : 0
-  const totalWeight = jobs.reduce((sum: number, job: any) => sum + Number(job?.weight || 1), 0)
-  return { total, done, running, failed, percent, totalWeight }
+  return { total, done, percent }
 }
 
 function isBatchCancelable(batch: Record<string, any>) {
@@ -212,18 +177,14 @@ function isBatchCancelable(batch: Record<string, any>) {
   return jobs.some((job: any) => isActiveBatchStatus(job?.status) && !isCancelRequested(job))
 }
 
-function schedulerHint(progress: ReturnType<typeof batchProgress>, language: Language) {
-  if (progress.total > 1) {
-    return language === 'zh-Hant'
-      ? '排程：工作會按提交次序逐一執行；目前工作完成後，下一份才會開始。'
-      : 'Scheduler: jobs run one at a time in submission order; the next job waits for the current job to finish.'
-  }
-  return null
-}
-
 function parseTimeMs(value: unknown) {
   const parsed = Date.parse(String(value || ''))
   return Number.isFinite(parsed) ? parsed : null
+}
+
+function formatMonitorTime(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  return String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
 }
 
 function formatDuration(ms: number, language: Language) {
@@ -406,171 +367,90 @@ function configLabelParts(label: string) {
 }
 
 function ConfigSelector({
-  title,
-  items,
-  selected,
-  onChange,
-  t,
-  formatLabel = (value: string) => value,
-  formatBadge = (value: string) => value,
-  disabled = false,
-  disabledMessage,
-  emptyMessage,
-  noMatchingMessage,
-  workspaceTarget,
-  outputTarget,
-  folderBusy = false,
-  onOpenFolder,
-  onSubmit,
-  submitLabel,
-  selectedLabel,
-  language,
-  submitting = false,
+  items, selected, onChange, emptyMessage, language,
 }: {
-  title: string
   items: ConfigItem[]
   selected: string[]
   onChange: (value: string[]) => void
-  t: ReturnType<typeof useCopy>
-  formatLabel?: (value: string) => string
-  formatBadge?: (value: string) => string
-  disabled?: boolean
-  disabledMessage?: string
-  emptyMessage?: string
-  noMatchingMessage?: string
-  workspaceTarget?: string
-  outputTarget?: string
-  folderBusy?: boolean
-  onOpenFolder?: (target: string) => void
-  onSubmit?: () => void
-  submitLabel?: string
-  selectedLabel?: string
+  emptyMessage: string
   language: Language
-  submitting?: boolean
 }) {
+  const t = useCopy(language)
   const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<'all' | 'builtin' | 'custom' | 'selected'>(() => items.some((item) => item.catalog_kind === 'builtin') ? 'builtin' : 'all')
-  const safeItems = useMemo(
-    () => (Array.isArray(items) ? [...items].sort(compareConfigNewestFirst) : []),
-    [items],
+  const searchInput = useRef<HTMLInputElement>(null)
+  const [filter, setFilter] = useState<'all' | 'builtin' | 'custom' | 'selected'>(
+    () => items.some(item => item.catalog_kind === 'builtin') ? 'builtin' : 'all',
   )
-  const filtered = useMemo(
-    () => safeItems.filter((item) => {
-      if (filter === 'selected') return selected.includes(item.value)
-      const kind = item.catalog_kind === 'builtin' ? 'builtin' : 'custom'
-      return (filter === 'all' || filter === kind) && String(item.display_label || item.filename || item.label || '').toLowerCase().includes(search.trim().toLowerCase())
-    }),
-    [safeItems, search, filter, selected],
-  )
+  const sorted = useMemo(() => [...items].sort(compareConfigNewestFirst), [items])
+  const query = search.trim().toLowerCase()
+  const filtered = useMemo(() => sorted.filter(item => {
+    if (filter === 'selected') return selected.includes(item.value)
+    const kind = item.catalog_kind === 'builtin' ? 'builtin' : 'custom'
+    return (filter === 'all' || filter === kind) &&
+      [item.display_label, item.filename, item.label].some(value => value?.toLowerCase().includes(query))
+  }), [sorted, filter, selected, query])
+
   return (
-    <div className={`selector-card${disabled ? ' selector-card-disabled' : ''}`}>
-      <div className="selector-header" style={{ flexWrap: 'wrap' }}>
-        <div className="selector-title" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{title}</div>
-        {onOpenFolder && (workspaceTarget || outputTarget) ? (
-          <div className="selector-header-actions">
-            {workspaceTarget ? (
-              <button
-                type="button"
-                className="ghost-button selector-open-folder-button"
-                disabled={folderBusy}
-                onClick={() => onOpenFolder(workspaceTarget)}
-              >
-                {t('runCenter.openWorkspace')}
-              </button>
-            ) : null}
-            {outputTarget ? (
-              <button
-                type="button"
-                className="ghost-button selector-open-folder-button"
-                disabled={folderBusy}
-                onClick={() => onOpenFolder(outputTarget)}
-              >
-                {t('runCenter.openOutput')}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-      {disabledMessage ? <div className="selector-disabled-note">{disabledMessage}</div> : null}
-      <div className="selector-actions" role="group" aria-label={language === 'zh-Hant' ? '設定分類' : 'Config category'}>
-        {(['all', 'builtin', 'custom', 'selected'] as const).map((kind) => {
-          if (kind === 'selected' && !onSubmit) return null
-          const active = filter === kind
-          const label = kind === 'selected' ? `${selectedLabel} ${selected.length}` : language === 'zh-Hant'
-            ? ({all: '全部設定', builtin: '內置', custom: '自訂'}[kind])
-            : ({all: 'All configs', builtin: 'Built-in', custom: 'Custom'}[kind])
-          return <button type="button" key={kind} aria-pressed={active} onClick={() => setFilter(kind)}
-            style={{ border: 0, borderBottom: active ? '2px solid var(--accent-gold)' : '2px solid transparent', background: 'transparent', color: active ? 'var(--accent-gold)' : 'var(--text-dim)', padding: '8px 2px', cursor: 'pointer', font: 'inherit', fontWeight: active ? 700 : 400 }}>{label}</button>
-        })}
-      </div>
-      <div className="selector-toolbar selector-actions">
-        <input
-          className="text-input"
-          placeholder={t('runCenter.searchConfig')}
-          value={search}
-          disabled={disabled}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-        <div className="selector-actions" role="group" aria-label={language === 'zh-Hant' ? '選取操作' : 'Selection actions'}>
-          <button type="button" className="ghost-button" style={{ borderRadius: 6, background: 'rgba(var(--brand-champagne-rgb), .18)' }}
-            disabled={disabled} onClick={() => onChange(Array.from(new Set([...selected, ...filtered.map((item) => item.value)])))}>
-            {language === 'zh-Hant' ? '全選目前清單' : 'Select visible'}
+    <section className="section-card selector-card" aria-label={t('runCenter.configs')}>
+      <div className="selector-toolbar">
+        <div role="group" aria-label={t('runCenter.category')}>
+          {(['all', 'builtin', 'custom', 'selected'] as const).map(kind => (
+            <button type="button" className="ghost-button" key={kind} aria-pressed={filter === kind} onClick={() => setFilter(kind)}>
+              {t(`runCenter.filter.${kind}`)}{kind === 'selected' && ` ${selected.length}`}
+            </button>
+          ))}
+        </div>
+        <div className="selector-search">
+          <input type="search" className="text-input" ref={searchInput} aria-label={t('runCenter.searchConfig')}
+            placeholder={t('runCenter.searchConfig')} value={search} onChange={event => setSearch(event.target.value)} />
+          {search && <button type="button" className="ghost-button" aria-label={t('runCenter.clearSearch')}
+            onClick={() => { setSearch(''); searchInput.current?.focus() }}>×</button>}
+        </div>
+        <div role="group" aria-label={t('runCenter.selection')}>
+          <button type="button" className="ghost-button" disabled={!filtered.length}
+            title={t('runCenter.selectVisible')} onClick={() => onChange([...new Set([...selected, ...filtered.map(item => item.value)])])}>
+            {t('runCenter.selectAll')}
           </button>
-          <button type="button" disabled={disabled} aria-label={language === 'zh-Hant' ? '清除此模組全部已選' : 'Clear all selections in this module'} onClick={() => onChange([])}
-            style={{ border: 0, background: 'transparent', color: 'var(--text-dim)', padding: '10px 4px', cursor: 'pointer', font: 'inherit' }}>
-            {language === 'zh-Hant' ? '清除選取' : 'Clear selection'}
+          <button type="button" className="ghost-button" disabled={!selected.length} onClick={() => onChange([])}>
+            {t('runCenter.clearSelection')}
           </button>
         </div>
       </div>
       <div className="checkbox-list">
-        {filtered.length === 0 ? (
-          <div className="selector-empty-state">
-            {safeItems.length > 0
-              ? noMatchingMessage || 'No matching configs.'
-              : emptyMessage || 'No configs found.'}
-          </div>
-        ) : null}
-        {filtered.map((item) => {
-          const original = String(item.display_label || item.filename || item.label || '')
+        {!filtered.length && <div className="selector-empty-state">
+          {items.length ? t('runCenter.noMatching') : emptyMessage}
+          {items.length > 0 && (search || filter !== 'all') && <button type="button" className="ghost-button"
+            onClick={() => { setSearch(''); setFilter('all') }}>{t('runCenter.clearFilters')}</button>}
+        </div>}
+        {filtered.map(item => {
+          const original = item.display_label || item.filename || item.label
           const parts = configLabelParts(original)
           return (
             <label key={item.value} className="checkbox-row" title={`${original} · ${item.value}`}>
-              <input
-                type="checkbox"
-                aria-label={original}
-                checked={selected.includes(item.value)}
-                disabled={disabled}
-                onChange={(event) =>
-                  onChange(event.target.checked ? [...selected, item.value] : selected.filter((value) => value !== item.value))
-                }
-              />
+              <input type="checkbox" aria-label={original} checked={selected.includes(item.value)}
+                onChange={event => onChange(event.target.checked
+                  ? [...selected, item.value] : selected.filter(value => value !== item.value))} />
               <span className="checkbox-label-block">
                 <span className="checkbox-label-main">
-                  {formatLabel(parts.main)}
-                  {(item.badges || []).map((badge) => (
-                    <span key={`${item.value}-${badge}`} className="mini-badge">{formatBadge(badge)}</span>
-                  ))}
+                  <span>{formatRunCenterLabel(parts.main, language)}</span>
+                  {item.badges?.map(badge => <span key={badge} className="mini-badge">{formatBadge(badge, language)}</span>)}
                 </span>
-                {parts.detail ? <span className="checkbox-label-subtle">{parts.detail}</span> : null}
+                {parts.detail && <small className="checkbox-label-subtle">{parts.detail}</small>}
               </span>
             </label>
           )
         })}
       </div>
-      {onSubmit ? (
-        <div className="selector-footer selector-header run-module-tabs">
-          <button
-            type="button"
-            className="run-submit-button"
-            disabled={submitting || selected.length === 0}
-            onClick={onSubmit}
-          >
-            {submitLabel}
-          </button>
-        </div>
-      ) : null}
-    </div>
+    </section>
   )
+}
+
+type ConfigDraft = {
+  path: string
+  content: string
+  original: string
+  hash: string
+  checked: boolean
 }
 
 export function RunCenterPage() {
@@ -588,6 +468,7 @@ export function RunCenterPage() {
   const [selectedAutorunner, setSelectedAutorunner] = useState<string[]>([])
   const [selectedWfa, setSelectedWfa] = useState<string[]>([])
   const [activeModule, setActiveModule] = useState<'autorunner' | 'wfa'>('autorunner')
+  const [openedWfa, setOpenedWfa] = useState(false)
   const [liveBatches, setLiveBatches] = useState<Record<string, any>>({})
   const liveBatchesRef = useRef(liveBatches)
   liveBatchesRef.current = liveBatches
@@ -605,11 +486,43 @@ export function RunCenterPage() {
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [runCenterFeedback, setRunCenterFeedback] = useState('')
   const [lastDebugError, setLastDebugError] = useState<Record<string, unknown> | null>(null)
-  const [pendingStopBatchId, setPendingStopBatchId] = useState<string | null>(null)
+  const [draft, setDraft] = useState<ConfigDraft | null>(null)
+  const [editorBusy, setEditorBusy] = useState(false)
+  const [editorFeedback, setEditorFeedback] = useState('')
+  const [debugOpen, setDebugOpen] = useState(false)
+  const [armedStop, setArmedStop] = useState<{ id: string; deadline: number } | null>(null)
+  const [stoppingAt, setStoppingAt] = useState<Record<string, number>>({})
+  const stopInFlight = useRef(new Set<string>())
+  const [openJobLogs, setOpenJobLogs] = useState<string[]>([])
   const socketsRef = useRef<Record<string, { dispose: () => void }>>({})
   const trackedBatchIdsRef = useRef(trackedBatchIds)
   trackedBatchIdsRef.current = trackedBatchIds
   const syncedCompletedRunIdsRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    const root = document.documentElement
+    if (root.hasAttribute('data-overview-font-ready')) return
+
+    const displayFont = '700 1em "Shippori Mincho"'
+    if (document.fonts.check(displayFont, 'lo2cin4bt')) {
+      root.setAttribute('data-overview-font-ready', '')
+      return
+    }
+
+    // Draw the terminal controls before starting the full display-font request.
+    let loadFrame = 0
+    const paintFrame = requestAnimationFrame(() => {
+      loadFrame = requestAnimationFrame(() => {
+        void document.fonts.load(displayFont, 'lo2cin4bt').finally(() => {
+          root.setAttribute('data-overview-font-ready', '')
+        }).catch(() => { /* Keep the existing fallback if the local file cannot load. */ })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(paintFrame)
+      cancelAnimationFrame(loadFrame)
+    }
+  }, [])
 
   const configsQuery = useQuery({
     queryKey: ['run-center-configs'],
@@ -643,24 +556,30 @@ export function RunCenterPage() {
       })
     },
   })
+  function clearOptimisticStop(id: string) {
+    setStoppingAt(previous => {
+      if (!(id in previous)) return previous
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
+  }
+
   const cancelBatchMutation = useMutation({
     mutationFn: (batchId: string) => api.cancelBatch(batchId),
-    onSuccess: (data) => {
-      setPendingStopBatchId(null)
+    onSuccess: (data, id) => {
+      stopInFlight.current.delete(id)
       mergeLiveBatch(data)
-      if (isTerminalBatchStatus(data?.status)) {
-        removeBatchId(String(data.batch_id))
-      }
-      setRunCenterFeedback(
-        language === 'zh-Hant'
-          ? `已送出停止要求：${data.batch_id}`
-          : `Stop requested: ${data.batch_id}`,
-      )
+      clearOptimisticStop(id)
+      setRunCenterFeedback('')
       setLastDebugError(null)
       queryClient.invalidateQueries({ queryKey: ['command-center'] })
       queryClient.invalidateQueries({ queryKey: ['live-status'] })
     },
-    onError: (error: unknown) => {
+    onError: (error: unknown, id) => {
+      stopInFlight.current.delete(id)
+      clearOptimisticStop(id)
+      void refreshBatch(id)
       console.debug('[RunCenter] run_center_batch_cancel_failed', error)
       setRunCenterFeedback(
         language === 'zh-Hant'
@@ -669,6 +588,7 @@ export function RunCenterPage() {
       )
       setLastDebugError({
         operation: 'run_center_batch_cancel_failed',
+        batch_id: id,
         timestamp: new Date().toISOString(),
         error: debugErrorPayload(error),
       })
@@ -741,20 +661,23 @@ export function RunCenterPage() {
   }, [queryClient, setSelectedMetricsRunId, setSelectedWfaRunId])
 
   useEffect(() => {
+    if (!trackedBatchIds.length) return
+    setNowMs(Date.now())
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [trackedBatchIds.length])
 
   useEffect(() => {
-    if (!pendingStopBatchId) return undefined
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !cancelBatchMutation.isPending) {
-        setPendingStopBatchId(null)
-      }
-    }
+    if (!armedStop) return
+    const clear = () => setArmedStop(null)
+    const timer = window.setTimeout(clear, Math.max(0, armedStop.deadline - Date.now()))
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') clear() }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [cancelBatchMutation.isPending, pendingStopBatchId])
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [armedStop])
 
   const refreshBatch = useCallback((batchId: string) => {
     if (pendingBatchReads.current[batchId]) return pendingBatchReads.current[batchId]
@@ -847,13 +770,13 @@ export function RunCenterPage() {
   }, [])
 
   if (configsQuery.isLoading) {
-    return <div className="page-loading">{t('common.loading.runCenter')}</div>
+    return <div className="page-loading" role="status">{t('common.loading.runCenter')}</div>
   }
   if (configsQuery.error || !configsQuery.data) {
     return <div className="page-error">{t('runCenter.unableConfigs')}</div>
   }
-  const autorunnerItems = Array.isArray(configsQuery.data.autorunner) ? configsQuery.data.autorunner : []
-  const wfaItems = Array.isArray(configsQuery.data.wfa) ? configsQuery.data.wfa : []
+  const autorunnerItems: ConfigItem[] = Array.isArray(configsQuery.data.autorunner) ? configsQuery.data.autorunner : []
+  const wfaItems: ConfigItem[] = Array.isArray(configsQuery.data.wfa) ? configsQuery.data.wfa : []
   const formatDisplayLabel = (value: string) => formatRunCenterLabel(value, language)
 
   const submitBatch = (module: string, configPaths: string[]) => {
@@ -865,17 +788,18 @@ export function RunCenterPage() {
   const openFolder = (target: string) => {
     folderMutation.mutate(target)
   }
-  const requestStopBatch = (batchId: string) => {
-    setPendingStopBatchId(batchId)
-  }
-  const closeStopDialog = () => {
-    if (!cancelBatchMutation.isPending) {
-      setPendingStopBatchId(null)
+  function stopBatch(id: string) {
+    if (stopInFlight.current.has(id) || id in stoppingAt) return
+    const now = Date.now()
+    if (armedStop?.id !== id || now >= armedStop.deadline) {
+      setArmedStop({ id, deadline: now + 3000 })
+      return
     }
-  }
-  const confirmStopBatch = () => {
-    if (!pendingStopBatchId) return
-    cancelBatchMutation.mutate(pendingStopBatchId)
+    stopInFlight.current.add(id)
+    setArmedStop(null)
+    setNowMs(now)
+    setStoppingAt(previous => ({ ...previous, [id]: now }))
+    cancelBatchMutation.mutate(id)
   }
 
   const activeBatches = Array.isArray(commandCenterQuery.data?.active_batches)
@@ -898,6 +822,7 @@ export function RunCenterPage() {
       batch_id: String(batch?.batch_id || 'unknown-batch'),
       module: String(batch?.module || 'unknown'),
       status: String(batch?.status || 'unknown'),
+      completed_at: batch.completed_at,
       jobs: Array.isArray(batch?.jobs) ? batch.jobs : [],
     }))
   const batchResultJobs = safeBatches.flatMap((batch) =>
@@ -906,260 +831,292 @@ export function RunCenterPage() {
       .map((job: any) => ({ ...job, batch_id: batch.batch_id })),
   )
 
-  return (
-    <div className="page-stack metrics-cosmos run-center-page">
-      <SectionCard
-        title={t('runCenter.title')}
-      >
-        <div className="run-module-bar selector-header">
-          <div className="run-module-tabs selector-actions" aria-label={language === 'zh-Hant' ? '執行模組' : 'Run module'}>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-pressed={activeModule === 'autorunner'}
-              onClick={() => setActiveModule('autorunner')}
-            >
-              {t('workflow.backtests')} · {selectedAutorunner.length}
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-pressed={activeModule === 'wfa'}
-              onClick={() => setActiveModule('wfa')}
-            >
-              {t('workflow.walkForward')} · {selectedWfa.length}
-            </button>
-          </div>
-          <span className="run-module-unavailable">{t('workflow.factorAnalysis')} · {language === 'zh-Hant' ? '暫未開放' : 'Unavailable'}</span>
-        </div>
-        <div hidden={activeModule !== 'autorunner'}>
-          <ConfigSelector
-            title={t('workflow.backtests')}
-            items={autorunnerItems}
-            selected={selectedAutorunner}
-            onChange={setSelectedAutorunner}
-            onSubmit={() => submitBatch('autorunner', selectedAutorunner)}
-            submitLabel={t('runCenter.runBacktestBatch')}
-            language={language}
-            selectedLabel={language === 'zh-Hant' ? '已選' : 'Selected'}
-            submitting={batchMutation.isPending}
-            t={t}
-            formatLabel={formatDisplayLabel}
-            formatBadge={(value) => formatBadge(value, language)}
-            workspaceTarget="autorunner"
-            outputTarget="autorunner-output"
-            folderBusy={folderMutation.isPending}
-            onOpenFolder={openFolder}
-            emptyMessage={backtestConfigEmptyMessage(language)}
-            noMatchingMessage={language === 'zh-Hant' ? '沒有符合搜尋的回測 config。' : 'No matching backtest configs.'}
-          />
-          <StrategyConfigEditor selectedPath={selectedAutorunner.length === 1 ? selectedAutorunner[0] : null}
-            language={language} onSaved={() => { void queryClient.invalidateQueries({ queryKey: ['run-center-configs'] }) }} />
-        </div>
-        <div hidden={activeModule !== 'wfa'}>
-          <ConfigSelector
-            title={t('workflow.walkForward')}
-            items={wfaItems}
-            selected={selectedWfa}
-            onChange={setSelectedWfa}
-            onSubmit={() => submitBatch('wfa', selectedWfa)}
-            submitLabel={t('runCenter.runWfaBatch')}
-            language={language}
-            selectedLabel={language === 'zh-Hant' ? '已選' : 'Selected'}
-            submitting={batchMutation.isPending}
-            t={t}
-            formatLabel={formatDisplayLabel}
-            formatBadge={(value) => formatBadge(value, language)}
-            workspaceTarget="wfa"
-            outputTarget="wfa-output"
-            folderBusy={folderMutation.isPending}
-            onOpenFolder={openFolder}
-            emptyMessage={wfaConfigEmptyMessage(language)}
-            noMatchingMessage={language === 'zh-Hant' ? '沒有符合搜尋的 WFA config。' : 'No matching WFA configs.'}
-          />
-        </div>
-        {runCenterFeedback ? (
-          <div className="research-feedback-banner" style={{ marginTop: '1rem' }}>
-            {runCenterFeedback}
-          </div>
-        ) : null}
-      </SectionCard>
+  const moduleItems = activeModule === 'autorunner' ? autorunnerItems : wfaItems
+  const selected = activeModule === 'autorunner' ? selectedAutorunner : selectedWfa
+  const setSelected = activeModule === 'autorunner' ? setSelectedAutorunner : setSelectedWfa
+  const selectedItems = selected.map(path => moduleItems.find(item => item.value === path))
+  const single = selected.length === 1 ? selectedItems[0] : undefined
+  const examples = moduleItems.filter(item => item.catalog_kind === 'builtin')
+  const example = examples.find(item => /QQQ\s*\|\s*Daily SMA Cross/i.test(item.display_label || item.label)) || examples[0]
+  const exampleName = example && configLabelParts(example.display_label || example.label).main
+  const selectionSummary = single && [
+    t(single.catalog_kind === 'builtin' ? 'runCenter.filter.builtin' : 'runCenter.filter.custom'),
+    configLabelParts(single.display_label || single.filename || single.label).detail,
+    single.summary?.source,
+  ].filter((value): value is string => typeof value === 'string' && Boolean(value) && value !== 'unknown').join(' · ')
+  const submitLabel = t(activeModule === 'autorunner' ? 'runCenter.runBacktestBatch' : 'runCenter.runWfaBatch')
+  const workspaceTitle = t('runCenter.workbench')
+  const hasTracking = safeBatches.length > 0
+  const engineStatus = commandCenterQuery.error ? 'runCenter.engineUnavailable'
+    : commandCenterQuery.data ? 'runCenter.engineReady' : 'runCenter.engineLoading'
 
-      <div id="run-center-debug-panel">
-          <details className="diagnostic-details">
-            <summary>
-              {language === 'zh-Hant'
-                ? `執行詳情 · ${safeBatches.length} 個批次`
-                : `Run details · ${safeBatches.length} ${safeBatches.length === 1 ? 'batch' : 'batches'}`}
-            </summary>
-            <pre className="log-view">
-              {JSON.stringify(
-                {
-                  last_error: lastDebugError,
-                  batches: safeBatches.map(batchDebugPayload),
-                },
-                null,
-                2,
-              )}
-            </pre>
-          </details>
+  function closeEditor() {
+    if (editorBusy || (draft && draft.content !== draft.original && !window.confirm(t('runCenter.discardDraft')))) return false
+    setDraft(null)
+    setEditorFeedback('')
+    return true
+  }
+
+  function selectConfigs(paths: string[]) {
+    if (sameIds(selected, paths)) return
+    if (draft || editorBusy) {
+      if (!closeEditor()) return
+    }
+    setSelected(paths)
+  }
+
+  function switchModule(module: typeof activeModule) {
+    if (module === activeModule || !closeEditor()) return
+    if (module === 'wfa') setOpenedWfa(true)
+    setActiveModule(module)
+  }
+
+  function configName(item: ConfigItem) {
+    return formatDisplayLabel(configLabelParts(item.display_label || item.filename || item.label).main)
+  }
+
+  async function openEditor() {
+    if (!single || editorBusy || draft || activeModule !== 'autorunner') return
+    setEditorBusy(true)
+    setEditorFeedback('')
+    try {
+      const result = await api.readStrategyConfig(single.value)
+      setDraft({ path: result.config_path, content: result.content, original: result.content, hash: result.content_sha256, checked: false })
+    } catch (error) {
+      setEditorFeedback(error instanceof AppApiError ? error.detail : String(error))
+    } finally {
+      setEditorBusy(false)
+    }
+  }
+
+  async function preflightEditor() {
+    if (!draft || editorBusy) return
+    setEditorBusy(true)
+    setEditorFeedback('')
+    setDraft({ ...draft, checked: false })
+    try {
+      await api.preflightStrategyConfig({ config_path: draft.path, content: draft.content })
+      setDraft({ ...draft, checked: true })
+      setEditorFeedback(t('runCenter.preflightPassed'))
+    } catch (error) {
+      setEditorFeedback(error instanceof AppApiError ? error.detail : String(error))
+    } finally {
+      setEditorBusy(false)
+    }
+  }
+
+  async function saveEditor() {
+    if (!draft?.checked || editorBusy) return
+    setEditorBusy(true)
+    setEditorFeedback('')
+    try {
+      const result = await api.saveStrategyConfig({ config_path: draft.path, content: draft.content, expected_current_sha256: draft.hash })
+      setDraft({ ...draft, original: draft.content, hash: result.content_sha256, checked: false })
+      setEditorFeedback(`${t('runCenter.savedConfig')} ${result.backup_path || '—'}`)
+      void queryClient.invalidateQueries({ queryKey: ['run-center-configs'] })
+    } catch (error) {
+      setEditorFeedback(error instanceof AppApiError ? error.detail : String(error))
+    } finally {
+      setEditorBusy(false)
+    }
+  }
+
+  return (
+    <div className="run-center-page">
+      <header className="run-module-bar">
+        <h1 className="section-title">{t('runCenter.title')}</h1>
+        <div className="run-module-tabs" role="group" aria-label={t('runCenter.module')}>
+          <button type="button" className="ghost-button" aria-pressed={activeModule === 'autorunner'}
+            onClick={() => switchModule('autorunner')}>{t('workflow.backtests')} ({autorunnerItems.length})</button>
+          <button type="button" className="ghost-button" aria-pressed={activeModule === 'wfa'}
+            onClick={() => switchModule('wfa')}>{t('workflow.walkForward')} ({wfaItems.length})</button>
+        </div>
+        <div className="run-folder-actions">
+          <button type="button" className="ghost-button" disabled={folderMutation.isPending}
+            onClick={() => openFolder(activeModule)}>{t('runCenter.openWorkspace')}</button>
+          <button type="button" className="ghost-button" disabled={folderMutation.isPending}
+            onClick={() => openFolder(`${activeModule}-output`)}>{t('runCenter.openOutput')}</button>
+        </div>
+      </header>
+
+      {hasTracking && <div className="run-enter run-monitor"><SectionCard title={t('runCenter.runningJobs')}>
+        <div className="batch-list">
+          {safeBatches.map(batch => {
+            const { batch_id: id, jobs } = batch
+            const progress = batchProgress(batch)
+            const displayStatus = batchDisplayStatus(batch)
+            const terminal = isTerminalBatchStatus(batch.status)
+            const requestedAt = stoppingAt[id] ?? jobs.reduce((earliest: number | null, job: any) => {
+              const time = isCancelRequested(job) ? parseTimeMs(job.cancel_requested_at) : null
+              return time === null ? earliest : Math.min(time, earliest ?? time)
+            }, null)
+            const stopping = !terminal && (requestedAt !== null || displayStatus === 'canceling')
+            const armed = armedStop?.id === id
+            const started = jobs.reduce((earliest: number | null, job: any) => {
+              const time = parseTimeMs(job.started_at)
+              return time === null ? earliest : Math.min(time, earliest ?? time)
+            }, null)
+            const elapsed = started === null ? '—' : formatMonitorTime((parseTimeMs(batch.completed_at) ?? nowMs) - started)
+            let queuePosition = 0
+            const orderedJobs = jobs.map((job: any) => ({
+              job, position: job.status === 'queued' ? ++queuePosition : null,
+            })).sort((left: {job: any}, right: {job: any}) =>
+              Number(right.job.status === 'running') - Number(left.job.status === 'running'))
+            return (
+              <article className="batch-card" key={id} aria-label={formatModuleName(batch.module, t)} title={id}>
+                <div className="batch-card-header">
+                  {stopping ? <span className="batch-stopping" role="status">{t('runCenter.stoppingSafe')}</span>
+                    : <StatusBadge status={displayStatus} />}
+                  {stopping && <span className="muted">{t('runCenter.waited')} {formatMonitorTime(nowMs - (requestedAt ?? nowMs))}</span>}
+                  <span>{t('runCenter.finishedCount')} {progress.done}/{progress.total}</span>
+                  <span className="muted">{t('runCenter.elapsed')} {elapsed}</span>
+                  <div className="batch-progress-track" role="progressbar" aria-label={t('runCenter.batchProgress')}
+                    aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}>
+                    <div className="batch-progress-fill" style={{ transform: `scaleX(${progress.percent / 100})` }} />
+                  </div>
+                  {isBatchCancelable(batch) && !stopping && <button type="button" className="batch-stop-button"
+                    data-confirm={armed} onClick={() => stopBatch(id)}
+                    title={armed ? t('runCenter.stopWarning') : undefined}>
+                    {t(armed ? 'runCenter.stopAgain' : 'runCenter.stop')}
+                  </button>}
+                </div>
+                {lastDebugError?.operation === 'run_center_batch_cancel_failed' && lastDebugError.batch_id === id && (
+                  <small className="muted" role="alert">{runCenterFeedback}</small>
+                )}
+                {staleBatchIds.includes(id) && <small className="muted">{t('runCenter.refreshRetry')}</small>}
+                {orderedJobs.map(({job, position}: {job: any; position: number | null}) => {
+                  const status = jobDisplayStatus(job)
+                  const stage = stageProgress(job)
+                  const timing = jobTiming(job, nowMs, language)
+                  const label = formatDisplayLabel(String(job.display_label || job.label || ''))
+                  const jobKey = `${id}/${job.job_id}`
+                  const open = openJobLogs.includes(jobKey)
+                  const structuredProgress = open && formatStructuredProgressLabel(job.progress, language)
+                  const stageLabel = position !== null ? `${t('runCenter.queuePosition')} #${position}`
+                    : formatJobStage(job.stage || status, language)
+                  const startedAt = parseTimeMs(job.started_at)
+                  const jobElapsed = startedAt === null ? '—' : formatMonitorTime((parseTimeMs(job.completed_at) ?? nowMs) - startedAt)
+                  return (
+                    <details className="run-job" key={jobKey} onToggle={event => {
+                      const expanded = event.currentTarget.open
+                      setOpenJobLogs(current => expanded
+                        ? current.includes(jobKey) ? current : [...current, jobKey]
+                        : current.filter(value => value !== jobKey))
+                    }}>
+                      <summary className={`job-row ${jobStatusClass(status)}`}>
+                        <span className="job-rail-marker" aria-hidden="true" />
+                        <span title={label}>{label}</span>
+                        <span className="muted" title={stageLabel}>{stageLabel}</span>
+                        <span className="muted">{jobElapsed}</span>
+                        <span className="job-stage-meter" role="progressbar" aria-label={t('runCenter.jobProgress')}
+                          aria-valuemin={0} aria-valuemax={100} aria-valuenow={stage.percent}>
+                          <span className="job-stage-meter-fill" style={{ transform: `scaleX(${stage.percent / 100})` }} />
+                        </span>
+                        <span className="job-log-toggle">{t('runCenter.jobLog')}</span>
+                      </summary>
+                      {open && <div className="job-details">
+                        {jobStatusMessage(job, language)?.text}
+                        {structuredProgress && <div>{structuredProgress}</div>}
+                        <small>{timing.updated}{timing.stale ? ` · ${t('runCenter.staleJob')}` : ''}</small>
+                        <pre className="log-view job-log-view">{selectJobLogEntries(job, 8)
+                          .map((line: unknown) => formatRunLogLine(line, language, undefined, formatJobStage))
+                          .join('\n') || t('runCenter.noLogsYet')}</pre>
+                      </div>}
+                    </details>
+                  )
+                })}
+              </article>
+            )
+          })}
+        </div>
+      </SectionCard></div>}
+
+      <div className="run-workspace">
+        <div>
+          <div hidden={activeModule !== 'autorunner'}>
+            <ConfigSelector items={autorunnerItems} selected={selectedAutorunner} language={language}
+              onChange={selectConfigs} emptyMessage={backtestConfigEmptyMessage(language)} />
+          </div>
+          {openedWfa && <div hidden={activeModule !== 'wfa'}>
+            <ConfigSelector items={wfaItems} selected={selectedWfa} language={language}
+              onChange={selectConfigs}
+            emptyMessage={wfaConfigEmptyMessage(language)} />
+          </div>}
+        </div>
+        <section className="section-card run-workbench" aria-labelledby="run-workbench-title">
+          <h2 id="run-workbench-title">{workspaceTitle}</h2>
+          <div className="run-enter" key={selected.length === 0 ? 'none' : single ? 'single' : 'multiple'}>
+            {selected.length === 0 ? (
+              <>
+                <p className="muted">{t('runCenter.workbenchHint')}</p>
+                {example && <p className="muted">{t('runCenter.recommended')} <button type="button" className="ghost-button"
+                  onClick={() => selectConfigs([example.value])}>{formatDisplayLabel(exampleName || example.label)}</button></p>}
+              </>
+            ) : (
+              <>
+                {single ? (
+                  <div className="run-selection">
+                    <strong>{configName(single)}</strong>
+                    {selectionSummary && <small className="muted">{selectionSummary}</small>}
+                  </div>
+                ) : (
+                  <ul className="run-selected-list">
+                    {selected.map((path, index) => {
+                      const item = selectedItems[index]
+                      const name = item ? configName(item) : path
+                      return <li key={path}>
+                        <span title={name}>{name}</span>
+                        <button type="button" className="ghost-button" aria-label={`${t('runCenter.removeSelection')} ${name}`}
+                          onClick={() => selectConfigs(selected.filter(value => value !== path))}>×</button>
+                      </li>
+                    })}
+                  </ul>
+                )}
+                <div className="run-workbench-actions">
+                  <button type="button" className="run-submit-button" disabled={batchMutation.isPending || editorBusy}
+                    onClick={() => submitBatch(activeModule, selected)}>{submitLabel} ({selected.length})</button>
+                  {single && activeModule === 'autorunner' && !draft && <button type="button" className={editorBusy ? 'secondary-button inline-loading' : 'secondary-button'}
+                    aria-busy={editorBusy} disabled={editorBusy} onClick={() => void openEditor()}>{t('runCenter.editConfig')}</button>}
+                </div>
+                {!single && activeModule === 'autorunner' && <p className="muted">{t('runCenter.editOneHint')}</p>}
+                {activeModule === 'wfa' && <p className="muted">{t('runCenter.wfaEditHint')}</p>}
+              </>
+            )}
+          </div>
+          {draft && <div className="run-editor run-enter">
+            <label htmlFor="strategy-config-editor-content" title={draft.path}>{t('runCenter.configJson')}</label>
+            <textarea id="strategy-config-editor-content" className="text-input" value={draft.content}
+              readOnly={editorBusy} spellCheck={false} rows={12} onChange={event => {
+                setEditorFeedback('')
+                setDraft({ ...draft, content: event.target.value, checked: false })
+              }} />
+            <div className="run-workbench-actions">
+              <button type="button" className="ghost-button" disabled={editorBusy}
+                onClick={() => void preflightEditor()}>{t('runCenter.preflight')}</button>
+              <button type="button" className="secondary-button" disabled={editorBusy || !draft.checked}
+                onClick={() => void saveEditor()}>{t('runCenter.saveConfig')}</button>
+              <button type="button" className="ghost-button" disabled={editorBusy}
+                onClick={closeEditor}>{t('runCenter.closeEditor')}</button>
+            </div>
+          </div>}
+          {editorFeedback && <p role="status">{editorFeedback}</p>}
+        </section>
       </div>
 
-      <SectionCard title={t('runCenter.runningJobs')}>
-        {safeBatches.length === 0 ? (
-          <div className="muted">{t('runCenter.noTrackedBatches')}</div>
-        ) : (
-          <div className="batch-list">
-            {safeBatches.map((batch) => {
-              const progress = batchProgress(batch)
-              const cancelable = isBatchCancelable(batch)
-              const displayStatus = batchDisplayStatus(batch)
-              const collapsed = isCollapsedBatchStatus(displayStatus)
-              const schedulingNote = schedulerHint(progress, language)
-              return (
-              <div
-                key={batch.batch_id}
-                className={`batch-card ${batchSizeClass(progress.total, progress.totalWeight)} batch-card-${batch.module}${collapsed ? ' batch-card-canceled batch-card-collapsed' : ''}`}
-              >
-                <div className="batch-card-header">
-                  <div className="batch-heading">
-                    <div className="batch-title-row">
-                      <div className="run-card-title">{batch.batch_id}</div>
-                      {!collapsed ? (
-                        <span className="subset-pill">
-                          {subsetSizeLabel(progress.total, progress.totalWeight, language)}
-                        </span>
-                      ) : null}
-                      {!collapsed ? <span className="subset-count-pill">{jobCountLabel(progress.total, language)}</span> : null}
-                    </div>
-                    {!collapsed ? <div className="run-card-subtitle">{formatModuleName(batch.module, t)}</div> : null}
-                  </div>
-                  <div className="batch-card-status-actions">
-                    <StatusBadge status={displayStatus} />
-                    {staleBatchIds.includes(batch.batch_id) ? <span>{language === 'zh-Hant' ? '暫時未能更新進度，正在重試' : 'Unable to refresh progress; retrying'}</span> : null}
-                    {cancelable ? (
-                      <button
-                        type="button"
-                        className="batch-stop-button"
-                        onClick={() => requestStopBatch(batch.batch_id)}
-                        disabled={cancelBatchMutation.isPending}
-                      >
-                        {language === 'zh-Hant' ? '停止' : 'Stop'}
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-                {!collapsed ? (
-                  <>
-                <div className="batch-progress-shell" aria-label={`${progress.percent}%`}>
-                  <div className="batch-progress-track">
-                    <div className="batch-progress-fill" style={{ width: `${progress.percent}%` }} />
-                  </div>
-                  <div className="batch-progress-meta">
-                    <span>
-                      {language === 'zh-Hant'
-                        ? `完成 ${progress.done}/${progress.total}`
-                        : `${progress.done}/${progress.total} done`}
-                    </span>
-                    <span>
-                      {language === 'zh-Hant'
-                        ? `執行中 ${progress.running} · 失敗 ${progress.failed}`
-                        : `${progress.running} running · ${progress.failed} failed`}
-                    </span>
-                  </div>
-                </div>
-                {schedulingNote ? (
-                  <div className="batch-scheduler-hint">{schedulingNote}</div>
-                ) : null}
-                <div className="job-list">
-                  {batch.jobs.map((job: any) => {
-                    const stage = stageProgress(job)
-                    const timing = jobTiming(job, nowMs, language)
-                    const statusMessage = jobStatusMessage(job, language)
-                    const displayJobStatus = jobDisplayStatus(job)
-                    const structuredProgress = formatStructuredProgressLabel(job.progress, language)
-                    return (
-                    <div key={job.job_id} className={`job-row ${jobStatusClass(displayJobStatus)}`}>
-                      <span className="job-rail-marker" aria-hidden="true" />
-                      <div className="job-main">
-                        <div className="job-title-line">
-                          <span>
-                            {formatDisplayLabel(String(job.display_label || job.label || ''))}
-                          </span>
-                          {(job.label_badges || []).map((badge: string) => (
-                            <span key={`${job.job_id}-${badge}`} className="mini-badge">
-                              {formatBadge(badge, language)}
-                            </span>
-                          ))}
-                        </div>
-                        <div className="job-stage-line">
-                          <span>{formatJobStage(job.stage, language)}</span>
-                          <span>
-                            {language === 'zh-Hant'
-                              ? `流程 ${stage.index}/${stage.total}`
-                              : `pipeline ${stage.index}/${stage.total}`}
-                          </span>
-                        </div>
-                        {statusMessage ? (
-                          <div className={`job-status-message job-status-message-${statusMessage.kind}`}>
-                            {statusMessage.text}
-                          </div>
-                        ) : null}
-                        {structuredProgress ? (
-                          <div className="job-progress-detail">
-                            {structuredProgress}
-                          </div>
-                        ) : null}
-                        <div className="job-stage-meter" aria-label={`${stage.percent}%`}>
-                          <div className="job-stage-meter-fill" style={{ width: `${stage.percent}%` }} />
-                        </div>
-                        <div className={`job-timing${timing.stale ? ' job-timing-stale' : ''}`}>
-                          <span>
-                            {language === 'zh-Hant' ? `已用時 ${timing.elapsed}` : `elapsed ${timing.elapsed}`}
-                          </span>
-                          {timing.stale ? (
-                            <span>{language === 'zh-Hant' ? '超過 3 分鐘無更新，可能卡住或仍在長算' : 'no update for 3m; may be stuck or still computing'}</span>
-                          ) : null}
-                          {timing.healthyLongRunning ? (
-                            <span className="job-timing-healthy">
-                              {language === 'zh-Hant' ? '運行較久但仍正常：最近有進度或 heartbeat' : 'running longer than estimated but healthy: recent progress or heartbeat'}
-                            </span>
-                          ) : null}
-                        </div>
-                        <pre className="log-view job-log-view">
-                          {selectJobLogEntries(job, 8)
-                            .map((line: unknown) => formatRunLogLine(
-                              line,
-                              language,
-                              undefined,
-                              formatJobStage,
-                            ))
-                            .join('\n') || t('runCenter.noLogsYet')}
-                        </pre>
-                      </div>
-                      <StatusBadge status={displayJobStatus} />
-                    </div>
-                    )
-                  })}
-                </div>
-                  </>
-                ) : null}
-              </div>
-              )
-            })}
-          </div>
-        )}
-      </SectionCard>
+      {runCenterFeedback && lastDebugError?.operation !== 'run_center_batch_cancel_failed' && <div className="research-feedback-banner" role="status">{runCenterFeedback}</div>}
+      <details className="run-tracking" id="run-center-debug-panel" onToggle={event => setDebugOpen(event.currentTarget.open)}>
+        <summary>
+          {hasTracking || lastDebugError ? t('runCenter.details')
+            : <><span className="run-engine" data-ready={Boolean(commandCenterQuery.data && !commandCenterQuery.error)}>{t(engineStatus)}</span>
+              {' · '}{t('runCenter.noTrackedBatches')}</>}
+        </summary>
+        {debugOpen && <pre className="log-view">{JSON.stringify({
+          last_error: lastDebugError, batches: safeBatches.map(batchDebugPayload),
+        }, null, 2)}</pre>}
+      </details>
 
-      <SectionCard title={t('runCenter.batchResults')}>
+      {batchResultJobs.length > 0 && <div className="run-enter"><SectionCard title={t('runCenter.batchResults')}>
         <div className="run-card-list">
-          {batchResultJobs.length === 0 ? (
-            <div className="muted">
-              {language === 'zh-Hant'
-                ? '暫時未有完成的批次結果；完成後會留在這裡，方便直接打開策略表現或 WFA。'
-                : 'No completed batch results yet. Completed jobs will stay here with links to Metrics or WFA.'}
-            </div>
-          ) : null}
           {batchResultJobs.map((job: any) => (
             <div key={job.job_id} className="run-card">
               <div className="run-card-header">
@@ -1194,51 +1151,8 @@ export function RunCenterPage() {
             </div>
           ))}
         </div>
-      </SectionCard>
+      </SectionCard></div>}
 
-      {pendingStopBatchId ? (
-        <div className="confirm-modal-backdrop" role="presentation" onMouseDown={closeStopDialog}>
-          <div
-            className="confirm-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="stop-batch-dialog-title"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <div className="confirm-modal-kicker">
-              {language === 'zh-Hant' ? '停止工作' : 'Stop Work'}
-            </div>
-            <h2 id="stop-batch-dialog-title" className="confirm-modal-title">
-              {language === 'zh-Hant' ? '確定停止此批次？' : 'Stop this batch?'}
-            </h2>
-            <p className="confirm-modal-copy">
-              {language === 'zh-Hant'
-                ? `批次 ${pendingStopBatchId} 會停止。排隊中的工作會立即取消；若已有 run 檔案產生，系統會清除該 run 的半成品結果。`
-                : `Batch ${pendingStopBatchId} will stop. Queued jobs are canceled immediately; if a run already produced files, partial run artifacts will be removed.`}
-            </p>
-            <div className="confirm-modal-actions">
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={closeStopDialog}
-                disabled={cancelBatchMutation.isPending}
-              >
-                {language === 'zh-Hant' ? '取消' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                className="batch-stop-button confirm-modal-danger"
-                onClick={confirmStopBatch}
-                disabled={cancelBatchMutation.isPending}
-              >
-                {cancelBatchMutation.isPending
-                  ? language === 'zh-Hant' ? '停止中' : 'Stopping'
-                  : language === 'zh-Hant' ? '確認停止' : 'Stop'}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }

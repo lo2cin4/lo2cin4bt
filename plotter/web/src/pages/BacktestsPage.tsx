@@ -503,7 +503,7 @@ function SavedTradeSummary({outcome,mean,language,intervals}:{outcome:TradeOutco
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   return <TradeSummary fullWidth={intervals} basis={<>{intervals?text('組合區段','Portfolio intervals'):text('已平倉交易','Closed trades')}: {formatMetric('trade_count',outcome.closedCount)}{!outcome.fullSummary && outcome.sampled ? text('（前段資料）',' (initial rows)') : ''}</>} items={[
     {key:'win_rate',label:intervals?text('組合區段勝率','Portfolio interval win rate'):text('勝率','Win rate'),value:outcome.outcomeTotal>0?formatOutcomePercent(outcome.winCount,outcome.outcomeTotal):'—'},
-    {key:'mean',label:intervals?<>{text('平均區段報酬','Mean interval return')} <InfoHint label={text('平均區段報酬','Mean interval return')} body={text('完整區段的算術平均，並非複利總報酬或逐筆交易報酬。','Arithmetic mean of all intervals, not compounded total return or individual trade return.')} /></>:text('平均報酬','Mean return'),value:mean===null || (!outcome.fullSummary && outcome.sampled)?'—':formatMetric('avg_trade_return',mean)},
+    {key:'mean',label:intervals?<>{text('平均區段報酬','Mean interval return')} <InfoHint label={text('平均區段報酬','Mean interval return')} body={text('完整區段的算術平均，並非複利總報酬或逐筆交易報酬。','Arithmetic mean of all intervals, not compounded total return or individual trade return.')} /></>:text('平均報酬','Mean return'),value:mean===null || (!outcome.fullSummary && outcome.sampled)?'—':formatMetric('avg_trade_return',mean),title:mean===null || (!outcome.fullSummary && outcome.sampled)?undefined:String(mean),tone:intervals?toneClass('total_return',mean):undefined},
     {key:'profit_factor',label:<>{intervals?text('組合區段獲利因子','Portfolio interval profit factor'):text('獲利因子','Profit factor')} <InfoHint label={text('獲利因子','Profit factor')} body={intervals?text('區段正負報酬總和之比。','Positive / negative interval returns.'):outcome.profitFactorFromSummary?text('沿用保存結果。','From saved result.'):text('報酬總和之比，非金額損益。','Return ratio, not monetary PnL.')} /></>,value:formatMetric('profit_factor',outcome.profitFactor)},
   ]} />
 }
@@ -512,9 +512,10 @@ function SavedTradeCharts({outcome,language,intervals,totalRows}:{outcome:TradeO
   const zh=language==='zh-Hant'
   return <>
     <SharedTradeOutcome completed={outcome.outcomeTotal} winning={outcome.winCount} losing={outcome.lossCount} flat={outcome.breakevenCount} language={language} intervals={intervals} onRendered={()=>{}} onError={()=>{}} />
-    {(outcome.fullSummary || !outcome.sampled) && <AveragePnlChart win={outcome.avgWin} loss={outcome.avgLoss} percent language={language} title={intervals ? (zh ? '平均區段盈虧（%）' : 'Mean interval return (%)') : (zh ? '平均交易盈虧（%）' : 'Mean trade return (%)')} />}
+    {(outcome.fullSummary || !outcome.sampled) && <AveragePnlChart win={outcome.avgWin} loss={outcome.avgLoss} percent language={language} title={intervals ? (zh ? '平均區段報酬（%）' : 'Mean interval return (%)') : (zh ? '平均交易盈虧（%）' : 'Mean trade return (%)')} />}
     <div className={`trade-analysis-panel trade-board-main${intervals?' iv-chart':''}`} style={{order:intervals?2:3}}>
       {outcome.sampled && <p className="muted">{zh?`前 ${outcome.inputRows}／共 ${totalRows} 筆（${outcome.returns.length} 筆有效）`:`First ${outcome.inputRows} of ${totalRows} (${outcome.returns.length} valid)`}</p>}
+      <header className="trade-analysis-header"><h3>{zh ? '報酬分佈' : 'Return distribution'}</h3></header>
       <SharedReturnHistogram samples={outcome.returns} language={language} onRendered={()=>{}} onError={()=>{}} basisLabel={intervals?(zh?'區段報酬':'Interval return'):undefined} countLabel={intervals?(zh?'組合區段數':'Portfolio intervals'):undefined} />
     </div>
   </>
@@ -1083,6 +1084,10 @@ function PortfolioBacktestDetail({
   )
   const rebalancePageRows = useRebalanceSection ? rebalanceRows : rebalanceRows.slice((rebalancePage - 1) * rebalancePageSize, rebalancePage * rebalancePageSize)
   const holdingsPageRows = useHoldingsSection ? allocationChangeRows : allocationChangeRows.slice((holdingsPage - 1) * holdingsPageSize, holdingsPage * holdingsPageSize)
+  const intraday = /(?:分鐘|分[鐘钟]|\b\d+\s*(?:m|mins?|minutes?|h|hours?)\b)/i.test(String(detail.strategy_summary?.frequency_label || ''))
+  const shortTime = (value: unknown) => String(value).replace(
+    /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}).*$/, intraday ? '$1 $2' : '$1',
+  )
   const firstTime = detail.date_range_start || detail.equity_series?.[0]?.time || 'n/a'
   const lastTime = detail.date_range_end || detail.equity_series?.[detail.equity_series.length - 1]?.time || 'n/a'
   const strategyValue = (key: string, fallback = '-') =>
@@ -1284,8 +1289,9 @@ function PortfolioBacktestDetail({
   }, [holdingsTotalPages])
 
   const equitySeries = detail.equity_series || []
+  const portfolioTitle = detail.strategy_summary?.display_label || detail.label
 
-  return <BacktestReportLayout captureRiskTrades
+  return <BacktestReportLayout captureRiskTrades className="craft-portfolio-report"
     performance={<BacktestPerformance language={language} subtitle={t('backtests.portfolioSummarySubtitle')} summary={<section data-screenshot-section="best_summary">
         {hasLegacyValidationWarning ? (
           <div className="page-warning portfolio-warning">
@@ -1295,13 +1301,16 @@ function PortfolioBacktestDetail({
             )}
           </div>
         ) : null}
-        <BacktestIdentity language={language} title={detail.strategy_summary?.display_label || detail.label} subtitle={bt(
-          "投資組合回測摘要；調倉紀錄與目標持倉會取代單資產入場 / 出場交易紀錄。",
-          'Portfolio backtest summary. Rebalance events and target holdings replace single-asset entry and exit trade records.',
-        )}>
+        <div className="snapshot-identity-card portfolio-identity">
+          <div className="portfolio-identity-heading">
+            <div>
+              <div className="snapshot-eyebrow">{bt('目前選取', 'Current selection')}</div>
+              <div className="snapshot-strategy-title" title={mosaic ? undefined : portfolioTitle} data-private-strategy>{portfolioTitle}</div>
+            </div>
+            <div className="snapshot-meta-grid">
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{bt('回測期間', 'Backtest Window')}</span>
-                <span className="snapshot-meta-value">{String(firstTime)} {'->'} {String(lastTime)}</span>
+                <span className="snapshot-meta-value" title={String(firstTime) + ' → ' + String(lastTime)}>{shortTime(firstTime)} {'→'} {shortTime(lastTime)}</span>
               </div>
               <div className="snapshot-meta-pill">
                 <span className="snapshot-meta-label">{bt('資產範圍', 'Asset Universe')}</span>
@@ -1323,17 +1332,24 @@ function PortfolioBacktestDetail({
                 <span className="snapshot-meta-label">{bt('有效起始日', 'Effective Start')}</span>
                 <span className="snapshot-meta-value">{dataQuality.effective_start_date}</span>
               </div> : null}
-        </BacktestIdentity>
+            </div>
+          </div>
+          <div className="snapshot-strategy-subtitle" data-private-strategy>{bt(
+            '投資組合以調倉紀錄與目標持倉呈現策略操作。',
+            'The portfolio shows strategy activity through rebalance events and target holdings.',
+          )}</div>
+        </div>
 
         <StrategyPerformanceMetrics metrics={STRATEGY_PERFORMANCE_METRICS.map(({key}) => ({
           key, label: metricLabelWithHint(key, language),
           value: formatMetric(key === 'max_drawdown' ? 'mdd' : key, metrics[key]),
+          title: metrics[key] == null ? undefined : String(metrics[key]),
           tone: toneClass(key === 'max_drawdown' ? 'mdd' : key, metrics[key]),
         }))} />
       </section>} curve={<SectionCard
         title={bt('投資組合資金曲線與基準比較', 'Portfolio Equity vs Benchmark')}
         actions={
-          <div className="inline-actions">
+          <div className="inline-actions overview-chart-controls">
             <BenchmarkToggleButton
               visible={benchmarkVisible}
               language={language}
@@ -1392,9 +1408,15 @@ function PortfolioBacktestDetail({
           style={{ width: '100%', height: '360px' }}
         />
         {showTradeMarkers && markerTotal === null ? <p className="muted">{bt('交易標記數量未確認。','Marker coverage is unverified.')}</p> : null}
-        {showTradeMarkers && markerQuery.isFetching ? <p className="muted">{bt('載入交易標記…','Loading markers…')}</p> : null}
+        {showTradeMarkers && markerQuery.isFetching ? <p className="inline-loading muted">{bt('載入交易標記…','Loading markers…')}</p> : null}
         {showTradeMarkers && markerQuery.isError ? <p className="muted">{bt('交易標記載入失敗。','Could not load markers.')}</p> : null}
         {showTradeMarkers ? <TradeMarkerInfoPanel marker={markerMosaic === mosaic ? pinnedTradeMarker : null} language={language} /> : null}
+        <p className="portfolio-curve-note">
+          {bt(
+            '淨值與毛值比較、滑價敏感度需要以不同成本假設重新執行；目前這份結果只包含已扣成本後的資金曲線。',
+            'Net-versus-gross comparisons and slippage sensitivity require reruns with alternate cost assumptions; this result currently includes only the post-cost equity curve.',
+          )}
+        </p>
       </SectionCard>} benchmark={<SavedBenchmarkComparison metrics={metrics} language={language} />} />}
     riskReturns={<>
       <SectionCard
@@ -1523,12 +1545,6 @@ function PortfolioBacktestDetail({
             <div className="kpi-panel-title">{bt('基準', 'Benchmark')}</div>
             <div className="kpi-compact-list">{benchmarkItems.map(renderMetricRow)}</div>
           </div>
-        </div>
-        <div className="portfolio-audit-note">
-          {bt(
-            '淨值與毛值比較、滑價敏感度需要以不同成本假設重新執行；目前這份結果只包含已扣成本後的資金曲線。',
-            'Net-versus-gross comparisons and slippage sensitivity require reruns with alternate cost assumptions; this result currently includes only the post-cost equity curve.',
-          )}
         </div>
       </SectionCard>
 
@@ -1665,7 +1681,7 @@ function PortfolioBacktestDetail({
           </select>
         }
       >
-        {rebalanceSectionLoading ? <div className="muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
+        {rebalanceSectionLoading ? <div className="inline-loading muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
         {rebalanceSectionError ? <div className="page-error">{bt('無法載入這一頁資料。', 'Unable to load this section page.')}</div> : null}
         {rebalanceRows.length ? (
           <>
@@ -1723,7 +1739,7 @@ function PortfolioBacktestDetail({
           </select>
         }
       >
-        {holdingsSectionLoading ? <div className="muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
+        {holdingsSectionLoading ? <div className="inline-loading muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
         {holdingsSectionError ? <div className="page-error">{bt('無法載入這一頁資料。', 'Unable to load this section page.')}</div> : null}
         <div className="data-table-wrap paged-table-wrap">
           <table className="data-table">
@@ -1886,7 +1902,7 @@ function CashFinancialDetailSection({
         </select>
       }
     >
-      {query.isLoading ? <div className="muted" data-testid="cash-detail-loading">{language === 'zh-Hant' ? '正在載入逐筆明細…' : 'Loading cash detail…'}</div> : null}
+      {query.isLoading ? <div className="inline-loading muted" data-testid="cash-detail-loading">{language === 'zh-Hant' ? '正在載入逐筆明細…' : 'Loading cash detail…'}</div> : null}
       {detailAvailability === 'full' ? <CashNativeProjection runId={runId} backtestId={backtestId} language={language} /> : null}
       {query.error ? <div className="page-error" data-testid="cash-detail-error">{language === 'zh-Hant' ? '無法載入委託、成交與資產快照。' : 'Unable to load cash financial detail.'}</div> : null}
       {payload && detailAvailability === 'summary' ? (
@@ -2000,7 +2016,7 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
       }))} /></>}
   </div>} curve={valid && link?.available ? <SectionCard title={text('資金曲線與基準比較','Equity vs benchmark')}>
 <div className="chart-toolbar"><span className="muted">{text('帳戶幣別','Account currency')}: {link.currency}</span>{pair && <BenchmarkToggleButton visible={visible} onChange={setVisible} language={language} />}{series && <span className="chart-metadata" data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></span>}</div>
-      {query.isFetching?<p>{text('載入淨值曲線…',"Loading account value…")}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text("帳戶淨值資料未通過核對，暫不繪製曲線。","Account value data failed verification; the curve is not shown.")}</p>:null}
+      {query.isFetching?<p className="inline-loading">{text('載入淨值曲線…',"Loading account value…")}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text("帳戶淨值資料未通過核對，暫不繪製曲線。","Account value data failed verification; the curve is not shown.")}</p>:null}
       {series ? <div data-testid="cash-native-nav"><Plot data={pair ? pairedAccountTraces(pair,link.money_scale,language,visible) : [{type:'scatter',mode:'lines',name:text("帳戶淨值","Account value"),x:series.x,y:series.y}]}
         layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:text('帳戶淨值（','Account value (')+link.currency+text('）',')')})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
 </div>:null}
@@ -2027,7 +2043,7 @@ function CashNativeAnalysis({detail,overview,runId,candidateId,language,children
       : text("兩份分析與所選結果未能相互核對，暫不顯示。","The analyses could not be matched to the selected result; values are not shown.")
     return <>{children({riskReturns:<SectionCard title={text('現金帳戶分析','Cash account analysis')}><p role="alert" data-testid="cash-analysis-error">{message}</p></SectionCard>,trades:null})}</>
   }
-  if(query.isFetching || !data) return <>{children({riskReturns:<p>{text('載入現金帳戶分析…','Loading cash account analysis…')}</p>,trades:null})}</>
+  if(query.isFetching || !data) return <>{children({riskReturns:<p className="inline-loading">{text('載入現金帳戶分析…','Loading cash account analysis…')}</p>,trades:null})}</>
   const account=(currency:string,money_scale:number)=>({identity:{base_currency:currency},scales:{money_scale,price_scale:0,quantity_scale:0}})
   return <>{children({riskReturns: formalValid && link?.available && 'run_id' in data.equity ? <NativeEquityReportCard cash query={{data:data.equity,isFetching:false,error:null}} account={account(data.equity.currency,data.equity.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('帳戶風險與月度分析','Account risk and monthly analysis')}><p title={data.equity.reason ?? undefined}>{text('正式估值分析來源未提供；回撤、恢復及月度圖不可用。','Formal valuation analysis source is missing; drawdown, recovery and monthly charts are unavailable.')}</p></SectionCard>,
     trades: 'run_id' in data.trade ? <NativeTradeReportCard cash verifiedSourceHashes={data.source_hashes.trade} query={{data:data.trade,isFetching:false,error:null}} account={account(data.trade.currency,data.trade.money_scale)} runId={runId} candidateId={candidateId} language={language} /> : <SectionCard title={text('交易表現','Trade performance')}><p title={data.trade.reason}>{text('缺少交易分析資料，暫無交易表現圖。','Trade analysis data is missing; trade performance charts are unavailable.')}</p></SectionCard>})}</>
@@ -2065,7 +2081,7 @@ function CashValuationDetailSection({
       title={title}
     >
       {query.isLoading ? (
-        <div className="muted" data-testid="cash-valuation-loading" role="status">
+        <div className="muted inline-loading" data-testid="cash-valuation-loading" role="status">
           {language === 'zh-Hant' ? '正在載入資產快照…' : 'Loading asset snapshots…'}
         </div>
       ) : null}
@@ -2196,9 +2212,6 @@ export function BacktestsPage() {
 
   const requestedRunId = search.runId || ''
   const runId = requestedRunId
-  useEffect(() => {
-    if (runId) preloadPlotly()
-  }, [runId])
   // An explicit deep link is verified by the committed-result API, not the
   // recent-run/top-N overview list. Never substitute another candidate.
   const hasResolvedRun = Boolean(runId)
@@ -2277,6 +2290,9 @@ export function BacktestsPage() {
     ...TRANSIENT_QUERY,
   })
   const loadedDetail = deferredDetail ? detailQuery.data : initialDetailQuery.data
+  useEffect(() => {
+    if (loadedDetail || (deferredDetail && expandedCandidate === candidateKey)) preloadPlotly()
+  }, [loadedDetail, deferredDetail, expandedCandidate, candidateKey])
 
   const outcomeSection = loadedDetail?.result_type === 'portfolio' ? 'closed_trade_rows' : 'trade_rows'
   const outcomeTotalRows = nonNegativeCount(loadedDetail?.data_delivery?.sections?.[outcomeSection]?.total_rows)
@@ -2374,7 +2390,9 @@ export function BacktestsPage() {
   }, [detail])
 
   if (overviewQuery.isLoading || initialDetailQuery.isLoading) {
-    return <div className="page-loading">{t('common.loading.backtestDetail')}</div>
+    return <SectionCard title={t('backtests.summaryTitle')}>
+      <div className="backtest-preview-loading inline-loading" role="status">{t('common.loading.backtestDetail')}</div>
+    </SectionCard>
   }
   if (!runId) return <MissingState message={t('backtests.selectMetricsFirst')} />
   if (!backtestId) return <MissingState message={t('backtests.noBacktestSelected')} />
@@ -2385,25 +2403,43 @@ export function BacktestsPage() {
   if (initialDetailQuery.error) return detailError(initialDetailQuery.error)
   if (deferredDetail && !detail) {
     const metrics = initialDetailQuery.data.metrics_matrix
+    const overviewRow = overviewQuery.data?.rows?.find((row: { backtest_id: string }) => row.backtest_id === backtestId)
+    const primaryKeys = ['total_return', 'cagr', 'max_drawdown', 'sharpe', 'calmar']
     const labels = {
-      total_return: bt('總報酬', 'Total return'),
       sortino: bt('索提諾比率', 'Sortino ratio'),
-      calmar: bt('卡瑪比率', 'Calmar ratio'),
       win_rate: bt('組合區段勝率', 'Portfolio interval win rate'),
       profit_factor: bt('組合區段獲利因子', 'Portfolio interval profit factor'),
       trade_count: bt('組合區段數', 'Portfolio intervals'),
       rebalance_count: bt('調倉次數', 'Rebalance count'),
     }
-    return <SectionCard title={bt('回測摘要', 'Backtest summary')} actions={<button
-      className="inline-action-button" disabled={detailQuery.isFetching}
-      onClick={() => {
-        if (expandedCandidate === candidateKey) void detailQuery.refetch()
-        else setExpandedCandidate(candidateKey)
-      }}
-    >{detailQuery.isFetching ? t('common.loading.backtestDetail') : bt('載入完整明細', 'Load full details')}</button>}>
-      <div className="candidate-strip-values">{Object.entries(labels).map(([key, label]) =>
-        <span key={key}>{label} <strong>{formatMetric(key, metrics[key], language)}</strong></span>
-      )}</div>
+    return <SectionCard title={t('backtests.summaryTitle')}>
+      <dl className="backtest-summary-kpis">
+        {STRATEGY_PERFORMANCE_METRICS.filter(({ key }) => primaryKeys.includes(key)).map(({ key, zh, en }) => {
+          const value = Object.prototype.hasOwnProperty.call(metrics, key) ? metrics[key] : overviewRow?.[key]
+          return <div key={key} className="metric-card">
+            <dt className="metric-label">{bt(zh, en)}</dt>
+            <dd className={`metric-value ${metricTone(key, value)}`} title={value == null ? undefined : String(value)}>
+              {formatMetric(key === 'max_drawdown' ? 'mdd' : key, value, language)}
+            </dd>
+          </div>
+        })}
+      </dl>
+      <div className="backtest-preview">
+        {detailQuery.isFetching ? (
+          <div className="backtest-preview-loading inline-loading" role="status">{t('common.loading.backtestDetail')}</div>
+        ) : (
+          <>
+            <p className="muted">{t('backtests.previewHint')}</p>
+            <button type="button" className="primary-button" onClick={() => {
+              if (expandedCandidate === candidateKey) void detailQuery.refetch()
+              else setExpandedCandidate(candidateKey)
+            }}>{t('backtests.loadFullDetails')}</button>
+          </>
+        )}
+      </div>
+      <dl className="backtest-preview-values craft-values">{Object.entries(labels).map(([key, label]) =>
+        <div key={key}><dt>{label}</dt><dd title={metrics[key] == null ? undefined : String(metrics[key])}>{formatMetric(key, metrics[key], language)}</dd></div>
+      )}</dl>
       {detailQuery.error && detailError(detailQuery.error)}
     </SectionCard>
   }
@@ -2717,7 +2753,7 @@ export function BacktestsPage() {
             <option value="desc">{bt('由大至小', 'Descending')}</option>
           </select>
         </div>
-        {tradeSectionQuery.isFetching ? <div className="muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
+        {tradeSectionQuery.isFetching ? <div className="inline-loading muted">{bt('正在載入指定頁面…', 'Loading the selected page…')}</div> : null}
         {tradeSectionQuery.error ? <div className="page-error">{bt('無法載入這一頁交易資料。', 'Unable to load this trade page.')}</div> : null}
         <div className="data-table-wrap" style={{maxHeight:'28rem',overflow:'auto'}}>
           <table className="data-table">

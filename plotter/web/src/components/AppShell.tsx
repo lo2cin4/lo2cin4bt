@@ -1,3 +1,4 @@
+import { useIsFetching } from '@tanstack/react-query'
 import type { PropsWithChildren } from 'react'
 
 import { Link, useRouterState } from '../routing'
@@ -9,18 +10,48 @@ const NAV_ITEMS = [
   { to: '/', labelKey: 'nav.commandCenter' },
   { to: '/run-center', labelKey: 'nav.runCenter' },
   { to: '/metrics', labelKey: 'nav.metrics' },
-  { to: '/wfa', labelKey: 'nav.walkForward' },
-  { to: '/compositions', labelKey: 'nav.compositions' },
+  { to: '/wfa', labelKey: 'nav.walkForward', compactLabelKey: 'nav.walkForwardCompact' },
+  { to: '/compositions', labelKey: 'nav.compositions', compactLabelKey: 'nav.compositionsCompact' },
 ] as const
+
+// These query families are driven by scheduled polling, even when first mounted.
+const pollingQuery = /^(live-status|composition-batch|selected-replay-batch)$/
+
+function AppLoadingProgress() {
+  const fetching = useIsFetching({ predicate: query => !pollingQuery.test(String(query.queryKey[0])) })
+  return <div className="app-loading-progress" data-active={fetching > 0} aria-hidden="true" />
+}
 
 export function AppShell({ children }: PropsWithChildren) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const language = useAppStore((state) => state.language)
   const setLanguage = useAppStore((state) => state.setLanguage)
   const t = useCopy(language)
+  const promotion = (
+    <section className="sidebar-cta" aria-label={t('sidebarCta.label')}>
+      <p className="sidebar-cta-kicker">{t('sidebarCta.question')}</p>
+      <p className="sidebar-cta-copy">{t('sidebarCta.copy')}</p>
+      <a
+        className="sidebar-cta-primary"
+        href="https://lo2cin4.com/course"
+        target="_blank"
+        rel="noreferrer"
+      >
+        {t('sidebarCta.membership')}
+      </a>
+      <div className="sidebar-cta-community">
+        <div className="sidebar-cta-community-title">{t('sidebarCta.community')}</div>
+        <div className="sidebar-cta-community-buttons">
+          <a href="https://t.me/lo2cin4group" target="_blank" rel="noreferrer">Telegram</a>
+          <a href="https://discord.gg/sSnZuq3DNu" target="_blank" rel="noreferrer">Discord</a>
+        </div>
+      </div>
+    </section>
+  )
 
   return (
     <div className="app-shell">
+      <AppLoadingProgress />
       <aside className="app-sidebar">
         <div className="brand-wrap">
           <div className="brand-title">lo2cin4bt</div>
@@ -30,32 +61,18 @@ export function AppShell({ children }: PropsWithChildren) {
             <Link
               key={item.to}
               to={item.to}
+              aria-label={t(item.labelKey)}
               className={`nav-link ${pathname === item.to || pathname.startsWith(`${item.to}/`) ? 'active' : ''}`}
             >
-              {t(item.labelKey)}
+              {'compactLabelKey' in item ? <>
+                <span className="nav-label-full">{t(item.labelKey)}</span>
+                <span className="nav-label-compact">{t(item.compactLabelKey)}</span>
+              </> : t(item.labelKey)}
             </Link>
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <section className="sidebar-cta" aria-label={t('sidebarCta.label')}>
-            <p className="sidebar-cta-kicker">{t('sidebarCta.question')}</p>
-            <p className="sidebar-cta-copy">{t('sidebarCta.copy')}</p>
-            <a
-              className="sidebar-cta-primary"
-              href="https://lo2cin4.com/course"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t('sidebarCta.membership')}
-            </a>
-            <div className="sidebar-cta-community">
-              <div className="sidebar-cta-community-title">{t('sidebarCta.community')}</div>
-              <div className="sidebar-cta-community-buttons">
-                <a href="https://t.me/lo2cin4group" target="_blank" rel="noreferrer">Telegram</a>
-                <a href="https://discord.gg/sSnZuq3DNu" target="_blank" rel="noreferrer">Discord</a>
-              </div>
-            </div>
-          </section>
+          <div className="sidebar-promotion">{promotion}</div>
           <div className="language-toggle" aria-label="Language">
             <button
               className={`language-toggle-button ${language === 'en' ? 'active' : ''}`}
@@ -77,6 +94,7 @@ export function AppShell({ children }: PropsWithChildren) {
       <main className="app-main">
         {children}
       </main>
+      <footer className="mobile-promotion">{promotion}</footer>
     </div>
   )
 }

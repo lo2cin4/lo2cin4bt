@@ -56,7 +56,7 @@ export function AccountBenchmarkSummary({detail,runId,candidateId,language,strat
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const query=useNativeBenchmark(detail,runId,candidateId),report=query.report
   if(detail.result_materialization==='summary_only')return <p data-testid="native-benchmark-status">{text('摘要暫未查詢基準。','Benchmark not queried for this summary.')}</p>
-  if(query.loading)return <p>{text('載入帳戶比較…','Loading comparison…')}</p>
+  if(query.loading)return <p className="inline-loading">{text('載入帳戶比較…','Loading comparison…')}</p>
   if(query.requestError)return <p data-testid="native-benchmark-error" role="alert" className="page-error">{text("帳戶比較載入失敗。","Account comparison failed to load.")}</p>
   if(query.validationError)return <p data-testid="native-benchmark-error" role="alert" className="page-error">{text("帳戶比較核對失敗。","Account comparison verification failed.")}</p>
   if(!report)return <p>{text('尚未查詢帳戶比較。','Account comparison not yet queried.')}</p>

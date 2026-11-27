@@ -32,7 +32,7 @@ function NativeCycleMetrics({report,language,account}:{report:AccountTradeReport
     const v=m?.[key],ok=valid && v && v.denominator===m.sample_count && (v.value===null && typeof v.reason==='string' || typeof v.value==='number' && Number.isFinite(v.value) && v.reason===null)
     return {key,label:labelHelp(label,text('只計已平倉交易，不含未平倉交易。平均報酬使用每筆交易的淨報酬。','Completed trades only, excluding open trades; mean return uses each completed trade’s net return.')+' '+text(`已平倉樣本：${valid?m.sample_count:'—'} 筆。`,`Completed-trade sample: ${valid?m.sample_count:'—'}.`)),value:ok && v.value!==null ? nativeNumber(v.value,language,'percent') : '—',title:v?.value == null ? String(v?.reason || '') : String(v.value),tone:ok?metricTone(key,v.value):'tone-neutral'}
   })
-  return <div data-testid="native-cycle-metrics" style={{display:'contents'}}><TradeSummary basis={<>{text('已平倉','Closed')} <strong data-testid="trade-report-completed_count">{stats.completed_count}</strong> · {text('未平倉','Open')} <strong data-testid="trade-report-open_count">{stats.open_count}</strong></>} items={[
+  return <div data-testid="native-cycle-metrics" style={{display:'contents'}}><TradeSummary fullWidth basis={<>{text('已平倉','Closed')} <strong data-testid="trade-report-completed_count">{stats.completed_count}</strong> · {text('未平倉','Open')} <strong data-testid="trade-report-open_count">{stats.open_count}</strong></>} items={[
     ...values,{key:'profit_factor',testId:'trade-report-profit-factor',label:labelHelp(text('獲利因子','Profit factor'),text('盈利合計除以虧損合計的絕對值；沒有可用分母時不提供。','Total profits divided by the absolute total losses; unavailable without a valid denominator.')),value:stats.profit_factor === null ? text('未提供','Not provided') : stats.profit_factor.toFixed(2)},
     {key:'closed_pnl',label:text('已平倉淨損益','Closed net PnL'),value:<ReportMoneyValue value={stats.completed_net_realized_atoms} scale={account.scales.money_scale} currency={account.identity.base_currency} testId="trade-report-completed_net_realized_atoms" tone={pnlTone(stats.completed_net_realized_atoms)} prominent />},
   ]} /></div>
@@ -170,7 +170,7 @@ function SelectedCycleFills({cycle,runId,candidateId,scales,currency,language,on
     <p data-testid="cycle-holding-duration" title={duration===null?undefined:duration+' ns'}>{text('持有時間','Holding duration')}: {cycle.completed!==true
       ? text('未平倉；尚無已完成持有時間','Open; no completed holding duration')
       : duration===null ? text('保存時間未提供或無效','Saved times missing or invalid') : readableRecoveryDuration(duration,language)}</p>
-    {query.isFetching ? <p>{text('載入這筆交易的成交紀錄…','Loading fills for this trade…')}</p> : null}
+    {query.isFetching ? <p className="inline-loading">{text('載入這筆交易的成交紀錄…','Loading fills for this trade…')}</p> : null}
     {!query.isFetching && !complete ? <p role="status" data-testid="cycle-fills-incomplete">{text('未完整列出：','Incomplete listing: ')}{data?.available===false ? data.reason : query.error || data && !valid
       ? text("成交紀錄未通過核對，請查看完整成交表。","Fill records failed verification; use the full fills table.")
       : text('尚有其他成交，請在完整成交表翻頁查看。','More fills may follow; browse the full fills table to view them.')}</p> : null}
@@ -200,11 +200,17 @@ function captureStatus(loading: boolean, error: boolean, available: boolean | un
   return {captureState:rendered ? 'ready' : 'loading'}
 }
 
+function groupMoney(value: string): string {
+  const [whole, fraction] = value.split('.')
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return fraction === undefined ? grouped : grouped + '.' + fraction
+}
+
 function ReportMoneyValue({value,scale,currency,testId,tone='tone-neutral',prominent=false}: {value: unknown; scale: number; currency: string; testId: string;tone?:string;prominent?:boolean}) {
   const number = exactPerpetualAmount(value,scale)
   return <span className="money-value"><strong className={`metric-value metric-value-small ${tone}`} data-testid={testId} title={number+' '+currency}
     style={{fontSize:prominent?'22px':'clamp(0.875rem, 1.2vw, 1rem)',lineHeight:1.45,wordBreak:'normal',overflowWrap:'anywhere',fontVariantNumeric:'tabular-nums'}}>
-    {displayDecimal(number)}</strong> <small className="chart-metadata">{currency}</small></span>
+    {groupMoney(displayDecimal(number))}</strong> <small className="chart-metadata">{currency}</small></span>
 }
 
 function readableRecoveryDuration(value: string, language: 'en' | 'zh-Hant'): string {
@@ -275,7 +281,7 @@ function MarketPriceReferenceCard({detail,runId,candidateId,language}: {detail:P
     actions={<InfoHint label={text('市場價格比較','Market price reference')} body={text('將起點設為 100 比較市場價格變化。比較線未計手續費、資金費、滑點、保證金或清算，不能當作買入持有帳戶績效或超額報酬。','Base 100 is a common starting point for visual comparison, not account returns or excess returns. The reference line does not simulate fees, funding, slippage, margin or liquidation; it is not an executed buy-and-hold benchmark account.')} />}>
     <div data-testid="market-price-reference" style={{minWidth:0,overflowWrap:'anywhere'}}>
       {summaryOnly ? <p data-testid="market-reference-summary">{text('僅保存摘要；需完整重播保存資料後才有市場價格比較。','Summary only; a full saved replay is required for the market price reference.')}</p>
-        : query.isFetching ? <p>{text('載入市場價格比較…','Loading market price reference…')}</p>
+        : query.isFetching ? <p className="inline-loading">{text('載入市場價格比較…','Loading market price reference…')}</p>
         : query.error || report && !valid ? <p role="alert" data-testid="market-reference-error">{text("市場參考未能讀取或通過核對，暫不顯示。","Market reference data could not be read or verified; values are not shown.")}</p>
         : valid && !report.available ? <p data-testid="market-reference-unavailable" title={String(report.reason)}>{marketReferenceReason(report.reason,language)}</p> : null}
       {!summaryOnly && !query.isFetching && valid && report.available ? <>
@@ -343,7 +349,9 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
       && (top === null || (top && top.population === 'positive_completed_cycles_top_ceil_20_percent' && count(top.positive_cycle_count) && count(top.selected_cycle_count)
         && atoms(top.selected_positive_atoms) && atoms(top.all_positive_atoms) && Number.isFinite(top.fraction)))
     : stats === null && typeof report.reason === 'string' && report.reason.length > 0)
-  const amount = (value: unknown) => displayDecimal(exactPerpetualAmount(value,account.scales.money_scale)) + ' ' + account.identity.base_currency
+  const currency = account.identity.base_currency
+  const scale = account.scales.money_scale
+  const amount = (value: unknown) => exactPerpetualAmount(value,scale) + ' ' + currency
   return <SectionCard captureId={summaryOnly ? undefined : 'perpetual_trade_quality'}
     {...captureStatus(query.isFetching,Boolean(query.error || report && !valid || report && failedReport === report),report?.available,
       Boolean(valid && report.available && (!report.histogram.length || renderedReport === report)
@@ -352,7 +360,7 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
     title={text('交易表現', 'Trade performance')}>
     <div className="trade-board trade-analysis-grid" data-testid="perpetual-trade-quality" style={{minWidth:0,overflowWrap:'anywhere'}}>
       {summaryOnly ? <p>{text('僅保存摘要；請重播所選參數組合以產生交易報告。', 'Summary only; replay the selected candidate to generate a trade report.')}</p>
-        : query.isFetching ? <p>{text('載入交易報告…', 'Loading trade report…')}</p>
+        : query.isFetching ? <p className="inline-loading">{text('載入交易報告…', 'Loading trade report…')}</p>
         : query.error || (report && !valid) ? <p role="alert" className="page-error" data-testid="trade-report-error">{text("交易資料未能讀取或通過核對，暫不顯示統計。", "Trade data could not be read or verified; statistics are not shown.")}</p>
         : valid && !report.available ? <p data-testid="trade-report-unavailable">{text('未提供交易報告：', 'Trade report not provided: ')}<span title={report.reason ?? undefined}>{text('這份保存結果缺少分析所需資料。','This saved result lacks the data required for analysis.')}</span></p> : null}
       {!query.isFetching && valid && report.available && stats ? <>
@@ -367,12 +375,36 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
         <div className="metric-grid metric-grid-tight">{([
           ['positive_net_realized_atoms',text('正損益合計','Positive PnL')],['negative_net_realized_atoms',text('負損益合計','Negative PnL')],
         ] as const).map(([key,label])=><div className="metric-card compact" key={key}><div className="metric-label">{label}</div><ReportMoneyValue value={stats[key]} scale={account.scales.money_scale} currency={account.identity.base_currency} testId={'trade-report-'+key} tone={pnlTone(stats[key])} /></div>)}</div>
+        {([
+          [stats.positive_net_realized_atoms, stats.winning_count, text('平均盈利金額','Mean winning PnL')],
+          [stats.negative_net_realized_atoms, stats.losing_count, text('平均虧損金額','Mean losing PnL')],
+        ] as const).map(([sum, count, label]) => <div className="metric-card compact" key={label}>
+          <div className="metric-label">{label}</div>
+          <strong className={`metric-value ${count ? pnlTone(sum) : 'tone-neutral'}`} title={count ? amount(sum)+' / '+count : undefined}>
+            {groupMoney(meanPerpetualAmount(sum,count,scale))}
+          </strong> <small className="chart-metadata">{currency}</small>
+        </div>)}
+        </div>
+        <div className="trade-board-footnote">
         <div className="metric-card compact" data-testid="trade-report-mean-amount" title={stats.mean_pnl ? `${exactPerpetualAmount(stats.mean_pnl.atoms_numerator,account.scales.money_scale)} ${account.identity.base_currency} / ${stats.mean_pnl.completed_cycle_denominator}` : undefined}><div className="metric-label">{labelHelp(text('平均交易損益','Mean trade PnL'),text('淨損益合計除以已平倉交易數，四捨五入至小數點後兩位；精確分數保留在提示。','Total net PnL divided by completed trades, rounded to two decimal places; the exact fraction remains in the tooltip.'))}</div><strong className={`metric-value ${stats.mean_pnl && stats.mean_pnl.completed_cycle_denominator>0?pnlTone(stats.completed_net_realized_atoms):'tone-neutral'}`}>{stats.mean_pnl
-          ? meanPerpetualAmount(stats.mean_pnl.atoms_numerator,stats.mean_pnl.completed_cycle_denominator,account.scales.money_scale) : '—'}</strong> <span className="chart-metadata">{account.identity.base_currency}</span>{!stats.mean_pnl && <span className="chart-metadata">{text('未提供：沒有已平倉交易','Not provided: no completed trades')}</span>}</div>
+          ? groupMoney(meanPerpetualAmount(stats.mean_pnl.atoms_numerator,stats.mean_pnl.completed_cycle_denominator,account.scales.money_scale)) : '—'}</strong> <span className="chart-metadata">{account.identity.base_currency}</span>{!stats.mean_pnl && <span className="chart-metadata">{text('未提供：沒有已平倉交易','Not provided: no completed trades')}</span>}</div>
 
         <div className="metric-card compact" data-testid="trade-report-concentration" title={top ? String(top.selected_cycle_count) + ' / ' + String(top.positive_cycle_count) : 'positive completed cycles: top ceil(20%)'}><div className="metric-label">{labelHelp(text('盈利集中度','Profit concentration'),text('盈利最多的前兩成已平倉盈利交易，占全部盈利的比例；筆數向上取整。','Share of total positive profit earned by the top fifth of completed winning trades, with the count rounded up.')+(top?` ${text('筆數','Trades')}: ${top.selected_cycle_count} / ${top.positive_cycle_count}; ${text('盈利金額','Positive profit')}: ${exactPerpetualAmount(top.selected_positive_atoms,account.scales.money_scale)} / ${exactPerpetualAmount(top.all_positive_atoms,account.scales.money_scale)} ${account.identity.base_currency}.`:''))}</div><strong className="metric-value">{top
           ? nativeNumber(top.fraction,language,'percent')
           : text('未提供','Not provided')}</strong></div>
+        </div>
+        <div className="trade-analysis-panel trade-board-main" style={{order:7}}>
+          <header className="trade-analysis-header"><h4>{text('平均已實現損益','Mean realized PnL')} <small>{currency}</small></h4></header>
+          <Plot className="trade-analysis-plot" useResizeHandler config={plotConfig} data={[{
+            type:'bar',
+            x:[text('盈利','Winning'),text('虧損','Losing')],
+            y:[stats.winning_count ? Number(exactPerpetualAmount(stats.positive_net_realized_atoms,scale))/stats.winning_count : null,
+               stats.losing_count ? Number(exactPerpetualAmount(stats.negative_net_realized_atoms,scale))/stats.losing_count : null],
+            customdata:[stats.winning_count ? amount(stats.positive_net_realized_atoms)+' / '+stats.winning_count : '—',
+                        stats.losing_count ? amount(stats.negative_net_realized_atoms)+' / '+stats.losing_count : '—'],
+            marker:{color:['#7ae0a4','#ff9b8d']},
+            hovertemplate:'%{x}<br>%{y:,.2f}<br>%{customdata}<extra></extra>',
+          }]} layout={makeChartLayout({autosize:true,margin:{l:64,r:20,t:18,b:48}})} />
         </div>
         <PerpetualTradeAnalysisCharts report={report} language={language} onRendered={kind=>{
           if(kind==='outcome') setRenderedOutcome((current:unknown)=>current===report?current:report)
@@ -384,10 +416,11 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
         }} onError={()=>setFailedReport(report)} />
         <div className="trade-analysis-panel trade-board-amount trade-board-main" style={{order:4}}><header className="trade-analysis-header"><h4 data-testid="trade-report-amount-basis">{labelHelp(text('損益金額分佈','PnL amount distribution'),text(`已實現淨損益 ${account.identity.base_currency} 金額分佈，與百分比報酬分開。各柱依下列金額區間排序；完整金額可選取複製。`,`Distribution of net realized ${account.identity.base_currency} amounts, separate from percentage returns. Bars follow the amount ranges below; exact amounts can be selected and copied.`))}</h4></header>
         {report.histogram.length ? <div data-testid="trade-report-histogram"><Plot onInitialized={()=>setRenderedReport(report)} onUpdate={()=>setRenderedReport((current: unknown)=>current === report ? current : report)} onError={()=>setFailedReport(report)} data={[{type:'bar',
-          x:report.histogram.map(bin=>amount(bin.lower_atoms)+' → '+amount(bin.upper_atoms)),y:report.histogram.map(bin=>bin.count),
-          hovertemplate:'%{x}<br>%{y}<extra></extra>'}]}
-          layout={makeChartLayout({autosize:true,xTitle:text(`損益金額區間（${account.identity.base_currency}）`,`PnL amount range (${account.identity.base_currency})`),yTitle:text('已平倉交易數','Completed trade count'),xaxis:{type:'category',showticklabels:false,automargin:true}})}
-          config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'280px'}} />
+          x:report.histogram.map((_,index)=>index),y:report.histogram.map(bin=>bin.count),
+          customdata:report.histogram.map(bin=>amount(bin.lower_atoms)+' → '+amount(bin.upper_atoms)),
+          hovertemplate:text('[%{customdata}]：%{y:,d} 筆<extra></extra>','[%{customdata}]: %{y:,d} trades<extra></extra>')}]}
+          layout={makeChartLayout({autosize:true,xTitle:text(`損益金額區間（${account.identity.base_currency}）`,`PnL amount range (${account.identity.base_currency})`),yTitle:text('已平倉交易數','Completed trade count'),xaxis:{type:'linear',tickmode:'array',tickvals:report.histogram.map((_,i)=>i).filter(i=>i%Math.max(1,Math.ceil(report.histogram.length/4))===0),ticktext:report.histogram.filter((_,i)=>i%Math.max(1,Math.ceil(report.histogram.length/4))===0).map(bin=>groupMoney(displayDecimal(exactPerpetualAmount(bin.lower_atoms,scale)))),automargin:true}})}
+          config={plotConfig} className="trade-analysis-plot" useResizeHandler style={{width:'100%',height:'320px'}} />
           <details data-testid="trade-report-exact-bins"><summary>{text(`查看全部 ${report.histogram.length} 個區間的精確金額`,`View exact amounts for all ${report.histogram.length} bins`)}</summary><dl>{report.histogram.map((bin,index)=><div key={index}><dt>{amount(bin.lower_atoms)} → {amount(bin.upper_atoms)}</dt><dd>{bin.count} {text('筆','trades')}</dd></div>)}</dl></details>
         </div> : null}
         </div>
@@ -471,7 +504,7 @@ export function NativeEquityReportCard({query,account,summaryOnly=false,runId,ca
     title={text("回撤與報酬","Drawdown and returns")}>
     <div data-testid="perpetual-equity-report" style={{minWidth:0,overflowWrap:'anywhere'}}>
       {summaryOnly ? <p>{text('僅保存摘要；請重播所選參數組合以產生估值報告。','Summary only; replay the selected candidate to generate an equity report.')}</p>
-        : query.isFetching ? <p>{text('載入估值報告…','Loading equity report…')}</p>
+        : query.isFetching ? <p className="inline-loading">{text('載入估值報告…','Loading equity report…')}</p>
         : query.error || report && !valid ? <p role="alert" className="page-error" data-testid="equity-report-error">{text("淨值資料未能讀取或通過核對，暫不顯示。","Equity data could not be read or verified; values are not shown.")}</p>
         : valid && !report.available ? <p data-testid="equity-report-unavailable">{text('保存結果尚未提供可核驗的估值分析。','Verified valuation analysis is unavailable for this saved result.')}</p> : null}
       {!query.isFetching && valid && report.available && stats ? <>
@@ -668,7 +701,7 @@ export function NativePricePanel({ runId, candidateId, language, onFill, kind='p
     title={text('價格與成交','Price and fills')} actions={<InfoHint label={text('價格與成交','Price and fills')} body={cash?text('封存原始報價，非策略調整價；點選成交標記查看成交資料。','Sealed raw quotes, not adjusted decision prices; click a fill marker to view the fill.'):text("同一參數組合的已核驗保存來源；點成交標記定位已保存成交。","Verified saved source for this candidate; click a fill marker to locate its saved record.")} />}>
     <div data-testid={prefix+'-price-panel'}>
 
-      {query.isFetching ? <p>{text('載入價格與成交…', 'Loading price and fills…')}</p> : null}
+      {query.isFetching ? <p className="inline-loading">{text('載入價格與成交…', 'Loading price and fills…')}</p> : null}
       {query.error ? <p role="alert" className="page-error" data-testid={prefix+'-price-error'}>{text('價格與成交對照圖暫時無法載入，請稍後重試。','The price and fill comparison could not be loaded; please try again later.')}</p> : null}
 
       {query.data && 'available' in query.data ? <p data-testid={prefix+'-price-unavailable'}>{query.data.reason === 'unsupported_multi_instrument_price_chart'
@@ -858,7 +891,7 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
       {!logAvailable && !seriesQuery.isFetching ? <p className="muted" data-testid="perpetual-log-unavailable">{text('對數刻度不可用：需要所有顯示淨值均為大於零的有效數值。', 'Log scale unavailable: all displayed equity values must be finite and greater than zero.')}</p> : null}
       {benchmark.error ? <p role="alert" className="page-error">{text("帳戶比較資料未通過核對，暫不顯示基準。","Account comparison data failed verification; the benchmark is not shown.")}</p> : null}
       <div data-testid="perpetual-equity-chart">
-        {seriesQuery.isFetching ? <p>{text('載入資金曲線…', 'Loading equity curve…')}</p> : null}
+        {seriesQuery.isFetching ? <p className="inline-loading">{text('載入資金曲線…', 'Loading equity curve…')}</p> : null}
         {seriesQuery.error ? <p className="page-error">{text('無法讀取資金曲線。', 'Unable to load equity curve.')}</p> : null}
         {equitySeries ? <Plot onInitialized={()=>setRenderedSeries(equitySeries)} onUpdate={()=>setRenderedSeries((current: unknown)=>current === equitySeries ? current : equitySeries)} onError={()=>setFailedSeries(equitySeries)} data={pair ? pairedAccountTraces(pair,scales.money_scale,language,benchmarkVisible) : [{ type: 'scatter', mode: 'lines', name: text('帳戶淨值', 'Account equity'), x: equitySeries.x, y: equitySeries.y }]}
           layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:text('帳戶淨值','Account equity') + ' (' + currency + ')',yaxis:{type:displayedScale}})}
@@ -906,7 +939,7 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
           ? text(`最低已實現淨損益格式或範圍無效；最多 ${scales.money_scale} 位小數。`, `Invalid minimum net realized PnL format or range; at most ${scales.money_scale} decimal places.`)
           : text('請輸入有效的 UTC 日期（YYYY-MM-DD）；起日不得晚於迄日。', 'Enter valid UTC dates (YYYY-MM-DD); the from date must not follow the through date.')}</p> : null}
       </> : null}
-      {query.isFetching ? <p>{text('載入中…', 'Loading…')}</p> : null}
+      {query.isFetching ? <p className="inline-loading">{text('載入中…', 'Loading…')}</p> : null}
       {query.error ? <p className="page-error" role="alert" data-testid="perpetual-query-error">{query.error instanceof AppApiError && query.error.code === 'perpetual_query_budget'
         ? text('排序資料量超過上限，請縮小日期、方向、狀態或損益條件後重試。', 'Too many records to sort. Narrow the dates, direction, status or PnL filters and retry.')
         : text('無法核對或讀取這份紀錄，請檢查查詢條件或重新載入。', 'This record could not be verified or loaded; check the query or reload to retry.')}</p> : null}

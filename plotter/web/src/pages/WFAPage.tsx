@@ -142,6 +142,12 @@ type WfaComboGroup = {
   rows: WfaRow[]
 }
 
+function parameterSetKey(combo?: Record<string, unknown>) {
+  return combo && Object.keys(combo).length
+    ? JSON.stringify(Object.keys(combo).sort().map(key => [key, combo[key]]))
+    : null
+}
+
 function comboLabel(combo: Record<string, unknown>, language: Language) {
   const keys = Object.keys(combo || {}).sort()
   if (!keys.length) return uiText(language, 'not_recorded')
@@ -292,7 +298,7 @@ export function WFAPage() {
   const runsQuery = useQuery({
     queryKey: ['wfa-runs'],
     queryFn: api.wfaRuns,
-    staleTime: 10000,
+    staleTime: 60_000,
   })
   const [selectedMetricFamily, setSelectedMetricFamily] = useState<'sharpe' | 'calmar'>('sharpe')
   const [expandedComboKeys, setExpandedComboKeys] = useState<string[]>([])
@@ -310,8 +316,8 @@ export function WFAPage() {
     queryKey: ['wfa-dashboard', runId],
     queryFn: ({ signal }) => api.wfaDashboard(runId, signal),
     enabled: hasResolvedRun,
-    staleTime: 10000,
-    gcTime: 0,
+    staleTime: 60_000,
+    gcTime: 60_000,
   })
   const isReadmeDemoPayload = query.data?.schema_version === 'readme-demo'
   const rows = Array.isArray(query.data?.rows) ? (query.data.rows as WfaRow[]) : []
@@ -445,7 +451,41 @@ export function WFAPage() {
       acceptanceReasons: [],
     }))
   }, [rows, language, query.data?.combo_groups])
-  const chartRows = [...rows].sort((left, right) => Number(left.window_id) - Number(right.window_id))
+  const chartRows = useMemo(() => [...rows].sort((left, right) => Number(left.window_id) - Number(right.window_id)), [query.data?.rows])
+  const parameterStability = useMemo(() => {
+    const groups = new Map<string, { combo: Record<string, unknown>; windows: Set<number> }>()
+    const byRow = new Map<WfaRow, string>()
+    for (const row of chartRows) {
+      const key = parameterSetKey(row.semantic_combo)
+      if (!key || !row.semantic_combo) continue
+      let group = groups.get(key)
+      if (!group) {
+        group = { combo: row.semantic_combo, windows: new Set() }
+        groups.set(key, group)
+      }
+      group.windows.add(row.window_id)
+      byRow.set(row, key)
+    }
+    const sorted = [...groups].sort(([a, left], [b, right]) => right.windows.size - left.windows.size || a.localeCompare(b))
+    return {
+      byRow,
+      dominant: sorted[0],
+      badges: new Map(sorted.map(([key, group], i) => [key, {
+        label: comboLabel(group.combo, language), number: i + 1, tone: i === 0 ? 'main' : String((i - 1) % 3),
+      }])),
+      total: new Set(chartRows.map(row => row.window_id)).size,
+    }
+  }, [chartRows, language])
+  const parameterBadge = (key?: string) => {
+    const badge = key ? parameterStability.badges.get(key) : undefined
+    if (!badge) return '—'
+    const label = mosaic ? t('wfa.anonymousSet').replace('{n}', String(badge.number)) : badge.label
+    return <span className="wfa-param" data-tone={badge.tone} title={label}>{label}</span>
+  }
+  const [dominantKey, dominantSet] = parameterStability.dominant ?? []
+  const savedRetention = dominantKey
+    ? groupedCombos.find(group => parameterSetKey(group.combo) === dominantKey)?.oos_is_ratio
+    : null
   const windowLabel = (windowId: number | string) => wf(`視窗 ${windowId}`, `Window ${windowId}`)
   const windowLabels = chartRows.map((row) => windowLabel(row.window_id))
   const passedReviewCount = groupedCombos.filter((group) => group.accepted).length
@@ -543,6 +583,9 @@ export function WFAPage() {
   const meanOosIsRatio = ratio(meanOos, meanIs)
   const mostSelectedShare = chartRows.length && mostSelectedCombo ? (mostSelectedCombo.selectedWindowCount ?? mostSelectedCombo.rows.length) / chartRows.length : null
   const selectionOutcomes: Array<{ window_id: number; objective: string; status: string; reason?: string | null; candidate_count?: number | null; rankable_count?: number | null; train_start?: string; train_end?: string; test_start?: string; test_end?: string }> = Array.isArray(batchMetadata.selection_outcomes) ? batchMetadata.selection_outcomes : []
+  const searchCounts = new Set([...chartRows.map(row => row.candidate_count), ...selectionOutcomes.map(row => row.candidate_count)]
+    .filter((count): count is number => typeof count === 'number' && Number.isInteger(count) && count >= 0))
+  const counts = searchCounts.size ? [...searchCounts] : [batchMetadata.search_candidate_count].filter(count => Number.isInteger(count) && count >= 0)
   const notExecuted = selectionOutcomes.filter((item) => item.status === 'not_selected')
   const windowStatuses = new Map<number, 'pass' | 'review' | 'unknown'>()
   rows.forEach((row) => {
@@ -597,6 +640,12 @@ export function WFAPage() {
     `依已保存視窗結果：通過 ${passCount}、需檢視 ${reviewCount}、未知 ${unknownCount}；其中 ${skippedWindowCount} 個視窗有未執行目標。`,
     `Saved window results: Pass ${passCount}, Review ${reviewCount}, unknown ${unknownCount}; ${skippedWindowCount} windows have an objective not executed.`,
   )
+  const searchSpace = researchMode === 'fixed_policy_validation' || researchMode === 'fixed_parameter_validation'
+    ? modeLabel
+    : !counts.length ? '—'
+    : counts.length > 1 ? t('wfa.candidateRange').replace('{range}', Math.min(...counts) + '–' + Math.max(...counts))
+    : counts[0] === 0 ? t('wfa.candidateRange').replace('{range}', '0')
+    : t('wfa.searchPerWindow').replace('{n}', String(counts[0]))
   const driftParamKeys = Array.from(
     new Set(
       chartRows.flatMap((row) =>
@@ -618,6 +667,8 @@ export function WFAPage() {
     className="wfa-run-select"
     value={runId}
     placeholder={t('common.select')}
+    loading={runsQuery.isFetching}
+    loadingLabel={t('common.loading.wfa')}
     redactValues mosaic={mosaic}
     options={(runsQuery.data || []).map((run: any) => ({
       value: run.run_id,
@@ -629,15 +680,19 @@ export function WFAPage() {
   if (!runId) {
     return <div className={`page-stack metrics-cosmos wfa-results-page${mosaic ? ' share-mosaic-mode' : ''}`}>
       <SectionCard title={t('wfa.title')}>
-        <div className="selector-shell">{mosaicControl}{runSelector}</div>
-        {runsQuery.isLoading && <div className="muted">{t('common.loading.wfa')}</div>}
+        <div className="selector-shell wfa-selector-controls">{runSelector}{mosaicControl}</div>
+        {runsQuery.isLoading && <div className="inline-loading muted">{t('common.loading.wfa')}</div>}
         {runsQuery.error && <div className="page-error">{wf('無法載入前向分析 (WFA) 資料。', 'Unable to load WFA data.')}</div>}
         {runsQuery.data && runsQuery.data.length === 0 && <MissingState message={t('wfa.noOutputs')} />}
+        <div className="wfa-start-guide">
+          <p>{t('wfa.startGuide')}</p>
+          <Link to="/run-center" className="inline-action-button">{t('commandCenter.openRunCenter')}</Link>
+        </div>
       </SectionCard>
     </div>
   }
   if (runsQuery.isLoading || query.isLoading) {
-    return <div className="page-loading">{t('common.loading.wfa')}</div>
+    return <div className="page-loading" role="status">{t('common.loading.wfa')}</div>
   }
   if (runsQuery.data && runsQuery.data.length === 0) {
     return <MissingState message={t('wfa.noOutputs')} />
@@ -672,59 +727,63 @@ export function WFAPage() {
         }
       >
         <div className="selector-shell">
-          {mosaicControl}
-          <div className="wfa-selector-grid">
-            <div className="wfa-selector-controls">
+          <div className="wfa-selector-controls">
               {runSelector}
-              <div className="control-row">
                 <select
-                  className="text-input"
+                  className="text-input text-input-compact"
+                  aria-label={wf('排名指標', 'Ranking metric')}
                   value={selectedMetricFamily}
                   onChange={(event) => setSelectedMetricFamily(event.target.value as 'sharpe' | 'calmar')}
                 >
                   <option value="sharpe">{wf('夏普率(Sharpe)', 'Sharpe')}</option>
                   <option value="calmar">{wf('卡瑪比率(Calmar)', 'Calmar')}</option>
                 </select>
-              </div>
-            </div>
+              {mosaicControl}
           </div>
           {mosaic ? <p className="muted">{wf('策略設定已遮罩','Strategy settings hidden')}</p> : <StrategyRulesPanel summary={strategySummary} loading={query.isLoading} className="wfa-strategy-summary" collapsible includeTime />}
         </div>
         <div className="wfa-secondary-line">
           <span>{wf('研究模式', 'Research mode')}: {modeLabel}</span>
           <span>{wf('實際視窗', 'Windows')}: {actualWindowCount}</span>
-          <span>{wf('每窗候選數', 'Candidates per window')}: {batchMetadata.search_candidate_count ?? wf('未記錄', 'Not recorded')}</span>
-          <span>{wf('已選參數種類', 'Selected parameter sets')}: {batchMetadata.selected_parameter_set_count ?? wf('未記錄', 'Not recorded')}</span>
           <span>{wf('排名依據', 'Ranking objective')}: {isRollingValidation ? wf('固定策略', 'Fixed policy') : rankingObjective || wf('未記錄', 'Not recorded')}</span>
+        </div>
+        <div className="wfa-consistency">
+          <span>{t('wfa.dominantSet')} {parameterBadge(dominantKey)}</span>
+          {dominantSet && <strong>{t('wfa.stabilityCounts').replace('{same}', String(dominantSet.windows.size))
+            .replace('{total}', String(Math.max(parameterStability.total, Number.isFinite(actualWindowCount) ? actualWindowCount : 0, windowStatuses.size))).replace('{sets}', String(parameterStability.badges.size))}</strong>}
+          <span>{searchSpace}</span>
+          <span>{t('wfa.savedRetention')} <strong title={savedRetention == null ? undefined : String(savedRetention)}>{savedRetention == null ? '—' : formatMetric(savedRetention)}</strong></span>
         </div>
         {intervalRows.length > 0 && <div className="wfa-window-flow" aria-label={wf('各視窗訓練及測試日期', 'Train and test dates by window')}>
           <strong>{wf('訓練 / 測試期間', 'Train / test periods')} · {new Date(intervalMin).toISOString().slice(0, 10)} → {new Date(intervalMax).toISOString().slice(0, 10)}</strong>
           <div><span className="wfa-interval-train">　</span> {wf('訓練', 'Train')}　<span className="wfa-interval-test">　</span> {wf('測試', 'Test')}</div>
-          <table className="data-table"><tbody>{intervalRows.map(({ row, dates, times }) => <tr key={row.window_id}>
+          <table className="data-table"><tbody>{intervalRows.map(({ row, dates, times }) => <tr key={`${row.window_id}-${row.objective || ''}`}>
             <td style={{ width: 80, whiteSpace: 'nowrap' }}>{wf('視窗', 'Window')} {row.window_id}</td>
             <td><div className="wfa-interval-track">
               <span tabIndex={0} role="img" aria-label={`${wf('訓練', 'Train')}: ${dates[0]} → ${dates[1]}`} className="wfa-interval-train" title={`${wf('訓練', 'Train')}: ${dates[0]} → ${dates[1]}`} style={{ left: `${(times[0] - intervalMin) / intervalSpan * 100}%`, width: `${Math.max((times[1] - times[0]) / intervalSpan * 100, 0.4)}%` }} />
               <span tabIndex={0} role="img" aria-label={`${wf('測試', 'Test')}: ${dates[2]} → ${dates[3]}`} className="wfa-interval-test" title={`${wf('測試', 'Test')}: ${dates[2]} → ${dates[3]}`} style={{ left: `${(times[2] - intervalMin) / intervalSpan * 100}%`, width: `${Math.max((times[3] - times[2]) / intervalSpan * 100, 0.4)}%` }} />
             </div></td>
+            <td className="wfa-gantt-parameter">{parameterBadge(parameterStability.byRow.get(row))}</td>
           </tr>)}</tbody></table>
           {intervalRows.length < chartRows.length && <small>{wf('部分視窗缺少有效日期，未顯示。', 'Some windows lack valid dates and are omitted.')}</small>}
         </div>}
         {(chartRows.length > 0 || notExecuted.length > 0) && <div className="wfa-window-flow">
           <strong>{wf('逐窗結果', 'Window results')}</strong>
-          <table className="data-table"><thead><tr>
+          <table className="data-table wfa-window-results"><thead><tr>
             <th>{wf('視窗', 'Window')}</th><th>{wf('訓練 → 測試', 'Train → test')}</th><th>{wf('已選參數', 'Selected parameters')}</th>
-            <th>IS / OOS {metricLabelEn}</th><th>{wf('候選 / 可排名', 'Candidates / rankable')}<InfoHint label={wf('候選 / 可排名', 'Candidates / rankable')} body={wf('候選是本窗運算的組數；可排名是符合條件且排名指標有效的組數。固定策略沒有排名。', 'Candidates are the sets evaluated in this window; rankable sets meet the conditions and have a valid ranking metric. Fixed policies are not ranked.')} /></th><th>{wf('狀態', 'Status')}</th>
+            <th className="wfa-number">IS / OOS {metricLabelEn}</th><th className="wfa-number">{wf('候選 / 可排名', 'Candidates / rankable')}<InfoHint label={wf('候選 / 可排名', 'Candidates / rankable')} body={wf('候選是本窗運算的組數；可排名是符合條件且排名指標有效的組數。固定策略沒有排名。', 'Candidates are the sets evaluated in this window; rankable sets meet the conditions and have a valid ranking metric. Fixed policies are not ranked.')} /></th><th>{wf('狀態', 'Status')}</th>
           </tr></thead><tbody>
             {chartRows.map((row) => <tr key={`selected-${row.window_id}-${row.objective || ''}`}>
               <td>{row.window_id}</td><td>{row.train_start_date?.slice(0, 10) || '—'} → {row.train_end_date?.slice(0, 10) || '—'}<br />{row.test_start_date?.slice(0, 10) || '—'} → {row.test_end_date?.slice(0, 10) || '—'}</td>
-              <td><span className="mosaic-private-text" data-private-strategy>{comboLabel(row.semantic_combo || {}, language)}</span></td><td>{formatMetric(row[isKey])} / {formatMetric(row[oosKey])}</td>
-              <td>{row.candidate_count ?? '—'} / {row.rankable_count ?? '—'}</td>
-              <td>{row.oos_closed_trade_count === 0 ? wf('無平倉交易', 'No closed trades') : row[oosKey] == null ? wf('指標未定義', 'Metric unavailable') : row.review_status === 'Pass' ? t('wfa.pass') : row.review_status === 'Review' ? t('wfa.needsReview') : wf('未記錄', 'Not recorded')}</td>
+              <td>{parameterBadge(parameterStability.byRow.get(row))}</td>
+              <td className="wfa-number"><span className="wfa-is" title={row[isKey] == null ? undefined : String(row[isKey])}>{row[isKey] == null ? '—' : formatMetric(row[isKey])}</span> / <strong title={row[oosKey] == null ? undefined : String(row[oosKey])}>{row[oosKey] == null ? '—' : formatMetric(row[oosKey])}</strong></td>
+              <td className="wfa-number">{row.candidate_count ?? '—'} / {row.rankable_count ?? '—'}</td>
+              <td><span className="wfa-status" data-review={row.review_status === 'Review' && row.oos_closed_trade_count !== 0 && row[oosKey] != null || undefined}>{row.oos_closed_trade_count === 0 ? wf('無平倉交易', 'No closed trades') : row[oosKey] == null ? wf('指標未定義', 'Metric unavailable') : row.review_status === 'Pass' ? t('wfa.pass') : row.review_status === 'Review' ? t('wfa.needsReview') : wf('未記錄', 'Not recorded')}</span></td>
             </tr>)}
             {notExecuted.map((item) => <tr key={`not-selected-${item.window_id}-${item.objective}`}>
               <td>{item.window_id}</td><td>{item.train_start?.slice(0, 10) || '—'} → {item.train_end?.slice(0, 10) || '—'}<br />{item.test_start?.slice(0, 10) || '—'} → {item.test_end?.slice(0, 10) || '—'}</td>
-              <td>—</td><td>—</td><td>{item.candidate_count ?? '—'} / {item.rankable_count ?? '—'}</td>
-              <td>{item.reason === 'no_eligible_candidates' ? wf('沒有合格候選', 'No eligible candidate') : wf('指標不可排名', 'No rankable metric')} ({item.objective})</td>
+              <td>—</td><td className="wfa-number">—</td><td className="wfa-number">{item.candidate_count ?? '—'} / {item.rankable_count ?? '—'}</td>
+              <td><span className="wfa-status">{item.reason === 'no_eligible_candidates' ? wf('沒有合格候選', 'No eligible candidate') : wf('指標不可排名', 'No rankable metric')} ({item.objective})</span></td>
             </tr>)}
           </tbody></table>
         </div>}
@@ -752,7 +811,7 @@ export function WFAPage() {
         <div className="wfa-secondary-line">
           <span>{wfaLabelWithHelp(isRollingValidation ? wf('已驗證策略', 'Validated strategies') : wf('獨立參數組', 'Unique sets'), 'unique_sets')}: {groupedCombos.length}</span>
           <span>{isRollingValidation ? wf('通過策略', 'Passing policies') : wf('通過參數組', 'Passing sets')}: {passedReviewCount}<InfoHint label={wf('通過參數組', 'Passing sets')} body={wf('逐組依既有門檻檢查，不代表整份 WFA 已通過。', 'Each set is checked against existing gates; this is not an overall WFA pass.')} /></span>
-          {!isRollingValidation && <span>{wfaLabelWithHelp(wf('最多次選中', 'Most selected'), 'most_selected_set')}: <span className="mosaic-private-text" data-private-strategy>{mostSelectedCombo?.comboLabel || '—'}</span> ({mostSelectedCombo ? mostSelectedCombo.selectedWindowCount ?? mostSelectedCombo.rows.length : '—'})</span>}
+          {!isRollingValidation && <span>{wfaLabelWithHelp(wf('最多次選中', 'Most selected'), 'most_selected_set')}: <span className="mosaic-private-text" data-private-strategy>{mosaic ? wf('已遮罩', 'Hidden') : mostSelectedCombo?.comboLabel || '—'}</span> ({mostSelectedCombo ? mostSelectedCombo.selectedWindowCount ?? mostSelectedCombo.rows.length : '—'})</span>}
           {!isRollingValidation && <span>{wfaLabelWithHelp(wf('參數穩定度', 'Parameter stability'), 'parameter_stability')}: {formatPercent(mostSelectedShare)}</span>}
           <span>{wf('視窗切分', 'Window sizing')}: {windowSizingLabel}<InfoHint label={windowSizingLabel} body={`${windowSizingBody} ${effectiveWindowText}`} /></span>
           {!isRollingValidation && <span>{wf('候選篩選', 'Candidate filter')}: {selectionConstraintText}<InfoHint label={selectionConstraintText} body={selectionConstraintBody} /></span>}
@@ -889,7 +948,7 @@ export function WFAPage() {
               <th>{wf('視窗', 'Window')}</th><th>{wf('候選參數', 'Parameters')}</th><th>{wf('篩選結果及原因', 'Gate and reasons')}</th>
               <th>{wf('調整次數／門檻', 'Adjustments / minimum')}</th><th>{wf('曝險／門檻', 'Exposure / minimum')}</th><th>{wf('非零回報日／門檻', 'Nonzero days / minimum')}</th><th>{wf('明細', 'Detail')}</th>
             </tr></thead><tbody>{trainingDiagnostics.map((row, index) => <tr key={`${row.window_id}-${index}`}>
-              <td>{row.window_id}</td><td><span className="mosaic-private-text" data-private-strategy>{typeof row.semantic_combo === 'string' ? row.semantic_combo : comboLabel(row.semantic_combo || row.combo || {}, language)}</span></td>
+              <td>{row.window_id}</td><td><span className="mosaic-private-text" data-private-strategy>{mosaic ? wf('已遮罩', 'Hidden') : typeof row.semantic_combo === 'string' ? row.semantic_combo : comboLabel(row.semantic_combo || row.combo || {}, language)}</span></td>
               <td>{row.candidate_viability_pass === true ? wf('符合', 'Eligible') : row.candidate_viability_pass === false ? wf('未符合', 'Not eligible') : '—'} {String(row.candidate_viability_reasons || '').split(';').map((reason) => reason.trim()).filter(Boolean).map((reason) => reviewReasonLabel(reason, language)).join('； ')}</td>
               <td>{row.is_active_rebalance_count ?? '—'} / {selectionConstraintsMetadata.min_is_active_rebalances ?? '—'}</td>
               <td>{formatPercentPrecise(row.is_exposure_ratio)} / {formatPercentPrecise(selectionConstraintsMetadata.min_is_exposure_ratio)}</td>
@@ -1028,7 +1087,7 @@ export function WFAPage() {
                     return (
                       <tr key={window.window_id}>
                         <td>{window.window_id}</td>
-                        <td><span className="mosaic-private-text" data-private-strategy>{comboLabel(window.semantic_combo || {}, language)}</span></td>
+                        <td><span className="mosaic-private-text" data-private-strategy>{mosaic ? wf('已遮罩', 'Hidden') : comboLabel(window.semantic_combo || {}, language)}</span></td>
                         <td>{topWeights || '-'}</td>
                         <td>{topContributions || '-'}</td>
                         <td>{formatPercentPrecise(window.avg_exposure)}</td>
@@ -1073,7 +1132,7 @@ export function WFAPage() {
                     <td>{cluster.cluster_id}</td>
                     <td>{cluster.unique_set_count ?? cluster.size}</td>
                     <td>{cluster.selected_window_count ?? '-'}</td>
-                    <td><span className="mosaic-private-text" data-private-strategy>{comboLabel(cluster.representative_params || {}, language)}</span></td>
+                    <td><span className="mosaic-private-text" data-private-strategy>{mosaic ? wf('已遮罩', 'Hidden') : comboLabel(cluster.representative_params || {}, language)}</span></td>
                     <td>{cluster.mean_oos_sharpe?.toFixed?.(2) ?? '-'}</td>
                     <td>{cluster.mean_oos_calmar?.toFixed?.(2) ?? '-'}</td>
                     <td>{cluster.mean_oos_is_ratio?.toFixed?.(2) ?? '-'}</td>
@@ -1117,7 +1176,7 @@ export function WFAPage() {
                   <Fragment key={group.comboKey}>
                     <tr key={group.comboKey}>
                       <td>
-                        <div className="mosaic-private-text" data-private-strategy>{group.comboLabel}</div>
+                        <div className="mosaic-private-text" data-private-strategy>{mosaic ? wf('已遮罩', 'Hidden') : group.comboLabel}</div>
                       </td>
                       <td>{group.clusterId !== null && group.clusterId !== undefined ? group.clusterId : '-'}</td>
                       <td>{isRollingValidation ? wf('固定策略，沒有排名', 'Fixed policy; no ranking') : selectionEvidenceLabel(group.inclusionReason, language)}</td>

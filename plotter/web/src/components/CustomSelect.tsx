@@ -20,6 +20,8 @@ type CustomSelectProps = {
   wrapLabel?: boolean
   searchable?: boolean
   searchLabel?: string
+  loading?: boolean
+  loadingLabel?: string
 }
 
 export function CustomSelect({
@@ -34,6 +36,8 @@ export function CustomSelect({
   wrapLabel = false,
   searchable = false,
   searchLabel = 'Search',
+  loading = false,
+  loadingLabel = 'Loading…',
 }: CustomSelectProps) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -66,20 +70,21 @@ export function CustomSelect({
         className="custom-select-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={mosaic && redactValues ? undefined : selected?.title}
+        title={mosaic && redactValues ? undefined : selected?.title || selected?.label}
         onClick={() => { if (!open) { onOpen?.(); setSearch('') }; setOpen(!open) }}
       >
-        <span className="custom-select-label" style={wrapLabel?{whiteSpace:'normal',overflow:'visible',textOverflow:'clip',overflowWrap:'anywhere'}:undefined} data-private-strategy={redactValues ? 'identity' : undefined}>
+        <span className={`custom-select-label${wrapLabel ? ' custom-select-wrap' : ''}`} data-private-strategy={redactValues ? 'identity' : undefined}>
           {selected ? (selected.shortLabel || [selected.group, selected.label].filter(Boolean).join(' | ')) : placeholder}
         </span>
         <span className="custom-select-caret">v</span>
       </button>
       {open ? (
         <div className="custom-select-menu" role="listbox">
-          {searchable && <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={search} onChange={event => setSearch(event.target.value)} style={{width:'calc(100% - 1rem)',margin:'.5rem',padding:'.55rem .7rem',color:'var(--text-primary, #fff)',background:'var(--panel-bg, #171717)',border:'1px solid var(--panel-border)',borderRadius:6}} />}
+          {searchable && <input type="search" className="custom-select-search" aria-label={searchLabel} placeholder={searchLabel} value={search} onChange={event => setSearch(event.target.value)} />}
+          {loading && !visible.length && <div className="custom-select-loading inline-loading" role="status">{loadingLabel}</div>}
           {visible.map((option, index) => (
             <div key={option.value}>
-            {option.group && option.group !== visible[index - 1]?.group && <div className={redactValues ? 'mosaic-private-text' : undefined} data-private-strategy={redactValues ? 'identity' : undefined} style={{padding:'.55rem .8rem .2rem',color:'var(--gold, #c5a76c)',fontSize:'.82rem'}}>{option.group}</div>}
+            {option.group && option.group !== visible[index - 1]?.group && <div className={`custom-select-group${redactValues ? ' mosaic-private-text' : ''}`} data-private-strategy={redactValues ? 'identity' : undefined}>{option.group}</div>}
             <button
               type="button"
               key={option.value}

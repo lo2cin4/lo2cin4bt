@@ -3,7 +3,7 @@
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url("/fonts/shippori-mincho/ShipporiMincho-Regular.ttf") format("truetype");
+  src: url("/fonts/shippori-mincho/ShipporiMincho-Regular.woff2") format("woff2");
 }
 
 @font-face {
@@ -11,7 +11,7 @@
   font-style: normal;
   font-weight: 500 600;
   font-display: swap;
-  src: url("/fonts/shippori-mincho/ShipporiMincho-Medium.ttf") format("truetype");
+  src: url("/fonts/shippori-mincho/ShipporiMincho-Medium.woff2") format("woff2");
 }
 
 @font-face {
@@ -19,5 +19,5 @@
   font-style: normal;
   font-weight: 700 900;
   font-display: swap;
-  src: url("/fonts/shippori-mincho/ShipporiMincho-Bold.ttf") format("truetype");
+  src: url("/fonts/shippori-mincho/ShipporiMincho-Bold.woff2") format("woff2");
 }

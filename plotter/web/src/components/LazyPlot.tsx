@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { ComponentType } from 'react'
 
 export function privateTradeRows(rows: any[], mosaic: boolean, universe?: string[]) {
@@ -22,8 +22,9 @@ function resolvePlotlyComponent(module: any): ComponentType<any> {
   return candidate as ComponentType<any>
 }
 
+let plotlyRequest: Promise<{ default: ComponentType<any> }> | undefined
 const loadPlotlyChart = () =>
-  import('./plotlyBundle').then((module) => ({
+  plotlyRequest ??= import('./plotlyBundle').then((module) => ({
     default: resolvePlotlyComponent(module),
   }))
 
@@ -33,10 +34,28 @@ export function preloadPlotly() {
   void loadPlotlyChart()
 }
 
-export function Plot(props: any) {
-  return (
-    <Suspense fallback={<div className="chart-loading" />}>
-      <PlotlyChart {...props} />
-    </Suspense>
-  )
+export function Plot({ defer = false, ...props }: any) {
+  const slot = useRef<HTMLDivElement>(null)
+  const delayed = defer || props.className === 'trade-analysis-plot'
+  const capture = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('captureScreenshot') === '1'
+  const [visible, setVisible] = useState(() => !delayed || capture || typeof IntersectionObserver === 'undefined')
+
+  useEffect(() => {
+    if (visible || !slot.current) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '200px' })
+    observer.observe(slot.current)
+    return () => observer.disconnect()
+  }, [visible])
+
+  const style = delayed ? { ...props.style, height: '320px' } : props.style
+  const pending = <div className="chart-loading" style={{height: style?.height}} />
+  const chart = <Suspense fallback={pending}><PlotlyChart {...props} style={style} /></Suspense>
+  return delayed ? <div ref={slot} className="trade-plot-slot" style={{height:style.height}}>
+    {visible || capture ? chart : pending}
+  </div> : chart
 }

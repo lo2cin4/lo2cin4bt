@@ -314,7 +314,7 @@ function ExecutedMatrixTradeSummary({runId,row,zh,resultType}:{runId:string;row:
   const noCompletedTrades = <>— <InfoHint label={zh?'勝率與獲利因子':'Win rate and profit factor'} body={zh?'沒有已平倉交易，勝率及獲利因子暫不適用。':'There are no completed trades; win rate and profit factor do not apply yet.'} /></>
   if(cash){
     if(ready)return count===0 ? noCompletedTrades : <>{formatPercentMetric(win)} / {formatMetric(pf)}</>
-    if(query.isFetching || overview.isFetching || analysis.isFetching)return <>{zh?'載入交易統計…':'Loading trade statistics…'}</>
+    if(query.isFetching || overview.isFetching || analysis.isFetching)return <span className="inline-loading">{zh?'載入交易統計…':'Loading trade statistics…'}</span>
     const values=cashCycleValues(detail,overview.data,analysis.data,runId,row.backtest_id)
     if(query.error || overview.error || analysis.error || !values)return <>{zh?'交易統計暫不可用':'Trade statistics are unavailable'}</>
     if(values.count===0)return noCompletedTrades
@@ -323,7 +323,7 @@ function ExecutedMatrixTradeSummary({runId,row,zh,resultType}:{runId:string;row:
   if(!perpetual)return row.win_rate==null && row.profit_factor==null
     ? <>{zh?'回測詳情查看交易品質':'See backtest detail for trade quality'}</>
     : <>{formatPercentMetric(row.win_rate)} / {formatMetric(row.profit_factor)}</>
-  if(query.isFetching)return <>{zh?'載入交易統計…':'Loading trade statistics…'}</>
+  if(query.isFetching)return <span className="inline-loading">{zh?'載入交易統計…':'Loading trade statistics…'}</span>
   const summary=detail?.run_id===runId && detail?.backtest_id===row.backtest_id && detail?.result_type==='usdt_perpetual'
     ? detail.summary?.trade_summary : null
   if(query.error || !summary?.available)return <>{zh?'交易統計暫不可用':'Trade statistics are unavailable'}</>
@@ -347,6 +347,7 @@ function requiresParameterTable(payload?: HeatmapPayload): boolean {
 }
 
 const MATRIX_QUERY_OPTS = { staleTime: 60000, gcTime: 0, retry: false } as const
+const MATRIX_RESULTS_QUERY = { ...MATRIX_QUERY_OPTS, gcTime: MATRIX_QUERY_OPTS.staleTime } as const
 
 function chooseMatrixObjective(payload: HeatmapPayload, preferred: string): string {
   const objectives = payload.objectives || []
@@ -411,8 +412,32 @@ export function ParameterMatrixPage() {
   const [previewPayload, setPreviewPayload] = useState<HeatmapPayload | null>(null)
   const [templateName, setTemplateName] = useState('')
   const [selectedTemplateName, setSelectedTemplateName] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [gateDraft, setGateDraft] = useState<AcceptanceConfig>({})
   const [rankingDraft, setRankingDraft] = useState<RankingConfig>({})
+
+  useEffect(() => {
+    if (!window.matchMedia('(min-width: 1201px)').matches) return
+    const root = document.documentElement
+    if (root.hasAttribute('data-overview-font-ready')) return
+    const face = '700 1em "Shippori Mincho"'
+    if (document.fonts.check(face, 'lo2cin4bt')) {
+      root.setAttribute('data-overview-font-ready', '')
+      return
+    }
+    let loadFrame = 0
+    const paintFrame = requestAnimationFrame(() => {
+      loadFrame = requestAnimationFrame(() => {
+        void document.fonts.load(face, 'lo2cin4bt').then(() => {
+          root.setAttribute('data-overview-font-ready', '')
+        }).catch(() => { /* Retain the system UI fallback. */ })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(paintFrame)
+      cancelAnimationFrame(loadFrame)
+    }
+  }, [])
 
   useEffect(() => {
     preloadPlotly()
@@ -420,8 +445,8 @@ export function ParameterMatrixPage() {
 
   useEffect(() => { if (runId && runId !== selectedMetricsRunId) setSelectedMetricsRunId(runId) }, [runId, selectedMetricsRunId, setSelectedMetricsRunId])
 
-  const query = useQuery({ queryKey: ['parameter-heatmap', runId, 'basic'], queryFn: ({ signal }) => api.parameterMatrix(runId, 'basic', signal), enabled: hasResolvedRun, ...MATRIX_QUERY_OPTS })
-  const fullQuery = useQuery({ queryKey: ['parameter-heatmap', runId, 'full'], queryFn: ({ signal }) => api.parameterMatrix(runId, 'full', signal), enabled: Boolean(hasResolvedRun && query.data?.run_id === runId), ...MATRIX_QUERY_OPTS })
+  const query = useQuery({ queryKey: ['parameter-heatmap', runId, 'basic'], queryFn: ({ signal }) => api.parameterMatrix(runId, 'basic', signal), enabled: hasResolvedRun, ...MATRIX_RESULTS_QUERY })
+  const fullQuery = useQuery({ queryKey: ['parameter-heatmap', runId, 'full'], queryFn: ({ signal }) => api.parameterMatrix(runId, 'full', signal), enabled: Boolean(hasResolvedRun && query.data?.run_id === runId), ...MATRIX_RESULTS_QUERY })
   const detailQuery = useQuery({
     queryKey: ['parameter-matrix-candidate-detail', runId, detailCandidateId],
     queryFn: ({ signal }) => api.parameterMatrixCandidateDetail(runId, detailCandidateId, signal),
@@ -617,7 +642,9 @@ export function ParameterMatrixPage() {
   const sourceExplanation = derivedFromExistingResults
     ? pm('此摘要與研究指標涵蓋全部已保存結果；表格及熱圖依已套用條件顯示，不是即時自適應搜尋。', 'This summary and research metrics cover all saved results; the table and heatmap reflect applied conditions, not a live adaptive search.')
     : ''
-  const warningText = (payload?.study_summary?.warnings || []).map((item) => dl(item)).join(' | ')
+  const warningText = (payload?.study_summary?.warnings || [])
+    .filter(item => item !== 'study_summary_derived_from_existing_results')
+    .map(item => dl(item)).join(' | ')
   const freeParamCount = payload?.param_axes?.length || 0
   const searchBasisLabel = derivedFromExistingResults ? pm('保存結果', 'Saved results') : pm('即時自適應搜尋', 'Live Adaptive Search')
   const searchBasisHelp = derivedFromExistingResults
@@ -751,14 +778,22 @@ export function ParameterMatrixPage() {
     setReviewRulesFeedback(pm('已將進階檢視規則重設為本次回測的預設值。', 'Advanced review rules were reset to this run\'s defaults.'))
   }
 
-  const candidateDetailPanel = (<div className="research-side-panel">
+  const detailMetrics = (row: Record<string, unknown>) => <dl className="craft-values">
+    {[...new Set([objective, 'total_return', 'cagr', 'max_drawdown'])].map(key => <div key={key}>
+      <dt>{dl(key)}</dt>
+      <dd className={metricTone(key,row[key])} title={row[key] == null ? undefined : String(row[key])}>{PERCENT_OBJECTIVES.has(key) ? formatPercentMetric(row[key]) : formatMetric(row[key])}</dd>
+    </div>)}
+  </dl>
+
+  const candidateDetailPanel = (<div className="research-side-panel" key={detailCandidateId}>
               <div className="research-side-title">{pm("所選組合明細", "Selected candidate details")} <button className="inline-action-button" onClick={closeCandidateDetail}>{pm('關閉','Close')}</button></div>
-              {comparisonDetailCandidate && <><p className="research-side-copy">{pm('參數','Parameters')}: {mosaic ? pm('已遮罩','Hidden') : formatParams((comparisonDetailCandidate.params || comparisonDetailCandidate.semantic_combo || {}) as Record<string,unknown>)}</p><div className="matrix-saved-roles">{comparisonDetailCandidate.roles.length ? roleEvidence(comparisonDetailCandidate.roles) : pm('未提供保存角色','No saved roles provided')}</div><details className="matrix-candidate-source"><summary>{pm('參數、角色與原始紀錄','Parameters, roles and original records')}</summary><pre className="research-detail-json">{mosaic ? pm('已遮罩','Hidden') : JSON.stringify(comparisonDetailCandidate,null,2)}</pre></details></>}
+              <button className="inline-action-button craft-backtest-link" onClick={() => navigate({to:'/metrics/backtests',search:{runId,backtestId:detailCandidateId}})}>{pm('查看單一候選回測 →','View candidate backtest →')}</button>
+              {comparisonDetailCandidate && <>{detailMetrics(comparisonDetailCandidate)}<p className="research-side-copy">{pm('參數','Parameters')}: {mosaic ? pm('已遮罩','Hidden') : formatParams((comparisonDetailCandidate.params || comparisonDetailCandidate.semantic_combo || {}) as Record<string,unknown>)}</p><div className="matrix-saved-roles">{comparisonDetailCandidate.roles.length ? roleEvidence(comparisonDetailCandidate.roles) : pm('未提供保存角色','No saved roles provided')}</div><details className="matrix-candidate-source"><summary>{pm('參數、角色與原始紀錄','Parameters, roles and original records')}</summary><pre className="research-detail-json">{mosaic ? pm('已遮罩','Hidden') : JSON.stringify(comparisonDetailCandidate,null,2)}</pre></details></>}
 
               {!detailCandidateId ? (
                 <div className="research-side-copy">{pm("從組合清單選擇明細；參數矩陣會保留在畫面上。", "Select Details in the comparison list; the parameter matrix stays visible.")}</div>
               ) : detailQuery.isLoading ? (
-                <div className="research-side-copy">{mosaic ? pm('正在載入核對紀錄…','Loading verification records…') : pm(`正在載入 ${detailCandidateId} 的完整核對紀錄…`, `Loading complete verification records for ${detailCandidateId}…`)}</div>
+                <div className="inline-loading research-side-copy">{mosaic ? pm('正在載入核對紀錄…','Loading verification records…') : pm(`正在載入 ${detailCandidateId} 的完整核對紀錄…`, `Loading complete verification records for ${detailCandidateId}…`)}</div>
               ) : detailQuery.error ? (
                 <div className="research-side-copy">
                   <div>{pm("逐根 K 線詳情暫時不可用；參數矩陣未受影響。", 'Candidate detail is unavailable; the parameter matrix is unchanged.')}</div>
@@ -825,7 +860,7 @@ export function ParameterMatrixPage() {
               ) : null}
             </div>)
 
-  if (hasResolvedRun && query.isLoading) return <div className="page-loading">{t('common.loading.parameterMatrix')}</div>
+  if (hasResolvedRun && query.isLoading) return <div className="page-loading" role="status">{t('common.loading.parameterMatrix')}</div>
   if (!runId) return <MissingState message={t('parameterMatrix.selectMetricsFirst')} />
   if (query.error || fullQuery.error || !identitiesMatch) return <div className="page-stack"><MissingState message={t('parameterMatrix.noMatrix')} /><button className="inline-action-button shortlist-action-button" onClick={() => { query.refetch(); fullQuery.refetch() }}>{pm('重試', 'Retry')}</button></div>
   if (!payload) return <div className="page-error">{pm('無法載入參數研究資料。', 'Unable to load parameter research data.')}</div>
@@ -834,12 +869,7 @@ export function ParameterMatrixPage() {
   }
   if ((payload.param_axes || []).length < 2 && !isTableOnlyParameterReview) return <MissingState message={t('parameterMatrix.notEnoughParams')} />
 
-  const matrixHeaderActions = <><span className="matrix-inline-counts">{pm(`${payload.rows.length}組結果 · ${freeParamCount}個參數`,`${payload.rows.length} results · ${freeParamCount} parameters`)}</span><InfoHint label={pm('結果範圍','Result scope')} body={parameterExecutionSummary(payload,language)+' '+sourceExplanation+' '+summaryCopy} /></>
-  return (
-    <div className={`page-stack matrix-results-page${derivedFromExistingResults ? ' matrix-completed' : ''}`}>
-      {!!warningText && <div className="research-warning-banner" role="status" style={{padding:'8px 12px'}}>{warningText}</div>}
-
-      {hasResearchCapability && <section className="matrix-filter-strip" aria-label={pm('篩選參數組合','Filter candidates')}>
+  const filterDrawer = hasResearchCapability && <section id="matrix-thresholds" className="matrix-filter-strip metrics-thresholds" hidden={!filtersOpen} {...(!filtersOpen && {inert:''})} aria-label={pm('篩選參數組合','Filter candidates')}>
         <div className="kpi-panel-title">{pm('篩選參數組合','Filter candidates')} <InfoHint label={pm('篩選參數組合','Filter candidates')} body={pm('依條件標示及選入已保存的參數組合，不改變策略買賣；缺資料不算達標。','Marks and selects saved parameter candidates; does not change trading rules. Missing data does not pass.')} /></div>
         <fieldset disabled={enrichmentPending}><legend>{pm('篩選參數組合','Filter candidates')}</legend><div className="matrix-rule-fields"><label className="advanced-rule-field">
               <span>{tradeGateLabels.min_profit_factor}</span>
@@ -882,24 +912,47 @@ export function ParameterMatrixPage() {
                 {previewMutation.isPending ? pm('套用中...', 'Applying...') : pm('套用', 'Apply')}
               </button>{hasAppliedGate && <button className="ghost-button shortlist-toolbar-button" onClick={()=>setShowAllResults(value=>!value)}>{showAllResults ? pm('顯示符合條件','Show matching') : pm('顯示全部','Show all')}</button>}</div>
         {enabledGateChips.length>0 && <div className="matrix-enabled-rules">{enabledGateChips.map(chip=><span key={chip}>{chip}</span>)}</div>}
-        {reviewRulesFeedback ? <div className="research-advanced-feedback">{reviewRulesFeedback}</div> : null}
-      </section>}
+
+      </section>
+
+  const matrixHeaderActions = <div className="inline-actions matrix-heading">
+    {derivedFromExistingResults && <span className="mini-badge">{dl('study_summary_derived_from_existing_results')}</span>}
+    <span className="matrix-inline-counts">{pm(`${payload.rows.length}組結果 · ${freeParamCount}個參數`,`${payload.rows.length} results · ${freeParamCount} parameters`)}</span>
+    {hasResearchCapability && <>
+      <button type="button" className="ghost-button" aria-expanded={filtersOpen} aria-controls="matrix-thresholds" onClick={() => setFiltersOpen(open => !open)}>
+        {pm('篩選條件','Filters')}{enabledGateChips.length > 0 && <span className="metrics-filter-count"> ({enabledGateChips.length})</span>}
+      </button>
+      {hasAppliedGate && <button type="button" className="ghost-button" disabled={previewMutation.isPending || enrichmentPending} onClick={() => {
+        const acceptance = {...gateDraft, min_profit_factor:null, min_win_rate:null, min_trade_count:null, max_drawdown_floor:null}
+        setGateDraft(acceptance)
+        previewMutation.mutate({acceptance})
+      }}>{pm('清除篩選','Clear filters')}</button>}
+    </>}
+    <InfoHint label={pm('結果範圍','Result scope')} body={parameterExecutionSummary(payload,language)+' '+sourceExplanation+' '+summaryCopy} />
+  </div>
+  return (
+    <div className={`page-stack matrix-results-page${derivedFromExistingResults ? ' matrix-completed' : ''}`}>
+      {!!warningText && <div className="research-warning-banner" role="status" style={{padding:'8px 12px'}}>{warningText}</div>}
+
+      {reviewRulesFeedback && <p className="research-advanced-feedback" role="status">{reviewRulesFeedback}</p>}
       {!isTableOnlyParameterReview && (
       <SectionCard captureId="parameter_matrix" title={pm('參數矩陣','Parameter matrix')} actions={matrixHeaderActions}>
+        {filterDrawer}
         <div className="research-heatmap-layout" style={showHeatmapSidebar ? undefined : { gridTemplateColumns: 'minmax(0, 1fr)' }}>
           <div className="research-heatmap-main">
             <div className="matrix-primary-controls">
               <label className="research-control-card"><div className="research-control-label">{pm('格內顯示', 'Cell metric')}</div><select className="text-input" value={objective} onChange={(event) => {objectiveSelection.current={runId,manual:true};setObjective(event.target.value)}}>{enrichmentPending && !(payload.objectives || []).includes(objective) && <option value={objective}>{dl(objective)}</option>}{(payload.objectives || []).map((item) => <option key={item} value={item}>{dl(item)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">X {pm('軸', 'Axis')}</div><select className="text-input" value={xAxis} onChange={(event) => setXAxis(event.target.value)}>{(payload.param_axes || []).map((axis) => <option key={axis} value={axis}>{axisLabel(axis)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">Y {pm('軸', 'Axis')}</div><select className="text-input" value={yAxis} onChange={(event) => setYAxis(event.target.value)}>{(payload.param_axes || []).map((axis) => <option key={axis} value={axis}>{axisLabel(axis)}</option>)}</select></label>
-            </div>
-            <details className="matrix-methods matrix-chart-settings" data-testid="matrix-chart-settings"><summary>{pm('圖表設定','Chart settings')}</summary><div className="research-control-grid">
+              <details className="matrix-methods matrix-chart-settings" data-testid="matrix-chart-settings"><summary>{pm('圖表設定','Chart settings')}</summary><div className="research-control-grid">
               {(payload.param_axes || []).some(axis=>axis!==xAxis && axis!==yAxis) && <label className="research-control-card"><div className="research-control-label">{pm('其餘參數', 'Other parameters')}</div><select className="text-input" value={reductionMode} onChange={(event) => setReductionMode(event.target.value)}>{(payload.reduction_modes || []).map((mode) => <option key={mode} value={mode}>{dl(mode)}</option>)}</select></label>}
               <label className="research-control-card"><div className="research-control-label">{pm('聚合方式', 'Aggregation')}</div><select className="text-input" value={aggregation} onChange={(event) => setAggregation(event.target.value)}>{(payload.aggregation_modes || []).map((mode) => <option key={mode} value={mode}>{dl(mode)}</option>)}</select></label>
               <label className="research-control-card"><div className="research-control-label">{pm('顯示方式', 'View Mode')}</div><select className="text-input" value={viewMode} onChange={(event) => setViewMode(event.target.value as 'heatmap' | 'contour')}><option value="heatmap">{pm('熱圖', 'Heatmap')}</option><option value="contour">{pm('等高線', 'Contour')}</option></select></label>
               {(payload.search_source_options || []).filter(option=>option.id!=='accepted_candidates').length>1 && <label className="research-control-card research-control-card-wide"><div className="research-control-label">{pm('搜尋來源', 'Search Source')}</div><select className="text-input" value={searchSource} onChange={(event) => setSearchSource(event.target.value)}>{(payload.search_source_options || []).filter(option=>option.id!=='accepted_candidates').map((option) => <option key={option.id} value={option.id}>{dl(option.id || option.label)}</option>)}</select><div className="research-control-helper">{searchSourceCopy(searchSource, language)}</div></label>}
             </div></details>
-            {resultPending ? <div className="page-loading">{t('common.loading.parameterMatrix')}</div> : hasPlottableHeatmapValues ? (
+            </div>
+
+            {resultPending ? <div className="page-loading" role="status">{t('common.loading.parameterMatrix')}</div> : hasPlottableHeatmapValues ? (
             <Plot
               data={[
                 viewMode === 'contour'
@@ -916,7 +969,7 @@ export function ParameterMatrixPage() {
               config={plotConfig}
               className="plot-card"
               useResizeHandler
-              style={{ width: '100%', height: '420px' }}
+              style={{ width: '100%', height: '360px' }}
               onClick={(event: any) => {
                 const point = event?.points?.[0]
                 if (!point) return
@@ -932,13 +985,12 @@ export function ParameterMatrixPage() {
             {(payload.param_axes || []).some(axis=>axis!==xAxis && axis!==yAxis) && <div className="research-side-panel"><div className="research-side-title">{pm('其餘參數','Other parameters')} <InfoHint label={pm('固定參數','Fixed parameters')} body={describeReductionMode(reductionMode,language)} /></div><div className="research-filter-stack">
               {(payload.param_axes || []).filter(axis=>axis!==xAxis && axis!==yAxis).map(axis=><label key={axis} className="research-filter-label"><span>{axisLabel(axis)}</span><select className="text-input" value={reductionMode==='fixed'?(fixedParams[axis] || ''):(effectiveFixedParams[axis] || '')} onChange={event=>{setFixedParams(current=>({...current,[axis]:event.target.value}));setPage(1)}} disabled={reductionMode!=='fixed'}><option value="">{pm('全部數值','All values')}</option>{(payload.axis_values?.[axis] || []).map(value=><option key={String(value)} value={String(value)}>{mosaic ? pm('已遮罩','Hidden') : String(value)}</option>)}</select></label>)}
             </div></div>}
-            {selectedCellRow ? <div className="research-side-panel matrix-selected"><div className="research-side-title">{pm('所選組合','Selected candidate')}</div>
+            {selectedCellRow ? <div className="research-side-panel matrix-selected" key={selectedCellRow.backtest_id}><div className="research-side-title">{pm('所選組合明細','Selected candidate details')}</div>
               <p className="matrix-selected-params mosaic-private-text" data-private-strategy>{formatParams(selectedCellRow.params)}</p>
               {selectedCellRows.length>1 && <select className="text-input" value={selectedCellBacktestId} onChange={event=>setSelectedCellBacktestId(event.target.value)}>{selectedCellRows.map((row,index)=><option key={row.backtest_id} value={row.backtest_id}>{mosaic ? `${pm("組合","Candidate")} ${index+1}` : row.label}</option>)}</select>}
-              <div className="matrix-selected-metric"><span>{dl(objective)}</span><strong>{PERCENT_OBJECTIVES.has(objective)?formatPercentMetric(selectedCellRow[objective as keyof HeatmapRow]):formatMetric(selectedCellRow[objective as keyof HeatmapRow])}</strong></div>
-              <div className="candidate-strip-values"><span>{pm('總報酬','Total return')} {formatPercentMetric(selectedCellRow.total_return)}</span>{asNumber(selectedCellRow.cagr)!==null && <span>{dl('cagr')} {formatPercentMetric(selectedCellRow.cagr)}</span>}{asNumber(selectedCellRow.max_drawdown)!==null && <span>{dl('max_drawdown')} {formatPercentMetric(selectedCellRow.max_drawdown)}</span>}</div>
+              {detailMetrics(selectedCellRow as unknown as Record<string, unknown>)}
               {roleEvidence(selectedCandidateRoles)}
-              <div className="candidate-actions"><button className="inline-action-button" onClick={()=>openCandidateDetail(selectedCellRow.backtest_id)}>{pm('明細','Details')}</button><button className="inline-action-button" onClick={()=>navigate({to:'/metrics/backtests',search:{runId,backtestId:selectedCellRow.backtest_id}})}>{pm('回測','Backtest')}</button></div>
+              <div className="candidate-actions"><button className="inline-action-button" onClick={()=>openCandidateDetail(selectedCellRow.backtest_id)}>{pm('明細','Details')}</button><button className="inline-action-button" onClick={()=>navigate({to:'/metrics/backtests',search:{runId,backtestId:selectedCellRow.backtest_id}})}>{pm('查看單一候選回測 →','View candidate backtest →')}</button></div>
             </div> : hasPlottableHeatmapValues ? <p className="helper-text">{pm('點選格子查看結果','Select a cell to view its result')}</p> : null}
           </aside> : null}
         </div>
@@ -946,25 +998,28 @@ export function ParameterMatrixPage() {
       </SectionCard>
       )}
 
-      {resultPending ? <div className="page-loading">{t('common.loading.parameterMatrix')}</div> : <SectionCard title={pm('組合比較','Candidate comparison')} actions={<div className="inline-actions">{isTableOnlyParameterReview?matrixHeaderActions:null}{meaningfulShortlist && <div className="candidate-actions"><button className="inline-action-button" aria-pressed={comparisonFilter==='all'} onClick={()=>setComparisonFilter('all')}>{pm('全部','All')}</button><button className="inline-action-button" aria-pressed={comparisonFilter==='selected'} onClick={()=>setComparisonFilter('selected')}>{pm('已選','Selected')}</button></div>}<select aria-label={pm('每頁列數','Rows per page')} className="text-input text-input-compact" value={pageSize} onChange={event=>{setPageSize(Number(event.target.value));setPage(1)}}>{[10,20,50].map(size=><option key={size} value={size}>{pm(`每頁${size}列`,`${size} per page`)}</option>)}</select></div>}>
-        <div className="matrix-comparison-scroll"><table className="data-table matrix-comparison-table" data-testid="matrix-comparison"><thead><tr>
-          <th>{pm('參數','Parameters')}</th><th aria-sort={comparisonDirection==='desc'?'descending':'ascending'}><button className="matrix-sort-button" onClick={()=>setComparisonDirection(current=>current==='desc'?'asc':'desc')}>{dl(objective)} <span aria-hidden="true">{comparisonDirection==='desc'?'▼':'▲'}</span></button> <InfoHint label={pm('比較尺度','Comparison scale')} body={pm('全清單共用零基準與尺度；負值向左，缺值不畫條。排序不改保存排名。','All displayed candidates share one zero baseline and scale. Negative values extend left; missing values have no bar. Sorting does not change saved rank.')} /></th>
-          <th>{dl('total_return')}</th><th>{tradeQualityLabel}</th>{portfolioIntervals && <th>{pm('調倉次數','Rebalance count')}</th>}<th>{pm('操作','Actions')}</th>
+      {resultPending ? <div className="page-loading" role="status">{t('common.loading.parameterMatrix')}</div> : <SectionCard title={pm('組合比較','Candidate comparison')} actions={<div className="inline-actions">{isTableOnlyParameterReview?matrixHeaderActions:null}{meaningfulShortlist && <div className="candidate-actions"><button className="inline-action-button" aria-pressed={comparisonFilter==='all'} onClick={()=>setComparisonFilter('all')}>{pm('全部','All')}</button><button className="inline-action-button" aria-pressed={comparisonFilter==='selected'} onClick={()=>setComparisonFilter('selected')}>{pm('已選','Selected')}</button></div>}<select aria-label={pm('每頁列數','Rows per page')} className="text-input text-input-compact" value={pageSize} onChange={event=>{setPageSize(Number(event.target.value));setPage(1)}}>{[10,20,50].map(size=><option key={size} value={size}>{pm(`每頁${size}列`,`${size} per page`)}</option>)}</select></div>}>
+        {isTableOnlyParameterReview && filterDrawer}
+        <p className="mobile-table-hint">{t('common.scrollTable')}</p>
+        <div className="matrix-comparison-scroll" role="region" aria-label={pm('組合比較','Candidate comparison')} tabIndex={0}><table className="data-table matrix-comparison-table craft-table" data-testid="matrix-comparison"><thead><tr>
+          <th>{pm('參數','Parameters')}</th><th aria-sort={comparisonDirection==='desc'?'descending':'ascending'}><button className="matrix-sort-button" onClick={()=>setComparisonDirection(current=>current==='desc'?'asc':'desc')}>{dl(objective)} <span className="table-sort-indicator" key={comparisonDirection} aria-hidden="true">{comparisonDirection === 'asc' ? '▲' : '▼'}</span></button> <InfoHint label={pm('比較尺度','Comparison scale')} body={pm('全清單共用零基準與尺度；負值向左，缺值不畫條。排序不改保存排名。','All displayed candidates share one zero baseline and scale. Negative values extend left; missing values have no bar. Sorting does not change saved rank.')} /></th>
+          <th>{dl('total_return')}</th><th>{dl('max_drawdown')}</th><th>{tradeQualityLabel}</th>{portfolioIntervals && <th>{pm('調倉次數','Rebalance count')}</th>}<th>{pm('操作','Actions')}</th>
         </tr></thead><tbody>{comparisonPageRows.map(row=>{
           const value=comparisonNumber(row[objective]),bar=comparisonScale.bar(value),params=(row.params || row.semantic_combo || {}) as Record<string,unknown>
           return <tr key={row.backtest_id} className={row.backtest_id===selectedCellRow?.backtest_id || row.backtest_id===detailCandidateId?'matrix-comparison-selected':''}>
-            <td><span className="mosaic-private-text" data-private-strategy title={mosaic ? undefined : row.backtest_id}>{formatParams(params)}</span><div className="matrix-role-tags">{Array.from(new Set(row.roles.map(role=>role.representative_type).filter((kind):kind is string=>typeof kind==='string' && !!kind))).map(kind=><span key={kind}>{displayRepresentativeType(kind,language)}</span>)}</div></td>
-            <td><div className="matrix-comparison-value"><strong className={metricTone(objective,value)}>{PERCENT_OBJECTIVES.has(objective)?formatPercentMetric(value):formatMetric(value)}</strong>{bar && <span className="matrix-comparison-track" aria-hidden="true"><i className="matrix-comparison-zero" style={{left:comparisonScale.zero+'%'}}/><i className={`matrix-comparison-fill ${metricTone(objective,value)}`} style={{left:bar.left+'%',width:bar.width+'%'}}/></span>}</div></td>
-            <td className={metricTone('total_return',row.total_return)}>{formatPercentMetric(row.total_return)}</td>
+            <td><span className="mosaic-private-text" data-private-strategy title={mosaic ? undefined : row.backtest_id}>{Object.keys(params).length ? Object.entries(params).map(([key,value]) => <span className="matrix-param" key={key}><small>{key}</small> {String(value)}</span>) : '—'}</span><div className="matrix-role-tags">{Array.from(new Set(row.roles.map(role=>role.representative_type).filter((kind):kind is string=>typeof kind==='string' && !!kind))).map(kind=><span key={kind}>{displayRepresentativeType(kind,language)}</span>)}</div></td>
+            <td><div className="matrix-comparison-value"><strong className={`craft-key ${metricTone(objective,value)}`}>{PERCENT_OBJECTIVES.has(objective)?formatPercentMetric(value):formatMetric(value)}</strong>{bar && <span className="matrix-comparison-track" aria-hidden="true"><i className="matrix-comparison-zero" style={{left:comparisonScale.zero+'%'}}/><i className={`matrix-comparison-fill ${metricTone(objective,value)}`} style={{left:bar.left+'%',width:bar.width+'%'}}/></span>}</div></td>
+            <td className={`craft-key ${metricTone('total_return',row.total_return)}`}>{formatPercentMetric(row.total_return)}</td>
+            <td className={`craft-key ${metricTone('max_drawdown',row.max_drawdown)}`} title={row.max_drawdown == null ? undefined : String(row.max_drawdown)}>{formatPercentMetric(row.max_drawdown)}</td>
             <td>{enrichmentPending ? t('common.loading.parameterMatrix') : <ExecutedMatrixTradeSummary runId={runId} row={row as unknown as HeatmapRow} resultType={String(row.result_type || payload.result_type || '')} zh={language==='zh-Hant'} />}</td>
-            {portfolioIntervals && <td>{formatMetric(row.rebalance_count)}</td>}
+            {portfolioIntervals && <td className="craft-dim">{formatMetric(row.rebalance_count)}</td>}
             <td><div className="candidate-actions"><button className="inline-action-button" onClick={()=>openCandidateDetail(row.backtest_id)}>{pm('明細','Details')}</button><button className="inline-action-button" onClick={()=>navigate({to:'/metrics/backtests',search:{runId,backtestId:row.backtest_id}})}>{pm('回測','Backtest')}</button></div></td>
           </tr>
         })}</tbody></table></div>
         {comparisonSorted.length===0 && <p className="helper-text" role="status">{pm('沒有符合目前條件的組合。','No candidates match the current conditions.')}</p>}
         {totalPages>1 && <div className="pagination-row"><button className="ghost-button" disabled={page<=1} onClick={()=>setPage(current=>current-1)}>{t('common.previous')}</button><span>{page} / {totalPages}</span><button className="ghost-button" disabled={page>=totalPages} onClick={()=>setPage(current=>current+1)}>{t('common.next')}</button></div>}
       </SectionCard>}
-      {detailCandidateId && <div className="matrix-detail-section" ref={detailPanelRef} tabIndex={-1}>{candidateDetailPanel}<SelectedAccountBenchmark runId={runId} candidateId={detailCandidateId} strategy={comparisonDetailCandidate} language={language}/></div>}
+      {detailCandidateId && <div className="matrix-detail-section" key={detailCandidateId} ref={detailPanelRef} tabIndex={-1}>{candidateDetailPanel}<SelectedAccountBenchmark runId={runId} candidateId={detailCandidateId} strategy={comparisonDetailCandidate} language={language}/></div>}
 
 
 
@@ -972,7 +1027,7 @@ export function ParameterMatrixPage() {
         <div className="matrix-analysis-grid">
         {evidenceImportanceRows.length>0 && <div className="matrix-importance"><h4>{pm('參數重要度','Parameter importance')} <InfoHint label={pm('參數重要度','Parameter importance')} body={pm('比較改變各參數時，這批結果的綜合分數差異。數值越高代表差異越大，並非未來表現預測。','Compares how composite scores differ when each parameter changes in this set of results. Higher values mean greater differences, not a prediction of future performance.')} /></h4>{evidenceImportanceRows.map(item=>{const bar=importanceScale.bar(item.importance)!;return <div key={item.parameter} className="matrix-importance-row"><span>{axisLabel(item.parameter)}</span><span className="matrix-comparison-track" aria-hidden="true"><i className="matrix-comparison-zero" style={{left:importanceScale.zero+'%'}}/><i className="matrix-comparison-fill" style={{left:bar.left+'%',width:bar.width+'%'}}/></span><strong>{formatMetric(item.importance,2)}</strong></div>})}</div>}
         {evidenceClusterRows.length>0 && <div className="matrix-comparison-scroll matrix-clusters"><table className="data-table"><thead><tr><th>{pm('群組','Cluster')}</th><th>{pm('參數代表','Representative parameters')}</th><th>{pm('組數','Candidates')}</th><th>{pm('平均夏普／依據','Mean Sharpe / basis')}</th></tr></thead><tbody>{evidenceClusterRows.map(cluster=><tr key={cluster.cluster_id}><td>{cluster.cluster_id}</td><td><span className="mosaic-private-text" data-private-strategy>{formatParams(cluster.representative_params)}</span></td><td>{cluster.size}</td><td>{formatMetric(cluster.metric_basis==='in_sample'?cluster.mean_sharpe:cluster.mean_oos_sharpe,2)} <span className="chart-metadata">{cluster.metric_basis==='in_sample'?pm('回測內','In sample'):'OOS'}</span></td></tr>)}</tbody></table></div>}
-        {evidencePlateauRows.length>0 && <div className="matrix-comparison-scroll matrix-plateau"><table className="data-table"><thead><tr><th>X / Y</th><th>{pm('穩定區分數','Plateau score')}</th><th>{pm('樣本數','Samples')}</th></tr></thead><tbody>{evidencePlateauRows.map((cell,index)=><tr key={index}><td><span className="mosaic-private-text" data-private-strategy>{String(cell.x)} / {String(cell.y)}</span></td><td>{formatMetric(cell.plateau_score,2)}</td><td>{formatInteger(cell.sample_count)}</td></tr>)}</tbody></table></div>}
+        {evidencePlateauRows.length>0 && <div className="matrix-comparison-scroll matrix-plateau"><table className="data-table craft-table"><thead><tr><th>X / Y</th><th>{pm('穩定區分數','Plateau score')}</th><th>{pm('樣本數','Samples')}</th></tr></thead><tbody>{evidencePlateauRows.map((cell,index)=><tr key={index}><td><span className="mosaic-private-text" data-private-strategy>{String(cell.x)} / {String(cell.y)}</span></td><td className="craft-key">{formatMetric(cell.plateau_score,2)}</td><td className="craft-dim">{formatInteger(cell.sample_count)}</td></tr>)}</tbody></table></div>}
         </div>
       </SectionCard>}
       {hasResearchCapability ? <details className="matrix-rule-editor"><summary>{pm('比較規則與範本','Comparison rules and templates')} <InfoHint label={pm('方法與含義','Methods and meaning')} body={[sourceExplanation,searchBasisHelp,modeLabel,searchMethodHelp].filter(Boolean).join(' ')} /></summary><details className="matrix-candidate-source"><summary>{pm('原始方法與來源紀錄','Original method and source records')}</summary><pre className="research-detail-json">{mosaic ? pm('已遮罩','Hidden') : JSON.stringify(payload,null,2)}</pre></details>

@@ -117,12 +117,12 @@ test('tail-risk rows bind each saved label, bar and signed value together',()=>{
 
 test('PM numeric cells keep mean money and recovery durations numeric with exact facts outside',()=>{
   const source=read('../src/components/PerpetualBacktestDetail.tsx')
-  const helpers=compile(source+'\nexports.Duration=ReportDurationValue',{'./metricPresentation':roles,'./AccountBenchmark':benchmark})
+  const helpers=compile(source+'\nexports.Duration=ReportDurationValue; exports.groupMoney=groupMoney',{'./metricPresentation':roles,'./AccountBenchmark':benchmark})
   const start=source.indexOf('<div className="metric-card compact" data-testid="trade-report-mean-amount"'),end=source.indexOf('</strong>',start)
   const close=source.indexOf('</div>',end)+6
-  const {Mean}=compile(`exports.Mean=({stats,account})=>${source.slice(start,close)}`,{}, {pnlTone:roles.pnlTone,meanPerpetualAmount:helpers.meanPerpetualAmount,exactPerpetualAmount:benchmark.exactPerpetualAmount,text:(_zh,en)=>en,labelHelp:label=>label})
+  const {Mean}=compile(`exports.Mean=({stats,account})=>${source.slice(start,close)}`,{}, {pnlTone:roles.pnlTone,groupMoney:helpers.groupMoney,meanPerpetualAmount:helpers.meanPerpetualAmount,exactPerpetualAmount:benchmark.exactPerpetualAmount,text:(_zh,en)=>en,labelHelp:label=>label})
   const account={scales:{money_scale:2},identity:{base_currency:'USD'}}
-  for(const [atoms,count,expected,tone] of [['1490',2,'7.45','positive'],['-1490',2,'-7.45','negative'],['0',2,'0.00','neutral']]){
+  for(const [atoms,count,expected,tone] of [['1490',2,'7.45','positive'],['-1490',2,'-7.45','negative'],['0',2,'0.00','neutral'],['425570596',1,'4,255,705.96','positive']]){
     const html=render(Mean,{account,stats:{completed_net_realized_atoms:atoms,mean_pnl:{atoms_numerator:atoms,completed_cycle_denominator:count}}})
     assert(html.includes(`tone-${tone}`));assert.equal(html.match(/<strong[^>]*>([^<]*)<\/strong>/)[1],expected)
     assert(html.includes('</strong> <span class="chart-metadata">USD</span>'));assert(html.includes('USD / '+count))

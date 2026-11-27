@@ -25,21 +25,43 @@ export function CompositionSummaryCharts({ result }: { result: CompositionResult
     : calendar.data || []
   const matrix = calendarMatrix(rows)
   const yearly = rows.filter(row => row.kind === 'yearly' && typeof row.period === 'string')
-  return <>
-    <SectionCard title={text('每月及每年報酬', 'Monthly and annual returns')}>
-      {calendar.error && <p role="alert">{text('無法讀取完整日曆資料。', 'Unable to read complete calendar data.')}</p>}
-      {!analysis && calendar.isPending && <p role="status">{text('載入日曆資料…', 'Loading calendar data…')}</p>}
-      {matrix.years.length > 0 && <MonthlyReturnHeatmap language={language} years={matrix.years} months={matrix.months} values={matrix.months.map((_, month) => matrix.z.map(year => year[month]))} />}
-      {yearly.length > 0 && <Plot data={[{ type: 'bar', x: yearly.map(row => String(row.period)), y: yearly.map(row => row.net_return), marker: { color: '#e8b97d' }, hovertemplate: '%{x}: %{y:.2%}<extra></extra>' }]}
-        layout={makeChartLayout({ height: 260, xaxis: { type: 'category' }, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 260 }} />}
-    </SectionCard>
-  </>
+  return <SectionCard title={text('每月及每年報酬', 'Monthly and annual returns')}>
+    {calendar.error && <p role="alert">{text('無法讀取完整日曆資料。', 'Unable to read complete calendar data.')}</p>}
+    {!analysis && Boolean(result.tables.composition_calendar) && calendar.isPending && <p role="status" className="inline-loading">{text('載入日曆資料…', 'Loading calendar data…')}</p>}
+    {(matrix.years.length > 0 || yearly.length > 0) && <div className="composition-calendar">
+      {matrix.years.length > 0 && <section>
+        <h3>{text('月度報酬', 'Monthly returns')}</h3>
+        <MonthlyReturnHeatmap language={language} years={matrix.years} months={matrix.months} values={matrix.months.map((_, month) => matrix.z.map(year => year[month]))} />
+      </section>}
+      {yearly.length > 0 && <section>
+        <h3>{text('年度報酬', 'Annual returns')}</h3>
+        <Plot data={[{ type: 'bar', x: yearly.map(row => String(row.period)), y: yearly.map(row => row.net_return), marker: { color: '#e8b97d' }, hovertemplate: '%{x}: %{y:.2%}<extra></extra>' }]}
+          layout={makeChartLayout({ autosize: true, xaxis: { type: 'category' }, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 360 }} />
+      </section>}
+    </div>}
+  </SectionCard>
 }
 
 export function CompositionContributionChart({ result }: { result: CompositionResult }) {
   const text = useCompositionCopy()
+  const cost = result.total_rebalance_fees ? -result.total_rebalance_fees : 0
+  const values = [...result.cumulative_sleeve_pnl, cost]
+  const labels = [...result.sources.map(source => source.label), text('再平衡成本', 'Rebalance cost')]
+  const categories = result.sources.map((source, index) =>
+    (index + 1) + '. ' + (source.label.length > 26 ? source.label.slice(0, 25) + '…' : source.label))
+  const min = Math.min(0, ...values)
+  const max = Math.max(0, ...values)
+  const padding = (max - min || 1) * 0.24
+  const height = Math.max(220, result.sources.length * 38 + 120)
   return <SectionCard title={text('各策略的盈虧貢獻', 'Profit contribution by strategy')} subtitle={text('組合起點 100；單位：點。策略間再平衡成本另列。', 'Composition starts at 100; units: points. Rebalancing cost is separate.')}>
-      <Plot data={[{ type: 'bar', orientation: 'h', y: [...result.sources.map((source, i) => `${i + 1}. ${source.label.length > 26 ? `${source.label.slice(0, 25)}…` : source.label}`), text('再平衡成本', 'Rebalance cost')], x: [...result.cumulative_sleeve_pnl, result.total_rebalance_fees ? -result.total_rebalance_fees : 0], text: [...result.cumulative_sleeve_pnl, result.total_rebalance_fees ? -result.total_rebalance_fees : 0].map(value => `${value > 0 ? '+' : ''}${value.toFixed(2)}`), textposition: 'auto', customdata: [...result.sources.map(source => source.label), text('再平衡成本', 'Rebalance cost')], marker: { color: [...result.cumulative_sleeve_pnl, -result.total_rebalance_fees].map(value => value < 0 ? '#b66a72' : '#63a58f') }, hovertemplate: `%{customdata}: %{x:.2f} ${text('點', 'points')}<extra></extra>` }]}
-        layout={makeChartLayout({ height: Math.max(220, result.sources.length * 38 + 120), xTitle: text('指數點', 'Index points'), xaxis: { zeroline: true }, yaxis: { type: 'category', automargin: true } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: Math.max(220, result.sources.length * 38 + 120) }} />
-    </SectionCard>
+    <Plot data={[{
+      type: 'bar', orientation: 'h', y: [...categories, labels[labels.length - 1]], x: values,
+      text: values.map(value => (value > 0 ? '+' : '') + value.toFixed(2)),
+      textposition: 'outside', cliponaxis: false, customdata: labels,
+      marker: { color: values.map(value => value < 0 ? '#b66a72' : '#63a58f') },
+      hovertemplate: '%{customdata}: %{x:.2f} ' + text('點', 'points') + '<extra></extra>',
+    }]}
+      layout={makeChartLayout({ height, xTitle: text('指數點', 'Index points'), xaxis: { zeroline: true, range: [min - padding, max + padding] }, yaxis: { type: 'category', automargin: true } })}
+      config={plotConfig} useResizeHandler style={{ width: '100%', height }} />
+  </SectionCard>
 }

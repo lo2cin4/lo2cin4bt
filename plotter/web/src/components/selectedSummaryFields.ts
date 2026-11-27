@@ -37,7 +37,7 @@ export function compareOverviewObjective(left:any,right:any,key:string,direction
 }
 export function overviewRankedRows(rows:any[],key:string,direction:'asc'|'desc',loadAll:boolean):any[] {
   const sorted=[...rows].sort((left,right)=>compareOverviewObjective(left,right,key,direction))
-  return loadAll?sorted:sorted.slice(0,3)
+  return loadAll?sorted:sorted.slice(0,10)
 }
 export function summaryDisplay(metric:SummaryValue,percent:boolean,language:'en'|'zh-Hant',reasonText:(reason:string,language:'en'|'zh-Hant')=>string):string {
   if(metric.value!==null)return (metric.value*(percent?100:1)).toFixed(2)+(percent?'%':'')

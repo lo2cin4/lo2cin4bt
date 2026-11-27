@@ -5,10 +5,11 @@ import {SelectedCashCycles} from '../components/SelectedCashCycles'
 import {overviewRankedRows} from '../components/selectedSummaryFields'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouterState } from '../routing'
+import type { UseQueryResult } from '@tanstack/react-query'
 import { useQueries, useQuery } from '@tanstack/react-query'
 
 import { api } from '../api'
-import { passesNumericMinFilter, toFiniteNumber } from '../frontendTruth.js'
+import { parseNumericFilterInput, passesNumericMinFilter, toFiniteNumber } from '../frontendTruth.js'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Language, useCopy } from '../i18n'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
@@ -118,13 +119,33 @@ function PortfolioSortableHeader({
         aria-pressed={active}
         onClick={() => onChange(sortKey)}
       >
-        <span className="table-sort-indicator" aria-hidden="true">
+        <span className="table-sort-indicator" key={active ? direction : 'inactive'} aria-hidden="true">
           {active ? (direction === 'asc' ? '▲' : '▼') : '▽'}
         </span>
         <span>{label}</span>
       </button>
       {hint}
     </th>
+  )
+}
+
+function MetricsFilterActions({ open, count, onToggle, onClear, language }: {
+  open: boolean
+  count: number
+  onToggle: () => void
+  onClear: () => void
+  language: Language
+}) {
+  return (
+    <>
+      <button type="button" className="ghost-button" aria-expanded={open} aria-controls="metrics-thresholds" onClick={onToggle}>
+        {language === 'zh-Hant' ? '篩選條件' : 'Filters'}
+        {count > 0 && <span className="metrics-filter-count"> ({count})</span>}
+      </button>
+      {count > 0 && <button type="button" className="ghost-button" onClick={onClear}>
+        {language === 'zh-Hant' ? '清除篩選' : 'Clear filters'}
+      </button>}
+    </>
   )
 }
 
@@ -507,6 +528,8 @@ function metricLabel(language: Language, label: string, side: 'left' | 'right' =
 }
 
 const OVERVIEW_QUERY = { staleTime: 60000, gcTime: 0 } as const
+// Keep saved series for the same run and candidate while visiting a sibling tab.
+const SERIES_QUERY = { ...OVERVIEW_QUERY, gcTime: OVERVIEW_QUERY.staleTime } as const
 
 function chartValue(value: unknown, scale: EquityScale): number | null {
   const numeric = toFiniteNumber(value)
@@ -556,6 +579,14 @@ function overviewCandidateLabel(row: any, summary: any, candidates: any[] = []):
   return candidates.length > 1 && duplicate ? `${name} · ${row?.backtest_id || '—'}` : name
 }
 
+function OverviewTableName({ label, mosaic }: { label: string; mosaic: boolean }) {
+  const split = label.search(/ (?:·|[–—-]) (?=[\w.]+?=)/)
+  return <span className="mosaic-private-text craft-name" data-private-strategy title={mosaic ? undefined : label}>
+    <span>{split === -1 ? label : label.slice(0, split)}</span>
+    {split !== -1 && <small>{label.slice(split + 3)}</small>}
+  </span>
+}
+
 function formatFixedCell(value: any, fallback: string = '-') {
   if (typeof value === 'number') {
     if (Number.isNaN(value)) return fallback
@@ -593,6 +624,36 @@ function formatMetricValueForLanguage(key: string, value: any, fallback: string,
 }
 
 export function MetricsOverviewPage() {
+  const search = useRouterState({ select: (state) => state.location.search })
+  const runId = search.runId || ''
+  const hasResolvedRun = Boolean(runId)
+  const language = useAppStore(state => state.language)
+  const mosaic = useAppStore(state => state.shareMosaicMode) || search.captureMosaic === '1'
+  const formatMetricValue = (key: string, value: unknown, fallback = '—') =>
+    formatMetricValueForLanguage(key, value, fallback, language)
+  useEffect(() => {
+    if (runId) preloadPlotly()
+  }, [runId])
+  const overviewQuery = useQuery({
+    queryKey: ['metrics-overview', runId],
+    queryFn: ({ signal }) => api.metricsOverview(runId, signal),
+    enabled: hasResolvedRun,
+    staleTime: 60000,
+    gcTime: 0,
+  })
+
+  const t = useCopy(language)
+  if (hasResolvedRun && overviewQuery.isPending) return <div className="page-loading" role="status">{t('common.loading.metricsOverview')}</div>
+  if (!overviewQuery.error && overviewQuery.data?.result_type === 'portfolio') {
+    return <PortfolioMetricsOverview payload={overviewQuery.data} formatCell={formatFixedCell} formatMetricValue={formatMetricValue} mosaic={mosaic} />
+  }
+
+  return <RankedMetricsOverview overviewQuery={overviewQuery} />
+}
+
+function RankedMetricsOverview({ overviewQuery }: {
+  overviewQuery: UseQueryResult<Awaited<ReturnType<typeof api.metricsOverview>>>
+}) {
   const navigate = useNavigate()
   const search = useRouterState({ select: (state) => state.location.search }) as Record<string, string | undefined>
   const mosaic = useAppStore((state) => state.shareMosaicMode) || search.captureMosaic === '1'
@@ -622,16 +683,6 @@ export function MetricsOverviewPage() {
 
   const runId = search.runId || ''
   const hasResolvedRun = Boolean(runId)
-  useEffect(() => {
-    if (runId) preloadPlotly()
-  }, [runId])
-  const overviewQuery = useQuery({
-    queryKey: ['metrics-overview', runId],
-    queryFn: ({ signal }) => api.metricsOverview(runId, signal),
-    enabled: hasResolvedRun,
-    staleTime: 60000,
-    gcTime: 0,
-  })
 
   const nativeOverview = overviewQuery.data?.result_type as string | undefined === 'usdt_perpetual'
   const cashOverview = (overviewQuery.data?.result_type as string | undefined) === 'cash_spot'
@@ -655,8 +706,7 @@ export function MetricsOverviewPage() {
     queryKey: ['metrics-series', runId, selectedIds.join('|')],
     queryFn: ({ signal }) => api.metricsSeries(runId, selectedIds, signal),
     enabled: Boolean(hasResolvedRun && selectedIds.length),
-    staleTime: 60000,
-    gcTime: 0,
+    ...SERIES_QUERY,
   })
 
   useEffect(() => {
@@ -665,14 +715,6 @@ export function MetricsOverviewPage() {
     }
   }, [runId, selectedMetricsRunId, setSelectedMetricsRunId])
 
-  useEffect(() => {
-    if (overviewQuery.data) {
-      setPage((current) => (current === 1 ? current : 1))
-      const categoryIds = overviewQuery.data.categories?.[effectiveCategory] || []
-      const nextIds = categoryIds.slice(0, 1)
-      setSelectedIds(nextIds)
-    }
-  }, [overviewQuery.data, effectiveCategory])
 
   useEffect(() => {
     setLoadAll((current) => (current ? false : current))
@@ -682,7 +724,23 @@ export function MetricsOverviewPage() {
   const [sortDirection,setSortDirection] = useState<PortfolioSortDirection>('desc')
   const [tableSortKey,setTableSortKey] = useState('')
   const rows = overviewQuery.data?.rows || []
-  const eligibleRows = useMemo(() => rows.filter((row: any) =>
+  const multipleCandidates = rows.length > 1
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const activeFilters = [
+    minSharpe, minReturn, minCalmar, maxMdd, nativeOverview ? minCycleWinPercent : cashOverview ? '' : minWinRate,
+    !cashOverview ? minTradeCount : '',
+  ].filter((value) => parseNumericFilterInput(value) !== null).length
+  const clearFilters = () => {
+    setMinSharpe('')
+    setMinReturn('')
+    setMinCalmar('')
+    setMaxMdd('')
+    setMinCycleWinPercent('')
+    setMinWinRate('')
+    setMinTradeCount('')
+    setPage(1)
+  }
+  const eligibleRows = useMemo(() => rows.length <= 1 ? rows : rows.filter((row: any) =>
     passesNumericMinFilter(row.sharpe, minSharpe)
     && passesNumericMinFilter(row.total_return, minReturn)
     && passesNumericMinFilter(row.calmar, minCalmar)
@@ -693,6 +751,14 @@ export function MetricsOverviewPage() {
   ), [rows, minSharpe, minReturn, minCalmar, maxMdd, minWinRate, minCycleWinPercent, minTradeCount, nativeOverview, cashOverview])
   const objective = CATEGORY_OBJECTIVES[effectiveCategory] || CATEGORY_OBJECTIVES.top_3_sharpe
   const filteredRows = useMemo(()=>overviewRankedRows(eligibleRows,tableSortKey || objective.key,sortDirection,loadAll),[eligibleRows,tableSortKey,objective.key,sortDirection,loadAll])
+  useEffect(() => {
+    if (!overviewQuery.data) return
+    const [first] = overviewRankedRows(eligibleRows, objective.key, 'desc', false)
+    setPage(1)
+    setSelectedIds(first ? [first.backtest_id] : [])
+    // Category changes reset the plotted selection; column sorts and threshold edits leave it intact.
+  }, [overviewQuery.data, effectiveCategory])
+
 
   useEffect(() => {
     if (!eligibleRows.length) return
@@ -764,12 +830,9 @@ export function MetricsOverviewPage() {
 
   const formatCell = formatFixedCell
 
-  if (runId && overviewQuery.isLoading) return <div className="page-loading">{t('common.loading.metricsOverview')}</div>
+  if (runId && overviewQuery.isLoading) return <div className="page-loading" role="status">{t('common.loading.metricsOverview')}</div>
   if (!runId) return <MissingState message={language === 'zh-Hant' ? '請先選擇回測結果。' : 'Select a backtest result to continue.'} />
   if (overviewQuery.error || !overviewQuery.data) return <div className="page-error">{language === 'zh-Hant' ? '無法載入本次回測的指標總覽。' : 'Unable to load the metrics overview for this run.'}</div>
-  if (overviewQuery.data.result_type === 'portfolio') {
-    return <PortfolioMetricsOverview payload={overviewQuery.data} formatCell={formatCell} formatMetricValue={formatMetricValue} mosaic={mosaic} />
-  }
 
   const overviewChartAndTable = (
     <>
@@ -777,12 +840,12 @@ export function MetricsOverviewPage() {
         captureId="equity_curve"
         title={t('metricsOverview.title')}
       >
-        <div className="control-row control-row-wrap">
+        <div className="control-row control-row-wrap overview-chart-controls">
           <select className="text-input" aria-label={language==='zh-Hant'?'策略分組':'Strategy category'} value={effectiveCategory} onChange={(event) => {setSelectedCategory(event.target.value);setTableSortKey('');setSortDirection('desc');setPage(1)}}>
             {publishedCategories.map((category: any) => (
               <option key={category.id} value={category.id}>{language === 'zh-Hant' && CATEGORY_OBJECTIVES[category.id]
-                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 3 名' : `${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}前 3 名`
-                : cashPriceReference && CATEGORY_OBJECTIVES[category.id] ? `Top 3 ${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}` : category.label || category.id}</option>
+                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 10 名' : `${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}前 10 名`
+                : cashPriceReference && CATEGORY_OBJECTIVES[category.id] ? `Top 10 ${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}` : (category.label || category.id).replace(/\btop\s+3\b/gi, 'Top 10')}</option>
             ))}
             {!publishedCategories.length ? <option value="">{language === 'zh-Hant' ? '未提供排名分組' : 'Ranking unavailable'}</option> : null}
           </select>
@@ -796,7 +859,7 @@ export function MetricsOverviewPage() {
             language={language} onChange={setBenchmarkVisible}
           />}
         </div>
-        {seriesQuery.error ? <div className="page-error">{language === 'zh-Hant' ? '無法載入曲線資料。' : 'Unable to load curve data.'}</div> : !selectedIds.length ? <p className="muted">{language === 'zh-Hant' ? '請選取策略以顯示曲線。' : 'Select a strategy to show its curve.'}</p> : !plottedSeries.length ? <p className="muted" role="status">{seriesQuery.isFetching ? (language === 'zh-Hant' ? '正在載入曲線…' : 'Loading curves…') : (language === 'zh-Hant' ? '目前沒有可顯示的曲線。' : 'No curves are available.')}</p> : <Plot
+        {seriesQuery.error ? <div className="page-error">{language === 'zh-Hant' ? '無法載入曲線資料。' : 'Unable to load curve data.'}</div> : !selectedIds.length ? <p className="muted">{language === 'zh-Hant' ? '請選取策略以顯示曲線。' : 'Select a strategy to show its curve.'}</p> : !plottedSeries.length ? <p className={seriesQuery.isFetching ? "muted inline-loading" : "muted"} role="status">{seriesQuery.isFetching ? (language === 'zh-Hant' ? '正在載入曲線…' : 'Loading curves…') : (language === 'zh-Hant' ? '目前沒有可顯示的曲線。' : 'No curves are available.')}</p> : <Plot
           data={plotData}
           layout={makeChartLayout({
             xTitle: language==='zh-Hant' ? '時間' : 'Time',
@@ -819,18 +882,21 @@ export function MetricsOverviewPage() {
         title={t('metricsOverview.strategyTable')}
         actions={
           <div className="inline-actions">
+            {multipleCandidates && <>
+              <MetricsFilterActions open={filtersOpen} count={activeFilters} language={language} onToggle={() => setFiltersOpen((open) => !open)} onClear={clearFilters} />
             <select className="text-input text-input-compact" value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
               {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{pageSizeText(language, size)}</option>)}
             </select>
-            <button className="ghost-button backtest-load-all-button" onClick={() => { setLoadAll((current) => !current); setPage(1) }}>
-              {loadAll ? (language === 'zh-Hant' ? '返回所選排名' : 'Return to selected ranking') : loadAllBacktestButtonLabel(language, false)}
-            </button>
             <button className="ghost-button" onClick={selectAllSeries}>{t('common.selectAll')}</button>
             <button className="ghost-button" onClick={() => setSelectedIds([])}>{t('common.clearAll')}</button>
+            </>}
+            {multipleCandidates && <button className="ghost-button backtest-load-all-button" onClick={() => { setLoadAll((current) => !current); setPage(1) }}>
+              {loadAll ? (language === 'zh-Hant' ? '返回所選排名' : 'Return to selected ranking') : loadAllBacktestButtonLabel(language, false)}
+            </button>}
           </div>
         }
       >
-        <div className="filter-grid">
+        {multipleCandidates && <div id="metrics-thresholds" className="filter-grid metrics-thresholds" hidden={!filtersOpen} {...(!filtersOpen && { inert: '' })}>
           <input className="text-input" placeholder={thresholdText(language, 'Sharpe')} value={minSharpe} onChange={(event) => { setMinSharpe(event.target.value); setPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'Return')} value={minReturn} onChange={(event) => { setMinReturn(event.target.value); setPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'Calmar')} value={minCalmar} onChange={(event) => { setMinCalmar(event.target.value); setPage(1) }} />
@@ -841,10 +907,11 @@ export function MetricsOverviewPage() {
           </label>}
           {!cashOverview && !nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
           {!cashOverview && <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />}
-        </div>
+        </div>}
         {cashOverview && <InfoHint label={language==='zh-Hant'?'交易品質':'Trade quality'} body={language==='zh-Hant'?'交易品質只顯示目前選取的回測，不能用來篩選整張表。':'Trade quality is shown only for the selected backtest and cannot be used to filter the whole table.'} />}
-        <div className="data-table-wrap">
-          <table className="data-table overview-strategy-table">
+        <p className="mobile-table-hint">{t('common.scrollTable')}</p>
+        <div className="data-table-wrap" role="region" aria-label={t('metricsOverview.strategyTable')} tabIndex={0}>
+          <table className="data-table strategy-results overview-strategy-table">
             <thead>
               <tr>
                 <th>{t('common.show')}</th>
@@ -890,11 +957,11 @@ export function MetricsOverviewPage() {
                     />
                   </td>
                   <td>{(page - 1) * pageSize + index + 1}</td>
-                  <td><span className="mosaic-private-text overview-candidate-label" data-private-strategy>{overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)}</span></td>
-                  {['sharpe','sortino','max_drawdown'].map(key=><td key={key}>{nativeOverview && row.fill_count===0 && key!=='max_drawdown' && row[key]==null ? language==='zh-Hant'?'無定義':'Undefined' : formatMetricValue(key,row[key])}</td>)}
-                  {!['sharpe','sortino','max_drawdown'].includes(objective.key) && <td>{formatMetricValue(objective.key,row[objective.key])}</td>}
+                  <td><OverviewTableName mosaic={mosaic} label={overviewCandidateLabel(row, overviewQuery.data.strategy_summary, rows)} /></td>
+                  {['sharpe','sortino','max_drawdown'].map(key=><td key={key} className={key === 'sortino' ? undefined : `craft-key ${metricTone(key,row[key])}`}>{nativeOverview && row.fill_count===0 && key!=='max_drawdown' && row[key]==null ? language==='zh-Hant'?'無定義':'Undefined' : formatMetricValue(key,row[key])}</td>)}
+                  {!['sharpe','sortino','max_drawdown'].includes(objective.key) && <td className={`craft-key ${metricTone(objective.key,row[objective.key])}`}>{formatMetricValue(objective.key,row[objective.key])}</td>}
                   {!cashOverview && <td>{formatCountCell(nativeOverview?row.fill_count:row.trade_count)}</td>}
-                  {!cashOverview && !nativeOverview && <td>{formatMetricValue('exposure_time',row.exposure_time)}</td>}
+                  {!cashOverview && !nativeOverview && <td className="craft-dim">{formatMetricValue('exposure_time',row.exposure_time)}</td>}
                   {!cashOverview && !nativeOverview && <td>{formatCell(row.profit_factor)}</td>}
                   {!cashOverview && <td>{nativeOverview ? <time className="overview-utc-date" title={typeof row.date_range_end === 'string' ? row.date_range_end : undefined}>{formatOverviewUtc(row.date_range_end, language)}</time> : row.last_trade_time ? String(row.last_trade_time) : '-'}</td>}
                   <td className="action-column-cell" style={{position:'sticky',right:0,zIndex:1,background:'var(--bg-night)'}} onClick={(event) => event.stopPropagation()}>
@@ -909,11 +976,11 @@ export function MetricsOverviewPage() {
             </tbody>
           </table>
         </div>
-        <div className="pagination-row">
+        {multipleCandidates && <div className="pagination-row">
           <button className="ghost-button" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>{t('common.previous')}</button>
           <span className="muted">{pageText(language, page, totalPages)}</span>
           <button className="ghost-button" disabled={page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>{t('common.next')}</button>
-        </div>
+        </div>}
       </SectionCard>
 
     </>
@@ -973,6 +1040,7 @@ export function MetricsOverviewPage() {
 
         return (
           <>
+          {overviewChartAndTable}
           <SectionCard
             title={language==='zh-Hant'?'策略績效':'Strategy performance'}
           >
@@ -1038,7 +1106,6 @@ export function MetricsOverviewPage() {
             </div>
 
           </SectionCard>
-          {overviewChartAndTable}
           <SectionCard>
             {selectedDetail.data && <AccountBenchmarkSummary detail={selectedDetail.data} strategy={selectedRow} runId={runId} candidateId={selectedRow.backtest_id} language={language} />}
             <div className="snapshot-context-grid">
@@ -1117,6 +1184,8 @@ export function MetricsOverviewPage() {
   )
 }
 
+const EMPTY_PORTFOLIO_SERIES = [{ x: [], y: [], label: 'Portfolio' }]
+
 function PortfolioMetricsOverview({
   payload,
   formatCell,
@@ -1136,11 +1205,13 @@ function PortfolioMetricsOverview({
   const t = useCopy(language)
   const rows = payload?.rows || []
   const runId = payload?.run_id || ''
-  const [selectedPortfolioId, setSelectedPortfolioId] = useState<string>(rows[0]?.backtest_id || '')
+  const initialRanking = useMemo(() => sortPortfolioRows(rows, 'sharpe', 'desc'), [rows])
+  const [initialCandidateId] = useState(() => String(initialRanking[0]?.backtest_id || ''))
+  const [selectedPortfolioId, setSelectedPortfolioId] = useState(initialCandidateId)
   useEffect(() => {
     if (selectedPortfolioId) setSelectedBacktestId(selectedPortfolioId)
   }, [selectedPortfolioId, setSelectedBacktestId])
-  const [shownPortfolioIds, setShownPortfolioIds] = useState<string[]>(rows.slice(0, 1).map((row: any) => row.backtest_id))
+  const [shownPortfolioIds, setShownPortfolioIds] = useState<string[]>(initialCandidateId ? [initialCandidateId] : [])
   const [equityScale, setEquityScale] = useState<EquityScale>('linear')
   const [portfolioLoadAll, setPortfolioLoadAll] = useState(false)
   const [portfolioPage, setPortfolioPage] = useState(1)
@@ -1161,8 +1232,10 @@ function PortfolioMetricsOverview({
     queryKey: ['portfolio-metrics-series', runId, shownPortfolioIds.join('|')],
     queryFn: ({ signal }) => api.metricsSeries(runId, shownPortfolioIds, signal),
     enabled: Boolean(runId && shownPortfolioIds.length),
-    ...OVERVIEW_QUERY,
+    ...SERIES_QUERY,
   })
+  const [paintedSeries, setPaintedSeries] = useState<unknown>(null)
+  const canReadDetails = !shownPortfolioIds.length || shownSeriesQuery.isError || paintedSeries === shownSeriesQuery.data
   const detailIds = useMemo(
     () => [
       ...new Set([
@@ -1177,8 +1250,8 @@ function PortfolioMetricsOverview({
       queryKey: ['portfolio-metrics-run', runId, candidateId],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api.metricsPortfolioRun(runId, candidateId, signal),
-      enabled: Boolean(runId && candidateId),
-      ...OVERVIEW_QUERY,
+      enabled: Boolean(runId && candidateId && canReadDetails),
+      ...SERIES_QUERY,
     })),
   })
   const portfolioRunById = new Map<string, any>()
@@ -1190,17 +1263,10 @@ function PortfolioMetricsOverview({
   const selectedRow = rows.find((row: any) => row.backtest_id === selectedPortfolioId)
   const summary = selectedRun?.summary || selectedRow || payload?.portfolio?.summary || rows[0] || {}
   const strategySummary = payload?.strategy_summary || {}
-  const selectedSeries = (shownSeriesQuery.data?.series || []).find((item: any) => item.backtest_id === summary.backtest_id) || shownSeriesQuery.data?.series?.[0] || { x: [], y: [], label: 'Portfolio' }
-  const shownSeries = shownSeriesQuery.data?.series || []
-  const plotSeries = shownSeries.length ? shownSeries : [selectedSeries].filter(Boolean)
-  const benchmarkContract = shownSeriesQuery.data?.benchmark_series || {}
+  const shownSeries = shownSeriesQuery.data?.series
+  const plotSeries = shownSeries?.length ? shownSeries : EMPTY_PORTFOLIO_SERIES
+  const benchmarkContract = shownSeriesQuery.data?.benchmark_series
   const benchmarkStatus = payload?.benchmark_status || {}
-  const benchmarkSeries = Array.isArray(benchmarkContract.x) && Array.isArray(benchmarkContract.y)
-    ? benchmarkContract.x.map((time: unknown, index: number) => ({
-      time,
-      value: benchmarkContract.y[index],
-    }))
-    : []
   const benchmarkLabel = benchmarkDisplayLabel(selectedRun?.benchmark_label || summary.benchmark_label || strategySummary.benchmark_label)
   const dataQuality = selectedRun?.data_quality || payload?.portfolio?.data_quality || {}
   const dataHealthStatus = dataQuality.status || (dataQuality.legacy_missing_validation ? 'legacy_missing_validation' : '-')
@@ -1213,16 +1279,31 @@ function PortfolioMetricsOverview({
     const cash = toFiniteNumber(row?.avg_cash_weight)
     return cash !== null ? 1 - cash : null
   }
-  const formatPortfolioPercent = (value: any) => {
+  const formatPortfolioPercent = (value: any, fallback = '-') => {
     const numeric = toFiniteNumber(value)
-    return numeric !== null ? `${(numeric * 100).toFixed(2)}%` : '-'
+    return numeric !== null ? `${(numeric * 100).toFixed(2)}%` : fallback
   }
   const portfolioMetricDisplay = (row: any, key: string) => {
     if (key === 'avg_gross_exposure') return formatPortfolioPercent(portfolioExposure(row))
     if (key === 'avg_turnover') return formatPortfolioPercent(row.avg_turnover)
     return formatMetricValue(key, row[key])
   }
-  const filteredPortfolioRows = useMemo(() => rows.filter((row: any) =>
+  const multipleCandidates = rows.length > 1
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const activeFilters = [
+    minPortfolioSharpe, minPortfolioReturn, minPortfolioCagr, minPortfolioMdd,
+    minPortfolioRebalances, minPortfolioHoldings,
+  ].filter((value) => parseNumericFilterInput(value) !== null).length
+  const clearFilters = () => {
+    setMinPortfolioSharpe('')
+    setMinPortfolioReturn('')
+    setMinPortfolioCagr('')
+    setMinPortfolioMdd('')
+    setMinPortfolioRebalances('')
+    setMinPortfolioHoldings('')
+    setPortfolioPage(1)
+  }
+  const filteredPortfolioRows = useMemo(() => rows.length <= 1 ? rows : rows.filter((row: any) =>
     passesNumericMinFilter(row.sharpe, minPortfolioSharpe) &&
     passesNumericMinFilter(row.total_return, minPortfolioReturn) &&
     passesNumericMinFilter(row.cagr, minPortfolioCagr) &&
@@ -1231,12 +1312,19 @@ function PortfolioMetricsOverview({
     passesNumericMinFilter(row.avg_holdings, minPortfolioHoldings),
   ), [rows, minPortfolioSharpe, minPortfolioReturn, minPortfolioCagr, minPortfolioMdd, minPortfolioRebalances, minPortfolioHoldings])
   const sortedPortfolioRows = useMemo(
-    () => sortPortfolioRows(filteredPortfolioRows, portfolioSortKey, portfolioSortDirection),
-    [filteredPortfolioRows, portfolioSortKey, portfolioSortDirection],
+    () => activeFilters === 0 && portfolioSortKey === 'sharpe' && portfolioSortDirection === 'desc'
+      ? initialRanking : sortPortfolioRows(filteredPortfolioRows, portfolioSortKey, portfolioSortDirection),
+    [activeFilters, initialRanking, filteredPortfolioRows, portfolioSortKey, portfolioSortDirection],
   )
-  const visiblePortfolioRows = portfolioLoadAll ? sortedPortfolioRows : sortedPortfolioRows.slice(0, 20)
+  const visiblePortfolioRows = portfolioLoadAll ? sortedPortfolioRows : sortedPortfolioRows.slice(0, 10)
   const portfolioTotalPages = Math.max(1, Math.ceil(visiblePortfolioRows.length / portfolioPageSize))
   const portfolioPageRows = visiblePortfolioRows.slice((portfolioPage - 1) * portfolioPageSize, portfolioPage * portfolioPageSize)
+  const tradeMarkerUnavailable = !shownPortfolioIds.length
+    ? (language === 'zh-Hant' ? '請先勾選要顯示的策略曲線。' : 'Select a strategy curve first.')
+    : shownPortfolioIds.every((id) => portfolioRunById.has(id)
+      && !portfolioRunById.get(id)?.allocation_change_rows?.length)
+      ? (language === 'zh-Hant' ? '所選策略沒有保存交易標記資料。' : 'No trade marker data was saved for the selected strategies.')
+      : ''
   const tradeMarkerTraces = showTradeMarkers
     ? plotSeries.flatMap((seriesItem: any, seriesIndex: number) => {
       const run = portfolioRunById.get(String(seriesItem?.backtest_id || ''))
@@ -1259,26 +1347,40 @@ function PortfolioMetricsOverview({
       }))
     })
     : []
-  const portfolioPlotData: any[] = [
-    ...plotSeries.map((item: any, index: number) => ({
-      x: item.x || [],
-      y: (item.y || []).map((value: unknown) => chartValue(value, equityScale)),
-      type: 'scatter',
-      mode: 'lines',
-      name: mosaic ? `Strategy ${rows.findIndex((row: any) => row.backtest_id === item.backtest_id) + 1 || index + 1}` : overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, strategySummary, rows),
-      line: { color: seriesLineColor(index) },
-      legendgroup: `portfolio-${String(item?.backtest_id || index)}`,
-    })),
-    ...(benchmarkVisible && benchmarkSeries.length ? [{
-      x: benchmarkSeries.map((item: any) => item.time),
-      y: benchmarkSeries.map((item: any) => chartValue(item.value, equityScale)),
-      type: 'scatter',
-      mode: 'lines',
-      name: mosaic ? 'Benchmark' : benchmarkLabel,
-      line: { color: '#dfe6f5', dash: 'dash' },
-    }] : []),
-    ...tradeMarkerTraces,
-  ]
+  const portfolioEquityTraces = useMemo(() => {
+    const benchmarkTimes = benchmarkContract?.x
+    const benchmarkValues = benchmarkContract?.y
+    const hasBenchmark = Array.isArray(benchmarkTimes) && Array.isArray(benchmarkValues) && benchmarkTimes.length > 0
+    return [
+      ...plotSeries.map((item: any, index: number) => ({
+        x: item.x || [],
+        y: (item.y || []).map((value: unknown) => chartValue(value, equityScale)),
+        type: 'scatter',
+        mode: 'lines',
+        name: mosaic ? `Strategy ${rows.findIndex((row: any) => row.backtest_id === item.backtest_id) + 1 || index + 1}` : overviewCandidateLabel(rows.find((row: any) => row.backtest_id === item.backtest_id) || item, strategySummary, rows),
+        line: { color: seriesLineColor(index) },
+        legendgroup: `portfolio-${String(item?.backtest_id || index)}`,
+      })),
+      ...(benchmarkVisible && hasBenchmark ? [{
+        x: benchmarkTimes.slice(),
+        y: benchmarkTimes.map((_, index) => chartValue(benchmarkValues[index], equityScale)),
+        type: 'scatter',
+        mode: 'lines',
+        name: mosaic ? 'Benchmark' : benchmarkLabel,
+        line: { color: '#dfe6f5', dash: 'dash' },
+      }] : []),
+    ]
+  }, [benchmarkContract, benchmarkLabel, benchmarkVisible, equityScale, mosaic, plotSeries, rows, strategySummary])
+  const portfolioPlotData = tradeMarkerTraces.length ? [...portfolioEquityTraces, ...tradeMarkerTraces] : portfolioEquityTraces
+  const portfolioPlotLayout = useMemo(() => makeChartLayout({
+    xTitle: language === 'zh-Hant' ? '日期' : 'Date',
+    yTitle: equityScale === 'log'
+      ? language === 'zh-Hant' ? '資金曲線（對數）' : 'Equity Curve (Log)'
+      : language === 'zh-Hant' ? '資金曲線' : 'Equity Curve',
+    legend: { orientation: 'h' },
+    yaxis: { type: equityScale },
+    uirevision: `portfolio-equity-${runId || 'default'}-${equityScale}-${benchmarkVisible ? 'benchmark' : 'no-benchmark'}-${showTradeMarkers ? 'markers' : 'no-markers'}`,
+  }), [language, equityScale, runId, benchmarkVisible, showTradeMarkers])
   const headlineKpis = [
     ['Total Return', 'total_return'],
     ['CAGR', 'cagr'],
@@ -1355,7 +1457,10 @@ function PortfolioMetricsOverview({
     if (!sortedPortfolioRows.length) return
     const firstId = String(sortedPortfolioRows[0].backtest_id || '')
     setSelectedPortfolioId(firstId)
-    setShownPortfolioIds(firstId ? [firstId] : [])
+    setShownPortfolioIds((current) => {
+      if (firstId ? current.length === 1 && current[0] === firstId : current.length === 0) return current
+      return firstId ? [firstId] : []
+    })
   }, [payload?.run_id])
 
   useEffect(() => {
@@ -1388,17 +1493,22 @@ function PortfolioMetricsOverview({
         title={t('metricsOverview.portfolioEquity')}
         subtitle={t('metricsOverview.portfolioEquitySubtitle')}
         actions={
-          <div className="inline-actions">
+          <div className="inline-actions overview-chart-controls">
             <BenchmarkToggleButton
               visible={benchmarkVisible}
               language={language}
               onChange={setBenchmarkVisible}
             />
-            <TradeMarkersToggleButton
+            {tradeMarkerUnavailable && !showTradeMarkers ? (
+              <button type="button" className="text-input text-input-compact trade-markers-toggle-button"
+                aria-disabled="true" aria-pressed={false} title={tradeMarkerUnavailable}>
+                {language === 'zh-Hant' ? '交易標記：關' : 'Trade Markers: Off'}
+              </button>
+            ) : <TradeMarkersToggleButton
               visible={showTradeMarkers}
               language={language}
               onChange={setShowTradeMarkers}
-            />
+            />}
             <select
               className="text-input text-input-compact"
               value={equityScale}
@@ -1418,30 +1528,31 @@ function PortfolioMetricsOverview({
               : 'Legacy portfolio backtest: allocation and contribution data remain available, but this result does not include the newer execution validation report.'}
           </div>
         ) : null}
-        <Plot
-          data={portfolioPlotData}
-          onClick={(event: any) => {
-            const marker = pinnedTradeMarkerFromPlotClick(event)
-            if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
-          }}
-          onHover={(event: any) => {
-            const marker = pinnedTradeMarkerFromPlotClick(event)
-            if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
-          }}
-          layout={makeChartLayout({
-            xTitle: language === 'zh-Hant' ? '日期' : 'Date',
-            yTitle: equityScale === 'log'
-              ? language === 'zh-Hant' ? '資金曲線（對數）' : 'Equity Curve (Log)'
-              : language === 'zh-Hant' ? '資金曲線' : 'Equity Curve',
-            legend: { orientation: 'h' },
-            yaxis: { type: equityScale },
-            uirevision: `portfolio-equity-${runId || 'default'}-${equityScale}-${benchmarkVisible ? 'benchmark' : 'no-benchmark'}-${showTradeMarkers ? 'markers' : 'no-markers'}`,
-          })}
-          config={plotConfig}
-          className="plot-card"
-          useResizeHandler
-          style={{ width: '100%', height: '420px' }}
-        />
+        {shownPortfolioIds.length > 0 && shownSeriesQuery.isPending ? (
+          <div className="plot-card" style={{ height: '420px' }} aria-busy="true">
+            <p className="muted inline-loading" role="status">{language === 'zh-Hant' ? '正在載入曲線…' : 'Loading curves…'}</p>
+          </div>
+        ) : (
+          <Plot
+            data={portfolioPlotData}
+            onInitialized={() => setPaintedSeries(shownSeriesQuery.data)}
+            onUpdate={() => setPaintedSeries(shownSeriesQuery.data)}
+            onError={() => setPaintedSeries(shownSeriesQuery.data)}
+            onClick={(event: any) => {
+              const marker = pinnedTradeMarkerFromPlotClick(event)
+              if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
+            }}
+            onHover={(event: any) => {
+              const marker = pinnedTradeMarkerFromPlotClick(event)
+              if (marker) { setMarkerMosaic(mosaic); setPinnedTradeMarker(marker) }
+            }}
+            layout={portfolioPlotLayout}
+            config={plotConfig}
+            className="plot-card"
+            useResizeHandler
+            style={{ width: '100%', height: '420px' }}
+          />
+        )}
         {benchmarkStatus.status === 'unavailable' ? (
           <div className="page-warning portfolio-warning" role="status">
             {language === 'zh-Hant'
@@ -1457,27 +1568,31 @@ function PortfolioMetricsOverview({
         title={t('metricsOverview.strategyTable')}
         actions={
           <div className="inline-actions">
-            <select className="text-input text-input-compact" value={String(portfolioPageSize)} onChange={(event) => { setPortfolioPageSize(Number(event.target.value)); setPortfolioPage(1) }}>
-              {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{pageSizeText(language, size)}</option>)}
-            </select>
-            <button className="ghost-button backtest-load-all-button" onClick={() => { setPortfolioLoadAll((current) => !current); setPortfolioPage(1) }}>
+            {multipleCandidates && <>
+              <MetricsFilterActions open={filtersOpen} count={activeFilters} language={language} onToggle={() => setFiltersOpen((open) => !open)} onClear={clearFilters} />
+              <select className="text-input text-input-compact" value={String(portfolioPageSize)} onChange={(event) => { setPortfolioPageSize(Number(event.target.value)); setPortfolioPage(1) }}>
+                {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{pageSizeText(language, size)}</option>)}
+              </select>
+              <button className="ghost-button" onClick={selectAllPortfolioSeries}>{t('common.selectAll')}</button>
+              <button className="ghost-button" onClick={() => setShownPortfolioIds([])}>{t('common.clearAll')}</button>
+            </>}
+            {rows.length > 10 && <button className="ghost-button backtest-load-all-button" onClick={() => { setPortfolioLoadAll((current) => !current); setPortfolioPage(1) }}>
               {loadAllBacktestButtonLabel(language, portfolioLoadAll)}
-            </button>
-            <button className="ghost-button" onClick={selectAllPortfolioSeries}>{t('common.selectAll')}</button>
-            <button className="ghost-button" onClick={() => setShownPortfolioIds([])}>{t('common.clearAll')}</button>
+            </button>}
           </div>
         }
       >
-        <div className="filter-grid">
+        {multipleCandidates && <div id="metrics-thresholds" className="filter-grid metrics-thresholds" hidden={!filtersOpen} {...(!filtersOpen && { inert: '' })}>
           <input className="text-input" placeholder={thresholdText(language, 'Sharpe')} value={minPortfolioSharpe} onChange={(event) => { setMinPortfolioSharpe(event.target.value); setPortfolioPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'Return')} value={minPortfolioReturn} onChange={(event) => { setMinPortfolioReturn(event.target.value); setPortfolioPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'CAGR')} value={minPortfolioCagr} onChange={(event) => { setMinPortfolioCagr(event.target.value); setPortfolioPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'MDD')} value={minPortfolioMdd} onChange={(event) => { setMinPortfolioMdd(event.target.value); setPortfolioPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'Checkpoints')} value={minPortfolioRebalances} onChange={(event) => { setMinPortfolioRebalances(event.target.value); setPortfolioPage(1) }} />
           <input className="text-input" placeholder={thresholdText(language, 'Avg Holdings')} value={minPortfolioHoldings} onChange={(event) => { setMinPortfolioHoldings(event.target.value); setPortfolioPage(1) }} />
-        </div>
-        <div className="data-table-wrap paged-table-wrap">
-          <table className="data-table">
+        </div>}
+        <p className="mobile-table-hint">{t('common.scrollTable')}</p>
+        <div className="data-table-wrap paged-table-wrap" role="region" aria-label={t('metricsOverview.strategyTable')} tabIndex={0}>
+          <table className="data-table strategy-results portfolio-strategy-results">
             <thead>
               <tr>
                 <th>{t('common.show')}</th>
@@ -1520,6 +1635,7 @@ function PortfolioMetricsOverview({
                   direction={portfolioSortDirection}
                   onChange={handlePortfolioSort}
                 />
+                <th>{labelText(language, 'CAGR')} {metricHelp['CAGR']?.[language] && <InfoHint label={labelText(language,'CAGR')} body={metricHelp['CAGR'][language]} />}</th>
                 <PortfolioSortableHeader
                   language={language}
                   label={labelText(language, 'Max Drawdown')}
@@ -1556,13 +1672,14 @@ function PortfolioMetricsOverview({
                       onChange={() => setSelectedPortfolioId(row.backtest_id)}
                     />
                   </td>
-                  <td>{(portfolioPage - 1) * portfolioPageSize + index + 1}</td>
-                  <td><span className="mosaic-private-text" data-private-strategy>{overviewCandidateLabel(row, strategySummary, rows)}</span></td>
-                  <td>{formatCell(row.sharpe)}</td>
-                  <td>{formatMetricValue('rebalance_count', row.rebalance_count)}</td>
-                  <td>{formatPortfolioPercent(portfolioExposure(row))}</td>
-                  <td>{formatMetricValue('total_return', row.total_return)}</td>
-                  <td>{formatMetricValue('max_drawdown', row.max_drawdown)}</td>
+                  <td className="craft-dim">{(portfolioPage - 1) * portfolioPageSize + index + 1}</td>
+                  <td><OverviewTableName mosaic={mosaic} label={overviewCandidateLabel(row, strategySummary, rows)} /></td>
+                  <td className="craft-key">{formatCell(row.sharpe, '—')}</td>
+                  <td className="craft-dim">{formatMetricValue('rebalance_count', row.rebalance_count)}</td>
+                  <td className="craft-dim">{formatPortfolioPercent(portfolioExposure(row), '—')}</td>
+                  <td className={`craft-key ${metricTone('total_return', row.total_return)}`}>{formatMetricValue('total_return', row.total_return)}</td>
+                  <td className={`craft-key ${metricTone('cagr', row.cagr)}`} title={row.cagr == null ? undefined : String(row.cagr)}>{formatMetricValue('cagr', row.cagr)}</td>
+                  <td className={`craft-key ${metricTone('max_drawdown', row.max_drawdown)}`}>{formatMetricValue('max_drawdown', row.max_drawdown)}</td>
                   <td className="action-column-cell" onClick={(event) => event.stopPropagation()}>
                     <div className="row-actions row-actions-compact">
                       <button className="inline-action-button inline-action-button-compact" onClick={() => navigate({ to: '/metrics/backtests', search: { runId, backtestId: row.backtest_id } })}>{labelText(language, 'Backtest')}</button>
@@ -1574,11 +1691,11 @@ function PortfolioMetricsOverview({
             </tbody>
           </table>
         </div>
-        <div className="pagination-row">
+        {multipleCandidates && <div className="pagination-row">
           <button className="ghost-button" disabled={portfolioPage <= 1} onClick={() => setPortfolioPage((current) => Math.max(1, current - 1))}>{t('common.previous')}</button>
           <span className="muted">{pageText(language, portfolioPage, portfolioTotalPages)}</span>
           <button className="ghost-button" disabled={portfolioPage >= portfolioTotalPages} onClick={() => setPortfolioPage((current) => Math.min(portfolioTotalPages, current + 1))}>{t('common.next')}</button>
-        </div>
+        </div>}
       </SectionCard>
 
       <SectionCard
