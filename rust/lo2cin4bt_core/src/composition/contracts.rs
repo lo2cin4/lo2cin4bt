@@ -173,6 +173,8 @@ pub struct SourceAccountIncome {
     pub observation_index: usize,
     /// Signed dividend entitlement; payment itself is a balance transfer.
     pub dividend_income: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_cash_interest: Option<f64>,
     pub withholding_tax: Option<f64>,
     pub tax_policy: String,
 }

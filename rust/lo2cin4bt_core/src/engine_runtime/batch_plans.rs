@@ -1,4 +1,8 @@
 use super::*;
+use std::sync::{Arc, Mutex};
+
+type CashSourceMemo = Option<(String, Arc<CashBatchPreparedSource>)>;
+static CASH_SOURCE_MEMO: Mutex<CashSourceMemo> = Mutex::new(None);
 
 pub(super) fn include_full_batch_results(input: &RuntimeEngineRequestBatchExecutionInput) -> bool {
     input.result_materialization == ResultMaterializationV1::Full
@@ -333,38 +337,6 @@ pub(super) fn validate_runtime_request_for_bundle(
     }
 }
 
-#[cfg(test)]
-mod capability_tests {
-    use super::{
-        validate_managed_artifact_run_id, validate_summary_only_artifact_capability,
-        ResultMaterializationV1, RuntimeRoute,
-    };
-
-    #[test]
-    fn managed_artifacts_require_non_empty_canonical_run_id() {
-        assert!(validate_managed_artifact_run_id(Some("C:/managed"), None).is_err());
-        assert!(validate_managed_artifact_run_id(Some("C:/managed"), Some(" ")).is_err());
-        assert!(validate_managed_artifact_run_id(Some("C:/managed"), Some("run-1")).is_ok());
-        assert!(validate_managed_artifact_run_id(None, None).is_ok());
-    }
-
-    #[test]
-    fn managed_summary_only_artifacts_are_fail_closed_for_unsupported_routes() {
-        assert!(validate_summary_only_artifact_capability(
-            ResultMaterializationV1::SummaryOnly,
-            Some("C:/managed"),
-            &[RuntimeRoute::SingleAssetSignal],
-        )
-        .is_ok());
-        assert!(validate_summary_only_artifact_capability(
-            ResultMaterializationV1::SummaryOnly,
-            Some("C:/managed"),
-            &[RuntimeRoute::ResetTimer],
-        )
-        .is_err());
-    }
-}
-
 /// Batch coordination only. Each account is executed by the existing single-request route.
 pub(super) fn execute_cash_quantity_batch(
     input: EngineRequestBatchExecutionV3Input,
@@ -379,7 +351,8 @@ pub(super) fn execute_cash_quantity_batch(
     let mut paths = BTreeSet::new();
     let first = input.engine_requests.first().ok_or_else(|| EngineRuntimeError::InvalidRequest("cash batch requires requests".into()))?;
     for request in &input.engine_requests {
-        request.validate().map_err(runtime_request_error)?;
+        // This is request-only admission. Each execution verifies the proof from its sealed bundle.
+        request.validate_v3_preparation().map_err(runtime_request_error)?;
         let validation_window = matches!(request.workflow.workflow_id, crate::config::WorkflowId::WalkForwardAnalysis | crate::config::WorkflowId::RollingValidation)
             && matches!(request.workflow.run_scope, crate::engine_request::RunScopeId::ValidationTrainWindow | crate::engine_request::RunScopeId::ValidationTestWindow)
             && request.workflow.window.is_some()
@@ -422,22 +395,52 @@ pub(super) fn execute_cash_quantity_batch(
     let reuse_source = input.market_data_bundle.execution_stream.account_inputs.is_none()
         && input.result_materialization == ResultMaterializationV1::Full
         && input.engine_requests.iter().all(|request|
-            request.workflow.workflow_id == crate::config::WorkflowId::WalkForwardAnalysis
-            && request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow
+            (request.workflow.run_scope == crate::engine_request::RunScopeId::Single
+                || (request.workflow.workflow_id == crate::config::WorkflowId::WalkForwardAnalysis
+                    && request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow))
             && request.data_requirements.symbols.len() == 1
-            && crate::runtime_route::is_single_asset_signal_request(request)
-            && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c|
-                c["schema_version"] == "cash_quantity_execution.v3"
-                && c["execution_timing"]["mode"] == "next_bar_open_proxy"));
-    let mut prepared = None;
-    for (index, request) in input.engine_requests.iter().enumerate() {
-        if canceled() {
-            return Err(EngineRuntimeError::Canceled);
-        }
-        progress(
-            serde_json::json!({"request_id":request_id,"stage":"backtester","phase":"cash_candidate_started","candidate_completed":index,"candidate_total":total,"candidate_id":request.strategy.strategy_id,"last_heartbeat_at":chrono::Utc::now().to_rfc3339()}),
-        );
-        let result = execute_engine_request_v3_with_batch_source(
+            && request.data_requirements == first.data_requirements
+            && request.workflow.window == first.workflow.window
+            && request.strategy.stream_binding == first.strategy.stream_binding
+            && request.simulation.risk.get("requires_previous_source_session_proof")
+                == first.simulation.risk.get("requires_previous_source_session_proof")
+            && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| {
+                let compatible = (c["schema_version"] == "cash_quantity_execution.v3"
+                    && c["execution_timing"]["mode"] == "next_bar_open_proxy"
+                    && crate::runtime_route::is_single_asset_signal_request(request))
+                    || (c["schema_version"] == "cash_quantity_execution.v4"
+                        && request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow
+                        && classify_runtime_route(request).is_ok_and(|route| route == RuntimeRoute::CalendarSameSession));
+                compatible && Some(c) == first.simulation.cash_quantity_capability.as_ref()
+            }));
+    // Only small, concrete matrix requests may reuse data across transport calls.
+    // The same source manifest and every underlying file are rehashed on each hit.
+    let memo_key = if reuse_source
+        && first.workflow.run_scope == crate::engine_request::RunScopeId::Single
+        && input.market_data_bundle.tables.execution_rows.row_count <= 16_384 {
+        Some(serde_json::to_string(&(
+            &input.market_data_bundle_root, &input.market_data_bundle.seal.content_hash,
+            &first.data_requirements, &first.strategy.stream_binding, &first.workflow.window,
+            &first.simulation.cash_quantity_capability,
+            first.simulation.risk.get("requires_previous_source_session_proof"),
+        )).map_err(|error| EngineRuntimeError::InvalidRequest(error.to_string()))?)
+    } else {
+        None
+    };
+    let execute = |index: usize, canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value), prepared: Option<&mut Option<Arc<CashBatchPreparedSource>>>| {
+        let request = &input.engine_requests[index];
+        progress(serde_json::json!({"request_id":request_id,"stage":"backtester","phase":"cash_candidate_started",
+            "candidate_total":total,"candidate_id":request.strategy.strategy_id,"last_heartbeat_at":chrono::Utc::now().to_rfc3339()}));
+        let candidate_progress = |mut event: Value| {
+            event["request_id"] = serde_json::json!(request_id);
+            event["candidate_index"] = serde_json::json!(index);
+            event["candidate_total"] = serde_json::json!(total);
+            if let Some(object) = event.as_object_mut() {
+                object.remove("candidate_completed");
+            }
+            progress(event);
+        };
+        execute_engine_request_v3_with_batch_source(
             EngineRequestExecutionV3Input {
                 engine_request: request.clone(),
                 market_data_bundle: input.market_data_bundle.clone(),
@@ -445,17 +448,75 @@ pub(super) fn execute_cash_quantity_batch(
                 artifact_output_dir: input.artifact_output_dir.clone(),
                 artifact_run_id: storage.get(&request.strategy.strategy_id).cloned(),
             },
-            input.result_materialization,
-            canceled,
-            progress,
-            if reuse_source { Some(&mut prepared) } else { None },
-        )?;
+            input.result_materialization, canceled, &candidate_progress, prepared,
+        )
+    };
+    let mut accept = |index: usize, result| {
         results.push(result);
-        progress(
-            serde_json::json!({"request_id":request_id,"stage":"backtester","phase":"cash_candidate_completed","candidate_completed":index+1,"candidate_total":total,"candidate_id":request.strategy.strategy_id,"last_heartbeat_at":chrono::Utc::now().to_rfc3339()}),
-        );
-    }
+        progress(serde_json::json!({"request_id":request_id,"stage":"backtester","phase":"cash_candidate_completed",
+            "candidate_completed":index+1,"candidate_total":total,"candidate_id":input.engine_requests[index].strategy.strategy_id,
+            "last_heartbeat_at":chrono::Utc::now().to_rfc3339()}));
+        Ok(())
+    };
+    let mut prepared = memo_key.as_ref().and_then(|key| {
+        CASH_SOURCE_MEMO.lock().ok().and_then(|memo|
+            memo.as_ref().filter(|(stored, _)| stored == key).map(|(_, source)| Arc::clone(source))
+        )
+    });
+    let start = if reuse_source && prepared.is_none() {
+        let result = execute(0, canceled, progress, Some(&mut prepared))?;
+        accept(0, result)?;
+        if let (Some(key), Some(source)) = (memo_key, prepared.as_ref()) {
+            if let Ok(mut memo) = CASH_SOURCE_MEMO.lock() {
+                *memo = Some((key, Arc::clone(source)));
+            }
+        }
+        1
+    } else {
+        0
+    };
+    let workers = if reuse_source || first.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow {
+        candidate_workers::width(total - start, input.market_data_bundle.tables.execution_rows.row_count as u64)
+    } else {
+        1
+    };
+    candidate_workers::ordered(start..total, workers, canceled, progress, &|index, canceled, progress| {
+        let mut source = prepared.clone();
+        execute(index, canceled, progress, source.is_some().then_some(&mut source))
+    }, accept)?;
     Ok(
         serde_json::json!({"schema_version":"cash_engine_batch.v1","cash_results":results,"executed_count":total,"source_content_hash":input.market_data_bundle.seal.content_hash}),
     )
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::{
+        validate_managed_artifact_run_id, validate_summary_only_artifact_capability,
+        ResultMaterializationV1, RuntimeRoute,
+    };
+
+    #[test]
+    fn managed_artifacts_require_non_empty_canonical_run_id() {
+        assert!(validate_managed_artifact_run_id(Some("C:/managed"), None).is_err());
+        assert!(validate_managed_artifact_run_id(Some("C:/managed"), Some(" ")).is_err());
+        assert!(validate_managed_artifact_run_id(Some("C:/managed"), Some("run-1")).is_ok());
+        assert!(validate_managed_artifact_run_id(None, None).is_ok());
+    }
+
+    #[test]
+    fn managed_summary_only_artifacts_are_fail_closed_for_unsupported_routes() {
+        assert!(validate_summary_only_artifact_capability(
+            ResultMaterializationV1::SummaryOnly,
+            Some("C:/managed"),
+            &[RuntimeRoute::SingleAssetSignal],
+        )
+        .is_ok());
+        assert!(validate_summary_only_artifact_capability(
+            ResultMaterializationV1::SummaryOnly,
+            Some("C:/managed"),
+            &[RuntimeRoute::ResetTimer],
+        )
+        .is_err());
+    }
 }

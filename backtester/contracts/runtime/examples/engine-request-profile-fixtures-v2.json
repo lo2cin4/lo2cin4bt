@@ -5,7 +5,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
-      "request_hash": "d95be11afe27f8e551867eea3dd84619259c14df6629d1fd6a8f27d323fb6dd6",
+      "request_hash": "a2ab6c41ccbcd42efe8f08a7593a3f24b4e5ce12de38a21d847ce3ed1943d17f",
       "strategy": {
         "base_strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example",
         "strategy_id": "us_etf_selection_timing_momentum_sma_yfinance_example:single_backtest:fixed",
@@ -281,7 +281,7 @@
         },
         "fill_model": {
           "timing": "signal_close_for_next_bar",
-          "price": "close_to_close",
+          "price": "next_open",
           "cost": {
             "transaction_cost": 0.001,
             "slippage": 0.0,
@@ -364,7 +364,7 @@
           },
           "execution_timing": {
             "mode": "scheduled_bar_proxy",
-            "reference_policy": "decision_completed_close",
+            "reference_policy": "previous_completed_close",
             "rebalance_ordering": "sell_then_canonical_buy"
           },
           "stock_price_basis_policy": {
@@ -878,7 +878,7 @@
       "schema_version": "engine_request.v2",
       "contract_id": "lo2cin4bt.engine_request.v2",
       "request_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
-      "request_hash": "dc1171749749c99acabd47d7ec3671cb58723bf893ee4343738c417db0d38e0a",
+      "request_hash": "7d36f5192a875f6fab8dac50e415f4cd055559aac589bb050a1aefa01ea4602f",
       "strategy": {
         "base_strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example",
         "strategy_id": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
@@ -1145,7 +1145,7 @@
         },
         "fill_model": {
           "timing": "signal_close_for_next_bar",
-          "price": "close_to_close",
+          "price": "next_open",
           "cost": {
             "transaction_cost": 0.001,
             "slippage": 0.0005,
@@ -1228,7 +1228,7 @@
           },
           "execution_timing": {
             "mode": "scheduled_bar_proxy",
-            "reference_policy": "decision_completed_close",
+            "reference_policy": "previous_completed_close",
             "rebalance_ordering": "sell_then_canonical_buy"
           },
           "stock_price_basis_policy": {

@@ -37,6 +37,7 @@ fn reference(cfg: &ReducerConfig, price: i64, available_at: EventKey) -> Referen
     ReferenceQuote { price, available_at, identity: cfg.identity.clone() }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the order and reference clock inputs explicit in causality fixtures")]
 fn intent(
     cfg: &ReducerConfig, event_id: &str, order_id: &str, side: Side, quantity: i64,
     submitted_at: EventKey, activation: EventKey, price: i64,

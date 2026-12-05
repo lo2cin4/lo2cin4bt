@@ -1985,6 +1985,8 @@ def build_v3_atomic_draft_manifest(
             "stream_id": str(stream.get("stream_id") or "execution"),
             **({"market_type": execution["source_identity"]["market_type"]}
                if "market_type" in execution.get("source_identity", {}) else {}),
+            **({"archived_contract_spec_sha256": execution["source_identity"]["archived_contract_spec_sha256"]}
+               if "archived_contract_spec_sha256" in execution.get("source_identity", {}) else {}),
             **({"account_inputs": execution["source_identity"]["account_inputs"]}
                if "account_inputs" in execution.get("source_identity", {}) else {}),
             "role": "execution",

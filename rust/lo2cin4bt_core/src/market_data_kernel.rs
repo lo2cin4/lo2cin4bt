@@ -48,7 +48,7 @@ pub use replay::replay_market_data_bundle_v3;
 pub(crate) use replay::{replay_market_data_bundle_v3_with_consumer, replay_market_data_bundle_v3_with_cancellation};
 pub(crate) use replay::{cash_batch_source_fingerprint, verify_cash_batch_source_fingerprint};
 use replay::*;
-pub(crate) use replay::cash_v3_price_matches_parent;
+pub(crate) use replay::{cash_v3_price_matches_parent, exact_fractional_sixtyfourth_atoms};
 mod seal;
 pub use seal::seal_market_data_bundle_v3;
 pub(crate) use seal::seal_market_data_bundle_v3_with_cancellation;
@@ -81,7 +81,7 @@ const MAX_TABLES: usize = 512;
 const MAX_FIELDS_PER_TABLE: usize = 128;
 pub(crate) const MAX_TEXT_BYTES: usize = 4096;
 const MAX_ROWS_PER_TABLE: usize = 100_000_000;
-const MAX_BATCH_ROWS: usize = 8_192;
+pub(crate) const MAX_BATCH_ROWS: usize = 8_192;
 // Aggregate handoff descriptors/session windows are not decoded in one
 // Arrow batch. Keep their budget independent from the per-connector batch
 // ceiling so long multi-market bundles remain bounded but valid.

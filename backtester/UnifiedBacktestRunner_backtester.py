@@ -71,7 +71,7 @@ from backtester.RuntimeContracts_backtester import build_canonical_result_bundle
 from runtime_contracts.asset_ledger import load_asset_ledger_frames
 from backtester.StrategyRunConfig_backtester import (
     expand_parameter_combinations,
-    normalize_strategy_run_config,
+    normalize_strategy_run_document,
     plan_strategy_execution,
 )
 from runtime_transport.matrix_workload_planner import (
@@ -552,7 +552,8 @@ class UnifiedBacktestRunnerBacktester:
             managed_io_root = Path(io_path(output_root)).resolve(strict=True)
             target = Path(io_path(raw_path)).resolve(strict=True)
             target.relative_to(managed_io_root)
-            return hashlib.sha256(io_read_bytes(target)).hexdigest()
+            with target.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
 
         def artifact_hashes(value):
             found = {}
@@ -579,15 +580,87 @@ class UnifiedBacktestRunnerBacktester:
                 found[str(Path(native_path).absolute())] = file_hash(native_path)
             return found
 
+        identities = {
+            cid: {"schema_version": "cash_matrix_raw_checkpoint.v1", "candidate_id": cid,
+                  "request_hash": request["request_hash"], "source_bundle_id": source_id,
+                  "source_content_hash": source_hash, "native_sha256": replay["native_sha256"],
+                  "replay_inputs_sha256": replay_hash}
+            for cid, request in zip(ids, requests, strict=True)
+        }
+        batch_path = checkpoint_root / "native_batch.v1.json"
+        if is_symlink(batch_path):
+            raise ValueError("cash matrix batch checkpoint is a symlink")
+        pending = []
+        for cid in ids:
+            raw = checkpoint_root / (storage[cid] + ".raw.json")
+            verified = checkpoint_root / (storage[cid] + ".verified.json")
+            if is_symlink(raw) or is_symlink(verified):
+                raise ValueError("cash checkpoint is a symlink")
+            if raw.exists():
+                document = json.loads(io_read_bytes(raw))
+                if any(document.get(key) != value for key, value in identities[cid].items()):
+                    raise ValueError("cash checkpoint identity differs")
+            else:
+                pending.append(cid)
+                if verified.exists() or (
+                    not batch_path.exists()
+                    and (output_root / "cash-runtime-v230" / storage[cid]).exists()
+                ):
+                    raise ValueError("cash checkpoint missing for existing candidate artifacts")
+
+        def index_native_batch(response, candidate_ids):
+            rows = response.get("cash_results") if isinstance(response, dict) else None
+            if (not isinstance(rows, list) or len(rows) != len(candidate_ids)
+                    or response.get("schema_version") != "cash_engine_batch.v1"
+                    or response.get("executed_count") != len(candidate_ids)
+                    or response.get("source_content_hash") != source_hash):
+                raise ValueError("cash checkpoint native response differs")
+            for cid, row in zip(candidate_ids, rows, strict=True):
+                performance = row.get("cash_performance") if isinstance(row, dict) else None
+                if (not isinstance(performance, dict) or performance.get("candidate_id") != cid
+                        or performance.get("request_hash") != identities[cid]["request_hash"]):
+                    raise ValueError("cash checkpoint native batch identity differs")
+            return dict(zip(candidate_ids, rows, strict=True))
+
+        received = {}
+        if batch_path.exists():
+            record = json.loads(io_read_bytes(batch_path))
+            candidate_ids = record.get("candidate_ids", [])
+            if (not isinstance(candidate_ids, list) or not candidate_ids
+                    or candidate_ids != [cid for cid in ids if cid in candidate_ids]
+                    or record.get("schema_version") != "cash_matrix_native_batch.v1"
+                    or record.get("identities") != [identities[cid] for cid in candidate_ids]
+                    or record.get("storage") != {cid: storage[cid] for cid in candidate_ids}
+                    or not set(pending).issubset(candidate_ids)):
+                raise ValueError("cash matrix batch checkpoint identity differs")
+            received = index_native_batch(record.get("native_batch"), candidate_ids)
+        elif pending:
+            pending_set = set(pending)
+            def mapped_progress(event):
+                if progress_callback:
+                    progress_callback({**event, "candidate_total": len(ids),
+                                       "candidate_completed": len(ids) - len(pending) + event.get("candidate_completed", 0)})
+
+            response = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
+                [request for cid, request in zip(ids, requests, strict=True) if cid in pending_set],
+                manifest, market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
+                artifact_output_dir=str(output_root), candidate_artifact_run_ids={cid: storage[cid] for cid in pending},
+                result_materialization="full", timeout=timeout,
+                idle_heartbeat_timeout=max(STALL_HEARTBEAT_TIMEOUT_SECONDS, timeout or STALL_HEARTBEAT_TIMEOUT_SECONDS),
+                progress_callback=mapped_progress,
+            )
+            received = index_native_batch(response, pending)
+            # Persist the original envelope before splitting or validating any candidate.
+            atomic_create(batch_path, {"schema_version": "cash_matrix_native_batch.v1",
+                                        "candidate_ids": pending, "identities": [identities[cid] for cid in pending],
+                                        "storage": {cid: storage[cid] for cid in pending}, "native_batch": response})
+
         results = []
         for index, request in enumerate(requests):
             cid = ids[index]
             raw_path = checkpoint_root / (storage[cid] + ".raw.json")
             receipt_path = checkpoint_root / (storage[cid] + ".verified.json")
-            identity = {"schema_version": "cash_matrix_raw_checkpoint.v1", "candidate_id": cid,
-                        "request_hash": request["request_hash"], "source_bundle_id": source_id,
-                        "source_content_hash": source_hash, "native_sha256": replay["native_sha256"],
-                        "replay_inputs_sha256": replay_hash}
+            identity = identities[cid]
             if is_symlink(raw_path) or is_symlink(receipt_path):
                 raise ValueError("cash checkpoint is a symlink")
             if raw_path.exists():
@@ -598,20 +671,11 @@ class UnifiedBacktestRunnerBacktester:
                 batch = raw.get("native_batch")
                 raw_hash = hashlib.sha256(raw_bytes).hexdigest()
             else:
-                if receipt_path.exists() or (output_root / "cash-runtime-v230" / storage[cid]).exists():
-                    raise ValueError("cash checkpoint missing for existing candidate artifacts")
-                def mapped_progress(event):
-                    if progress_callback:
-                        progress_callback({**event, "candidate_completed": index, "candidate_total": len(ids), "candidate_id": cid})
-                batch = _ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
-                    [request], manifest, market_data_bundle_root=str(market_data_bundle.manifest_path.parent),
-                    artifact_output_dir=str(output_root), candidate_artifact_run_ids={cid: storage[cid]},
-                    result_materialization="full", timeout=timeout,
-                    idle_heartbeat_timeout=max(STALL_HEARTBEAT_TIMEOUT_SECONDS, timeout or STALL_HEARTBEAT_TIMEOUT_SECONDS),
-                    progress_callback=mapped_progress,
-                )
-                # Preserve the untouched original response before any artifact, typing or report work.
+                batch = {"schema_version": "cash_engine_batch.v1", "executed_count": 1,
+                         "source_content_hash": source_hash, "cash_results": [received[cid]]}
                 raw_hash = atomic_create(raw_path, {**identity, "native_batch": batch})
+            if cid in received and index_native_batch(batch, [cid])[cid] != received[cid]:
+                raise ValueError("cash checkpoint candidate differs from original native batch")
             if not isinstance(batch, dict):
                 raise ValueError("cash checkpoint native response missing")
             summaries = batch.get("cash_results")
@@ -639,8 +703,8 @@ class UnifiedBacktestRunnerBacktester:
                 atomic_create(receipt_path, {**identity, "raw_sha256": raw_hash, "artifact_hashes": hashes})
             results.append(summary)
             if progress_callback:
-                progress_callback({"phase": "cash_candidate_completed", "candidate_completed": index + 1,
-                                   "candidate_total": len(ids), "candidate_id": cid})
+                progress_callback({"phase": "cash_checkpoint_verified", "candidate_completed": len(ids),
+                                   "checkpoint_completed": index + 1, "candidate_total": len(ids), "candidate_id": cid})
         return results
 
     def _cash_matrix_result_projection(
@@ -926,6 +990,9 @@ class UnifiedBacktestRunnerBacktester:
                 "market_data_bundle_id": result.source_bundle_id,
                 "exported_files": [],
             }
+            for field in ("execution_identity", "effective_scoring_context.v1", "projection_admission", "score_grid"):
+                if field in summary:
+                    backtest_result[field] = summary[field]
             if valuation_result is not None:
                 backtest_result["cash_valuation_result"] = valuation_result
                 backtest_result["_market_data_bundle_hash"] = result.source_content_hash
@@ -4346,11 +4413,13 @@ class UnifiedBacktestRunnerBacktester:
 
     @staticmethod
     def _execution_plan(strategy_config: Dict[str, Any]) -> Dict[str, Any]:
-        return plan_strategy_execution(normalize_strategy_run_config(strategy_config))
+        # This is the plan displayed for an already-admitted request. Its runtime window
+        # belongs to that request and need not exist in the projected authoring document.
+        return plan_strategy_execution(strategy_config)
 
     @staticmethod
     def _portfolio_config_from_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
-        config = normalize_strategy_run_config(config)
+        config = normalize_strategy_run_document(config)
         metadata = _dict_or_empty(config.get("metadata"))
         data = _dict_or_empty(config.get("data"))
         fill_model = _dict_or_empty(config.get("fill_model"))
@@ -4424,17 +4493,3 @@ class UnifiedBacktestRunnerBacktester:
     def _computed_field_count(config: Dict[str, Any]) -> int:
         fields = _list_or_empty(config.get("indicators"))
         return sum(1 for item in fields if isinstance(item, dict))
-
-
-def _as_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in {"1", "true", "yes", "y"}:
-            return True
-        if lowered in {"0", "false", "no", "n", ""}:
-            return False
-    return False

@@ -28,7 +28,7 @@ fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-fn financial_snapshot(snapshot: &PerpetualMatcherSnapshot) -> Value {
+pub(crate) fn financial_snapshot(snapshot: &PerpetualMatcherSnapshot) -> Value {
     let a = &snapshot.account;
     json!({
         "wallet":a.wallet.to_string(), "quantity":a.quantity.to_string(),

@@ -158,6 +158,9 @@ fn direct_daily_request() -> EngineRequestV2 {
     request.simulation.account.dividend_reinvestment_policy = None;
     request.simulation.cash_quantity_capability = None;
     request.simulation.instrument_terms = None;
+    // These legacy direct-runtime tests exercise the normalized weight compiler.
+    // The source fixture's physical cash auction policy is not inherited.
+    request.simulation.fill_model["price"] = serde_json::json!("close_to_close");
     request
 }
 
@@ -1813,11 +1816,11 @@ fn source_numeric_preflight_shares_chunks_and_rejects_late_invalid_values() {
         let error = validated_price_column(&frame, "QQQ").unwrap_err().to_string();
         assert!(error.contains("close table contains invalid price for QQQ"));
         assert_eq!(close_prices(&frame, &["QQQ".into()]).unwrap_err().to_string(), error);
-        if bad.is_none() || bad.is_some_and(|value| !value.is_finite()) {
+        if let Some(value) = bad.filter(|value| value.is_finite()) {
+            assert_eq!(table_numeric_column(&frame, "QQQ").unwrap(), vec![100.0, 101.0, 102.0, value]);
+        } else {
             assert!(table_numeric_values(&frame, "QQQ").unwrap_err().to_string()
                 .contains("feature table contains invalid value for QQQ"));
-        } else {
-            assert_eq!(table_numeric_column(&frame, "QQQ").unwrap(), vec![100.0, 101.0, 102.0, bad.unwrap()]);
         }
     }
 }
@@ -1887,9 +1890,8 @@ fn r3_direct_validation_preserves_clock_and_sequence_rejection() {
     assert!(prepare_runtime_streams_with_retention(&request,&bundle,&frames,true).is_ok());
     let (prepared,retained,owned)=prepare_runtime_streams_with_retention(&request,&bundle,&frames,false).unwrap();
     assert!(prepared.is_none());assert_eq!((retained,owned),(0,0));
-    for (column,values) in [
-        (bundle.execution_stream.timestamp_semantics.available_time_column.clone(),vec!["invalid";frames[&bundle.execution_stream.timeline_table].height()]),
-    ] {
+    {
+        let (column,values) = (bundle.execution_stream.timestamp_semantics.available_time_column.clone(),vec!["invalid";frames[&bundle.execution_stream.timeline_table].height()]);
         let mut bad=frames.clone();bad.get_mut(&bundle.execution_stream.timeline_table).unwrap().with_column(Series::new(column.into(),values).into()).unwrap();
         assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,true).is_err());
         assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,false).is_err());

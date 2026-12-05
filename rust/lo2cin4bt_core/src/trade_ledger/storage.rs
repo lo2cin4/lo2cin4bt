@@ -109,12 +109,14 @@ pub(crate) struct LedgerSourceTables {
     pub pnl:JsonLinesResultRows,
     _directory:tempfile::TempDir,
 }
+#[cfg(test)]
 impl LedgerSourceTables {
     pub fn view(&self)->LedgerSourceView<'_> {
         LedgerSourceView {cycles:&self.cycles,fills:&self.fills,summary:&self.summary,pnl:Some(&self.pnl)}
     }
 }
 #[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "Keep materialized and streamed route payloads owned by the existing transfer boundary")]
 pub(crate) enum LedgerOutput {
     Inline(LedgerTables),
     Staged(LedgerSourceTables),

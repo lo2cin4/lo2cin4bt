@@ -552,9 +552,11 @@ pub(super) fn execute_reset_timer(
         .ok_or_else(|| EngineRuntimeError::Accounting("reset-timer result is missing".to_string()))
 }
 
-pub(super) fn reset_timer_spec(
-    request: &EngineRequestV2,
-) -> Result<ResetTimerSpec, EngineRuntimeError> {
+pub(super) fn reset_timer_spec(request: &EngineRequestV2) -> Result<ResetTimerSpec, EngineRuntimeError> {
+    reset_timer_contract(request, false)
+}
+
+pub(super) fn reset_timer_contract(request: &EngineRequestV2, inspect_domain: bool) -> Result<ResetTimerSpec, EngineRuntimeError> {
     let entry = request
         .strategy
         .decision_plan
@@ -632,8 +634,34 @@ pub(super) fn reset_timer_spec(
                 )
             })?
             .to_string(),
-        hold_bars: resolved_i64(restore.get("offset_bars"), request)? as usize,
+        hold_bars: timer_hold_bars(&restore["offset_bars"], request, inspect_domain)?,
     })
+}
+
+// A declaration must prove a positive integer hold for every candidate. At
+// execution the caller always requires the concrete, resolved candidate value.
+fn timer_hold_bars(offset: &Value, request: &EngineRequestV2, inspect_domain: bool) -> Result<usize, EngineRuntimeError> {
+    let invalid = || EngineRuntimeError::UnsupportedProfile("hold duration must be a positive integer".into());
+    let positive = |v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0).ok_or_else(invalid);
+    if inspect_domain {
+        if let Some(name) = offset.get("param_ref").and_then(Value::as_str) {
+            if !request.workflow.resolved_parameters.contains_key(name) {
+                let domain = request.workflow.parameter_domains.get(name).ok_or_else(invalid)?;
+                return match domain["type"].as_str() {
+                    Some("set") => domain["values"].as_array().ok_or_else(invalid)?.iter()
+                        .try_fold(None, |minimum, item| positive(item).map(|n| Some(minimum.map_or(n, |m: usize| m.min(n)))))?
+                        .ok_or_else(invalid),
+                    Some("range") => {
+                        let start = positive(&domain["start"])?;
+                        if positive(&domain["end"])? < start || positive(&domain["step"])? == 0 { return Err(invalid()); }
+                        Ok(start)
+                    }
+                    _ => Err(invalid()),
+                };
+            }
+        }
+    }
+    positive(super::request_projection::resolved_value(Some(offset),request)?)
 }
 
 pub(super) trait CalendarDateValues {
@@ -802,7 +830,6 @@ pub(super) fn execute_calendar_overlay(
     let evaluation = evaluation_bundle(request, &input.market_data_bundle)?;
     let bundle = &evaluation;
     let mut config = timeline_accounting_config(request)?;
-    let (baseline_weights, event_weights) = calendar_overlay_weights(request)?;
     let close_frame = read_bundle_table(bundle, "close")?;
     attach_timeline_session_labels(&mut config, bundle, &close_frame)?;
     let open_frame = read_bundle_table(bundle, "open")?;
@@ -817,6 +844,33 @@ pub(super) fn execute_calendar_overlay(
         .iter()
         .map(|symbol| Ok((symbol.clone(), table_price_column(&close_frame, symbol)?)))
         .collect::<Result<BTreeMap<_, _>, EngineRuntimeError>>()?;
+    if request.strategy.decision_plan.rebalance.get("event_window").is_some() {
+        use super::cash_runtime_v230::portfolio::cash_sources::event_window;
+        use crate::unified_target_intent::ExecutionPhase as Phase;
+        let labels = official_session_labels(bundle, &close_frame, &dates)?;
+        let mut audit = Vec::new();
+        let targets = event_window::compile(request, &input.market_data_bundle, &labels, &mut audit)?;
+        let mut actions = Vec::with_capacity(targets.len());
+        for intents in targets {
+            let mut row = [Vec::new(), Vec::new()];
+            for intent in intents {
+                let weights = intent.weights.into_iter().map(|(symbol, value)| value.as_f64()
+                    .map(|number|(symbol,number)).ok_or_else(|| EngineRuntimeError::InvalidAllocation("invalid scheduled weight".into())))
+                    .collect::<Result<_,_>>()?;
+                row[usize::from(intent.phase == Phase::Close)].push(crate::timeline::TimelineActionInput {
+                    action: "set_target_weights".into(), target_weights: weights, reason: Some(intent.schedule.selection.to_string()),
+                });
+            }
+            actions.push(row);
+        }
+        let result = crate::signal_timeline::run_scheduled_overlay(config, bundle.symbols.clone(), dates,
+            &open, &close, actions, request.strategy.strategy_id.clone(), input.artifact_output_dir, input.artifact_run_id)
+            .map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
+        let mut response = serde_json::to_value(result).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
+        response["event_window_snapshots"] = serde_json::json!(audit);
+        return Ok(response);
+    }
+    let (baseline_weights, event_weights) = calendar_overlay_weights(request)?;
     let candidate = calendar_overlay_candidate(request, request.strategy.strategy_id.clone())?;
     let summary = run_calendar_overlay_batch(CalendarOverlayBatchInput {
         config,

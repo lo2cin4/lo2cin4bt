@@ -71,6 +71,18 @@ pub fn active_provider_connector_authority(
     parse_active_provider_connector_authority(ACTIVE_REGISTRY_JSON)
 }
 
+
+pub(crate) fn is_external_provider(name: &str) -> bool {
+    static PROVIDERS: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        let registry = active_provider_connector_authority().expect("embedded active provider authority");
+        registry.connectors.into_iter()
+            .filter_map(|(name, c)| (c.source_kind == "provider").then_some(name))
+            .chain(registry.aliases.into_iter().filter_map(|(name, a)| (a.source_kind == "provider").then_some(name)))
+            .collect()
+    });
+    PROVIDERS.contains(&name.trim().to_ascii_lowercase())
+}
+
 pub fn parse_active_provider_connector_authority(
     raw: &str,
 ) -> Result<ProviderConnectorAuthority, ProviderAuthorityError> {

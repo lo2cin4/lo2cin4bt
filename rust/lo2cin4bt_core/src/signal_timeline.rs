@@ -1,5 +1,6 @@
 mod financial_result;
 mod checkpoint_recipes;
+pub(crate) use checkpoint_recipes::advance_reset_timer;
 mod trusted_sources;
 pub(crate) use trusted_sources::TrustedSignalTimeline;
 use crate::artifact_tables::{shared_locator_manifest, SharedResultTableWriter};
@@ -10,7 +11,7 @@ use crate::computed_fields::returns::{
 use crate::metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsError};
 use crate::result_validator::ResultValidationReport;
 use crate::timeline::{
-    run_timeline_accounting, TimelineAccountingConfig, TimelineAccountingError,
+    TimelineAccountingConfig, TimelineAccountingError,
     TimelineAccountingSummary, TimelineActionInput, TimelineCheckpointEvent,
     TimelineCheckpointInput,
 };
@@ -276,6 +277,7 @@ impl StreamingArtifactWriter {
         0
     }
 
+    #[cfg(test)]
     fn append_candidate(
         &mut self,
         candidate_index: usize,
@@ -419,6 +421,7 @@ impl StreamingArtifactWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn finish(self) -> Result<RustArtifactBundle, SignalTimelineError> {
         self.finish_with_control(&||false)
     }
@@ -874,13 +877,12 @@ pub(crate) fn run_single_asset_signal_batch_with_decision_lag(
             target_weight: candidate.target_weight,
         };
         validate_signal_input(&timeline_input, &shared_config)?;
-        let staged=artifact_writer.is_some()
-            && !(input.include_full_results && !export_artifacts);
+        let include_inline = input.include_full_results && !export_artifacts;
+        let staged = artifact_writer.is_some() && !include_inline;
         let spool=if staged {Some(artifact_writer.as_ref().unwrap().borrow().candidate_spool_path(candidate_index)?)} else {None};
         let mut summary=financial_result::CandidateFinancialResult::run(
             build_next_open_signal_input(timeline_input,returns.clone(),shared_config.clone(),decision_lag),spool.as_deref(),canceled,&|_,_|{})?;
-        let mut result=summary.compact(candidate_id,candidate.resolved_params,&shared_config,
-            input.include_full_results && !export_artifacts)?;
+        let mut result=summary.compact(candidate_id,candidate.resolved_params,&shared_config, include_inline)?;
         let audit = if let Some(observer) = candidate_observer.as_deref_mut() {
             let candidate_id_for_observer = result.candidate_id.clone();
             summary.observe(observer,candidate_index,&candidate_id_for_observer,&mut result)?
@@ -1280,6 +1282,29 @@ pub(crate) fn run_single_asset_calendar_same_session_batch_with_control(
         artifact_bundle,
         trusted_timelines: Vec::new(),
     })
+}
+
+/// Execute frozen auction actions with the normal timeline, validator and artifact writer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_scheduled_overlay(
+    config: TimelineAccountingConfig, assets: Vec<String>, dates: Vec<String>,
+    open: &BTreeMap<String, Vec<f64>>, close: &BTreeMap<String, Vec<f64>>,
+    actions: Vec<[Vec<TimelineActionInput>;2]>, candidate_id: String,
+    directory: Option<String>, run_id: Option<String>,
+) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
+    let returns = session_returns_by_asset(&assets, open, close)?;
+    let context = checkpoint_recipes::MultiAssetCheckpointContext::new(assets, dates, returns);
+    let config = std::sync::Arc::new(config);
+    let input = context.scheduled(config.clone(), actions)?;
+    let mut writer = directory.as_deref().map(|dir| StreamingArtifactWriter::new(dir,
+        run_id.as_deref().unwrap_or(&candidate_id), 1)).transpose()?;
+    let spool = writer.as_ref().map(|w| w.candidate_spool_path(0)).transpose()?;
+    let result = financial_result::CandidateFinancialResult::run(input, spool.as_deref(), &||false, &|_,_|{})?;
+    let compact = result.compact(candidate_id, BTreeMap::new(), &config, writer.is_none())?;
+    if let Some(w) = writer.as_mut() { result.append(w, 0, &compact.candidate_id, &||false, &|_,_|{})?; }
+    result.release(&|_,_|{})?;
+    let artifact_bundle = writer.map(|w|w.finish_with_progress(&||false,&|_,_|{})).transpose()?;
+    Ok(SingleAssetSignalBatchSummary{candidate_count:1,results:vec![compact],artifact_bundle,trusted_timelines:Vec::new()})
 }
 
 pub fn run_calendar_overlay_batch(
@@ -1809,7 +1834,7 @@ mod tests {
     use super::*;
 
     fn minimal_streaming_summary() -> TimelineAccountingSummary {
-        run_timeline_accounting(crate::timeline::TimelineAccountingInput {
+        crate::timeline::run_timeline_accounting(crate::timeline::TimelineAccountingInput {
             config: TimelineAccountingConfig::default(),
             checkpoints: vec![TimelineCheckpointInput {
                 date: "2024-01-02".to_string(),
@@ -1836,7 +1861,7 @@ mod tests {
                     actions:vec![TimelineActionInput {action:"set_target_weights".into(),target_weights:BTreeMap::from([("LATE".into(),-1.0)]),reason:None}]},
                 TimelineCheckpointInput {date:"2024-01-03".into(),phase:"close".into(),returns:BTreeMap::from([("AAA".into(),0.01),("LATE".into(),0.03)]),actions:Vec::new()},
             ]};
-        let old=run_timeline_accounting(input.clone()).unwrap();
+        let old=crate::timeline::run_timeline_accounting(input.clone()).unwrap();
         let spooled=run_timeline_to_spool(input,&directory.path().join("spool"),
             &ReplayBudget {rows:1,serialized_bytes:65536,row_bytes:65536},&||false,&|_,_|{}).unwrap();
         let mut inline_writer=StreamingArtifactWriter::new(directory.path().join("inline").to_str().unwrap(),"parity",1).unwrap();
@@ -2068,7 +2093,7 @@ mod tests {
             checkpoints.push(TimelineCheckpointInput {date:input.dates[row].clone(),phase:"open".into(),returns:asset_return("AAA",returns.overnight[row]),actions});
             checkpoints.push(TimelineCheckpointInput {date:input.dates[row].clone(),phase:"close".into(),returns:asset_return("AAA",returns.intraday[row]),actions:Vec::new()});
         }
-        let expected=run_timeline_accounting(crate::timeline::TimelineAccountingInput {config:input.config.clone(),checkpoints}).unwrap();
+        let expected=crate::timeline::run_timeline_accounting(crate::timeline::TimelineAccountingInput {config:input.config.clone(),checkpoints}).unwrap();
         let actual=run_single_asset_next_open_signal_timeline(input).unwrap();
         assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(expected).unwrap());
     }
@@ -2153,7 +2178,6 @@ mod tests {
         let directory=tempfile::tempdir().unwrap();
         let mut managed=input.clone();managed.artifact_output_dir=Some(directory.path().to_string_lossy().to_string());
         let actual=run_single_asset_next_open_signal_batch_with_control_and_observer(managed,1,&||false,&|_|{},Some(&mut observer)).unwrap();
-        drop(observer);
         assert!(actual.trusted_timelines.is_empty());
         let mut expected=baseline.results.clone();for result in &mut expected {result.timeline=None;}
         assert_eq!(serde_json::to_value(&actual.results).unwrap(),serde_json::to_value(expected).unwrap());
@@ -2754,7 +2778,7 @@ mod grouped_control_tests {
                 entry_signal:vec![true,false],hold_bars:1,
             }],
         };
-        let baselines = vec![run_single_asset_calendar_same_session_batch(calendar.clone()).unwrap(),
+        let baselines = [run_single_asset_calendar_same_session_batch(calendar.clone()).unwrap(),
             run_calendar_overlay_batch(overlay.clone()).unwrap(),run_reset_timer_batch(timer.clone()).unwrap()];
         if let Ok(root)=std::env::var("LO2CIN4BT_CALENDAR_RECIPE_BASELINE") {
             for (route,baseline) in baselines.iter().enumerate() {
@@ -2764,7 +2788,7 @@ mod grouped_control_tests {
                 else {fs::write(path,serde_json::to_vec(&value).unwrap()).unwrap();}
             }
         }
-        for route in 0..3 {
+        for (route, baseline) in baselines.iter().enumerate() {
             let completed = RefCell::new(Vec::new());
             let work = RefCell::new(Vec::new());
             let actual = match route {
@@ -2772,7 +2796,7 @@ mod grouped_control_tests {
                 1 => run_calendar_overlay_batch_with_control(overlay.clone(),&||false,&|phase,rows|work.borrow_mut().push((phase.to_owned(),rows)),&|n|completed.borrow_mut().push(n)),
                 _ => run_reset_timer_batch_with_control(timer.clone(),&||false,&|phase,rows|work.borrow_mut().push((phase.to_owned(),rows)),&|n|completed.borrow_mut().push(n)),
             }.unwrap();
-            assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(&baselines[route]).unwrap());
+            assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(baseline).unwrap());
             assert_eq!(*completed.borrow(),vec![1]);
             assert!(work.borrow().iter().any(|(phase,rows)|phase=="checkpoint_execution" && *rows==4));
             let cancel = Cell::new(false);
@@ -2789,7 +2813,7 @@ mod grouped_control_tests {
         }
         // These are the real managed batch entrypoints, using their existing
         // strategy builders, not a direct spool-only test adapter.
-        for route in 0..3 {
+        for (route, baseline) in baselines.iter().enumerate() {
             let directory=tempfile::tempdir().unwrap();
             let output=directory.path().to_string_lossy().to_string();
             let mut managed_calendar=calendar.clone();managed_calendar.artifact_output_dir=Some(output.clone());
@@ -2800,7 +2824,7 @@ mod grouped_control_tests {
                 1=>run_calendar_overlay_batch(managed_overlay).unwrap(),
                 _=>run_reset_timer_batch(managed_timer).unwrap(),
             };
-            let mut expected=baselines[route].results.clone();
+            let mut expected=baseline.results.clone();
             let original=expected[0].timeline.take().unwrap();
             assert_eq!(serde_json::to_value(&actual.results).unwrap(),serde_json::to_value(&expected).unwrap());
             let bundle=actual.artifact_bundle.unwrap();

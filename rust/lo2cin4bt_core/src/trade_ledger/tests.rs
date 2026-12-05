@@ -491,6 +491,31 @@ fn persisted_ledger_validator_rejects_tampered_pnl_costs_and_fill_ownership() {
 }
 
 #[test]
+fn fill_notional_uses_execution_equity_and_preserves_legacy_reads() {
+    let mut ledger = published_fixture();
+    validate_ledger_tables(view(&ledger)).unwrap();
+    let notional = n(&ledger.fills[1], "Filled_notional");
+    ledger.fills[1].insert("Filled_notional".into(), json!(notional * 10.0));
+    assert!(validate_ledger_tables(view(&ledger)).unwrap_err().0.contains("fill notional"));
+    ledger.fills[1].remove("Pre_fill_equity");
+    assert!(validate_ledger_tables(view(&ledger)).is_err());
+    ledger.summary[0].remove("Fill_notional_basis");
+    ledger.fills[0].remove("Pre_fill_equity");
+    ledger.fills[1].insert("Filled_notional".into(), json!(notional));
+    validate_ledger_tables(view(&ledger)).unwrap();
+}
+
+#[test]
+fn count_keeps_integer_precision_and_limits_legacy_floats() {
+    let parse = |value| validation::count(&BTreeMap::from([("N".into(), value)]), "N");
+    let n = (1u64 << 53) + 1;
+    assert_eq!(parse(json!(n)).ok(), usize::try_from(n).ok());
+    assert!(parse(json!(n as f64)).is_err());
+    assert_eq!(parse(json!(12.0)).unwrap(), 12);
+    assert!(parse(json!(1.5)).is_err());
+}
+
+#[test]
 fn persisted_empty_ledger_still_requires_a_proof_summary() {
     let t = AssetTradeLedger::new(100.0).unwrap().finish(100.0).unwrap();
     validate_ledger_tables(view(&t)).unwrap();

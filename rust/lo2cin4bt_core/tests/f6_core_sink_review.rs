@@ -1,7 +1,7 @@
 use lo2cin4bt_core::{cash_quantity, cash_execution_matcher};
 
 use cash_quantity::cash_event_sink::{CanonicalContext, CashEventSink, RetentionMode, SinkOutcome};
-use cash_execution_matcher::{DeterministicExecutionCost, EventKey, ExecutionMatcher, MatchingEvent, PriorCompletedCapacity, ReferenceQuote, ExplicitOrderIntent, TimeInForce};
+use cash_execution_matcher::{EventKey, ExecutionMatcher, MatchingEvent, PriorCompletedCapacity, ReferenceQuote, ExplicitOrderIntent, TimeInForce};
 use cash_quantity::{CashQuantityReducer, EventEnvelope, ReducerConfig, ReducerError, ReducerEvent, ReducerIdentity, ScaleSpec, Side};
 use cash_quantity::cash_event_sink;
 use tempfile::tempdir;
@@ -14,7 +14,7 @@ fn intent(i: u64) -> ExplicitOrderIntent { ExplicitOrderIntent { cash_budget_lim
 fn sink(path: &std::path::Path) -> CashEventSink { CashEventSink::open(path, RetentionMode::Summary).unwrap() }
 fn reducer_event(id: &str, sequence: u64) -> ReducerEvent { ReducerEvent::AcceptedOrder { cash_budget_limit_atoms: None, order_metadata: None,  envelope: EventEnvelope { event_id: id.into(), effective_time: sequence as i64, sequence, identity: identity() }, order_id: format!("order-{id}"), side: Side::Buy, requested_quantity: 1 } }
 fn fill_event(id: &str, fill_id: &str, sequence: u64) -> ReducerEvent { ReducerEvent::Fill { envelope: EventEnvelope { event_id: id.into(), effective_time: sequence as i64, sequence, identity: identity() }, fill_id: fill_id.into(), order_id: "order-accepted".into(), quantity: 1, price: 10_000, fee: 1 } }
-fn financial_event(id: &str, sequence: u64) -> cash_event_sink::CashFinancialEventV1 { cash_event_sink::CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, cash_budget_limit_atoms: None, order_metadata: None,  schema: cash_event_sink::CANONICAL_SCHEMA.into(), scope_key: "scope".into(), domain_key: format!("scope:event:{id}"), event_id: id.into(), effective_time_decimal: sequence.to_string(), sequence_decimal: sequence.to_string(), event_kind: "fill".into(), side: "Buy".into(), quantity_decimal: "1".into(), price_decimal: "10000".into(), fee_decimal: "1".into(), fill_id: Some(format!("fill-{id}")), order_id: None } }
+fn financial_event(id: &str, sequence: u64) -> cash_event_sink::CashFinancialEventV1 { cash_event_sink::CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, idle_cash_interest: None, cash_budget_limit_atoms: None, order_metadata: None,  schema: cash_event_sink::CANONICAL_SCHEMA.into(), scope_key: "scope".into(), domain_key: format!("scope:event:{id}"), event_id: id.into(), effective_time_decimal: sequence.to_string(), sequence_decimal: sequence.to_string(), event_kind: "fill".into(), side: "Buy".into(), quantity_decimal: "1".into(), price_decimal: "10000".into(), fee_decimal: "1".into(), fill_id: Some(format!("fill-{id}")), order_id: None } }
 
 #[test]
 fn f6_b1_matcher_terminal_maps_and_matching_ids_are_bounded() {

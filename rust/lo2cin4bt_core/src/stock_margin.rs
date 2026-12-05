@@ -39,6 +39,7 @@ pub fn signed_value(price:Atom,quantity:Atom,scales:&ScaleSpec)->Result<Atom,Red
 }
 #[derive(Debug)]
 pub struct SignedFill {pub cash:Atom,pub quantity:Atom,pub basis:Atom,pub fees:Atom,pub realized_delta:Atom,pub closes_cycle:bool}
+#[expect(clippy::too_many_arguments, reason = "Keep quantities, balances, costs and provenance explicit at the accounting boundary")]
 pub fn fill(cash:Atom,held:Atom,basis:Atom,entry_fees:Atom,side:Side,q:Atom,gross:Atom,fee:Atom)->Result<SignedFill,ReducerError> {
  if q<=0 || gross<0 || fee<0 {return Err(ReducerError::InvalidValue("signed_fill_atoms"));}
  let direction=if side==Side::Buy {1}else{-1};let opening=held==0 || held.signum()==direction;
@@ -66,6 +67,7 @@ impl StockPlanning {
    other_gross:wallet.gross_exposure()?.checked_sub(own.checked_abs().ok_or(ReducerError::Overflow)?).ok_or(ReducerError::Overflow)?,
    other_restricted:wallet.restricted()?.checked_sub(if s.position.quantity<0 {s.position.gross_basis}else{0}).ok_or(ReducerError::Overflow)?})
  }
+ #[expect(clippy::too_many_arguments, reason = "Keep quantities, balances, costs and provenance explicit at the accounting boundary")]
  pub fn permits(&self,side:Side,q:Atom,price:Atom,fee:Atom,other_cash:Atom,other_margin:Atom,scales:&ScaleSpec,raw_quote:Atom)->Result<bool,ReducerError> {
   let gross=price_quantity_to_money(price,q,scales)?;
   let f=match fill(self.cash,self.quantity,self.basis,self.entry_fees,side,q,gross,fee) {Ok(f)=>f,Err(ReducerError::NegativeCash)=>return Ok(false),Err(e)=>return Err(e)};
@@ -86,6 +88,10 @@ impl StockPlanning {
  }
 }
 
+pub fn initial_reference_session(previous:Option<&str>,first:&str,first_nonzero_intent:bool)->Result<(String,bool),ReducerError> {
+    match previous {Some(label)=>Ok((label.to_owned(),false)),None if !first_nonzero_intent=>Ok((first.to_owned(),true)),_=>Err(ReducerError::InvalidValue("initial_nonzero_target_requires_completed_reference"))}
+}
+
 #[cfg(test)]
 mod tests {
  use super::*;
@@ -97,6 +103,7 @@ mod tests {
   let mut m=ExecutionMatcher::new(config(symbol)).unwrap();m.attach_shared_account(wallet.clone(),None).unwrap();
   m.apply_mark(&format!("initial-{symbol}"),EventKey{effective_time:1,sequence:wallet.next_sequence()},Some(1000)).unwrap();m
  }
+ #[expect(clippy::too_many_arguments, reason = "Keep each test order’s symbol, clock and economic inputs visible")]
  fn order(m:&mut ExecutionMatcher,w:&crate::cash_wallet::CashWallet,symbol:&str,side:Side,q:Atom,price:Atom,time:i64,id:&str)->Atom {
   let identity=config(symbol).identity;
   m.admit_conditional_cash_order(ExplicitOrderIntent{cash_budget_limit_atoms:None,order_metadata:None,event_id:format!("{id}-submit"),order_id:id.into(),side,quantity:q,
@@ -125,6 +132,27 @@ mod tests {
   m.apply_stock_action("settle",&EventKey{effective_time:6,sequence:w.next_sequence()},settlement).unwrap();assert_eq!(w.cash(),13_599);assert_eq!(m.snapshot().unwrap().reducer.corporate_action_receivable_atoms,0);
   assert_eq!(order(&mut m,&w,"S",Side::Buy,8,500,7,"cover"),8);assert_eq!(w.cash(),9599);assert_eq!(w.equity().unwrap(),9599);assert_eq!(m.snapshot().unwrap().reducer.position.realized,-1);
   assert!(crate::stock_margin_source::clock_available(1_000_000_000,2_000_000_000,3_000_000_000,4_000_000_000));assert!(!crate::stock_margin_source::clock_available(1_000_000_000,2_000_000_000,1_000_000_000,4_000_000_000));
+ }
+ #[test]
+ fn partial_rebalance_crosses_zero_with_whole_lot_margin_conservation() {
+     let scales = config("A").scales;
+     let wallet = crate::cash_wallet::CashWallet::new(10_000, "USD".into(), &scales).unwrap();
+     wallet.enable_stock_margin(policy(0.5)).unwrap();
+     let mut matcher = account("A", &wallet);
+     assert_eq!(order(&mut matcher, &wallet, "A", Side::Buy, 1, 1000, 2, "long"), 1);
+     let held = matcher.snapshot().unwrap().reducer.position.quantity;
+     let fraction = crate::cash_execution_matcher::ExactWeight::from_json(&json!(0.25)).unwrap();
+     let target = crate::cash_execution_matcher::derive_adjusted_quantity(
+         -9000, 1, 1000, &scales, held, Some(&fraction),
+     ).unwrap();
+     // +1 lot to -9 lots at one quarter speed gives -1.5 lots, truncated toward zero.
+     assert_eq!(target, -1);
+     assert_eq!(order(&mut matcher, &wallet, "A", Side::Sell, held, 1000, 3, "flatten"), held);
+     assert_eq!(wallet.equity().unwrap(), 10_000);
+     assert_eq!(order(&mut matcher, &wallet, "A", Side::Sell, -target, 1000, 4, "short"), 1);
+     assert_eq!(matcher.snapshot().unwrap().reducer.position.quantity, -1);
+     assert_eq!((wallet.cash(), wallet.restricted().unwrap(), wallet.equity().unwrap()),
+                (11_000, 1000, 10_000));
  }
  #[test]
  fn r2_shared_stock_margin_signed_cycles_and_risk_composite() {
@@ -170,8 +198,4 @@ mod tests {
   assert_eq!(order(&mut spy,&pair,"SPY",Side::Sell,10,1100,4,"pair-close-long"),10);assert_eq!(order(&mut qqq,&pair,"QQQ",Side::Buy,10,900,4,"pair-close-short"),10);assert_eq!(spy.snapshot().unwrap().reducer.position.quantity,0);assert_eq!(qqq.snapshot().unwrap().reducer.position.quantity,0);assert_eq!(pair.equity().unwrap(),12_000);assert_eq!(pair.restricted().unwrap(),0);
   let mut unknown=json!({"schema_version":"stock_margin_policy.v0"});assert!(StockMarginPolicy::parse(&unknown).is_err());unknown=json!({"initial_margin_ratio":0});assert!(StockMarginPolicy::parse(&unknown).is_err());
  }
-}
-
-pub fn initial_reference_session(previous:Option<&str>,first:&str,first_nonzero_intent:bool)->Result<(String,bool),ReducerError> {
-    match previous {Some(label)=>Ok((label.to_owned(),false)),None if !first_nonzero_intent=>Ok((first.to_owned(),true)),_=>Err(ReducerError::InvalidValue("initial_nonzero_target_requires_completed_reference"))}
 }

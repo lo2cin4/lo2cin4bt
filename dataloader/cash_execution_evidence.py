@@ -125,6 +125,42 @@ def _float64_bits(number: float) -> str:
     return f"{struct.unpack('!Q', struct.pack('!d', number))[0]:016x}"
 
 
+_MAX_EXACT_SIXTYFOURTH_PRICE = float(1 << 40)
+_HISTORICAL_FRACTIONAL_DENOMINATORS = frozenset({16, 32, 64})
+
+
+def _exact_fractional_sixtyfourth_atoms(
+    number: float, *, scale: int, increment: int
+) -> int | None:
+    """Normalize exact pre-decimalization US 1/16, 1/32, 1/64 quotes onto a sub-cent grid.
+
+    Admits only exact IEEE-754 dyadic rationals whose reduced denominator is in
+    {16, 32, 64} and only when the declared simulation price tick is <= 0.001
+    (worst-case rounding residual <= 0.0005), using unbiased round-half-even.
+    """
+    if not math.isfinite(number) or number <= 0 or number >= _MAX_EXACT_SIXTYFOURTH_PRICE:
+        return None
+    if scale < 3 or increment <= 0 or increment * 1000 > 10**scale:
+        return None
+    exact = Fraction.from_float(number)
+    if exact.denominator not in _HISTORICAL_FRACTIONAL_DENOMINATORS:
+        return None
+    numerator = exact.numerator * (10**scale)
+    denominator = exact.denominator * increment
+    quotient, remainder = divmod(numerator, denominator)
+    if remainder == 0:
+        return None
+    twice_remainder = remainder * 2
+    if twice_remainder > denominator or (
+        twice_remainder == denominator and quotient % 2 == 1
+    ):
+        quotient += 1
+    atoms = quotient * increment
+    if atoms <= 0 or atoms > (1 << 127) - 1:
+        return None
+    return atoms
+
+
 def _binary32_widening(number: float) -> tuple[int, float, Fraction] | None:
     """Return (bits, widened_value, local ULP) only for an exact f32 widening."""
     try:
@@ -181,6 +217,14 @@ def _atoms_from_float_v3(
             else "float64_exact_tick"
         )
         method = "exact_tick"
+    elif (
+        sixtyfourth_atoms := _exact_fractional_sixtyfourth_atoms(
+            number, scale=scale, increment=increment
+        )
+    ) is not None:
+        atoms = sixtyfourth_atoms
+        precision = "exact_fractional_sixtyfourth_float64"
+        method = "nearest_tick_round_half_even_from_exact_sixtyfourth"
     else:
         source = _binary32_widening(number)
         if source is None:

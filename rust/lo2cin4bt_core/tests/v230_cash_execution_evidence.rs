@@ -259,6 +259,7 @@ fn file_hash(path: &Path) -> String {
     format!("{:x}", Sha256::digest(std::fs::read(path).expect("artifact bytes")))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep reservation limits and independent evidence identities visible in fixtures")]
 fn flow_descriptor(
     root: &Path,
     relative_path: &str,

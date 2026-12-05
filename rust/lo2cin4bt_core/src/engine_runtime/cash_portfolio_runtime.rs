@@ -3,8 +3,9 @@ use super::*;
 use std::sync::{Arc, Mutex};
 #[path = "cash_portfolio_reporting.rs"]
 mod reporting;
-#[path = "cash_target_intents.rs"]
-mod target_intents;
+#[path = "target_compiler/cash.rs"]
+pub(in crate::engine_runtime) mod cash_sources;
+use crate::unified_target_intent::ExecutionPhase as Phase;
 use crate::cash_wallet::CashWallet;
 
 pub(in crate::engine_runtime) struct PortfolioEvidenceSnapshot<'a> {
@@ -109,6 +110,38 @@ fn bind_stock_margin_bar_ordinals(symbol: &str, bars: &mut [SourceBar], rows: &[
 fn error(message: impl std::fmt::Debug) -> EngineRuntimeError {
     EngineRuntimeError::Accounting(format!("{message:?}"))
 }
+/// Run-local matchers and the unexported sink have one writer. Keep all legs
+/// in the same savepoint, including close orders admitted before valuation.
+fn with_cash_basket<T>(
+    matchers: &mut BTreeMap<String, ExecutionMatcher>,
+    wallet: &CashWallet,
+    sink: &Arc<Mutex<CashEventSink>>,
+    session: &str,
+    execute: impl FnOnce(&mut BTreeMap<String, ExecutionMatcher>) -> Result<T, EngineRuntimeError>,
+) -> Result<T, EngineRuntimeError> {
+    let checkpoints = matchers.iter().map(|(symbol, matcher)| {
+        matcher.cash_basket_checkpoint(wallet, sink, session)
+            .map(|before| (symbol.clone(), before)).map_err(error)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let wallet_before = wallet.cash_checkpoint().map_err(error)?;
+    let sink_before = sink.lock().map_err(error)?.begin_basket().map_err(error)?;
+    let result = execute(matchers).and_then(|value| {
+        sink.lock().map_err(error)?.commit_basket().map_err(error)?;
+        Ok(value)
+    });
+    if result.is_err() {
+        for (symbol, before) in checkpoints {
+            matchers.get_mut(&symbol).expect("basket instruments are fixed")
+                .restore_cash_basket(before, session);
+        }
+        let wallet_result = wallet.restore_cash_checkpoint(wallet_before);
+        let sink_result = sink.lock().map_err(error)?.rollback_basket(sink_before);
+        wallet_result.map_err(error)?;
+        sink_result.map_err(error)?;
+    }
+    result
+}
+
 fn effective(capability: &Value, symbol: &str) -> Result<Value, EngineRuntimeError> {
     let mut value = capability.clone();
     if let Some(overrides) = capability
@@ -129,28 +162,57 @@ fn effective(capability: &Value, symbol: &str) -> Result<Value, EngineRuntimeErr
     Ok(value)
 }
 
-fn reject_rebalance_split(
-    rebalance: bool,
-    label: &str,
-    rows: &BTreeMap<String, crate::market_data_kernel::StockBasisRow>,
-) -> Result<(), EngineRuntimeError> {
-    if rebalance
-        && rows.values().any(|row| {
-            row.scope == "execution_parent"
-                && row.session_label == label
-                && row.stock_splits.is_some_and(|ratio| ratio != 0.0)
-        })
-    {
-        return unsupported("rebalance_split_reference_units_unresolved");
+/// Translate a prior close into shares effective at the destination open.
+fn split_reference_price(price: i64, increment: i64, ratio: (i64, i64)) -> Result<i64, EngineRuntimeError> {
+    let (numerator, denominator) = ratio;
+    if price <= 0 || increment <= 0 || numerator <= 0 || denominator <= 0 {
+        return Err(error("split reference inputs invalid"));
     }
-    Ok(())
+    let dividend = i128::from(price).checked_mul(i128::from(denominator))
+        .ok_or_else(|| error("split reference numerator overflow"))?;
+    let divisor = i128::from(numerator).checked_mul(i128::from(increment))
+        .ok_or_else(|| error("split reference denominator overflow"))?;
+    let ticks = dividend.checked_add(divisor / 2)
+        .ok_or_else(|| error("split reference rounding overflow"))? / divisor;
+    let atoms = ticks.checked_mul(i128::from(increment))
+        .and_then(|value| i64::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| error("split reference price outside atom grid"))?;
+    Ok(atoms)
 }
 
+#[test]
+fn split_reference_keeps_exact_notional_in_effective_share_units() {
+    for (ratio, post_split_quantity, post_split_price) in [((2, 1), 200, 6_000), ((1, 2), 50, 24_000)] {
+        let converted = split_reference_price(12_000, 1, ratio).unwrap();
+        assert_eq!(converted, post_split_price);
+        assert_eq!(i128::from(converted) * post_split_quantity, 12_000 * 100);
+    }
+    assert_eq!(split_reference_price(12_001, 1, (2, 1)).unwrap(), 6_001);
+    assert!(split_reference_price(i64::MAX, 1, (1, 2)).is_err());
+}
 
-type FrozenPlan = Vec<(String, i64, CashEvidenceRow, i64, target_intents::TargetIntent)>;
+#[test]
+fn s2_property_split_rebalance_units() {
+    crate::invariant_property_tests::cases("split_rebalance", |case, rng| {
+        let factor = (2 + rng.below(12)) as i64;
+        let ratio = if case % 2 == 0 { (factor, 1) } else { (1, factor) };
+        let tick = (1 + rng.below(32)) as i64;
+        let base = (1 + rng.below(1_000_000)) as i64 * tick;
+        let holding = (1 + rng.below(100_000)) as i128;
+        let before_price = base * ratio.0;
+        let after_price = split_reference_price(before_price, tick, ratio).unwrap();
+        assert_eq!(after_price, base * ratio.1);
+        assert_eq!(i128::from(before_price * ratio.1) * holding,
+                   i128::from(after_price * ratio.0) * holding);
+        assert!(split_reference_price(i64::MAX, tick, (1, factor)).is_err());
+    });
+}
+
+type FrozenPlan = Vec<(String, i64, CashEvidenceRow, i64, cash_sources::CashSessionIntent)>;
 #[allow(clippy::too_many_arguments)]
 fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
-    phase: target_intents::Phase, previous_reference: bool, pre_admitted_sells: bool,
+    phase: Phase, previous_reference: bool, pre_admitted_sells: bool,
     rows_by_symbol: &BTreeMap<String, Vec<CashEvidenceRow>>,
     sources: &BTreeMap<String, SourceBar>,
     configs: &BTreeMap<String, ReducerConfig>, matchers: &mut BTreeMap<String, ExecutionMatcher>,
@@ -174,15 +236,15 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
                 .find(|row| row.session_label == label)
                 .ok_or_else(|| error("portfolio close source missing"))?;
             let bar = &sources[&row.source_row_id];
-            let close = if phase == target_intents::Phase::Open { parse_utc_nanos(&bar.bar_open_timestamp) } else { parse_utc_nanos(&bar.event_timestamp) }.map_err(error)?;
-            if phase == target_intents::Phase::Close && row.available_ns > close {
+            let close = if phase == Phase::Open { parse_utc_nanos(&bar.bar_open_timestamp) } else { parse_utc_nanos(&bar.event_timestamp) }.map_err(error)?;
+            if phase == Phase::Close && row.available_ns > close {
                 return Err(error("portfolio close unavailable at match"));
             }
             let side = if delta > 0 { Side::Buy } else { Side::Sell };
             let quantity = delta
                 .checked_abs()
                 .ok_or_else(|| error("portfolio quantity overflow"))?;
-            let order_id = if previous_reference && phase == target_intents::Phase::Close { format!("{}::rebalance::{}::{}", request.request_id, label, symbol) } else { format!("{}::target::{}::{:?}::{}", request.request_id, label, phase, symbol) };
+            let order_id = if previous_reference && phase == Phase::Close { format!("{}::rebalance::{}::{}", request.request_id, label, symbol) } else { format!("{}::target::{}::{:?}::{}", request.request_id, label, phase, symbol) };
             let order_id=if margin {format!("{order_id}::stock_segment:{category}")}else{order_id};
             let matcher = matchers
                 .get_mut(&symbol)
@@ -244,7 +306,7 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
                         effective_time: close,
                         sequence: wallet.next_sequence(),
                     },
-                    raw_price: if phase == target_intents::Phase::Open { row.open_price } else { row.close_price },
+                    raw_price: if phase == Phase::Open { row.open_price } else { row.close_price },
                     capacity: Some(PriorCompletedCapacity {
                         quantity: row.capacity,
                         completed_at: EventKey {
@@ -259,10 +321,10 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
                 .map_err(error)?;
             for (index, fill) in outcome.fills.iter().enumerate() {
                 lineage.push(CashFillLineageRow { target_timing: Some(json!({
-                    "fill_price_field":if phase == target_intents::Phase::Open {"open"} else {"close"},
+                    "fill_price_field":if phase == Phase::Open {"open"} else {"close"},
                     "reference_policy":if previous_reference {"previous_completed_close"} else {"decision_completed_close"},
                     "reference_source_row_id":reference.source_row_id,"reference_available_at":reference.available_ns.to_string(),
-                    "target_weights":intent.weights,"reason":intent.reason,"selection":intent.selection,"stock_segment":if margin {Some(category)}else{None},
+                    "target_weights":intent.weights,"reason":intent.schedule.reason,"selection":intent.schedule.selection,"stock_segment":if margin {Some(category)}else{None},
                     "prepared_at":prepared_at.to_string(),"admitted_at":admitted_at.to_string(),"activation_at":close.to_string(),
                     "timing_assumption":if previous_reference {"conditional_auction_proxy"} else {"decision_completed_close_zero_latency_proxy"}
                 })),
@@ -274,17 +336,36 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
                 });
             }
             if !margin {for row in lineage.iter_mut().rev().take(outcome.fills.len()) {if let Some(timing)=row.target_timing.as_mut().and_then(Value::as_object_mut) {timing.remove("stock_segment");}}}
-            audit.push(json!({"order_id":order_id,"instrument":symbol,"prepared_at":prepared_at.to_string(),"admitted_at":admitted_at.to_string(),"filled_at":close.to_string(),"fill_price_field":if phase == target_intents::Phase::Open {"open"} else {"close"},"requested_quantity_atoms":quantity.to_string(),"reserved_buy_cash_atoms":reserved_buy_cash.to_string(),"fill_count":outcome.fills.len(),"cancel_count":outcome.cancellations.len(),"timing_assumption":"conditional_closing_auction_proxy"}));
+            audit.push(json!({"order_id":order_id,"instrument":symbol,"prepared_at":prepared_at.to_string(),"admitted_at":admitted_at.to_string(),"filled_at":close.to_string(),"fill_price_field":if phase == Phase::Open {"open"} else {"close"},"requested_quantity_atoms":quantity.to_string(),"reserved_buy_cash_atoms":reserved_buy_cash.to_string(),"fill_count":outcome.fills.len(),"cancel_count":outcome.cancellations.len(),"timing_assumption":"conditional_closing_auction_proxy"}));
         }
     Ok(())
 }
 
 
 #[allow(clippy::too_many_arguments)]
-fn freeze_plan(intent: &target_intents::TargetIntent, label: &str, reference_session: &str,
+fn has_position(matchers: &BTreeMap<String, ExecutionMatcher>) -> Result<bool, EngineRuntimeError> {
+    for matcher in matchers.values() {
+        if matcher.snapshot().map_err(error)?.reducer.position.quantity != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
+fn freeze_plan(fraction: Option<&crate::cash_execution_matcher::ExactWeight>, intent: &cash_sources::CashSessionIntent, label: &str, reference_session: &str,
     planning_nav: i64, symbols: &std::collections::BTreeSet<String>, scales: &ScaleSpec,
     rows_by_symbol: &BTreeMap<String, Vec<CashEvidenceRow>>, sources: &BTreeMap<String, SourceBar>,
     matchers: &BTreeMap<String, ExecutionMatcher>, audit: &mut Vec<Value>) -> Result<FrozenPlan, EngineRuntimeError> {
+    freeze_plan_in_session_units(fraction, intent, label, reference_session, planning_nav, symbols,
+        scales, rows_by_symbol, sources, matchers, audit, &BTreeMap::new())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn freeze_plan_in_session_units(fraction: Option<&crate::cash_execution_matcher::ExactWeight>, intent: &cash_sources::CashSessionIntent, label: &str, reference_session: &str,
+    planning_nav: i64, symbols: &std::collections::BTreeSet<String>, scales: &ScaleSpec,
+    rows_by_symbol: &BTreeMap<String, Vec<CashEvidenceRow>>, sources: &BTreeMap<String, SourceBar>,
+    matchers: &BTreeMap<String, ExecutionMatcher>, audit: &mut Vec<Value>, split_ratios: &BTreeMap<String, (i64, i64)>) -> Result<FrozenPlan, EngineRuntimeError> {
     let mut plan = Vec::new();
             for symbol in symbols {
                 let reference = rows_by_symbol[symbol]
@@ -296,69 +377,120 @@ fn freeze_plan(intent: &target_intents::TargetIntent, label: &str, reference_ses
                     .find(|row| row.session_label == label)
                     .ok_or_else(|| error("financial destination missing"))?;
                 let bar = &sources[&destination.source_row_id];
-                let quote_open = if intent.previous_reference { parse_utc_nanos(&bar.bar_open_timestamp) } else { parse_utc_nanos(&bar.event_timestamp) }.map_err(error)?;
-                let open=if intent.reason=="reference_same_session_direction" {parse_utc_nanos(intent.selection["source_clock"]["decision_cutoff_timestamp"].as_str().ok_or_else(||error("same-session cutoff missing"))?).map_err(error)?}else{quote_open};
+                let quote_open = if intent.schedule.previous_reference { parse_utc_nanos(&bar.bar_open_timestamp) } else { parse_utc_nanos(&bar.event_timestamp) }.map_err(error)?;
+                let open=if intent.schedule.reason=="reference_same_session_direction" {parse_utc_nanos(intent.schedule.selection["source_clock"]["decision_cutoff_timestamp"].as_str().ok_or_else(||error("same-session cutoff missing"))?).map_err(error)?}else{quote_open};
                 // A preknown static close target may use a prior session published
                 // exactly at today's open: activation is strictly later at close.
-                let completed_boundary_close=intent.previous_reference
-                    && intent.phase==target_intents::Phase::Close
-                    && intent.reason=="calendar.first_session" && intent.selection==json!({})
+                let completed_boundary_close=intent.schedule.previous_reference
+                    && intent.phase==Phase::Close
+                    && intent.schedule.reason=="calendar.first_session" && intent.schedule.selection==json!({})
                     && reference.session_label<destination.session_label
                     && parse_utc_nanos(&bar.event_timestamp).map_err(error)?>open;
-                if reference.available_ns > open || (intent.previous_reference
+                if reference.available_ns > open || (intent.schedule.previous_reference
                     && (reference.session_label>=destination.session_label || reference.event_ns>open
                         || (reference.event_ns==open && !completed_boundary_close))) {
                     return Err(error(
                         "portfolio previous reference unavailable before session",
                     ));
                 }
-                let weight = super::super::position_decision::exact_allocation_weight(
-                    intent.weights.get(symbol)
-                        .unwrap_or(&json!(0)),
-                )?;
+                use crate::unified_target_intent::{DecisionClock, ExecutionAt, IntentBinding};
+                let close_ns = parse_utc_nanos(&bar.event_timestamp).map_err(error)?;
+                let clock = if let Some(available) = intent.schedule.selection.get("decision_available_ns") {
+                    DecisionClock::Observed {
+                        source_ns: reference.event_ns,
+                        available_ns: available.as_i64().ok_or_else(|| error("rank decision clock missing"))?
+                            .max(reference.available_ns),
+                    }
+                } else if let Some(available) = intent.schedule.selection.get("decision_time_ns") {
+                    // The window compiler has already proved each input's observation
+                    // and publication clock. The snapshot time is frozen at entry.
+                    let available_ns = available.as_str().ok_or_else(|| error("window decision clock missing"))?
+                        .parse::<i64>().map_err(error)?;
+                    DecisionClock::Observed { source_ns: available_ns, available_ns }
+                } else if let Some(source) = intent.schedule.selection.get("preopen_reference") {
+                    let value = |key: &str| {
+                        parse_utc_nanos(source[key].as_str().ok_or_else(|| error("reference decision clock missing"))?)
+                            .map_err(error)
+                    };
+                    DecisionClock::Observed {
+                        source_ns: value("source_event_timestamp")?,
+                        available_ns: value("source_available_timestamp")?,
+                    }
+                } else if let Some(source) = intent.schedule.selection.get("source_clock") {
+                    let value = |key: &str| {
+                        parse_utc_nanos(source[key].as_str().ok_or_else(|| error("reference decision clock missing"))?)
+                            .map_err(error)
+                    };
+                    DecisionClock::Observed {
+                        source_ns: value("selected_available_timestamp")?,
+                        available_ns: value("decision_cutoff_timestamp")?,
+                    }
+                } else if intent.schedule.reason == "stock_maintenance_reduce_only" {
+                    DecisionClock::Observed { source_ns: close_ns, available_ns: close_ns }
+                } else {
+                    DecisionClock::PreScheduled
+                };
+                let execution = match intent.phase {
+                    Phase::Open => ExecutionAt::Open(quote_open),
+                    Phase::Close if intent.schedule.reason == "stock_maintenance_reduce_only" =>
+                        ExecutionAt::ClosingMarkProxy(close_ns),
+                    Phase::Close => ExecutionAt::Close(close_ns),
+                };
+                let identity = matchers[symbol].intent_identity();
+                let mut binding = IntentBinding::new(identity, scales, clock, execution, false);
+                binding.group_id = Some(label);
+                let weight = intent.compile(&binding).map_err(error)?;
                 let notional = (planning_nav as i128)
                     .checked_mul(weight.numerator as i128)
                     .ok_or_else(|| error("portfolio plan notional overflow"))?;
-                let target = crate::cash_execution_matcher::derive_quantity(
-                    notional.checked_abs().ok_or_else(||error("target signed notional overflow"))?,
-                    weight.denominator as i128,
-                    reference.close_price,
-                    &scales,
-                )
-                .map_err(error)?;
-                let target=target.checked_mul(weight.numerator.signum()).ok_or_else(||error("signed target overflow"))?;
                 let held = matchers[symbol]
                     .snapshot()
                     .map_err(error)?
                     .reducer
                     .position
                     .quantity;
+                let mut reference = reference.clone();
+                let split_reference = if let Some(&ratio) = split_ratios.get(symbol) {
+                    if !intent.schedule.previous_reference || open < quote_open {
+                        return Err(error("split reference conversion requires the effective open"));
+                    }
+                    let old_price = reference.close_price;
+                    reference.close_price = split_reference_price(old_price, scales.price_increment, ratio)?;
+                    Some(json!({"effective_open_ns":quote_open.to_string(),"source_price_atoms":old_price.to_string(),
+                        "target_units_price_atoms":reference.close_price.to_string(),"numerator":ratio.0,"denominator":ratio.1}))
+                } else {
+                    None
+                };
+                let target = crate::cash_execution_matcher::derive_adjusted_quantity(
+                    notional, i128::from(weight.denominator), reference.close_price, scales, held, fraction,
+                ).map_err(error)?;
                 let delta = target
                     .checked_sub(held)
                     .ok_or_else(|| error("portfolio plan delta overflow"))?;
-                audit.push(json!({"session":label,"instrument":symbol,"reference_session":reference_session,"reference_source_row_id":reference.source_row_id,"reference_available_at":reference.available_ns.to_string(),"prepared_at":open.to_string(),"planning_nav_atoms":planning_nav.to_string(),"target_quantity_atoms":target.to_string(),"held_quantity_atoms":held.to_string(),"delta_quantity_atoms":delta.to_string(),"target_weights":intent.weights,"reason":intent.reason,"selection":intent.selection,"timing_assumption":if intent.previous_reference {"conditional_closing_auction_proxy"} else {"decision_completed_close_zero_latency_proxy"}}));
+                let intent_timing = if intent.phase == Phase::Open && intent.schedule.reason.starts_with("reset_timer_") {
+                    "sealed_preopen_reset_timer"
+                } else if intent.phase == Phase::Open && intent.schedule.reason == "calendar.first_session" {
+                    "first_eligible_open_prior_completed_close_sizing"
+                } else if intent.schedule.previous_reference {
+                    "conditional_closing_auction_proxy"
+                } else {
+                    "decision_completed_close_zero_latency_proxy"
+                };
+                let mut audit_row = json!({"session":label,"instrument":symbol,"reference_session":reference_session,"reference_source_row_id":reference.source_row_id,"reference_available_at":reference.available_ns.to_string(),"prepared_at":open.to_string(),"planning_nav_atoms":planning_nav.to_string(),"target_quantity_atoms":target.to_string(),"held_quantity_atoms":held.to_string(),"delta_quantity_atoms":delta.to_string(),"target_weights":intent.weights,"reason":intent.schedule.reason,"selection":intent.schedule.selection,"timing_assumption":intent_timing});
+                if let Some(conversion) = split_reference {
+                    audit_row["split_reference_conversion"] = conversion;
+                }
+                audit.push(audit_row);
                 if delta != 0 {
                     let mut frozen=intent.clone();
-                    if matchers[symbol].snapshot().map_err(error)?.reducer.stock_margin.is_some() {frozen.selection["planning_nav_atoms"]=json!(planning_nav.to_string());}
-                    plan.push((symbol.clone(), delta, reference.clone(), open,frozen));
+                    if matchers[symbol].snapshot().map_err(error)?.reducer.stock_margin.is_some() {frozen.schedule.selection["planning_nav_atoms"]=json!(planning_nav.to_string());}
+                    plan.push((symbol.clone(), delta, reference, open,frozen));
                 }
             }
     Ok(plan)
 }
 
-pub(super) fn execute(
-    request: &EngineRequestV2,
-    bundle: &RuntimeMarketDataBundle,
-    manifest: &MarketDataBundleV3,
-    bundle_root: &str,
-    output: Option<&str>,
-    run_id: Option<&str>,
-    materialization: ResultMaterializationV1,
-) -> Result<Value, EngineRuntimeError> {
-    execute_with_callbacks(request, bundle, manifest, bundle_root, output, run_id,
-        materialization, &|| false, &|_| {}, None)
-}
-
+#[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
 pub(super) fn execute_with_callbacks(
     request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
     manifest: &MarketDataBundleV3, bundle_root: &str,
@@ -375,18 +507,19 @@ pub(super) fn execute_with_callbacks(
     let valuation_model=if margin {"sealed_raw_common_close_shared_stock_margin_r2"}else{"sealed_raw_common_close_shared_wallet_r1"};
     let timing = &capability["execution_timing"];
     let route = classify_runtime_route(request)?;
-    let stock_rank_next_open = margin && route == RuntimeRoute::DailyRank && stock_rank_next_open_timing(&request.simulation.fill_model);
-    if margin && route == RuntimeRoute::DailyRank && !stock_rank_next_open {
-        return unsupported("stock margin rank requires original completed-close decision and next-open execution");
+    if route == RuntimeRoute::DailyRank && !stock_rank_next_open_timing(&request.simulation.fill_model) {
+        return unsupported("cash ranked portfolio requires completed-close decisions and next-session open execution");
     }
     let timing_assumption=match route {
-        RuntimeRoute::DailyRank if stock_rank_next_open => "prior_completed_close_decision_next_session_open_proxy",
-        RuntimeRoute::DailyRank=>"decision_completed_close_zero_latency_proxy",
+        RuntimeRoute::DailyRank => "prior_completed_close_decision_next_session_open_proxy",
+        RuntimeRoute::ResetTimer => "sealed_preopen_reset_timer",
+        RuntimeRoute::FixedAllocation if request.simulation.fill_model["actions"][0]["price"] == "open" =>
+            "first_eligible_open_prior_completed_close_sizing",
+        RuntimeRoute::CalendarOverlay if request.strategy.decision_plan.rebalance.get("event_window").is_some()=>"frozen_decision_scheduled_auction",
         RuntimeRoute::CalendarOverlay=>"calendar_known_open_then_completed_close_proxy",
         _=>"conditional_closing_auction_proxy",
     };
-    let required_reference = if route == RuntimeRoute::DailyRank && !stock_rank_next_open { "decision_completed_close" } else { "previous_completed_close" };
-    if timing["reference_policy"] != required_reference || timing["rebalance_ordering"] != if margin {"reduce_then_short_then_long"}else{"sell_then_canonical_buy"}
+    if timing["reference_policy"] != "previous_completed_close" || timing["rebalance_ordering"] != if margin {"reduce_then_short_then_long"}else{"sell_then_canonical_buy"}
         || materialization != ResultMaterializationV1::Full {
         return unsupported("cash targets require explicit reference timing, canonical sells then buys, and full materialization");
     }
@@ -504,11 +637,10 @@ pub(super) fn execute_with_callbacks(
             &policy,
         )?;
         let financial_stock=crate::market_data_kernel::stock_share_units::financial_rows(&symbol_stock,&policy["stock_price_basis_policy"],&scales).map_err(error)?;
-        if crate::market_data_kernel::stock_share_units::restores(&policy["stock_price_basis_policy"]) {
-            if manifest.tables.stock_basis_action_evidence.as_ref().and_then(|spec|spec.stock_price_basis_policy.as_ref())!=Some(&policy["stock_price_basis_policy"]) {
+        if crate::market_data_kernel::stock_share_units::restores(&policy["stock_price_basis_policy"])
+            && manifest.tables.stock_basis_action_evidence.as_ref().and_then(|spec|spec.stock_price_basis_policy.as_ref())!=Some(&policy["stock_price_basis_policy"]) {
                 return unsupported("bound restoration policy differs from sealed producer");
             }
-        }
         let by_session = financial_stock
             .values()
             .filter(|row| row.scope == "execution_parent")
@@ -609,6 +741,7 @@ pub(super) fn execute_with_callbacks(
         CashEventSink::open_with_context(&sink_path, RetentionMode::Full, context.clone())
             .map_err(error)?,
     ));
+    sink.lock().map_err(error)?.begin_run().map_err(error)?;
     let mut matchers = BTreeMap::new();
     for (symbol, config) in &configs {
         let mut matcher =
@@ -659,23 +792,59 @@ pub(super) fn execute_with_callbacks(
     }
     if canceled() { return Err(EngineRuntimeError::Canceled); }
     boundary("target_intents_prepare", "started");
-    let target_sessions = target_intents::prepare(request, bundle, &financial, manifest)?;
+    let mut audit = Vec::new();
+    let prior = sessions.iter().rfind(|label| **label < window.start);
+    let target_sessions = cash_sources::prepare(request, bundle, &financial, manifest, &mut audit, prior.is_some())?;
     boundary("target_intents_prepare", "completed");
-    let prior=sessions.iter().filter(|label|**label<window.start).last();
     let first=financial.first().ok_or_else(||error("financial session missing"))?;
     let first_nonzero=target_sessions.first().ok_or_else(||error("initial target session missing"))?.iter().any(|intent|intent.weights.values().any(|weight|weight.as_f64().is_none_or(|w|w!=0.0)));
     let (mut previous,bootstrap_flat)=crate::stock_margin::initial_reference_session(prior.map(String::as_str),first,first_nonzero).map_err(error)?;
     let opening_reference_session = previous.clone();
+    let mut interest_schedule = BTreeMap::new();
+    if let Some(policy) = &request.simulation.account.idle_cash_interest_policy {
+        for cal in crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements).map_err(error)? {
+            cash_sources::event_window::check_session_sequence(&financial, &cal)?;
+        }
+        let seed = evaluation_seed_context_for_effective_context(request, bundle.effective_scoring_context.as_ref())?;
+        let histories = bundle.window_reference_histories(request, seed.as_ref()).map_err(error)?;
+        let history = histories.get(&policy.rate_feature_id).ok_or_else(|| error("sealed interest curve missing"))?;
+        let feature = request.data_requirements.external_features.iter().find(|f| f.feature_id == policy.rate_feature_id)
+            .ok_or_else(|| error("rate feature missing"))?;
+        let crate::engine_request::ExternalFeatureAvailabilityV1::ExplicitColumn { max_age, .. } = &feature.availability else {
+            return Err(error("interest curve requires explicit available timestamps"));
+        };
+        let max_age = crate::engine_request::parse_external_feature_max_age_ns(max_age).map_err(error)?;
+        let curve = crate::idle_cash_interest::sealed_curve(history, &policy.rate_feature_id).map_err(error)?;
+        let clocks: BTreeMap<_, _> = bundle.session_windows.iter().map(|row| (&row.session_label, row)).collect();
+        for pair in financial.windows(2) {
+            let start = clocks.get(&pair[0]).ok_or_else(|| error("interest fixing session missing"))?;
+            let end = clocks.get(&pair[1]).ok_or_else(|| error("interest posting session missing"))?;
+            let cutoff = parse_utc_nanos(&start.close_timestamp).map_err(error)?;
+            let open = parse_utc_nanos(&end.open_timestamp).map_err(error)?;
+            let index = curve.partition_point(|f| f.available_ns < cutoff);
+            let fixing = index.checked_sub(1).and_then(|i| curve.get(i)).ok_or_else(|| error("no published idle cash rate at fixing"))?;
+            if cutoff.checked_sub(fixing.available_ns).is_none_or(|age| age > max_age) {
+                return Err(error("idle cash rate exceeds declared maximum age"));
+            }
+            let accrual = crate::idle_cash_interest::Accrual {
+                policy: policy.clone(), period_start: pair[0].clone(), period_end: pair[1].clone(),
+                fixing_cutoff_ns: cutoff, source_row_id: fixing.source_row_id.clone(), available_time_ns: fixing.available_ns,
+                rate_nano: fixing.rate_nano, principal_atoms: 0, interest_atoms: 0,
+            };
+            if interest_schedule.insert(open, accrual).is_some() {return Err(error("ambiguous interest session"));}
+        }
+    }
     let mut previous_nav = initial_cash;
     let mut applied = std::collections::BTreeSet::new();
     let mut validation_rows = Vec::new();
     let mut global_rows = Vec::new();
+    let policy = crate::rebalance_policy::RebalancePolicy::from_contract(&request.strategy.decision_plan.rebalance).map_err(error)?;
     let mut lineage = Vec::new();
     let mut reinvestments = super::super::cash_reinvestment::Reinvestments::new(request.simulation.account.dividend_reinvestment_policy.as_ref()).map_err(error)?;
-    let mut audit = Vec::new();
+
     // An initial open fill must retain a causal mark before any current close exists.
     // Only the already completed common reference session is eligible here.
-    if !bootstrap_flat && target_sessions.first().is_some_and(|intents| intents.iter().any(|intent| intent.phase == target_intents::Phase::Open)) {
+    if !bootstrap_flat && target_sessions.first().is_some_and(|intents| intents.iter().any(|intent| intent.phase == Phase::Open)) {
         let mut first_open_ns = i64::MAX;
         let first_session = financial.first().ok_or_else(|| error("initial open session missing"))?;
         for symbol in &symbols {
@@ -687,221 +856,260 @@ pub(super) fn execute_with_callbacks(
     let mut last_progress = std::time::Instant::now();
     for (session_index, label) in financial.iter().enumerate() {
         if canceled() { return Err(EngineRuntimeError::Canceled); }
-        let no_bootstrap_intents=Vec::new();
-        // A source-only first close is allowed solely while the account is flat.
-        let intents = if bootstrap_flat && session_index==0 {&no_bootstrap_intents}else{&target_sessions[session_index]};
-        reject_rebalance_split(intents.iter().any(|intent|intent.previous_reference), label, &stock)?;
-        let open_intent = intents.iter().find(|intent| intent.phase == target_intents::Phase::Open);
-        let close_intent = intents.iter().find(|intent| intent.phase == target_intents::Phase::Close);
-        if intents.iter().filter(|intent| intent.phase == target_intents::Phase::Open).count() > 1
-            || intents.iter().filter(|intent| intent.phase == target_intents::Phase::Close).count() > 1 {
-            return unsupported("multiple target actions in one phase unsupported");
-        }
-        let open_plan = open_intent.map(|intent| freeze_plan(intent, label, &previous, previous_nav,
-            &symbols, &scales, &rows_by_symbol, &sources, &matchers, &mut audit)).transpose()?;
-        let mut plan = if let Some(intent) = close_intent.filter(|intent| intent.previous_reference) {
-            freeze_plan(intent, label, &previous, previous_nav, &symbols, &scales, &rows_by_symbol, &sources, &matchers, &mut audit)?
-        } else { Vec::new() };
-        for symbol in &symbols {
-            let row = rows_by_symbol[symbol]
-                .iter()
-                .find(|row| row.session_label == *label)
-                .ok_or_else(|| error("portfolio session evidence missing"))?;
-            let receipts = apply_stock_actions(
-                matchers
-                    .get_mut(symbol)
-                    .ok_or_else(|| error("portfolio matcher missing"))?,
-                &stock_by_symbol[symbol],
-                &settlements[symbol],
-                &mut applied,
-                row,
-                &bars_by_symbol[symbol],
-                &policies[symbol],
-                request
-                    .simulation
-                    .account
-                    .dividend_settlement_policy
-                    .as_ref(),
-            )?;
-            reinvestments.register(receipts).map_err(error)?;
-            if reinvestments.activation_needed(symbol) {
-            let bar=&sources[&row.source_row_id];
-            let open=parse_utc_nanos(&bar.bar_open_timestamp).map_err(error)?;
-            let event_id=format!("{}::reinvestment-open::{}::{symbol}",request.request_id,label);
-            let outcome=matchers.get_mut(symbol).ok_or_else(||error("portfolio matcher missing"))?.activate_next_bar_open_proxy(MatchingEvent {
-                event_id:event_id.clone(),key:EventKey{effective_time:open,sequence:wallet.next_sequence()},raw_price:row.open_price,
-                capacity:Some(PriorCompletedCapacity{quantity:row.capacity,completed_at:EventKey{effective_time:row.capacity_completed_ns,sequence:row.sequence.saturating_sub(1)},source_id:row.capacity_source_row_id.clone(),identity:configs[symbol].identity.clone()}),identity:configs[symbol].identity.clone()}).map_err(error)?;
-            reinvestments.record_fills(&outcome,&scales,&cost).map_err(error)?;
-            for (index,fill) in outcome.fills.iter().enumerate() {lineage.push(CashFillLineageRow{target_timing:None,fill_id:format!("{event_id}::fill::{}::{index}",fill.order_id),execution_source_row_id:row.source_row_id.clone(),destination_row_id:row.source_row_id.clone(),prior_capacity_source_row_id:row.capacity_source_row_id.clone(),prior_capacity_source_identity:row.capacity_source_identity.clone()});}
+        with_cash_basket(&mut matchers, &wallet, &sink, label, |matchers| {
+            if session_index > 0 && request.simulation.account.idle_cash_interest_policy.is_some() {
+                let row = rows_by_symbol[first_symbol].iter().find(|r| r.session_label == *label).ok_or_else(|| error("interest open missing"))?;
+                let open = parse_utc_nanos(&sources[&row.source_row_id].bar_open_timestamp).map_err(error)?;
+                let mut accrual = interest_schedule.get(&open).ok_or_else(|| error("interest open differs from calendar"))?.clone();
+                accrual.principal_atoms = wallet.interest_principal().map_err(error)?;
+                accrual.interest_atoms = accrual.amount(scales.money_increment).map_err(error)?;
+                let id = format!("{}::cash-interest::{}", identity.account_id, label);
+                matchers.get_mut(first_symbol).ok_or_else(|| error("interest wallet missing"))?.apply_cash_interest(
+                    &id, EventKey { effective_time: open, sequence: wallet.next_sequence() }, accrual
+                ).map_err(error)?;
             }
-        }
-        if let Some(open_plan) = open_plan {
-            execute_plan(request, label, open_plan, target_intents::Phase::Open, true, false,
-                &rows_by_symbol, &sources, &configs, &mut matchers, &wallet, &mut lineage, &mut audit)?;
-        }
-        for (symbol, delta, reference, prepared_at, _) in &plan {
-            if margin || *delta >= 0 {
-                continue;
+            let no_bootstrap_intents=Vec::new();
+            // A source-only first close is allowed solely while the account is flat.
+            let intents = if bootstrap_flat && session_index==0 {&no_bootstrap_intents}else{&target_sessions[session_index]};
+            let mut split_ratios = BTreeMap::new();
+            if intents.iter().any(|intent| intent.schedule.previous_reference) {
+                for symbol in &symbols {
+                    let row = rows_by_symbol[symbol].iter().find(|row| row.session_label == *label)
+                        .ok_or_else(|| error("portfolio session evidence missing"))?;
+                    let action = stock_by_symbol[symbol].get(&row.source_row_id);
+                    if let Some(ratio) = action.and_then(|action| action.stock_splits).filter(|ratio| *ratio != 0.0) {
+                        if margin {
+                            return unsupported("rebalance_split_reference_units_unresolved");
+                        }
+                        split_ratios.insert(symbol.clone(), super::cash_corporate_actions::split_ratio(ratio)?);
+                    }
+                }
             }
-            let row = rows_by_symbol[symbol]
-                .iter()
-                .find(|row| row.session_label == *label)
-                .ok_or_else(|| error("portfolio sell destination missing"))?;
-            let close =
-                parse_utc_nanos(&sources[&row.source_row_id].event_timestamp).map_err(error)?;
-            let order_id = format!("{}::rebalance::{}::{}", request.request_id, label, symbol);
-            matchers
-                .get_mut(symbol)
-                .ok_or_else(|| error("portfolio sell matcher missing"))?
-                .admit(ExplicitOrderIntent { cash_budget_limit_atoms: None, order_metadata: None,
-                    event_id: format!("{order_id}::submit"),
-                    order_id,
-                    side: Side::Sell,
-                    quantity: delta
-                        .checked_abs()
-                        .ok_or_else(|| error("sell quantity overflow"))?,
-                    submitted_at: EventKey {
-                        effective_time: *prepared_at,
-                        sequence: wallet.next_sequence(),
-                    },
-                    activation: EventKey {
-                        effective_time: close,
-                        sequence: wallet.next_sequence(),
-                    },
-                    reference: ReferenceQuote {
-                        price: reference.close_price,
-                        available_at: EventKey {
-                            effective_time: reference.available_ns,
-                            sequence: reference.sequence,
-                        },
-                        identity: configs[symbol].identity.clone(),
-                    },
-                    time_in_force: TimeInForce::IocMarket,
-                })
-                .map_err(error)?;
-        }
-        // Published current closes are marks before close matching; plan remains immutable.
-        for symbol in &symbols {
-            let row = rows_by_symbol[symbol]
-                .iter()
-                .find(|row| row.session_label == *label)
-                .ok_or_else(|| error("portfolio mark source missing"))?;
-            let mut snapshots = Vec::new();
-            if let Some(reason) = apply_v3_valuation_mark(
-                matchers
-                    .get_mut(symbol)
-                    .ok_or_else(|| error("portfolio matcher missing"))?,
-                &format!("{}::pretrade", request.request_id),
-                row,
-                &mut snapshots,
-                &mut validation_rows,
-            )? {
-                return Err(error(reason));
+            let open_intent = intents.iter().find(|intent| intent.phase == Phase::Open);
+            let close_intent = intents.iter().find(|intent| intent.phase == Phase::Close);
+            if intents.iter().filter(|intent| intent.phase == Phase::Open).count() > 1
+                || intents.iter().filter(|intent| intent.phase == Phase::Close).count() > 1 {
+                return unsupported("multiple target actions in one phase unsupported");
             }
-        }
-        if let Some(policy)=wallet.stock_policy().map_err(error)?.filter(|p|p.borrow_bps>0) {
-            for symbol in &symbols {
-                let quantity=matchers[symbol].snapshot().map_err(error)?.reducer.position.quantity;
-                if quantity>=0 {continue;}
-                let row=rows_by_symbol[symbol].iter().find(|r|r.session_label==*label).ok_or_else(||error("stock borrow session source missing"))?;
-                let q=quantity.checked_abs().ok_or_else(||error("stock borrow quantity overflow"))?;
-                let notional=crate::cash_quantity::price_quantity_to_money(row.close_price,q,&scales).map_err(error)?;
-                let fee=policy.borrow_fee(notional,scales.money_increment).map_err(error)?;
-                let source=crate::cash_quantity::cash_event_sink::StockBorrowPayloadV1{schema_version:"stock_borrow_source.v1".into(),session_label:label.clone(),source_row_id:row.source_row_id.clone()};
-                let id=format!("{}::stock-borrow::{}::{}",configs[symbol].identity.account_id,symbol,label);
-                matchers.get_mut(symbol).ok_or_else(||error("stock borrow matcher missing"))?.apply_stock_borrow(&id,EventKey{effective_time:row.event_ns,sequence:wallet.next_sequence()},source,q,row.close_price,fee).map_err(error)?;
-            }
-        }
-        let maintenance=margin && wallet.stock_margin_snapshot().map_err(error)?.is_some_and(|s|s["maintenance_breached"]==true);
-        if maintenance {
-            let trigger=wallet.stock_margin_snapshot().map_err(error)?.ok_or_else(||error("stock margin trigger snapshot missing"))?;
-            let forced=target_intents::TargetIntent{phase:target_intents::Phase::Close,previous_reference:false,weights:symbols.iter().map(|s|(s.clone(),json!(0))).collect(),reason:"stock_maintenance_reduce_only".into(),selection:json!({"maintenance_trigger":trigger})};
-            let reduced=freeze_plan(&forced,label,label,wallet.equity().map_err(error)?,&symbols,&scales,&rows_by_symbol,&sources,&matchers,&mut audit)?;
-            execute_plan(request,label,reduced,target_intents::Phase::Close,false,false,&rows_by_symbol,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit)?;
-        }
-        if let Some(intent) = close_intent.filter(|_|!maintenance) {
-            if !intent.previous_reference {
-                plan = freeze_plan(intent, label, label, wallet.equity().map_err(error)?, &symbols,
-                    &scales, &rows_by_symbol, &sources, &matchers, &mut audit)?;
-            }
-            execute_plan(request, label, plan, target_intents::Phase::Close, intent.previous_reference, intent.previous_reference,
-                &rows_by_symbol, &sources, &configs, &mut matchers, &wallet, &mut lineage, &mut audit)?;
-        }
-        if margin && wallet.equity().map_err(error)?<=0 {return Err(error("stock_margin_bankruptcy_physical_ledger"));}
-        if margin && close_intent.is_some_and(|intent|intent.weights.values().all(|w|w.as_f64()==Some(0.0))) && matchers.values().any(|m|m.snapshot().is_ok_and(|s|s.reducer.position.quantity!=0)) {return Err(error("stock_required_flatten_unresolved"));}
-        let mut positions = serde_json::Map::new();
-        for symbol in &symbols {
-            let row = rows_by_symbol[symbol]
-                .iter()
-                .find(|row| row.session_label == *label)
-                .ok_or_else(|| error("portfolio final mark source missing"))?;
-            let mut snapshots = Vec::new();
-            if let Some(reason) = apply_v3_valuation_mark(
-                matchers
-                    .get_mut(symbol)
-                    .ok_or_else(|| error("portfolio matcher missing"))?,
-                &request.request_id,
-                row,
-                &mut snapshots,
-                &mut validation_rows,
-            )? {
-                return Err(error(reason));
-            }
-            let snapshot = matchers[symbol].snapshot().map_err(error)?.reducer;
-            let ValuationSnapshot::Available {
-                market_value,
-                unrealized,
-                ..
-            } = snapshot.valuation
-            else {
-                return Err(error("portfolio final valuation unavailable"));
+            let freeze = |matchers: &BTreeMap<String, ExecutionMatcher>, audit: &mut Vec<Value>| -> Result<_, EngineRuntimeError> {
+                let fraction = policy.fraction(has_position(matchers)?);
+                let size = |intent: &cash_sources::CashSessionIntent, audit: &mut Vec<Value>| {
+                    freeze_plan_in_session_units(fraction, intent, label, &previous, previous_nav, &symbols,
+                        &scales, &rows_by_symbol, &sources, matchers, audit, &split_ratios)
+                };
+                let open_plan = open_intent.map(|intent| size(intent, audit)).transpose()?;
+                let close_plan = close_intent.filter(|intent| intent.schedule.previous_reference)
+                    .map(|intent| size(intent, audit)).transpose()?.unwrap_or_default();
+                Ok((open_plan, close_plan))
             };
-            positions.insert(symbol.clone(),json!({"price_scale":scales.price_scale.to_string(),"quantity_scale":scales.quantity_scale.to_string(),"money_scale":scales.money_scale.to_string(),"price_increment":scales.price_increment.to_string(),"quantity_increment":scales.quantity_increment.to_string(),"money_increment":scales.money_increment.to_string(),"quantity_atoms":snapshot.position.quantity.to_string(),"basis_atoms":snapshot.position.gross_basis.to_string(),"entry_fee_pool_atoms":snapshot.position.entry_fee_pool.to_string(),"realized_pnl_atoms":snapshot.position.realized.to_string(),"market_value_atoms":market_value.to_string(),"unrealized_atoms":unrealized.to_string(),"receivable_atoms":snapshot.corporate_action_receivable_atoms.to_string(),"mark_price_atoms":row.close_price.to_string(),"source_row_id":row.source_row_id,"cycle_id":snapshot.position.cycle_id.map(|id|id.to_string())}));
-        }
-        if margin {for position in positions.values_mut() {position["position_scope"]=json!("signed_netting");}}
-        let mut global = validation_rows
-            .last()
-            .ok_or_else(|| error("portfolio global mark missing"))?
-            .clone();
-        global.positions = Some(Value::Object(positions));
-        global.cash_atoms = wallet.cash().to_string();
-        global.nav_atoms = wallet.equity().map_err(error)?.to_string();
-        global.receivable_atoms = wallet.receivable().map_err(error)?.to_string();
-        global.market_value_atoms = wallet
-            .equity()
-            .map_err(error)?
-            .checked_sub(wallet.cash())
-            .and_then(|value| value.checked_sub(wallet.receivable().ok()?))
-            .ok_or_else(|| error("portfolio market value overflow"))?
-            .to_string();
-        global.unrealized_atoms = global
-            .positions
-            .as_ref()
-            .and_then(Value::as_object)
-            .ok_or_else(|| error("positions shape"))?
-            .values()
-            .try_fold(0i64, |sum, position| {
-                sum.checked_add(
-                    position["unrealized_atoms"]
-                        .as_str()
-                        .ok_or_else(|| error("unrealized exact atoms missing"))?
-                        .parse::<i64>()
-                        .map_err(error)?,
-                )
-                .ok_or_else(|| error("unrealized overflow"))
-            })?
-            .to_string();
-        for symbol in reinvestments.ordered_symbols() {
-            let reference=rows_by_symbol[&symbol].iter().find(|row|row.session_label==*label).ok_or_else(||error("reinvestment reference missing"))?;
-            let next=rows_by_symbol[&symbol].iter().filter(|row|row.session_label>*label && row.session_label<=window.end).min_by_key(|row|row.session_label.clone());
-            let next_open=next.map(|row|parse_utc_nanos(&sources[&row.source_row_id].bar_open_timestamp)).transpose().map_err(error)?;
-            let weight=request.strategy.decision_plan.allocation["weights"].get(&symbol).cloned().unwrap_or(json!(0));
-            let positive=super::super::position_decision::exact_allocation_weight(&weight).map_err(error)?.numerator>0;
-            reinvestments.decide(&symbol,matchers.get_mut(&symbol).ok_or_else(||error("reinvestment matcher missing"))?,positive,reference,next_open,&configs[&symbol].identity).map_err(error)?;
-        }
-        global_rows.push(global);
-        previous = label.clone();
-        previous_nav = wallet.equity().map_err(error)?;
+            let frozen = if split_ratios.is_empty() { Some(freeze(matchers, &mut audit)?) } else { None };
+            for symbol in &symbols {
+                let row = rows_by_symbol[symbol]
+                    .iter()
+                    .find(|row| row.session_label == *label)
+                    .ok_or_else(|| error("portfolio session evidence missing"))?;
+                let receipts = apply_stock_actions(
+                    matchers
+                        .get_mut(symbol)
+                        .ok_or_else(|| error("portfolio matcher missing"))?,
+                    &stock_by_symbol[symbol],
+                    &settlements[symbol],
+                    &mut applied,
+                    row,
+                    &bars_by_symbol[symbol],
+                    &policies[symbol],
+                    request
+                        .simulation
+                        .account
+                        .dividend_settlement_policy
+                        .as_ref(),
+                )?;
+                reinvestments.register(receipts).map_err(error)?;
+                if reinvestments.activation_needed(symbol) {
+                let bar=&sources[&row.source_row_id];
+                let open=parse_utc_nanos(&bar.bar_open_timestamp).map_err(error)?;
+                let event_id=format!("{}::reinvestment-open::{}::{symbol}",request.request_id,label);
+                let outcome=matchers.get_mut(symbol).ok_or_else(||error("portfolio matcher missing"))?.activate_next_bar_open_proxy(MatchingEvent {
+                    event_id:event_id.clone(),key:EventKey{effective_time:open,sequence:wallet.next_sequence()},raw_price:row.open_price,
+                    capacity:Some(PriorCompletedCapacity{quantity:row.capacity,completed_at:EventKey{effective_time:row.capacity_completed_ns,sequence:row.sequence.saturating_sub(1)},source_id:row.capacity_source_row_id.clone(),identity:configs[symbol].identity.clone()}),identity:configs[symbol].identity.clone()}).map_err(error)?;
+                reinvestments.record_fills(&outcome,&scales,&cost).map_err(error)?;
+                for (index,fill) in outcome.fills.iter().enumerate() {lineage.push(CashFillLineageRow{target_timing:None,fill_id:format!("{event_id}::fill::{}::{index}",fill.order_id),execution_source_row_id:row.source_row_id.clone(),destination_row_id:row.source_row_id.clone(),prior_capacity_source_row_id:row.capacity_source_row_id.clone(),prior_capacity_source_identity:row.capacity_source_identity.clone()});}
+                }
+            }
+            let (open_plan, mut plan) = match frozen {
+                Some(plan) => plan,
+                None => freeze(matchers, &mut audit)?,
+            };
+            if let Some(open_plan) = open_plan {
+                execute_plan(request, label, open_plan, Phase::Open, true, false,
+                    &rows_by_symbol, &sources, &configs, matchers, &wallet, &mut lineage, &mut audit)?;
+            }
+            for (symbol, delta, reference, prepared_at, _) in &plan {
+                if margin || *delta >= 0 {
+                    continue;
+                }
+                let row = rows_by_symbol[symbol]
+                    .iter()
+                    .find(|row| row.session_label == *label)
+                    .ok_or_else(|| error("portfolio sell destination missing"))?;
+                let close =
+                    parse_utc_nanos(&sources[&row.source_row_id].event_timestamp).map_err(error)?;
+                let order_id = format!("{}::rebalance::{}::{}", request.request_id, label, symbol);
+                matchers
+                    .get_mut(symbol)
+                    .ok_or_else(|| error("portfolio sell matcher missing"))?
+                    .admit(ExplicitOrderIntent { cash_budget_limit_atoms: None, order_metadata: None,
+                        event_id: format!("{order_id}::submit"),
+                        order_id,
+                        side: Side::Sell,
+                        quantity: delta
+                            .checked_abs()
+                            .ok_or_else(|| error("sell quantity overflow"))?,
+                        submitted_at: EventKey {
+                            effective_time: *prepared_at,
+                            sequence: wallet.next_sequence(),
+                        },
+                        activation: EventKey {
+                            effective_time: close,
+                            sequence: wallet.next_sequence(),
+                        },
+                        reference: ReferenceQuote {
+                            price: reference.close_price,
+                            available_at: EventKey {
+                                effective_time: reference.available_ns,
+                                sequence: reference.sequence,
+                            },
+                            identity: configs[symbol].identity.clone(),
+                        },
+                        time_in_force: TimeInForce::IocMarket,
+                    })
+                    .map_err(error)?;
+            }
+            // Published current closes are marks before close matching; plan remains immutable.
+            for symbol in &symbols {
+                let row = rows_by_symbol[symbol]
+                    .iter()
+                    .find(|row| row.session_label == *label)
+                    .ok_or_else(|| error("portfolio mark source missing"))?;
+                let mut snapshots = Vec::new();
+                if let Some(reason) = apply_v3_valuation_mark(
+                    matchers
+                        .get_mut(symbol)
+                        .ok_or_else(|| error("portfolio matcher missing"))?,
+                    &format!("{}::pretrade", request.request_id),
+                    row,
+                    &mut snapshots,
+                    &mut validation_rows,
+                )? {
+                    return Err(error(reason));
+                }
+            }
+            if let Some(policy)=wallet.stock_policy().map_err(error)?.filter(|p|p.borrow_bps>0) {
+                for symbol in &symbols {
+                    let quantity=matchers[symbol].snapshot().map_err(error)?.reducer.position.quantity;
+                    if quantity>=0 {continue;}
+                    let row=rows_by_symbol[symbol].iter().find(|r|r.session_label==*label).ok_or_else(||error("stock borrow session source missing"))?;
+                    let q=quantity.checked_abs().ok_or_else(||error("stock borrow quantity overflow"))?;
+                    let notional=crate::cash_quantity::price_quantity_to_money(row.close_price,q,&scales).map_err(error)?;
+                    let fee=policy.borrow_fee(notional,scales.money_increment).map_err(error)?;
+                    let source=crate::cash_quantity::cash_event_sink::StockBorrowPayloadV1{schema_version:"stock_borrow_source.v1".into(),session_label:label.clone(),source_row_id:row.source_row_id.clone()};
+                    let id=format!("{}::stock-borrow::{}::{}",configs[symbol].identity.account_id,symbol,label);
+                    matchers.get_mut(symbol).ok_or_else(||error("stock borrow matcher missing"))?.apply_stock_borrow(&id,EventKey{effective_time:row.event_ns,sequence:wallet.next_sequence()},source,q,row.close_price,fee).map_err(error)?;
+                }
+            }
+            let maintenance=margin && wallet.stock_margin_snapshot().map_err(error)?.is_some_and(|s|s["maintenance_breached"]==true);
+            if maintenance {
+                let trigger=wallet.stock_margin_snapshot().map_err(error)?.ok_or_else(||error("stock margin trigger snapshot missing"))?;
+                let forced=cash_sources::cash_intent(Phase::Close, false, symbols.iter().map(|s|(s.clone(),json!(0))).collect(),
+                    "stock_maintenance_reduce_only", json!({"maintenance_trigger":trigger}));
+                let reduced=freeze_plan(None, &forced,label,label,wallet.equity().map_err(error)?,&symbols,&scales,&rows_by_symbol,&sources,matchers,&mut audit)?;
+                execute_plan(request,label,reduced,Phase::Close,false,false,&rows_by_symbol,&sources,&configs,matchers,&wallet,&mut lineage,&mut audit)?;
+            }
+            if let Some(intent) = close_intent.filter(|_|!maintenance) {
+                if !intent.schedule.previous_reference {
+                    plan = freeze_plan(policy.fraction(has_position(matchers)?), intent, label, label, wallet.equity().map_err(error)?, &symbols,
+                        &scales, &rows_by_symbol, &sources, matchers, &mut audit)?;
+                }
+                execute_plan(request, label, plan, Phase::Close, intent.schedule.previous_reference, intent.schedule.previous_reference,
+                    &rows_by_symbol, &sources, &configs, matchers, &wallet, &mut lineage, &mut audit)?;
+            }
+            if margin && wallet.equity().map_err(error)?<=0 {return Err(error("stock_margin_bankruptcy_physical_ledger"));}
+            if margin && close_intent.is_some_and(|intent|intent.weights.values().all(|w|w.as_f64()==Some(0.0))) && matchers.values().any(|m|m.snapshot().is_ok_and(|s|s.reducer.position.quantity!=0)) {return Err(error("stock_required_flatten_unresolved"));}
+            let mut positions = serde_json::Map::new();
+            for symbol in &symbols {
+                let row = rows_by_symbol[symbol]
+                    .iter()
+                    .find(|row| row.session_label == *label)
+                    .ok_or_else(|| error("portfolio final mark source missing"))?;
+                let mut snapshots = Vec::new();
+                if let Some(reason) = apply_v3_valuation_mark(
+                    matchers
+                        .get_mut(symbol)
+                        .ok_or_else(|| error("portfolio matcher missing"))?,
+                    &request.request_id,
+                    row,
+                    &mut snapshots,
+                    &mut validation_rows,
+                )? {
+                    return Err(error(reason));
+                }
+                let snapshot = matchers[symbol].snapshot().map_err(error)?.reducer;
+                let ValuationSnapshot::Available {
+                    market_value,
+                    unrealized,
+                    ..
+                } = snapshot.valuation
+                else {
+                    return Err(error("portfolio final valuation unavailable"));
+                };
+                positions.insert(symbol.clone(),json!({"price_scale":scales.price_scale.to_string(),"quantity_scale":scales.quantity_scale.to_string(),"money_scale":scales.money_scale.to_string(),"price_increment":scales.price_increment.to_string(),"quantity_increment":scales.quantity_increment.to_string(),"money_increment":scales.money_increment.to_string(),"quantity_atoms":snapshot.position.quantity.to_string(),"basis_atoms":snapshot.position.gross_basis.to_string(),"entry_fee_pool_atoms":snapshot.position.entry_fee_pool.to_string(),"realized_pnl_atoms":snapshot.position.realized.to_string(),"market_value_atoms":market_value.to_string(),"unrealized_atoms":unrealized.to_string(),"receivable_atoms":snapshot.corporate_action_receivable_atoms.to_string(),"mark_price_atoms":row.close_price.to_string(),"source_row_id":row.source_row_id,"cycle_id":snapshot.position.cycle_id.map(|id|id.to_string())}));
+            }
+            if margin {for position in positions.values_mut() {position["position_scope"]=json!("signed_netting");}}
+            let mut global = validation_rows
+                .last()
+                .ok_or_else(|| error("portfolio global mark missing"))?
+                .clone();
+            global.positions = Some(Value::Object(positions));
+            global.cash_atoms = wallet.cash().to_string();
+            global.nav_atoms = wallet.equity().map_err(error)?.to_string();
+            global.receivable_atoms = wallet.receivable().map_err(error)?.to_string();
+            global.market_value_atoms = wallet
+                .equity()
+                .map_err(error)?
+                .checked_sub(wallet.cash())
+                .and_then(|value| value.checked_sub(wallet.receivable().ok()?))
+                .ok_or_else(|| error("portfolio market value overflow"))?
+                .to_string();
+            global.unrealized_atoms = global
+                .positions
+                .as_ref()
+                .and_then(Value::as_object)
+                .ok_or_else(|| error("positions shape"))?
+                .values()
+                .try_fold(0i64, |sum, position| {
+                    sum.checked_add(
+                        position["unrealized_atoms"]
+                            .as_str()
+                            .ok_or_else(|| error("unrealized exact atoms missing"))?
+                            .parse::<i64>()
+                            .map_err(error)?,
+                    )
+                    .ok_or_else(|| error("unrealized overflow"))
+                })?
+                .to_string();
+            for symbol in reinvestments.ordered_symbols() {
+                let reference=rows_by_symbol[&symbol].iter().find(|row|row.session_label==*label).ok_or_else(||error("reinvestment reference missing"))?;
+                let next=rows_by_symbol[&symbol].iter().filter(|row|row.session_label>*label && row.session_label<=window.end).min_by_key(|row|row.session_label.clone());
+                let next_open=next.map(|row|parse_utc_nanos(&sources[&row.source_row_id].bar_open_timestamp)).transpose().map_err(error)?;
+                let weight=request.strategy.decision_plan.allocation["weights"].get(&symbol).cloned().unwrap_or(json!(0));
+                let positive=super::super::position_decision::exact_allocation_weight(&weight).map_err(error)?.numerator>0;
+                reinvestments.decide(&symbol,matchers.get_mut(&symbol).ok_or_else(||error("reinvestment matcher missing"))?,positive,reference,next_open,&configs[&symbol].identity).map_err(error)?;
+            }
+            global_rows.push(global);
+            previous = label.clone();
+            previous_nav = wallet.equity().map_err(error)?;
+            Ok(())
+        })?;
         if session_index == 0 || session_index + 1 == financial.len()
             || last_progress.elapsed() >= std::time::Duration::from_secs(1) {
             progress(json!({"stage":"backtester","phase":"cash_financial_sessions",
@@ -916,6 +1124,7 @@ pub(super) fn execute_with_callbacks(
         .map(|(symbol, matcher)| Ok((symbol.clone(), matcher.snapshot().map_err(error)?.reducer)))
         .collect::<Result<BTreeMap<_, _>, EngineRuntimeError>>()?;
     drop(matchers);
+    sink.lock().map_err(error)?.commit_run().map_err(error)?;
     drop(sink);
     let (count, digest, retained) = publish_financial_artifact(
         &run_root,
@@ -988,7 +1197,7 @@ pub(super) fn execute_with_callbacks(
             .dividend_settlement_policy
             .as_ref(),
         Some((&configs, &terminal, &global_rows)),
-        Some(request),Some((manifest,bundle_root)),
+        Some(request),Some((manifest,bundle_root)), Some(&interest_schedule),
     )
     .map_err(error)?;
     let positions = global_rows
@@ -1171,20 +1380,11 @@ mod tests {
             };
             let rows = BTreeMap::from([(source.source_row_id.clone(), source)]);
             let policy = effective(&cap, symbol).unwrap();
-            let mut split_rows = rows.clone();
-            split_rows.values_mut().next().unwrap().stock_splits = Some(2.0);
-            assert!(
-                reject_rebalance_split(true, &bar.session_label, &split_rows)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("rebalance_split_reference_units_unresolved")
-            );
-            assert!(reject_rebalance_split(false, &bar.session_label, &split_rows).is_ok());
             super::super::super::cash_corporate_actions::validate_stock_action_sources(
                 &rows, &policy,
             )
             .unwrap();
-            apply_stock_actions(matchers.get_mut(symbol).unwrap(),&rows,&BTreeMap::new(),&mut applied,&evidence,&[bar.clone()],&policy,Some(&json!({"schema_version":"dividend_settlement_policy.v2","kind":"receivable_only"}))).unwrap();
+            apply_stock_actions(matchers.get_mut(symbol).unwrap(),&rows,&BTreeMap::new(),&mut applied,&evidence,std::slice::from_ref(&bar),&policy,Some(&json!({"schema_version":"dividend_settlement_policy.v2","kind":"receivable_only"}))).unwrap();
         }
         assert_eq!(wallet.cash(), 60_000);
         assert_eq!(wallet.receivable().unwrap(), 100);
@@ -1345,17 +1545,17 @@ mod target_phase_tests {
         assert!(collector.rows.iter().zip(bars.iter()).all(|(row,bar)|cash_row_matches_source_bar(row,bar)));
         let mut wrong=collector.rows.clone();wrong[0].available_ns+=1;assert!(bind_stock_margin_bar_ordinals("XLC",bars,&wrong).is_err());
         let mut duplicate=collector.rows.clone();duplicate.push(duplicate[0].clone());assert!(bind_stock_margin_bar_ordinals("XLC",bars,&duplicate).is_err());
-        let evaluation=super::super::super::rank_signal_execution::daily_rank_evaluation_data(&[request.clone()],&[&bundle]).unwrap();
+        let evaluation=super::super::super::rank_signal_execution::daily_rank_evaluation_data(std::slice::from_ref(&request),&[&bundle]).unwrap();
         assert_eq!(evaluation.dates.len(),2040);
         let column=bundle.symbols.iter().position(|symbol|symbol=="XLC").unwrap();
         assert!(evaluation.candidates[0].score[column].is_nan());
         let candidate=&evaluation.candidates[0];
-        let selected=crate::selection::run_rank_selection(crate::selection::RankSelectionInput {rows:evaluation.dates.len(),cols:bundle.symbols.len(),eligible:candidate.eligible.clone(),score:candidate.score.clone(),ascending:candidate.ascending,top_n:candidate.top_n,short_bottom_n:candidate.short_bottom_n,long_gross_exposure:candidate.long_gross_exposure,short_gross_exposure:candidate.short_gross_exposure,position_limit:candidate.position_limit}).unwrap();
+        let selected=crate::selection::run_rank_selection(crate::selection::RankSelectionInput {rows:evaluation.dates.len(),cols:bundle.symbols.len(),eligible:candidate.eligible.clone(),score:candidate.score.clone(),ascending:candidate.ascending,sizing:candidate.sizing.clone(),top_n:candidate.top_n,short_bottom_n:candidate.short_bottom_n,long_gross_exposure:candidate.long_gross_exposure,short_gross_exposure:candidate.short_gross_exposure,position_limit:candidate.position_limit}).unwrap();
         assert_eq!(selected.target_weights[column],0.0);
         // A missing finance price must fail both physical admission and rank reader.
         let mut invalid=bundle.clone();let mut frame=close.clone();let mut values=frame.column("XLC").unwrap().f64().unwrap().into_no_null_iter().collect::<Vec<_>>();values[253]=f64::NAN;
         frame.with_column(Series::new("XLC".into(),values).into()).unwrap();invalid.tables.get_mut("close").unwrap().frame=Some(frame);
-        assert!(super::super::super::rank_signal_execution::daily_rank_evaluation_data(&[request.clone()],&[&invalid]).is_err());
+        assert!(super::super::super::rank_signal_execution::daily_rank_evaluation_data(std::slice::from_ref(&request),&[&invalid]).is_err());
         assert!(prepare_runtime_streams(&request,&evaluation_bundle(&request,&invalid).unwrap()).is_err());
         println!("saved seal: 11 extra pre-finance windows projected; 253 unavailable XLC history rows; 2040 complete physical sessions; financial NaN rejected");
     }
@@ -1384,7 +1584,10 @@ mod target_phase_tests {
         let fixture:Value=serde_json::from_str(include_str!("../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json")).unwrap();
         serde_json::from_value(fixture["requests"][0].clone()).unwrap()
     }
-    fn fixtures(a_open:i64,a_close:i64,b_open:i64,b_close:i64) -> (ScaleSpec,CashWallet,BTreeMap<String,ReducerConfig>,BTreeMap<String,ExecutionMatcher>,BTreeMap<String,Vec<CashEvidenceRow>>,BTreeMap<String,SourceBar>) {
+    type CashFixtures = (ScaleSpec, CashWallet, BTreeMap<String, ReducerConfig>,
+        BTreeMap<String, ExecutionMatcher>, BTreeMap<String, Vec<CashEvidenceRow>>,
+        BTreeMap<String, SourceBar>);
+    fn fixtures(a_open:i64,a_close:i64,b_open:i64,b_close:i64) -> CashFixtures {
         let scales=ScaleSpec {price_scale:2,quantity_scale:0,money_scale:2,price_increment:1,quantity_increment:1,money_increment:1};
         let wallet=CashWallet::new(10_000,"USD".into(),&scales).unwrap();
         let mut configs=BTreeMap::new();let mut matchers=BTreeMap::new();let mut rows=BTreeMap::new();let mut sources=BTreeMap::new();
@@ -1414,8 +1617,198 @@ mod target_phase_tests {
         for symbol in ["A","B"] {matchers.get_mut(symbol).unwrap().apply_mark(&format!("seed-mark-{symbol}"),EventKey{effective_time:prior+3,sequence:wallet.next_sequence()},Some(1000)).unwrap();}
         (scales,wallet,configs,matchers,rows,sources)
     }
-    fn target(phase:target_intents::Phase,previous:bool,symbol:&str) -> target_intents::TargetIntent {
-        target_intents::TargetIntent {phase,previous_reference:previous,weights:BTreeMap::from([(symbol.into(),json!(1))]),reason:"numeric-target".into(),selection:json!({})}
+    fn target(phase:Phase,previous:bool,symbol:&str) -> cash_sources::CashSessionIntent {
+        cash_sources::cash_intent(phase, previous, BTreeMap::from([(symbol.into(),json!(1))]), "numeric-target", json!({}))
+    }
+
+    #[test]
+    fn sqlite_second_leg_failure_rolls_back_cash_basket_and_allows_retry() {
+        assert_sqlite_second_leg_rollback(false);
+    }
+
+    #[test]
+    fn sqlite_second_leg_failure_rolls_back_inside_run_and_replays_committed_retry() {
+        assert_sqlite_second_leg_rollback(true);
+    }
+
+    fn assert_sqlite_second_leg_rollback(nested: bool) {
+        use crate::cash_quantity::{CashQuantityReducer, EventEnvelope, ReducerEvent};
+        use crate::cash_quantity::cash_event_sink::{CanonicalEventDigest, verify_canonical_event_payload};
+
+        const FAULT_ID: &str = "test-second-leg-fault";
+        let (scales, _, configs, _, _, _) = fixtures(1000, 1000, 1000, 1000);
+        let wallet = CashWallet::new(10_000, "USD".into(), &scales).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("basket.sqlite");
+        let sink = Arc::new(Mutex::new(CashEventSink::open(&path, RetentionMode::Full).unwrap()));
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        let mut matchers = BTreeMap::new();
+        for (symbol, config) in &configs {
+            let mut matcher = ExecutionMatcher::new(config.clone()).unwrap();
+            matcher.attach_shared_account(wallet.clone(), Some(sink.clone())).unwrap();
+            matchers.insert(symbol.clone(), matcher);
+        }
+        let snapshots = |map: &BTreeMap<String, ExecutionMatcher>| {
+            map.values().map(|m| m.snapshot().unwrap()).collect::<Vec<_>>()
+        };
+        let count = || reader.query_row("SELECT count(*) FROM cash_financial_event_v1", [], |row| {
+            row.get::<_, i64>(0)
+        }).unwrap();
+        let posting_count = || reader.query_row(
+            "SELECT count(*) FROM unified_posting_batches", [], |row| row.get::<_, i64>(0)
+        ).unwrap();
+        let before = snapshots(&matchers);
+        let before_sink = sink.lock().unwrap().snapshot();
+        let before_rows = count();
+        let before_sequence = wallet.next_sequence();
+        let before_postings = posting_count();
+        reader.execute_batch(
+            "CREATE TRIGGER fail_second BEFORE INSERT ON unified_posting_batches
+             WHEN NEW.operation_key LIKE '%:event:B-match::fill::%'
+               AND EXISTS (SELECT 1 FROM cash_financial_event_v1 WHERE domain_key='test-second-leg-fault')
+             BEGIN SELECT RAISE(ABORT, 'injected second leg'); END;"
+        ).unwrap();
+        if nested {
+            sink.lock().unwrap().begin_run().unwrap();
+        }
+        let trade = |all: &mut BTreeMap<String, ExecutionMatcher>, inject| {
+            for (symbol, time) in [("A", 2), ("B", 5)] {
+                let identity = ReducerIdentity {
+                    execution_id: "e".into(), candidate_id: "c".into(), account_id: "a".into(),
+                    strategy_id: "s".into(), base_currency: "USD".into(), instrument: symbol.into(),
+                };
+                let matcher = all.get_mut(symbol).unwrap();
+                let order_id = format!("{symbol}-order");
+                matcher.admit(ExplicitOrderIntent {
+                    event_id: format!("{symbol}-submit"), order_id, side: Side::Buy, quantity: 1,
+                    submitted_at: EventKey { effective_time: time, sequence: wallet.next_sequence() },
+                    activation: EventKey { effective_time: time + 1, sequence: wallet.next_sequence() },
+                    reference: ReferenceQuote {
+                        price: 1000, available_at: EventKey { effective_time: 1, sequence: 0 },
+                        identity: identity.clone(),
+                    },
+                    time_in_force: TimeInForce::IocMarket,
+                    cash_budget_limit_atoms: None, order_metadata: None,
+                }).map_err(error)?;
+                if inject && symbol == "B" {
+                    // The sentinel is written in the same savepoint. SQLite rolls it
+                    // back with the first leg, so a second connection need not write.
+                    assert_eq!(wallet.cash(), 9_000, "the first leg must have filled");
+                    sink.lock().unwrap().append_identity(FAULT_ID, FAULT_ID, "armed").map_err(error)?;
+                }
+                let fill = matcher.activate(MatchingEvent {
+                    event_id: format!("{symbol}-match"),
+                    key: EventKey { effective_time: time + 2, sequence: wallet.next_sequence() },
+                    raw_price: 1000,
+                    capacity: Some(PriorCompletedCapacity {
+                        quantity: 1, completed_at: EventKey { effective_time: 1, sequence: 0 },
+                        source_id: format!("{symbol}-prior"), identity: identity.clone(),
+                    }), identity,
+                }).map_err(error)?;
+                assert_eq!(fill.fills.len(), 1);
+                assert_eq!(count(), before_rows, "uncommitted legs must be invisible");
+            }
+            Ok(())
+        };
+        let failed = with_cash_basket(&mut matchers, &wallet, &sink, "2024-07-03", |all| trade(all, true));
+        assert!(matches!(&failed, Err(EngineRuntimeError::Accounting(message))
+            if message.contains("B-match::fill::") && message.contains("sqlite")), "{failed:?}");
+        assert_eq!(snapshots(&matchers), before);
+        assert_eq!(wallet.cash(), 10_000);
+        assert_eq!(wallet.equity().unwrap(), 10_000);
+        assert_eq!(wallet.reserved().unwrap(), 0);
+        assert_eq!(wallet.next_sequence(), before_sequence);
+        {
+            let writer = sink.lock().unwrap();
+            assert_eq!(writer.snapshot(), before_sink);
+            assert_eq!(writer.persistent_rows().unwrap(), u64::try_from(before_rows).unwrap());
+            assert!(!writer.identity_known(FAULT_ID, FAULT_ID).unwrap());
+            writer.validate_posting_ownership().unwrap();
+            assert!(!writer.basket_active());
+            if nested {
+                assert!(writer.begin_run().unwrap_err().to_string().contains("already_active"));
+            }
+        }
+        assert_eq!(count(), before_rows);
+        assert_eq!(posting_count(), before_postings);
+        with_cash_basket(&mut matchers, &wallet, &sink, "2024-07-03", |all| trade(all, false)).unwrap();
+        assert_eq!(wallet.cash(), 8_000);
+        assert!(wallet.equity().is_err(), "unmarked positions must not have a market NAV");
+        assert_eq!(snapshots(&matchers).iter().map(|s| s.reducer.position.quantity).sum::<i64>(), 2);
+        assert_eq!(posting_count(), if nested { before_postings } else { 2 });
+        for (symbol, matcher) in matchers.iter_mut() {
+            matcher.apply_mark(&format!("{symbol}-first-mark"), EventKey {
+                effective_time: 8, sequence: wallet.next_sequence(),
+            }, Some(1000)).unwrap();
+        }
+        assert_eq!(wallet.equity().unwrap(), 10_000);
+        if nested {
+            assert_eq!(count(), before_rows, "the retry remains private until commit_run");
+            assert_eq!(posting_count(), before_postings);
+            sink.lock().unwrap().commit_run().unwrap();
+        }
+        for (kind, expected) in [("event", 6), ("fill", 2), ("identity", 4)] {
+            let actual = reader.query_row(
+                "SELECT count(*) FROM cash_financial_event_v1 WHERE record_kind=?1",
+                [kind], |row| row.get::<_, i64>(0)
+            ).unwrap();
+            assert_eq!(actual, expected, "persisted record kind {kind}");
+        }
+        assert_eq!(count(), 12);
+        assert_eq!(posting_count(), 4);
+        assert_eq!(reader.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0)).unwrap(), "ok");
+
+        let replay_wallet = CashWallet::new(10_000, "USD".into(), &scales).unwrap();
+        let mut replays = BTreeMap::new();
+        for (symbol, config) in &configs {
+            let mut reducer = CashQuantityReducer::new(config.clone()).unwrap();
+            reducer.attach_shared_account(replay_wallet.clone(), None).unwrap();
+            replays.insert(symbol.as_str(), reducer);
+        }
+        let writer = sink.lock().unwrap();
+        writer.validate_posting_ownership().unwrap();
+        let rows = writer.stream_full(0, 16).unwrap();
+        assert_eq!(rows.len(), 6);
+        let mut digest = CanonicalEventDigest::new(writer.context()).unwrap();
+        for row in rows {
+            let verified = verify_canonical_event_payload(&row.canonical_payload, writer.context()).unwrap();
+            let event = verified.event;
+            assert_eq!(event.event_id, row.event_id);
+            assert_eq!(event.sequence_decimal, row.sequence_decimal);
+            digest.append_event(&verified.canonical_bytes, &event.event_id).unwrap();
+            let symbol = event.instrument.as_deref().unwrap();
+            let envelope = EventEnvelope {
+                event_id: event.event_id.clone(),
+                effective_time: event.effective_time_decimal.parse().unwrap(),
+                sequence: event.sequence_decimal.parse().unwrap(),
+                identity: configs[symbol].identity.clone(),
+            };
+            let number = |text: &str| text.parse::<i64>().unwrap();
+            let action = match event.event_kind.as_str() {
+                "accepted_order" => ReducerEvent::AcceptedOrder {
+                    envelope, order_id: event.order_id.clone().unwrap(), side: Side::Buy,
+                    requested_quantity: number(&event.quantity_decimal),
+                    cash_budget_limit_atoms: None, order_metadata: None,
+                },
+                "fill" => ReducerEvent::Fill {
+                    envelope, order_id: event.order_id.clone().unwrap(),
+                    fill_id: event.fill_id.clone().unwrap(),
+                    quantity: number(&event.quantity_decimal), price: number(&event.price_decimal),
+                    fee: number(&event.fee_decimal),
+                },
+                "mark" => ReducerEvent::Mark { envelope, price: Some(number(&event.price_decimal)) },
+                kind => panic!("unexpected cash event: {kind}"),
+            };
+            let (_, postings) = replays.get_mut(symbol).unwrap().apply_with_postings(action).unwrap();
+            writer.verify_postings(&event, postings.as_ref(), event.event_kind != "accepted_order").unwrap();
+        }
+        assert_eq!(digest.finish(), writer.snapshot().ordered_digest);
+        drop(writer); // matcher snapshots also acquire the sink lock
+        assert_eq!(replay_wallet.cash(), wallet.cash());
+        assert_eq!(replay_wallet.equity().unwrap(), wallet.equity().unwrap());
+        for (symbol, replay) in replays {
+            assert_eq!(replay.position(), matchers[symbol].snapshot().unwrap().reducer.position);
+        }
     }
 
     #[test]
@@ -1448,14 +1841,14 @@ mod target_phase_tests {
             let raw=sources.get_mut(&reference.source_row_id).unwrap();raw.event_timestamp="2024-07-03T13:30:00Z".into();raw.available_timestamp=raw.event_timestamp.clone();
         }
         let symbols=configs.keys().cloned().collect();
-        let mut intent=target(target_intents::Phase::Close,true,"B");intent.reason="calendar.first_session".into();
-        assert!(freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut Vec::new()).is_ok());
+        let mut intent=target(Phase::Close,true,"B");intent.schedule.reason="calendar.first_session".into();
+        assert!(freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut Vec::new()).is_ok());
         let mut late=rows.clone();late.get_mut("B").unwrap()[0].available_ns=prepared+1;
-        assert!(freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&late,&sources,&matchers,&mut Vec::new()).is_err());
+        assert!(freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&late,&sources,&matchers,&mut Vec::new()).is_err());
         let mut same=rows.clone();for history in same.values_mut(){history[0].session_label="2024-07-03".into();}
-        assert!(freeze_plan(&intent,"2024-07-03","2024-07-03",10_000,&symbols,&scales,&same,&sources,&matchers,&mut Vec::new()).is_err());
-        intent.phase=target_intents::Phase::Open;
-        assert!(freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut Vec::new()).is_err());
+        assert!(freeze_plan(None, &intent,"2024-07-03","2024-07-03",10_000,&symbols,&scales,&same,&sources,&matchers,&mut Vec::new()).is_err());
+        intent.phase=Phase::Open;
+        assert!(freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut Vec::new()).is_err());
     }
     #[test]
     fn r1_initial_open_requires_causal_completed_reference_marks() {
@@ -1470,9 +1863,9 @@ mod target_phase_tests {
             (wallet,matchers)
         };
         let symbols=configs.keys().cloned().collect::<std::collections::BTreeSet<_>>();
-        let intent=target(target_intents::Phase::Open,true,"B");
+        let intent=target(Phase::Open,true,"B");
         let (wallet,mut unmarked)=make_flat();
-        let plan=freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&unmarked,&mut Vec::new()).unwrap();
+        let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&unmarked,&mut Vec::new()).unwrap();
         execute_plan(&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut unmarked,&wallet,&mut Vec::new(),&mut Vec::new()).unwrap();
         assert_eq!(wallet.equity(),Err(crate::cash_quantity::ReducerError::InvalidValue("wallet_required_mark_unavailable")));
         assert_eq!(apply_v3_valuation_mark(unmarked.get_mut("A").unwrap(),"uninitialized",&rows["A"][1],&mut Vec::new(),&mut Vec::new()).unwrap(),Some("wallet_required_mark_unavailable"));
@@ -1483,7 +1876,7 @@ mod target_phase_tests {
         initialize_open_reference_marks("initialized","2024-07-02",open_ns,&symbols,&rows,&mut marked,&mut validation).unwrap();
         assert!(validation.iter().all(|row| row.available_time_ns.parse::<i64>().unwrap()<open_ns && row.mark_price_atoms=="1000"));
         assert_eq!(wallet.equity().unwrap(),10_000);
-        let plan=freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&marked,&mut Vec::new()).unwrap();
+        let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&marked,&mut Vec::new()).unwrap();
         assert_eq!(plan.iter().find(|row|row.0=="B").unwrap().1,10);
         execute_plan(&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut marked,&wallet,&mut Vec::new(),&mut Vec::new()).unwrap();
         assert_eq!(marked["B"].snapshot().unwrap().reducer.position.quantity,5);
@@ -1493,31 +1886,95 @@ mod target_phase_tests {
     }
     #[test]
     fn r1_completed_close_targets_preserve_earned_return_and_shared_cash() {
-        let unready=crate::selection::run_rank_selection(crate::selection::RankSelectionInput {rows:1,cols:2,eligible:vec![false,false],score:vec![f64::NAN,f64::NAN],ascending:false,top_n:1,short_bottom_n:0,long_gross_exposure:1.0,short_gross_exposure:0.0,position_limit:1.0}).unwrap();
+        let unready=crate::selection::run_rank_selection(crate::selection::RankSelectionInput {rows:1,cols:2,eligible:vec![false,false],score:vec![f64::NAN,f64::NAN],ascending:false,sizing:Default::default(),top_n:1,short_bottom_n:0,long_gross_exposure:1.0,short_gross_exposure:0.0,position_limit:1.0}).unwrap();
         assert_eq!(unready.target_weights,vec![0.0,0.0]);
         let (scales,wallet,configs,mut matchers,rows,sources)=fixtures(2000,2000,500,500);
         let mut validation=Vec::new();
         for symbol in ["A","B"] {apply_v3_valuation_mark(matchers.get_mut(symbol).unwrap(),"pretrade",&rows[symbol][1],&mut Vec::new(),&mut validation).unwrap();}
         assert_eq!(wallet.equity().unwrap(),20_000);
-        let mut audit=Vec::new();let mut lineage=Vec::new();let intent=target(target_intents::Phase::Close,false,"B");
-        let plan=freeze_plan(&intent,"2024-07-03","2024-07-03",wallet.equity().unwrap(),&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
+        let mut audit=Vec::new();let mut lineage=Vec::new();let intent=target(Phase::Close,false,"B");
+        let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-03",wallet.equity().unwrap(),&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
         execute_plan(&request(),"2024-07-03",plan,intent.phase,false,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert_eq!(matchers["A"].snapshot().unwrap().reducer.position.quantity,0);assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,40);
         assert_eq!(wallet.cash(),0);assert_eq!(wallet.equity().unwrap(),20_000);assert_eq!(lineage.len(),2);assert_eq!(lineage[1].target_timing.as_ref().unwrap()["target_weights"]["B"],1);
         assert!(lineage.iter().all(|row|row.target_timing.as_ref().unwrap()["reference_policy"]=="decision_completed_close"));
     }
     #[test]
+    fn wave1_partial_adjustment_preserves_shared_cash_and_fully_fills() {
+        let (scales, wallet, configs, mut matchers, rows, sources) = fixtures(2000, 2000, 500, 500);
+        for symbol in ["A", "B"] {
+            apply_v3_valuation_mark(matchers.get_mut(symbol).unwrap(), "pretrade", &rows[symbol][1],
+                &mut Vec::new(), &mut Vec::new()).unwrap();
+        }
+        let fraction = crate::cash_execution_matcher::ExactWeight { numerator: 1, denominator: 4 };
+        let mut audit = Vec::new();
+        let mut lineage = Vec::new();
+        let intent = target(Phase::Close, false, "B");
+        let plan = freeze_plan(Some(&fraction), &intent, "2024-07-03", "2024-07-03", wallet.equity().unwrap(),
+            &configs.keys().cloned().collect(), &scales, &rows, &sources, &matchers, &mut audit).unwrap();
+        execute_plan(&request(), "2024-07-03", plan, intent.phase, false, false,
+            &rows, &sources, &configs, &mut matchers, &wallet, &mut lineage, &mut audit).unwrap();
+        // A held 10 lots worth 20,000. 7.5 target lots truncate to 7.
+        // B buys 10 lots at 500. Residual cash = 3 * 2,000 - 10 * 500.
+        assert_eq!(matchers["A"].snapshot().unwrap().reducer.position.quantity, 7);
+        assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity, 10);
+        assert_eq!((wallet.cash(), wallet.equity().unwrap()), (1000, 20_000));
+        let orders = audit.iter().filter(|row| row.get("cancel_count").is_some()).collect::<Vec<_>>();
+        assert_eq!(orders.len(), 2);
+        assert!(orders.iter().all(|row| row["fill_count"] == 1 && row["cancel_count"] == 0));
+
+        // +40% to -40% moves to +20%, a sale of two of the four existing lots.
+        let crossed = crate::cash_execution_matcher::derive_adjusted_quantity(
+            -8000, 1, 2000, &scales, 4, Some(&fraction)).unwrap();
+        assert_eq!(crossed, 2);
+    }
+
+    #[test]
+    fn flat_after_open_exit_and_zero_lot_still_gets_full_close_entry() {
+        let (scales, wallet, configs, mut matchers, rows, sources) = fixtures(1000,1000,1000,1000);
+        let symbols = configs.keys().cloned().collect();
+        let mut audit = Vec::new();
+        let mut lineage = Vec::new();
+        let policy = crate::rebalance_policy::RebalancePolicy::from_contract(
+            &json!({"initial_entry":"full","adjustment_fraction":0.25})).unwrap();
+        let mut exit = target(Phase::Open, true, "A");
+        exit.weights.insert("A".into(), json!(0));
+        let plan = freeze_plan(None, &exit, "2024-07-03", "2024-07-02", 10_000,
+            &symbols,&scales,&rows,&sources,&matchers,&mut audit).unwrap();
+        execute_plan(&request(),"2024-07-03",plan,exit.phase,true,false,&rows,&sources,
+            &configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
+        assert!(!lineage.is_empty());
+        assert!(!has_position(&matchers).unwrap());
+        for symbol in &symbols {
+            apply_v3_valuation_mark(matchers.get_mut(symbol).unwrap(),"pretrade",&rows[symbol][1],
+                &mut Vec::new(),&mut Vec::new()).unwrap();
+        }
+        let mut close = target(Phase::Close, false, "B");
+        close.weights.insert("B".into(), json!(0.01));
+        let mut plan = freeze_plan(policy.fraction(has_position(&matchers).unwrap()), &close,
+            "2024-07-03","2024-07-03",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut audit).unwrap();
+        assert!(plan.iter().all(|row| row.1 == 0));
+        close.weights.insert("B".into(), json!(1));
+        plan = freeze_plan(policy.fraction(has_position(&matchers).unwrap()), &close,
+            "2024-07-03","2024-07-03",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut audit).unwrap();
+        execute_plan(&request(),"2024-07-03",plan,close.phase,false,false,&rows,&sources,
+            &configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
+        assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,10);
+        assert_eq!((wallet.cash(),wallet.equity().unwrap()),(0,10_000));
+    }
+
+    #[test]
     fn r1_calendar_open_then_close_reuses_one_wallet_and_phase_matcher() {
         let (scales,wallet,configs,mut matchers,rows,sources)=fixtures(1200,1500,2000,1800);
-        let mut audit=Vec::new();let mut lineage=Vec::new();let intent=target(target_intents::Phase::Open,true,"B");
-        let plan=freeze_plan(&intent,"2024-07-03","2024-07-02",10_000,&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
+        let mut audit=Vec::new();let mut lineage=Vec::new();let intent=target(Phase::Open,true,"B");
+        let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
         assert_eq!(plan.iter().find(|row|row.0=="B").unwrap().1,10);
         execute_plan(&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,6);
         for symbol in ["A","B"] {apply_v3_valuation_mark(matchers.get_mut(symbol).unwrap(),"pretrade",&rows[symbol][1],&mut Vec::new(),&mut Vec::new()).unwrap();}
         assert_eq!(wallet.equity().unwrap(),10_800);
-        let intent=target(target_intents::Phase::Close,false,"A");
-        let plan=freeze_plan(&intent,"2024-07-03","2024-07-03",10_800,&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
+        let intent=target(Phase::Close,false,"A");
+        let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-03",10_800,&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
         execute_plan(&request(),"2024-07-03",plan,intent.phase,false,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert_eq!(wallet.cash(),300);assert_eq!(matchers["A"].snapshot().unwrap().reducer.position.quantity,7);assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,0);
         assert_eq!(wallet.equity().unwrap(),10_800);assert_eq!(lineage.len(),4);

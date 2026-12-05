@@ -3,12 +3,13 @@ use super::*;
 use crate::cash_quantity::cash_event_sink::execution_journal::ExecutionJournal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Command {
+pub(crate) enum Command {
     Mark {
         id: String,
         key: EventKey,
@@ -44,7 +45,7 @@ enum Command {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Outcome {
+pub(crate) enum Outcome {
     Unit,
     Admission(AdmissionReceipt),
     Activation(ActivationOutcome),
@@ -64,6 +65,29 @@ struct Checkpoint {
 struct Record {
     outcome: Outcome,
     after: Checkpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    posting_sha256: Option<String>,
+}
+
+fn posting_sha256(postings: Option<&[u8]>) -> String {
+    let mut digest = Sha256::new();
+    digest.update([u8::from(postings.is_some())]);
+    if let Some(payload) = postings {
+        digest.update(payload);
+    }
+    format!("{:x}", digest.finalize())
+}
+
+fn verified_postings(journal: &ExecutionJournal, key: &str, record: &Record)
+    -> Result<Option<Vec<u8>>, MatcherError>
+{
+    let postings = journal.postings(key).map_err(MatcherError::Sink)?;
+    if let Some(expected) = &record.posting_sha256 {
+        if &posting_sha256(postings.as_deref()) != expected {
+            return Err(MatcherError::Journal("posting_commitment_mismatch"));
+        }
+    }
+    Ok(postings)
 }
 
 /// Display adapter over an independently replayed, hash-bound journal. The
@@ -107,6 +131,22 @@ pub(crate) fn visit_bound_perpetual_rows(
 ) -> Result<(), MatcherError> {
     let journal = ExecutionJournal::open_read_only(path, &context(config, cost, source)?, expected)
         .map_err(MatcherError::Sink)?;
+    visit_perpetual_rows(&journal, config, cost, expected, visitor)?;
+    ExecutionJournal::open_read_only(path, &context(config, cost, source)?, expected)
+        .map_err(MatcherError::Sink)?;
+    Ok(())
+}
+
+pub(crate) fn visit_perpetual_rows(
+    journal: &ExecutionJournal,
+    config: &perpetual_account::Config,
+    cost: &DeterministicExecutionCost,
+    expected: &JournalHead,
+    visitor: &mut dyn FnMut(PerpetualJournalRow) -> Result<(), MatcherError>,
+) -> Result<(), MatcherError> {
+    if journal.head() != *expected {
+        return Err(MatcherError::Journal("result_journal_head"));
+    }
     let mut previous_time = None;
     let mut previous_fees: Atom = 0;
     for cursor in 1..=expected.count {
@@ -115,6 +155,7 @@ pub(crate) fn visit_bound_perpetual_rows(
             .map_err(|_| MatcherError::Journal("command_schema"))?;
         let record: Record = serde_json::from_slice(&raw.record)
             .map_err(|_| MatcherError::Journal("record_schema"))?;
+        verified_postings(journal, &raw.key, &record)?;
         let (kind, key) = match &command {
             Command::Mark { key, .. } => ("mark", key.clone()),
             Command::Funding { key, .. } => ("funding", key.clone()),
@@ -259,8 +300,6 @@ pub(crate) fn visit_bound_perpetual_rows(
         })?;
     }
     // A concurrent writer may not change the journal between replay and export.
-    ExecutionJournal::open_read_only(path, &context(config, cost, source)?, expected)
-        .map_err(MatcherError::Sink)?;
     Ok(())
 }
 
@@ -399,7 +438,85 @@ impl Command {
         })
     }
 }
+pub(crate) struct MemberCheckpoint {
+    account: perpetual_account::PerpetualAccountCheckpoint,
+    order: Option<(String, Option<OrderState>)>,
+    matching: Option<(String, Option<MatchingEvent>)>,
+    counters: (Atom, Atom, Atom, u64, u64),
+}
+
 impl ExecutionMatcher {
+    pub(crate) fn checkpoint_perpetual_member(
+        &self, order: Option<&str>, matching: Option<&str>,
+    ) -> Result<MemberCheckpoint, MatcherError> {
+        let AccountPolicy::Perpetual(account) = &self.account else {
+            return Err(MatcherError::AccountModelMismatch);
+        };
+        Ok(MemberCheckpoint {
+            account: account.checkpoint_for_operation(),
+            order: order.map(|id| (id.to_owned(), self.orders.get(id).cloned())),
+            matching: matching.map(|id| (id.to_owned(), self.seen_matching_events.get(id).cloned())),
+            counters: (self.reserved_buy_cash,self.reserved_sell_quantity,self.reserved_margin,
+                self.next_acceptance_sequence,self.next_reducer_sequence),
+        })
+    }
+
+    pub(crate) fn restore_perpetual_member(&mut self, before: MemberCheckpoint) {
+        let AccountPolicy::Perpetual(account) = &mut self.account else {
+            unreachable!("perpetual member cannot change its account kind");
+        };
+        account.restore_operation(before.account);
+        if let Some((id, state)) = before.order {
+            if let Some(state) = state { self.orders.insert(id,state); } else { self.orders.remove(&id); }
+        }
+        if let Some((id, event)) = before.matching {
+            if let Some(event) = event { self.seen_matching_events.insert(id,event); } else { self.seen_matching_events.remove(&id); }
+        }
+        (self.reserved_buy_cash,self.reserved_sell_quantity,self.reserved_margin,
+            self.next_acceptance_sequence,self.next_reducer_sequence) = before.counters;
+    }
+
+    pub(crate) fn apply_perpetual_member(
+        &mut self, command: Command,
+    ) -> Result<(Outcome, serde_json::Value), MatcherError> {
+        if self.journal.is_some() { return Err(MatcherError::Journal("member_already_has_independent_sink")); }
+        let before = self.perpetual_snapshot()?;
+        let result = command.apply(self)?;
+        let (record, postings) = self.perpetual_record(&command, &before, &result)?;
+        let serialized = json!({
+            "command": command,
+            "record": record,
+            "postings": postings.map(|row| serde_json::from_slice::<serde_json::Value>(&row))
+                .transpose().map_err(|_| MatcherError::Journal("postings_serialize"))?,
+        });
+        Ok((result, serialized))
+    }
+
+    pub(crate) fn apply_perpetual_clearing_delta(&mut self, delta: Atom) -> Result<(), MatcherError> {
+        if self.journal.is_some() { return Err(MatcherError::Journal("clearing_requires_shared_sink")); }
+        let snap = self.perpetual_snapshot()?;
+        if delta < 0 && delta.checked_abs().is_none_or(|n| n > snap.available_margin || n > snap.account.wallet) {
+            return Err(MatcherError::Perpetual(perpetual_account::Error::InsufficientMargin));
+        }
+        let AccountPolicy::Perpetual(account) = &mut self.account else {
+            return Err(MatcherError::AccountModelMismatch);
+        };
+        account.apply_clearing_delta(delta).map_err(MatcherError::Perpetual)
+    }
+
+    fn perpetual_record(
+        &self, command: &Command, before: &PerpetualMatcherSnapshot, outcome: &Outcome,
+    ) -> Result<(Record, Option<Vec<u8>>), MatcherError> {
+        let after = command.checkpoint(self, outcome)?;
+        let postings = self.reconcile_perpetual_operation(&command.operation_key(), before, &after.financial)?
+            .as_ref().map(crate::unified_ledger::JournalEvent::storage_bytes).transpose()
+            .map_err(|_| MatcherError::Journal("postings_serialize"))?;
+        let record = Record {
+            outcome: outcome.clone(), after, posting_sha256: Some(posting_sha256(postings.as_deref())),
+        };
+        Ok((record, postings))
+    }
+
     /// Source-coverage verification only; ordinary results still use the
     /// durable create-new journal. Financial operations are unchanged.
     pub(crate) fn create_perpetual_verification_journal(
@@ -412,6 +529,28 @@ impl ExecutionMatcher {
         m.journal = Some(ExecutionJournal::create_temporary(&context).map_err(MatcherError::Sink)?);
         m.journal_source_sha256 = Some(sealed_source_sha256.into());
         Ok(m)
+    }
+
+    pub(crate) fn create_perpetual_scan(
+        config: perpetual_account::Config,
+        cost: DeterministicExecutionCost,
+        sealed_source_sha256: &str,
+    ) -> Result<Self, MatcherError> {
+        let context = context(&config, &cost, sealed_source_sha256)?;
+        let mut matcher = Self::new_perpetual(config, cost)?;
+        matcher.journal = Some(ExecutionJournal::create_scan(&context).map_err(MatcherError::Sink)?);
+        matcher.journal_source_sha256 = Some(sealed_source_sha256.into());
+        Ok(matcher)
+    }
+
+    pub(crate) fn finish_perpetual_scan(mut self) -> Result<ExecutionJournal, MatcherError> {
+        self.ensure_journal_healthy()?;
+        self.journal.take().ok_or(MatcherError::Journal("not_attached"))
+    }
+
+    pub(crate) fn begin_private_perpetual_run(&self) -> Result<(), MatcherError> {
+        self.journal.as_ref().ok_or(MatcherError::Journal("not_attached"))?
+            .begin_private_run().map_err(MatcherError::Sink)
     }
 
     pub fn create_perpetual_journal(
@@ -461,6 +600,25 @@ impl ExecutionMatcher {
             ExecutionJournal::open
         };
         let journal = open(path, &context, &expected).map_err(MatcherError::Sink)?;
+        m.replay_committed_perpetual_rows(&journal, &expected)?;
+        // A concurrent writer must not slip between verification and recovery.
+        let fresh = open(path, &context, &expected).map_err(MatcherError::Sink)?;
+        // Read-only verification cannot accidentally return a writable matcher.
+        if !read_only {
+            m.journal = Some(fresh);
+        }
+        m.journal_source_sha256 = Some(sealed_source_sha256.into());
+        Ok(m)
+    }
+    pub(crate) fn replay_committed_perpetual_rows(
+        &mut self,
+        journal: &ExecutionJournal,
+        expected: &JournalHead,
+    ) -> Result<(), MatcherError> {
+        if journal.head() != *expected {
+            return Err(MatcherError::Journal("result_journal_head"));
+        }
+        journal.verify_member_ownership().map_err(MatcherError::Sink)?;
         for cursor in 1..=expected.count {
             let row = journal.row(cursor).map_err(MatcherError::Sink)?;
             let command: Command = serde_json::from_slice(&row.command)
@@ -468,8 +626,9 @@ impl ExecutionMatcher {
             if command.operation_key() != row.key || bytes(&command)? != row.command {
                 return Err(MatcherError::Journal("command_canonical"));
             }
-            let mut outcome = command.apply(&mut m)?;
-            let mut after = command.checkpoint(&m, &outcome)?;
+            let before = self.perpetual_snapshot()?;
+            let mut outcome = command.apply(self)?;
+            let mut after = command.checkpoint(self, &outcome)?;
             let stored: Record = serde_json::from_slice(&row.record)
                 .map_err(|_| MatcherError::Journal("record_schema"))?;
             if let (Outcome::Activation(actual), Outcome::Activation(previous)) =
@@ -491,19 +650,23 @@ impl ExecutionMatcher {
                     order.submitted = None;
                 }
             }
-            if bytes(&Record { outcome, after })? != row.record {
+            let persisted = verified_postings(journal, &row.key, &stored)?;
+            if stored.posting_sha256.is_some() || persisted.is_some() {
+                let replayed = self.reconcile_perpetual_operation(
+                    &row.key, &before, &after.financial,
+                )?.as_ref().map(crate::unified_ledger::JournalEvent::storage_bytes).transpose()
+                    .map_err(|_| MatcherError::Journal("postings_serialize"))?;
+                if replayed != persisted {
+                    return Err(MatcherError::Journal("posting_replay_mismatch"));
+                }
+            }
+            if bytes(&Record { outcome, after, posting_sha256: stored.posting_sha256 })? != row.record {
                 return Err(MatcherError::Journal("replay_result_mismatch"));
             }
         }
-        // A concurrent writer must not slip between verification and recovery.
-        let fresh = open(path, &context, &expected).map_err(MatcherError::Sink)?;
-        // Read-only verification cannot accidentally return a writable matcher.
-        if !read_only {
-            m.journal = Some(fresh);
-        }
-        m.journal_source_sha256 = Some(sealed_source_sha256.into());
-        Ok(m)
+        Ok(())
     }
+
     pub fn journal_head(&self) -> Result<JournalHead, MatcherError> {
         self.ensure_journal_healthy()?;
         self.journal
@@ -540,7 +703,7 @@ impl ExecutionMatcher {
     fn journal_command(&mut self, command: Command) -> Result<Outcome, MatcherError> {
         self.ensure_journal_healthy()?;
         if self.journal.is_none() {
-            return command.apply(self);
+            return self.command_without_perpetual_journal(command);
         }
         let key = command.operation_key();
         let encoded = bytes(&command)?;
@@ -563,27 +726,155 @@ impl ExecutionMatcher {
                 other => other,
             });
         }
-        let outcome = command.apply(self)?;
+        let AccountPolicy::Perpetual(account) = &self.account else {
+            return Err(MatcherError::AccountModelMismatch);
+        };
+        let account_before = account.checkpoint_for_operation();
+        let positions = self.perpetual_snapshot()?;
+        let matching = match &command {
+            Command::Activate { event, .. } => Some((
+                event.event_id.clone(), self.seen_matching_events.contains_key(&event.event_id),
+            )),
+            _ => None,
+        };
+        let affected_orders: Vec<(String, Option<OrderState>)> = match &command {
+            Command::Admit { intent, .. } => vec![(
+                intent.order_id.clone(), self.orders.get(&intent.order_id).cloned(),
+            )],
+            Command::Cancel { order, .. } => vec![(order.clone(), self.orders.get(order).cloned())],
+            Command::Activate { .. } => self.orders.iter()
+                .filter(|(_, order)| order.remaining().is_ok_and(|quantity| quantity > 0))
+                .map(|(id, order)| (id.clone(), Some(order.clone()))).collect(),
+            _ => Vec::new(),
+        };
+        let before_counters = (
+            self.reserved_buy_cash, self.reserved_sell_quantity, self.reserved_margin,
+            self.next_acceptance_sequence, self.next_reducer_sequence,
+        );
+        let result = command.apply(self);
         let committed = (|| {
-            let after = command.checkpoint(self, &outcome)?;
-            let record = bytes(&Record {
-                outcome: outcome.clone(),
-                after,
-            })?;
+            let outcome = result.as_ref().map_err(|_| MatcherError::Journal("evaluation_failed"))?;
+            let (record, postings) = self.perpetual_record(&command, &positions, outcome)?;
+            let record = bytes(&record)?;
             self.journal
                 .as_mut()
                 .unwrap()
-                .append(&key, &encoded, &record)
+                .append_with_postings(&key, &encoded, &record, postings.as_deref())
                 .map_err(MatcherError::Sink)
         })();
+        if committed.is_err() {
+            let AccountPolicy::Perpetual(account) = &mut self.account else {
+                unreachable!("perpetual operation cannot replace account type");
+            };
+            account.restore_operation(account_before);
+            for (id, order) in affected_orders {
+                if let Some(order) = order {
+                    self.orders.insert(id, order);
+                } else {
+                    self.orders.remove(&id);
+                }
+            }
+            if let Some((id, false)) = matching {
+                self.seen_matching_events.remove(&id);
+            }
+            (self.reserved_buy_cash, self.reserved_sell_quantity, self.reserved_margin,
+                self.next_acceptance_sequence, self.next_reducer_sequence) = before_counters;
+        }
+        // Preserve the existing durable restart contract on a write failure.
+        let outcome = result?;
         if let Err(error) = committed {
-            // State was evaluated but not durably acknowledged: never expose or
-            // continue it. Reopen reconstructs exclusively committed operations.
-            self.journal_failed = true;
+            if matches!(&error, MatcherError::Sink(_)) {
+                self.journal_failed = true;
+            }
             return Err(error);
         }
         Ok(outcome)
     }
+
+    fn command_without_perpetual_journal(&mut self, command: Command) -> Result<Outcome, MatcherError> {
+        // Cash quantity v3 is a singleton basket. A portfolio already holding
+        // the shared session savepoint must use that outer transaction.
+        let AccountPolicy::Cash(account) = &self.account else {
+            return command.apply(self);
+        };
+        let Some(sink) = account.cash_sink() else {
+            return command.apply(self);
+        };
+        let wallet = account.wallet().clone();
+        let lock_error = |_| MatcherError::Journal("cash_sink_lock");
+        if sink.lock().map_err(lock_error)?.basket_active() {
+            return command.apply(self);
+        }
+        // No StockBorrowFee is dispatched on the singleton Command surface.
+        let session = "";
+        let checkpoint = self.cash_basket_checkpoint(&wallet, &sink, session)?;
+        let wallet_before = wallet.cash_checkpoint().map_err(MatcherError::Reducer)?;
+        let sink_before = sink.lock().map_err(lock_error)?.begin_basket().map_err(MatcherError::Sink)?;
+        let result = command.apply(self).and_then(|value| {
+            sink.lock().map_err(lock_error)?.commit_basket().map_err(MatcherError::Sink)?;
+            Ok(value)
+        });
+        if result.is_err() {
+            self.restore_cash_basket(checkpoint, session);
+            let restored_wallet = wallet.restore_cash_checkpoint(wallet_before);
+            let restored_sink = sink.lock().map_err(lock_error)?.rollback_basket(sink_before);
+            restored_wallet.map_err(MatcherError::Reducer)?;
+            restored_sink.map_err(MatcherError::Sink)?;
+        }
+        result
+    }
+
+    fn reconcile_perpetual_operation(
+        &self, key: &str, before: &PerpetualMatcherSnapshot, after: &PerpetualMatcherSnapshot,
+    ) -> Result<Option<crate::unified_ledger::JournalEvent>, MatcherError> {
+        use crate::unified_ledger::{Book, ClosingBalance, EventKind, Journal, JournalEvent,
+            OpeningBalance, Posting, Unit};
+        let (before, after) = (&before.account, &after.account);
+        let delta = |left: i64, right: i64| i128::from(right) - i128::from(left);
+        let instrument = Unit::Quantity(self.config.identity.instrument.clone());
+        let currency = Unit::Money(self.config.identity.base_currency.clone());
+        let wallet = self.config.identity.account_id.clone();
+        let mut postings = Vec::new();
+        for (unit, book, opposite, atoms) in [
+            (currency.clone(), Book::Cash, Book::Pnl, delta(before.realized_pnl, after.realized_pnl)),
+            (currency.clone(), Book::Cash, Book::Pnl, delta(before.funding_net, after.funding_net)),
+            (currency.clone(), Book::Cash, Book::Pnl, delta(after.fees, before.fees)),
+            (currency, Book::MarkedAssets, Book::Pnl, delta(before.unrealized_pnl, after.unrealized_pnl)),
+            (instrument, Book::Position, Book::Counterparty, delta(before.quantity, after.quantity)),
+        ] {
+            if atoms != 0 {
+                postings.push(Posting { wallet: wallet.clone(), unit: unit.clone(), book, atoms });
+                postings.push(Posting { wallet: wallet.clone(), unit, book: opposite, atoms: -atoms });
+            }
+        }
+        if postings.is_empty() {
+            return if before.wallet == after.wallet && before.equity == after.equity {
+                Ok(None)
+            } else {
+                Err(MatcherError::Journal("unexplained_account_change"))
+            };
+        }
+        let mut journal = Journal::new(BTreeMap::from([(wallet.clone(), OpeningBalance {
+            currency: self.config.identity.base_currency.clone(),
+            cash: i128::from(before.wallet),
+            marked_assets: i128::from(before.unrealized_pnl),
+        })]), 1).map_err(|_| MatcherError::Journal("posting_opening"))?;
+        let kind = if key.starts_with("funding:") { EventKind::Funding }
+            else if key.starts_with("activate:") { EventKind::Fill } else { EventKind::Mark };
+        let AccountPolicy::Perpetual(account) = &self.account else {
+            return Err(MatcherError::AccountModelMismatch);
+        };
+        let (timestamp_ns, sequence) = account.last_key()
+            .ok_or(MatcherError::Journal("posting_operation_clock"))?;
+        let event = JournalEvent { id: key.into(), timestamp_ns, sequence, kind, postings };
+        // The durable command owns duplicate checks and commits the balances
+        // only after the same invocation has reconciled both exact bridges.
+        journal.commit(std::slice::from_ref(&event), &BTreeMap::from([(wallet, ClosingBalance {
+            cash: i128::from(after.wallet), equity: i128::from(after.equity),
+        })])).map_err(|_| MatcherError::Journal("posting_conservation"))?;
+        Ok(Some(event))
+    }
+
     pub fn apply_mark(
         &mut self,
         event_id: &str,
@@ -617,6 +908,7 @@ impl ExecutionMatcher {
         })
         .map(|_| ())
     }
+    #[expect(clippy::too_many_arguments, reason = "Keep quantities, balances, costs and provenance explicit at the accounting boundary")]
     pub(crate) fn apply_funding_with_source(&mut self,event_id:&str,key:EventKey,settlement_id:&str,rate_numerator:i64,rate_scale:u32,mark_price:Atom,source_provenance:Option<crate::perpetual_account_data::FundingMarkSource>)->Result<(),MatcherError> {
         self.journal_command(Command::Funding {id:event_id.into(),key,settlement:settlement_id.into(),numerator:rate_numerator,scale:rate_scale,mark:mark_price,source_provenance}).map(|_|())
     }
@@ -772,6 +1064,38 @@ mod liquidation_history_tests {
                 identity: config().identity,
             }),
             identity: config().identity,
+        }
+    }
+
+    #[test]
+    fn replay_rejects_changed_and_missing_postings_with_unchanged_trusted_head() {
+        for sql in [
+            "UPDATE unified_posting_batches SET payload=x'00'",
+            "UPDATE unified_posting_batches SET operation_key=(SELECT operation_key FROM execution_journal_rows WHERE cursor=1)",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("period.sqlite");
+            let source = "a".repeat(64);
+            let cost = DeterministicExecutionCost::zero();
+            let mut matcher = ExecutionMatcher::create_perpetual_journal(
+                &path, config(), cost.clone(), &source,
+            ).unwrap();
+            matcher.apply_mark("initial", key(1), Some(10000)).unwrap();
+            matcher.admit(order("position", Side::Buy, 2, 2, 10000)).unwrap();
+            matcher.activate(market("entry", 20, 10000, 2)).unwrap();
+            let head = matcher.journal_head().unwrap();
+            drop(matcher);
+            let replay = || ExecutionMatcher::resume_perpetual_journal(
+                &path, config(), cost.clone(), &source, head.clone(),
+            );
+            assert!(replay().is_ok());
+            let db = rusqlite::Connection::open(&path).unwrap();
+            assert_eq!(db.execute(sql, []).unwrap(), 1);
+            drop(db);
+            assert!(matches!(
+                replay(),
+                Err(MatcherError::Journal("posting_commitment_mismatch"))
+            ));
         }
     }
 

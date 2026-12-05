@@ -339,6 +339,18 @@ fn validated_asof_candidates(
     Ok(())
 }
 
+type EligibilityActualRow = (
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    i64,
+    i64,
+    String,
+);
+
 type SelectedReferenceRow = (String, String, i64, i64);
 
 fn previous_session_row(
@@ -866,17 +878,7 @@ pub(super) fn validate_recomputed_eligibility(
                 else {
                     continue;
                 };
-                let actual: Option<(
-                    String,
-                    String,
-                    Option<String>,
-                    Option<i64>,
-                    Option<i64>,
-                    i64,
-                    i64,
-                    i64,
-                    String,
-                )> = database
+                let actual: Option<EligibilityActualRow> = database
                     .query_row(
                         "SELECT source_row_id, source_session_label, destination_session_label, cutoff_ns, destination_open_ns, selected_event_ns, selected_available_ns, eligible, reason FROM eligibility_actual WHERE feature_id=?1 AND session_label=?2",
                         params![stream.feature_id, destination_label],
@@ -1056,17 +1058,6 @@ pub(super) fn validate_recomputed_eligibility(
                 },
             };
             let (source_row_id, event_ns, available_ns) = selected;
-            type EligibilityActualRow = (
-                String,
-                String,
-                Option<String>,
-                Option<i64>,
-                Option<i64>,
-                i64,
-                i64,
-                i64,
-                String,
-            );
             let actual: Option<EligibilityActualRow> = database
                 .query_row(
                     "SELECT source_row_id, source_session_label, destination_session_label, cutoff_ns, destination_open_ns, selected_event_ns, selected_available_ns, eligible, reason FROM eligibility_actual WHERE feature_id=?1 AND session_label=?2",

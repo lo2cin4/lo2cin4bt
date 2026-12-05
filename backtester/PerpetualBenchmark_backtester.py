@@ -65,7 +65,6 @@ def validate_declaration(config):
         raise ValueError("tradable_benchmark: external as-of is unsupported")
     model = (config.get("fill_model") or {}).get("execution_model")
     if not cash and model not in (
-        "perpetual_ioc_bar_open.v1",
         "perpetual_ioc_bar_timeline.v2",
     ):
         raise ValueError("tradable_benchmark: unsupported fill model")
@@ -120,8 +119,7 @@ def derive_request(config, primary):
         )
     ]
     if (
-        primary["simulation"]["fill_model"]["execution_model"]
-        == "perpetual_ioc_bar_open.v1"
+        "position_decision" in primary["strategy"]["decision_plan"]["signals"]
     ):
         derived["signals"] = {
             "position_decision": dict(

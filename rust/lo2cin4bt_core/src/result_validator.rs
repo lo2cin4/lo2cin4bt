@@ -36,22 +36,31 @@ pub struct ResultValidationReport {
     pub warnings: Vec<String>,
 }
 
+type CashPortfolioProof<'a> = (
+    &'a BTreeMap<String, crate::cash_quantity::ReducerConfig>,
+    &'a BTreeMap<String, crate::cash_quantity::ReducerSnapshot>,
+    &'a [crate::cash_financial_artifact_writer::CashValuationSeriesRow],
+);
+
 /// Validate actual cash events and NAV against the sealed raw source. This
 /// replays financial state; cancellation/order reservation replay is not claimed.
-pub(crate) fn validate_cash_account_projection(
+#[expect(clippy::too_many_arguments, reason = "Keep the independent evidence and economic identity inputs explicit at the artifact boundary")]
+pub(crate) fn validate_cash_account_projection<'a>(
     config: crate::cash_quantity::ReducerConfig, context: &crate::cash_quantity::cash_event_sink::CanonicalContext,
-    cost: &crate::cash_execution_matcher::DeterministicExecutionCost, sink_path: &std::path::Path,
+    cost: &crate::cash_execution_matcher::DeterministicExecutionCost, journal: impl Into<crate::cash_quantity::cash_event_sink::CashJournalSource<'a>>,
     sources: &BTreeMap<String, SourceBar>, rows: &[crate::cash_financial_artifact_writer::CashValuationSeriesRow],
     lineage: &[crate::cash_financial_artifact_writer::CashFillLineageRow], terminal: &crate::cash_quantity::ReducerSnapshot,
     source_hash: &str, request_hash: &str, financial_digest: &str, price_identity: &str,
     stock: &BTreeMap<String, crate::market_data_kernel::StockBasisRow>, next_open: bool, settlement_policy: Option<&Value>,
-    portfolio: Option<(&BTreeMap<String, crate::cash_quantity::ReducerConfig>, &BTreeMap<String, crate::cash_quantity::ReducerSnapshot>, &[crate::cash_financial_artifact_writer::CashValuationSeriesRow])>,
+    portfolio: Option<CashPortfolioProof<'_>>,
     reinvestment_request: Option<&crate::engine_request::EngineRequestV2>,
     source_context: Option<(&crate::market_data_kernel::MarketDataBundleV3,&str)>,
+    interest_schedule: Option<&BTreeMap<i64, crate::idle_cash_interest::Accrual>>,
 ) -> Result<ResultValidationReport, ResultValidationError> {
     use crate::cash_quantity::{CashQuantityReducer, ReducerEvent, EventEnvelope, Side, price_quantity_to_money};
-    use crate::cash_quantity::cash_event_sink::{CashEventSink, RetentionMode, verify_canonical_event_payload};
-    let sink = CashEventSink::open(sink_path, RetentionMode::Full).map_err(cash_validation_error)?;
+    use crate::cash_quantity::cash_event_sink::verify_canonical_event_payload;
+    let sink = journal.into().open().map_err(cash_validation_error)?;
+    sink.validate_posting_ownership().map_err(cash_validation_error)?;
     let configs = portfolio.map(|(configs, _, _)| configs.clone()).unwrap_or_else(|| BTreeMap::from([(config.identity.instrument.clone(), config.clone())]));
     let mut stock_policies=BTreeMap::new();let mut financial_stock=BTreeMap::new();
     for (symbol,cfg) in &configs {
@@ -80,10 +89,17 @@ pub(crate) fn validate_cash_account_projection(
     }else{BTreeMap::new()};
     let mut stock_reservations:BTreeMap<String,StockReplayReservation>=BTreeMap::new();
     let mut last_completed_nav=config.initial_cash;
+    let adjustment = reinvestment_request
+        .map(|request| crate::rebalance_policy::RebalancePolicy::from_contract(&request.strategy.decision_plan.rebalance))
+        .transpose().map_err(cash_validation_error)?.unwrap_or_default();
+    let mut replay_holdings = BTreeMap::new();
+    let mut held_phase = None;
+    let mut phase_opening_holdings = BTreeMap::new();
     let mut stock_frozen_nav:BTreeMap<i64,i64>=BTreeMap::new();
     let mut last_global_sequence = None;
     let mut stock_close_seen=std::collections::BTreeSet::new();
     let mut stock_mark_sessions=BTreeMap::new();
+    let mut interest_due = interest_schedule.cloned().unwrap_or_default();
     let mut stock_borrow_due=std::collections::BTreeSet::new();
     let mut last_global_time = None;
     let global_marks = portfolio.map(|(_, _, rows)| rows.iter().map(|row| (row.stable_mark_event_id.as_str(), row)).collect::<BTreeMap<_,_>>()).unwrap_or_default();
@@ -176,9 +192,9 @@ pub(crate) fn validate_cash_account_projection(
                             let reference_id=target["reference_source_row_id"].as_str().ok_or_else(||ResultValidationError("stock reservation reference missing".into()))?;
                             let reference=sources.get(reference_id).ok_or_else(||ResultValidationError("stock reservation raw reference missing".into()))?;
                             validate_stock_reference_clock(target,parse_utc_nanos(&reference.available_timestamp).map_err(cash_validation_error)?,envelope.effective_time)?;
-                            Some(stock_frozen_reference_price(reference_id,reference,symbol,&stock,&stock_policies[symbol],&stock_factors,&config.scales)?)
+                            Some(stock_frozen_reference_price(reference_id,reference,symbol,stock,&stock_policies[symbol],&stock_factors,&config.scales)?)
                         } else {None};
-                        new_stock_reserve=Some(stock_replay_reservation(replay,&cost,side,number(&event.quantity_decimal)?,reference_price)?);
+                        new_stock_reserve=Some(stock_replay_reservation(replay,cost,side,number(&event.quantity_decimal)?,reference_price)?);
                     }
                     if side==Side::Sell {pending_sells.insert(id.clone(),(config.identity.instrument.clone(),number(&event.quantity_decimal)?));}
                     if portfolio.is_some() {accepted_target_clock.insert(id.clone(),(config.identity.instrument.clone(),envelope.effective_time));}
@@ -228,10 +244,25 @@ pub(crate) fn validate_cash_account_projection(
                             if claimed_nav!=expected_nav {return Err(ResultValidationError("stock frozen reference NAV differs".into()));}
                             let ratio=crate::engine_runtime::position_decision::exact_allocation_weight(&target["target_weights"][&config.identity.instrument]).map_err(cash_validation_error)?;
                             let reference_id=target["reference_source_row_id"].as_str().ok_or_else(||ResultValidationError("stock frozen reference missing".into()))?;
-                            let ref_price=stock_frozen_reference_price(reference_id,reference,&config.identity.instrument,&stock,
+                            let ref_price=stock_frozen_reference_price(reference_id,reference,&config.identity.instrument,stock,
                                 &stock_policies[&config.identity.instrument],&stock_factors,&config.scales)?;
-                            let target_q=crate::cash_execution_matcher::derive_quantity((claimed_nav as i128)*(ratio.numerator as i128).abs(),ratio.denominator as i128,ref_price,&config.scales).map_err(cash_validation_error)?.checked_mul(ratio.numerator.signum()).ok_or_else(||ResultValidationError("stock target quantity overflow".into()))?;
-                            let held=replay.position().quantity;
+                            let held = replay.position().quantity;
+                            let phase = (source.session_label.as_str(), field);
+                            if held_phase != Some(phase) {
+                                phase_opening_holdings.clone_from(&replay_holdings);
+                                held_phase = Some(phase);
+                            }
+                            let starting_held = phase_opening_holdings.get(&config.identity.instrument).copied().unwrap_or(0);
+                            let entered = phase_opening_holdings.values().any(|quantity| *quantity != 0);
+                            let fraction = if target["reason"] == "stock_maintenance_reduce_only" {
+                                None
+                            } else {
+                                adjustment.fraction(entered)
+                            };
+                            let target_q = crate::cash_execution_matcher::derive_adjusted_quantity(
+                                i128::from(claimed_nav) * i128::from(ratio.numerator), i128::from(ratio.denominator),
+                                ref_price, &config.scales, starting_held, fraction,
+                            ).map_err(cash_validation_error)?;
                             let category=target["stock_segment"].as_u64().ok_or_else(||ResultValidationError("stock order segment missing".into()))?;
                             let delta=target_q.checked_sub(held).and_then(i64::checked_abs).ok_or_else(||ResultValidationError("stock target delta overflow".into()))?;
                             let requested=if category<=1 {held.checked_abs().map(|q|q.min(delta))}else{Some(delta)}.ok_or_else(||ResultValidationError("stock requested quantity overflow".into()))?;
@@ -349,6 +380,18 @@ pub(crate) fn validate_cash_account_projection(
                     }
                     ReducerEvent::CorporateAction{envelope,action}
                 },
+                "cash_interest_accrual" => {
+                    let mut expected = interest_due.remove(&envelope.effective_time)
+                        .ok_or_else(|| ResultValidationError("unexpected interest posting".into()))?;
+                    expected.principal_atoms = wallet.interest_principal().map_err(cash_validation_error)?;
+                    expected.interest_atoms = expected.amount(config.scales.money_increment).map_err(cash_validation_error)?;
+                    if event.idle_cash_interest.as_ref() != Some(&expected)
+                        || event.event_id != format!("{}::cash-interest::{}", config.identity.account_id, expected.period_end)
+                        || configs.keys().next() != Some(&config.identity.instrument) {
+                        return Err(ResultValidationError("cash interest source, amount or identity differs".into()));
+                    }
+                    ReducerEvent::CashInterestAccrual { envelope, accrual: expected }
+                }
                 "stock_borrow_fee" => {
                     let policy=wallet.stock_policy().map_err(cash_validation_error)?.ok_or_else(||ResultValidationError("borrow requires stock margin".into()))?;
                     let source=event.stock_borrow.clone().ok_or_else(||ResultValidationError("borrow source missing".into()))?;
@@ -369,9 +412,32 @@ pub(crate) fn validate_cash_account_projection(
             };
             let cash_before=wallet.cash();
             let settlement=event.corporate_action.as_ref().filter(|action|action.kind=="dividend_simulated_settlement");
-            let before_cycle=replay.position().cycle_id;
+            let position_before = replay.position();
+            let before_cycle = position_before.cycle_id;
             let before_cycle_count=replay.retention_memory_counts().4;
-            replay.apply(action).map_err(cash_validation_error)?;
+            let receivable_before = replay.receivable_atoms();
+            let market_before = replay.position_market_value();
+            let (_, postings) = replay.apply_with_postings(action).map_err(cash_validation_error)?;
+            let position_after = replay.position();
+            let market_after = replay.position_market_value();
+            let carrying_value = |position: &crate::cash_quantity::PositionSnapshot, market: Option<i64>| {
+                market.map(i128::from).unwrap_or_else(|| {
+                    i128::from(position.quantity.signum()) * i128::from(position.gross_basis)
+                })
+            };
+            // Derive the minimum from sealed event type and observed replay
+            // balances. A missing builder result cannot lower this minimum.
+            let economic_change = cash_before != wallet.cash()
+                || position_before.quantity != position_after.quantity
+                || position_before.gross_basis != position_after.gross_basis
+                || position_before.entry_fee_pool != position_after.entry_fee_pool
+                || position_before.realized != position_after.realized
+                || receivable_before != replay.receivable_atoms()
+                || carrying_value(&position_before, market_before)
+                    != carrying_value(&position_after, market_after)
+                || (event.event_kind == "mark" && market_before.is_none() && market_after.is_some());
+            sink.verify_postings(&event, postings.as_ref(), economic_change).map_err(cash_validation_error)?;
+            replay_holdings.insert(config.identity.instrument.clone(), position_after.quantity);
             let after_cycle_count=replay.retention_memory_counts().4;
             if margin.is_some() {
                 let projection=projections.get(&event.event_id).and_then(|v|v.as_ref()).ok_or_else(||ResultValidationError("stock event projection missing".into()))?;
@@ -469,6 +535,7 @@ pub(crate) fn validate_cash_account_projection(
         }
         cursor = page.last().unwrap().cursor;
     }
+    if !interest_due.is_empty() { return Err(ResultValidationError("cash interest event missing".into())); }
     if global_mark_count != global_marks.len() {return Err(ResultValidationError("portfolio common session coverage differs".into()));}
     let state = replays.get(&config.identity.instrument).ok_or_else(|| ResultValidationError("cash terminal instrument missing".into()))?.snapshot();
     if let Some((_, terminals, _)) = portfolio {
@@ -600,9 +667,9 @@ mod cash_projection_tests {
             position_quantity_atoms:"0".into(),position_basis_atoms:"0".into(),entry_fee_pool_atoms:"0".into(),market_value_atoms:"0".into(),receivable_atoms:"0".into(),unrealized_atoms:"0".into(),nav_atoms:"10000".into(),
             currency:"USD".into(),currency_source_identity:"currency".into(),price_scale:"2".into(),price_basis:"raw_tradable".into(),corporate_action_status:"none".into()};
         let cost=crate::cash_execution_matcher::DeterministicExecutionCost::zero();
-        assert!(validate_cash_account_projection(config.clone(),&context,&cost,&path,&sources,&[row.clone()],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None).is_ok());
+        assert!(validate_cash_account_projection(config.clone(),&context,&cost,&path,&sources,&[row.clone()],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None,None).is_ok());
         row.nav_atoms="10001".into();
-        assert!(validate_cash_account_projection(config,&context,&cost,&path,&sources,&[row],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None).unwrap_err().0.contains("NAV/source/position"));
+        assert!(validate_cash_account_projection(config,&context,&cost,&path,&sources,&[row],&[],&terminal,"sourcehash","requesthash","digest","raw",&BTreeMap::new(),false,None,None,None,None,None).unwrap_err().0.contains("NAV/source/position"));
     }
 
     #[test]
@@ -628,12 +695,12 @@ mod cash_projection_tests {
             instrument: sym.into(),
         };
         let cfg_a = ReducerConfig {
-            initial_cash: 100_00,
+            initial_cash: 10_000,
             scales: scales.clone(),
             identity: id_for("AAA"),
         };
         let cfg_b = ReducerConfig {
-            initial_cash: 100_00,
+            initial_cash: 10_000,
             scales: scales.clone(),
             identity: id_for("BBB"),
         };
@@ -658,7 +725,7 @@ mod cash_projection_tests {
         let sink = std::sync::Arc::new(std::sync::Mutex::new(
             CashEventSink::open_with_context(&path, RetentionMode::Full, context.clone()).unwrap(),
         ));
-        let wallet = crate::cash_wallet::CashWallet::new(100_00, "USD".into(), &scales).unwrap();
+        let wallet = crate::cash_wallet::CashWallet::new(10_000, "USD".into(), &scales).unwrap();
         let mut red_a = CashQuantityReducer::new(cfg_a.clone()).unwrap();
         red_a.attach_shared_account(wallet.clone(), Some(sink.clone())).unwrap();
         let mut red_b = CashQuantityReducer::new(cfg_b.clone()).unwrap();
@@ -733,7 +800,7 @@ mod cash_projection_tests {
                     sequence: 3,
                     identity: cfg_b.identity.clone(),
                 },
-                price: Some(100_00),
+                price: Some(10_000),
             })
             .unwrap();
         let term_a = red_a.snapshot();
@@ -896,7 +963,7 @@ mod cash_projection_tests {
             Some(&settlement_policy),
             Some((&configs, &terminals, &[])),
             None,
-            None,
+            None, None,
         )
         .expect("multi-symbol dividend settlement must validate against owning instrument bar");
     }
@@ -1705,7 +1772,7 @@ pub fn validate_result_table_sources_with_ledger(
         }
         if tables.contains_key("asset_pnl_ledger") {
             let curve = if view.execution_equity_curve.row_count() == 0 { view.equity_curve } else { view.execution_equity_curve };
-            crate::trade_ledger::validate_valuation_pnl_sources_with_visitor(ledger, curve.row_count(), |visitor| {
+            crate::trade_ledger::reconcile_validated_ledger_nav(ledger, curve.row_count(), |visitor| {
                 curve.visit(&mut |row| visitor(row).map_err(|e| ResultValidationError(e.0)))
                     .map_err(|e| crate::trade_ledger::LedgerError(e.0))
             }).map_err(|e| ResultValidationError(e.to_string()))?;
@@ -2624,6 +2691,45 @@ fn validated_cash_source_atoms(raw:f64, scales:&crate::cash_quantity::ScaleSpec,
     let atoms=((raw*factor/scales.price_increment as f64).round() as i64).checked_mul(scales.price_increment).ok_or_else(||ResultValidationError("stock source price overflow".into()))?;
     let bits=format!("{:016x}",raw.to_bits());
     let precision=if (raw as f32 as f64).to_bits()==raw.to_bits(){"binary32_widened_float64"}else{"float64_exact_tick"};
-    if !["exact_tick","nearest_tick_within_half_binary32_ulp"].iter().any(|mode|crate::market_data_kernel::cash_v3_price_matches_parent(atoms as i128,&bits,precision,mode,scales.price_scale as i64,scales.price_increment,raw)) {return Err(ResultValidationError("stock raw price precision rejected".into()));}
-    Ok(atoms)
+    if ["exact_tick","nearest_tick_within_half_binary32_ulp"].iter().any(|mode|crate::market_data_kernel::cash_v3_price_matches_parent(atoms as i128,&bits,precision,mode,scales.price_scale as i64,scales.price_increment,raw)) {
+        return Ok(atoms);
+    }
+    if let Some(fractional_atoms)=crate::market_data_kernel::exact_fractional_sixtyfourth_atoms(raw,scales.price_scale as i64,scales.price_increment) {
+        if crate::market_data_kernel::cash_v3_price_matches_parent(fractional_atoms,&bits,"exact_fractional_sixtyfourth_float64","nearest_tick_round_half_even_from_exact_sixtyfourth",scales.price_scale as i64,scales.price_increment,raw) {
+            return i64::try_from(fractional_atoms).map_err(|_|ResultValidationError("stock source price overflow".into()));
+        }
+    }
+    Err(ResultValidationError("stock raw price precision rejected".into()))
+}
+
+#[cfg(test)]
+mod validated_cash_source_atoms_tests {
+    use super::validated_cash_source_atoms;
+    use crate::cash_quantity::ScaleSpec;
+
+    fn scale_spec(price_scale: u32) -> ScaleSpec {
+        ScaleSpec {
+            price_scale,
+            price_increment: 1,
+            quantity_scale: 6,
+            quantity_increment: 1_000_000,
+            money_scale: 9,
+            money_increment: 1,
+        }
+    }
+
+    #[test]
+    fn stock_validator_accepts_exact_sixtyfourth_ticks_with_round_half_even_and_rejects_bad_prices() {
+        let scale3 = scale_spec(3);
+        assert_eq!(validated_cash_source_atoms(43.96875, &scale3, true).unwrap(), 43_969);
+        assert_eq!(validated_cash_source_atoms(43.9375, &scale3, true).unwrap(), 43_938);
+        assert_eq!(validated_cash_source_atoms(44.8125, &scale3, true).unwrap(), 44_812);
+        assert_eq!(validated_cash_source_atoms(133.453125, &scale3, true).unwrap(), 133_453);
+        assert_eq!(validated_cash_source_atoms(134.015625, &scale3, true).unwrap(), 134_016);
+
+        // Bad / beyond-tolerance prices and coarse cent grid must still be rejected fail-closed.
+        assert!(validated_cash_source_atoms(43.9688, &scale3, true).is_err());
+        assert!(validated_cash_source_atoms(43.9765625, &scale3, true).is_err());
+        assert!(validated_cash_source_atoms(43.96875, &scale_spec(2), true).is_err());
+    }
 }

@@ -9,7 +9,7 @@ fn canonical_request_value() -> Value {
     r.simulation.risk = json!({"max_positions":1,"max_gross_exposure":1.0,"allow_short":true,"long_short":"long_short"});
     let mut value = serde_json::to_value(&r).unwrap();
     let mut model = spec(&r);
-    model["schema_version"] = json!("perpetual_execution_request.v1");
+    model["schema_version"] = json!("perpetual_execution_request.v2");
     model["capacity_policy"] = json!("known_completed_volume.v1");
     model["liquidation_policy"] = json!("reject_unsupported.v1");
     for pointer in [
@@ -28,7 +28,7 @@ fn canonical_request_value() -> Value {
     value["simulation"]["account"]["balance_mode"] = json!("cash");
     value["simulation"]["account"]["starting_balance_atoms"] = json!("100000000000");
     value["data_requirements"]["provider_config"]["market_type"] = json!("usdt_perpetual");
-    value["simulation"]["fill_model"] = json!({"execution_model":"perpetual_ioc_bar_open.v1",
+    value["simulation"]["fill_model"] = json!({"execution_model":"perpetual_ioc_bar_timeline.v2","position_policy":{"on_entry_signal_while_holding":"ignore_new_signal"},
         "timing":"timeline","time_in_force":"ioc_market","actions":r.simulation.fill_model["actions"]});
     value
 }
@@ -213,7 +213,7 @@ fn canonical_request_alone_drives_real_source_fees_and_complete_validation() {
         lo2cin4bt_core::perpetual_request_contract::encode(&original).unwrap();
     raw["data_requirements"]["provider_config"]["market_type"] = json!("usdt_perpetual");
     let actions = raw["simulation"]["fill_model"]["actions"].clone();
-    raw["simulation"]["fill_model"] = json!({"execution_model":"perpetual_ioc_bar_open.v1",
+    raw["simulation"]["fill_model"] = json!({"execution_model":"perpetual_ioc_bar_timeline.v2","position_policy":{"on_entry_signal_while_holding":"ignore_new_signal"},
         "timing":"timeline","time_in_force":"ioc_market","actions":actions});
     let request = checked(raw).unwrap();
     let root = PathBuf::from(std::env::var("LO2CIN4BT_SEALED_PERIOD_OUTPUT").unwrap());

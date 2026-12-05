@@ -50,6 +50,7 @@ pub struct PerpetualPeriodOutcome {
 /// Opaque: funding history must not become a strategy-readable field series.
 /// A descriptor and bundle hash must come from the owning validated manifest;
 /// this adapter verifies the account attachment, not the entire market bundle.
+#[derive(Clone)]
 pub struct AccountInputTimeline {
     config: Config,
     source_binding: String,
@@ -194,10 +195,13 @@ impl AccountInputTimeline {
             return Ok(self);
         }
         if self.initial_funding_skip.as_ref().is_some_and(|row|nanos(row.funding_time_ms).ok()!=Some(start_ns)) {self.initial_funding_skip=None;}
+        let has_opening_mark = self.events.iter().any(|(_, event)| {
+            matches!(event.kind, EventKind::Mark { .. }) && event.envelope.effective_time == self.start_ns
+        });
         self.events.retain(|(_, event)| {
             let time = event.envelope.effective_time;
             match &event.kind {
-                EventKind::Mark { .. } => start_ns < time && time <= end_ns,
+                EventKind::Mark { .. } => (start_ns < time || (has_opening_mark && time == start_ns)) && time <= end_ns,
                 EventKind::Funding { .. } => start_ns <= time && time < end_ns,
                 _ => unreachable!(),
             }
@@ -242,6 +246,13 @@ impl AccountInputTimeline {
     }
 }
 
+// At a shared nanosecond the pending fill still owns its declared phase
+// relative to settlement. A decision strictly before execution can consume
+// the complete earlier timestamp.
+fn decision_boundary(submitted: i64, activation: i64) -> AccountInputBoundary {
+    if submitted == activation { AccountInputBoundary::BeforeFill } else { AccountInputBoundary::AfterFill }
+}
+
 impl ExecutionMatcher {
     /// Execute an entire supplied schedule using the SAME clock, sizing,
     /// matcher, ledger and journal. Structural errors anywhere in the schedule
@@ -281,6 +292,7 @@ impl ExecutionMatcher {
         self.execute_perpetual_target_period(inputs, frames, terminal_time_ns, request_hash, hold_until_change, true, expiry_targets)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
     fn execute_perpetual_target_period(&mut self, inputs:&mut AccountInputTimeline, frames:&[PerpetualPeriodFrame], terminal_time_ns:i64, request_hash:&str, hold_until_change:bool, typed_timeline:bool, expiry_targets:&std::collections::BTreeMap<String,TargetWeightIntent>) -> Result<PerpetualPeriodOutcome, MatcherError> {
         self.ensure_journal_healthy()?;
         let head = self.journal_head()?;
@@ -316,7 +328,7 @@ impl ExecutionMatcher {
             }
             if let Some(target) = &frame.target {
                 self.validate_target_weight_intent(target)?;
-                if target.submitted_at != frame.decision_at
+                if (if typed_timeline {target.submitted_at.effective_time != frame.decision_at.effective_time || target.submitted_at <= frame.decision_at} else {target.submitted_at != frame.decision_at})
                     || target.activation != frame.execution.key
                     || !intent_ids.insert(&target.intent_id)
                 {
@@ -332,10 +344,10 @@ impl ExecutionMatcher {
         let mut pending_expiry: Option<String> = None;
         for frame in frames {
             let scheduled_close = typed_timeline && frame.execution.event_id.contains("::close::") && frame.target.as_ref().is_some_and(|t|t.target.numerator==0);
-            if typed_timeline && !scheduled_close && !expiry_targets.is_empty() && frame.target.as_ref().is_some_and(|t|t.target.numerator>0) {
+            if typed_timeline && !scheduled_close && !expiry_targets.is_empty() && frame.target.as_ref().is_some_and(|t|t.target.numerator!=0) {
                 if let Some(order_id)=pending_expiry.take() {
                     if self.orders.get(&order_id).is_some_and(|order|order.remaining().unwrap_or(0)>0) {
-                        self.advance_account_inputs(inputs,frame.decision_at.effective_time,AccountInputBoundary::AfterFill)?;
+                        self.advance_account_inputs(inputs,frame.decision_at.effective_time,decision_boundary(frame.decision_at.effective_time, frame.execution.key.effective_time))?;
                         self.request_cancel(&order_id,&format!("{}::reset-cancel",frame.execution.event_id),frame.decision_at.clone())?;
                         self.acknowledge_cancel(&order_id,&format!("{}::reset-cancel-ack",frame.execution.event_id),frame.decision_at.clone())?;
                     }
@@ -358,7 +370,7 @@ impl ExecutionMatcher {
                     self.advance_account_inputs(
                         inputs,
                         frame.decision_at.effective_time,
-                        AccountInputBoundary::AfterFill,
+                        decision_boundary(frame.decision_at.effective_time, frame.execution.key.effective_time),
                     )?;
                     None
                 }
@@ -368,7 +380,7 @@ impl ExecutionMatcher {
             if scheduled_close {pending_expiry=None;}
             if let Some(expiry)=frame.target.as_ref().and_then(|t|expiry_targets.get(&t.intent_id)) {
                 // The entry fill is real before reducing its actual quantity.
-                if self.perpetual_snapshot()?.account.quantity>0 {
+                if self.perpetual_snapshot()?.account.quantity!=0 {
                     if let PerpetualTargetAdmission::Admitted {receipt,..}=self.admit_perpetual_target_weight_ordered(inputs,expiry.clone(),true)? {pending_expiry=Some(receipt.order_id);}
                 }
             }
@@ -423,7 +435,7 @@ impl ExecutionMatcher {
         self.advance_account_inputs(
             inputs,
             target.submitted_at.effective_time,
-            AccountInputBoundary::AfterFill,
+            decision_boundary(target.submitted_at.effective_time, target.activation.effective_time),
         )?;
         let flatten = target.target.numerator == 0;
         match self.size_target_weight(target)? {
@@ -464,7 +476,12 @@ impl ExecutionMatcher {
         // before the matching operation can touch this account.
         self.advance_account_inputs(inputs, time, boundary)?;
         let outcome = if let Some(phase)=phase {self.activate_typed_perpetual_bar_proxy(event,phase)?} else {self.activate_next_bar_open_proxy(event)?};
-        self.advance_account_inputs(inputs, time, AccountInputBoundary::AfterFill)?;
+        // A timeline can execute a close and the adjacent open at one UTC
+        // instant. Consume post-fill settlements after the last such action.
+        // The next strictly later cut (or the terminal cut) drains them.
+        if phase.is_none() {
+            self.advance_account_inputs(inputs, time, AccountInputBoundary::AfterFill)?;
+        }
         Ok(outcome)
     }
 
@@ -511,6 +528,13 @@ impl ExecutionMatcher {
         }
         let cut = (through_ns, boundary);
         let rank = inputs.rank_at(boundary);
+        // The source and journal prefix were verified above. A second action
+        // at the same sealed cut has no new mark or funding row to consume.
+        if inputs.last_cut == Some(cut)
+            && account.last_ordering().is_none_or(|(time, _, _)| time <= through_ns)
+        {
+            return Ok(0);
+        }
         if through_ns < inputs.start_ns
             || through_ns > inputs.end_ns
             || inputs.last_cut.is_some_and(|previous| cut < previous)

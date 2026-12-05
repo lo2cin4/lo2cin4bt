@@ -706,7 +706,6 @@ mod cash_price_cancellation_tests {
             }).unwrap();
             assert_eq!(complete, expected);
         }
-        drop(reader);
         dir.close().unwrap();
     }
 }

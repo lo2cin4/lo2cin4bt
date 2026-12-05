@@ -181,7 +181,9 @@ pub enum Side {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::large_enum_variant, reason = "Keep the public variant payload type and its construction contract stable")]
 pub enum ReducerEvent {
+    CashInterestAccrual { envelope: EventEnvelope, accrual: crate::idle_cash_interest::Accrual },
     StockBorrowFee {envelope:EventEnvelope,source:cash_event_sink::StockBorrowPayloadV1,quantity:Atom,price:Atom,fee:Atom},
     AcceptedOrder {
         envelope: EventEnvelope,
@@ -276,6 +278,25 @@ pub struct ReducerSnapshot {
     pub last_sequence: Option<u64>,
 }
 
+struct CashJournalState {
+    cash: Atom,
+    quantity: Atom,
+    basis: i128,
+    receivable: Atom,
+    realized: Atom,
+    market: Option<Atom>,
+}
+
+impl CashJournalState {
+    fn valuation_adjustment(&self) -> i128 {
+        self.market.map_or(0, |market| i128::from(market) - self.basis)
+    }
+
+    fn carrying_assets(&self) -> i128 {
+        i128::from(self.receivable) + self.market.map_or(self.basis, i128::from)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct OrderState {
     cash_budget_limit_atoms: Option<Atom>,
@@ -346,7 +367,63 @@ pub struct CashQuantityReducer {
     poisoned: Option<SinkError>,
 }
 
+pub(crate) struct CashReducerCheckpoint {
+    cash: Atom,
+    position: PositionState,
+    orders: HashMap<String, OrderState>,
+    receivable: Atom,
+    corporate_actions: HashMap<String, cash_event_sink::CorporateActionPayloadV1>,
+    dividend_receivables: HashMap<String, DividendReceivableRecord>,
+    stock_borrow_paid: Atom,
+    already_borrowed_in_session: bool,
+    last_effective_time: Option<i64>,
+    last_sequence: Option<u64>,
+    poisoned: Option<SinkError>,
+}
+
 impl CashQuantityReducer {
+    pub(crate) fn cash_sink(&self) -> Option<Arc<Mutex<CashEventSink>>> {
+        self.sink.clone()
+    }
+
+    pub(crate) fn basket_checkpoint(&self, wallet: &CashWallet, sink: &Arc<Mutex<CashEventSink>>,
+        session: &str) -> Result<CashReducerCheckpoint, ReducerError> {
+        if !self.wallet.same_wallet(wallet) || !self.sink.as_ref().is_some_and(|s| Arc::ptr_eq(s, sink)) {
+            return Err(ReducerError::InvalidValue("basket_wallet_or_sink_mismatch"));
+        }
+        // In sink mode, the replay IDs live in SQLite. Only mutable account
+        // fields and the current session's borrowed marker need undo state.
+        Ok(CashReducerCheckpoint {
+            cash: self.cash,
+            position: self.position.clone(),
+            orders: self.orders.clone(),
+            receivable: self.corporate_action_receivable_atoms,
+            corporate_actions: self.seen_corporate_actions.clone(),
+            dividend_receivables: self.dividend_receivables.clone(),
+            stock_borrow_paid: self.stock_borrow_paid,
+            already_borrowed_in_session: self.stock_borrow_sessions.contains(session),
+            last_effective_time: self.last_effective_time,
+            last_sequence: self.last_sequence,
+            poisoned: self.poisoned.clone(),
+        })
+    }
+
+    pub(crate) fn restore_basket(&mut self, before: CashReducerCheckpoint, session: &str) {
+        self.cash = before.cash;
+        self.position = before.position;
+        self.orders = before.orders;
+        self.corporate_action_receivable_atoms = before.receivable;
+        self.seen_corporate_actions = before.corporate_actions;
+        self.dividend_receivables = before.dividend_receivables;
+        self.stock_borrow_paid = before.stock_borrow_paid;
+        if !before.already_borrowed_in_session {
+            self.stock_borrow_sessions.remove(session);
+        }
+        self.last_effective_time = before.last_effective_time;
+        self.last_sequence = before.last_sequence;
+        self.poisoned = before.poisoned;
+    }
+
     pub fn new(config: ReducerConfig) -> Result<Self, ReducerError> {
         config.scales.validate()?;
         if config.initial_cash < 0 {
@@ -442,19 +519,25 @@ impl CashQuantityReducer {
     }
 
     pub fn apply(&mut self, event: ReducerEvent) -> Result<ApplyOutcome, ReducerError> {
+        self.apply_with_postings(event).map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) fn apply_with_postings(
+        &mut self, event: ReducerEvent,
+    ) -> Result<(ApplyOutcome, Option<crate::unified_ledger::JournalEvent>), ReducerError> {
         if let Some(error) = self.poisoned.clone() {
             return Err(ReducerError::Poisoned(error));
         }
         self.validate_identity(event.envelope())?;
         if let ReducerEvent::CorporateAction { action, .. } = &event {
             if let Some(previous) = self.seen_corporate_actions.get(&action.source_action_id) {
-                return if previous == action { Ok(ApplyOutcome::DuplicateNoop) } else { Err(ReducerError::EventConflict) };
+                return if previous == action { Ok((ApplyOutcome::DuplicateNoop, None)) } else { Err(ReducerError::EventConflict) };
             }
         }
         let sink_event = self.sink.as_ref().map(|_| self.to_financial_event(&event));
         if let Some(sink) = self.sink.as_ref() {
             match Self::lock_sink(sink)?.preflight(sink_event.as_ref().expect("sink event")) {
-                Ok(SinkOutcome::DuplicateNoop) => return Ok(ApplyOutcome::DuplicateNoop),
+                Ok(SinkOutcome::DuplicateNoop) => return Ok((ApplyOutcome::DuplicateNoop, None)),
                 Ok(SinkOutcome::Applied) => {}
                 Err(error) => {
                     return Err(Self::map_sink_error(
@@ -466,7 +549,7 @@ impl CashQuantityReducer {
         } else {
             if let Some(previous) = self.seen_events.get(event.envelope().event_id.as_str()) {
                 return if previous == &event {
-                    Ok(ApplyOutcome::DuplicateNoop)
+                    Ok((ApplyOutcome::DuplicateNoop, None))
                 } else {
                     Err(ReducerError::EventConflict)
                 };
@@ -474,7 +557,7 @@ impl CashQuantityReducer {
             if let ReducerEvent::Fill { fill_id, .. } = &event {
                 if let Some(previous) = self.seen_fills.get(fill_id) {
                     return if previous == &event {
-                        Ok(ApplyOutcome::DuplicateNoop)
+                        Ok((ApplyOutcome::DuplicateNoop, None))
                     } else {
                         Err(ReducerError::DuplicateFillConflict)
                     };
@@ -486,14 +569,11 @@ impl CashQuantityReducer {
         let before_closed_count = self.position.closed_cycle_count;
         let before_realized = self.position.realized;
         self.cash = self.wallet.cash();
-        let before_cash = self.cash;
-        self.apply_non_duplicate(&event)?;
-        let market_value = if self.position.quantity == 0 {
-            Some(0)
-        } else {
-            self.position.mark.and_then(|mark| self.mark_value(mark).ok())
-        };
-        self.wallet.sync(&self.config.identity.instrument, self.cash, market_value,
+        let opening = self.cash_journal_state();
+        let posted_cash = self.apply_non_duplicate(&event)?;
+        let closing = self.cash_journal_state();
+        let postings = self.reconcile_cash_operation(&event, posted_cash, &opening, &closing)?;
+        self.wallet.sync(&self.config.identity.instrument, self.cash, closing.market,
             self.corporate_action_receivable_atoms, event.envelope().sequence)?;
         if self.wallet.stock_policy()?.is_some() {
             self.wallet.sync_stock_risk(&self.config.identity.instrument, if self.position.quantity<0 {self.position.gross_basis}else{0})?;
@@ -505,15 +585,22 @@ impl CashQuantityReducer {
                 before_cycle,
                 before_closed_count,
                 before_realized,
-                before_cash,
+                opening.cash,
             )?)
         } else {
             None
         };
         if let Some(sink) = self.sink.as_mut() {
-            if let Err(error) = Self::lock_sink(sink)?.append_with_projection(
+            if let Err(error) = Self::lock_sink(sink)?.append_with_postings(
                 sink_event.expect("sink event"),
                 display_projection.as_ref(),
+                postings.as_ref(),
+                opening.cash != closing.cash || opening.quantity != closing.quantity
+                    || opening.basis != closing.basis || opening.receivable != closing.receivable
+                    || opening.realized != closing.realized
+                    || opening.carrying_assets() != closing.carrying_assets()
+                    || (matches!(event, ReducerEvent::Mark { .. }) && opening.market.is_none()
+                        && closing.market.is_some()),
             ) {
                 self.poisoned = Some(error.clone());
                 return Err(ReducerError::Poisoned(error));
@@ -556,7 +643,7 @@ impl CashQuantityReducer {
                 }
             }
         }
-        Ok(ApplyOutcome::Applied)
+        Ok((ApplyOutcome::Applied, postings))
     }
 
     pub fn prevalidate_events(&self, events: &[ReducerEvent]) -> Result<(), ReducerError> {
@@ -806,7 +893,97 @@ impl CashQuantityReducer {
         }
     }
 
-    fn apply_non_duplicate(&mut self, event: &ReducerEvent) -> Result<(), ReducerError> {
+    pub(crate) fn position_market_value(&self) -> Option<Atom> {
+        if self.position.quantity == 0 {
+            Some(0)
+        } else {
+            self.position.mark.and_then(|mark| self.mark_value(mark).ok())
+        }
+    }
+
+    pub(crate) fn receivable_atoms(&self) -> Atom {
+        self.corporate_action_receivable_atoms
+    }
+
+    fn cash_journal_state(&self) -> CashJournalState {
+        CashJournalState {
+            cash: self.cash,
+            quantity: self.position.quantity,
+            basis: i128::from(self.position.gross_basis) * i128::from(self.position.quantity.signum()),
+            receivable: self.corporate_action_receivable_atoms,
+            realized: self.position.realized,
+            market: self.position_market_value(),
+        }
+    }
+
+    fn reconcile_cash_operation(
+        &self,
+        event: &ReducerEvent,
+        posted_cash: Atom,
+        opening: &CashJournalState,
+        closing: &CashJournalState,
+    ) -> Result<Option<crate::unified_ledger::JournalEvent>, ReducerError> {
+        use crate::unified_ledger::{
+            Book, ClosingBalance, EventKind, Journal, JournalEvent, OpeningBalance, Posting, Unit,
+        };
+        let expected_cash = i128::from(opening.cash) + i128::from(posted_cash);
+        if expected_cash != i128::from(closing.cash) {
+            return Err(ReducerError::InvalidValue("journal_cash_bridge"));
+        }
+        let ready = matches!(event, ReducerEvent::Mark { .. })
+            && opening.market.is_none() && closing.market.is_some();
+        let (kind, cash_offset, fee) = match event {
+            ReducerEvent::Fill { fee, .. } => (EventKind::Fill, Book::Pnl, i128::from(*fee)),
+            ReducerEvent::CashInterestAccrual { .. } => (EventKind::Interest, Book::InterestIncome, 0),
+            ReducerEvent::StockBorrowFee { .. } => (EventKind::BorrowFee, Book::BorrowExpense, 0),
+            ReducerEvent::CorporateAction { action, .. } if action.kind == "split" => {
+                (EventKind::Transfer, Book::Pnl, 0)
+            }
+            ReducerEvent::CorporateAction { .. } => (EventKind::Dividend, Book::Pnl, 0),
+            _ if ready => (EventKind::ValuationReady, Book::Pnl, 0),
+            _ => (EventKind::Mark, Book::Pnl, 0),
+        };
+        let id = &self.config.identity;
+        let money = Unit::Money(id.base_currency.clone());
+        let realized = i128::from(opening.realized) - i128::from(closing.realized);
+        // Individual deltas widen bounded i64 inputs before subtraction.
+        // Split out fees and realized P&L from the residual P&L account.
+        let pairs = [
+            (money.clone(), Book::Cash, cash_offset, i128::from(posted_cash)),
+            (money.clone(), Book::CostBasis, Book::Pnl, closing.basis - opening.basis),
+            (money.clone(), Book::Receivable, Book::Pnl, i128::from(closing.receivable) - i128::from(opening.receivable)),
+            (money.clone(), Book::MarkedAssets, Book::Pnl, closing.valuation_adjustment() - opening.valuation_adjustment()),
+            (money.clone(), Book::ExecutionFee, Book::Pnl, fee),
+            (money, Book::RealizedPnl, Book::Pnl, realized),
+            (Unit::Quantity(id.instrument.clone()), Book::Position, Book::Counterparty,
+                i128::from(closing.quantity) - i128::from(opening.quantity)),
+        ];
+        let mut postings = Vec::new();
+        for (unit, book, opposite, atoms) in pairs {
+            if atoms != 0 {
+                postings.push(Posting { wallet: id.account_id.clone(), unit: unit.clone(), book, atoms });
+                postings.push(Posting { wallet: id.account_id.clone(), unit, book: opposite,
+                    atoms: atoms.checked_neg().ok_or(ReducerError::Overflow)? });
+            }
+        }
+        if postings.is_empty() && !ready {
+            return Ok(None);
+        }
+        let mut journal = Journal::new(std::collections::BTreeMap::from([(
+            id.account_id.clone(), OpeningBalance { currency: id.base_currency.clone(),
+                cash: i128::from(opening.cash), marked_assets: opening.carrying_assets() },
+        )]), 1).map_err(|_| ReducerError::InvalidValue("journal_opening"))?;
+        let envelope = event.envelope();
+        let entry = JournalEvent { id: envelope.event_id.clone(), timestamp_ns: envelope.effective_time,
+            sequence: envelope.sequence, kind, postings };
+        journal.commit(std::slice::from_ref(&entry), &std::collections::BTreeMap::from([(
+            id.account_id.clone(), ClosingBalance { cash: i128::from(closing.cash),
+                equity: expected_cash + closing.carrying_assets() },
+        )])).map_err(|_| ReducerError::InvalidValue("journal_conservation"))?;
+        Ok(Some(entry))
+    }
+
+    fn apply_non_duplicate(&mut self, event: &ReducerEvent) -> Result<Atom, ReducerError> {
         match event {
             ReducerEvent::AcceptedOrder {
                 order_id,
@@ -839,7 +1016,7 @@ impl CashQuantityReducer {
                         cancel_requested: false,
                     },
                 );
-                Ok(())
+                Ok(0)
             }
             ReducerEvent::Fill {
                 fill_id,
@@ -895,7 +1072,8 @@ impl CashQuantityReducer {
                 }
                 let order = self.orders.get_mut(order_id).expect("order checked");
                 order.filled = add(order.filled, *quantity)?;
-                Ok(())
+                let amount = if order.side == Side::Buy { sub(0, consideration)? } else { consideration };
+                sub(amount, *fee)
             }
             ReducerEvent::CancelRequested { order_id, .. } => {
                 if !self.orders.contains_key(order_id) && self.terminal_order_known(order_id)? {
@@ -912,7 +1090,7 @@ impl CashQuantityReducer {
                     return Err(ReducerError::CancelAlreadyRequested);
                 }
                 order.cancel_requested = true;
-                Ok(())
+                Ok(0)
             }
             ReducerEvent::CancelAcknowledged { order_id, .. } => {
                 if !self.orders.contains_key(order_id) && self.terminal_order_known(order_id)? {
@@ -931,7 +1109,18 @@ impl CashQuantityReducer {
                     ));
                 }
                 order.canceled = add(order.canceled, order.remaining()?)?;
-                Ok(())
+                Ok(0)
+            }
+            ReducerEvent::CashInterestAccrual { envelope, accrual } => {
+                if accrual.fixing_cutoff_ns >= envelope.effective_time
+                    || accrual.principal_atoms != self.wallet.interest_principal()?
+                    || accrual.interest_atoms != accrual.amount(self.config.scales.money_increment)? {
+                    return Err(ReducerError::InvalidValue("idle_cash_interest_differs"));
+                }
+                let cash = add(self.cash, accrual.interest_atoms)?;
+                if cash < 0 { return Err(ReducerError::NegativeCash); }
+                self.cash = cash;
+                Ok(accrual.interest_atoms)
             }
             ReducerEvent::StockBorrowFee {source,quantity,price,fee,..} => {
                 let policy=self.wallet.stock_policy()?.ok_or(ReducerError::InvalidValue("stock_borrow_requires_margin"))?;
@@ -940,14 +1129,14 @@ impl CashQuantityReducer {
                 if *fee!=expected || *fee<=0 {return Err(ReducerError::InvalidValue("stock_borrow_fee_differs"));}
                 let cash=sub(self.cash,*fee)?;if cash<0 {return Err(ReducerError::NegativeCash);}
                 let paid=add(self.stock_borrow_paid,*fee)?;let realized=sub(self.position.realized,*fee)?;
-                self.cash=cash;self.stock_borrow_paid=paid;self.position.realized=realized;self.stock_borrow_sessions.insert(source.session_label.clone());Ok(())
+                self.cash=cash;self.stock_borrow_paid=paid;self.position.realized=realized;self.stock_borrow_sessions.insert(source.session_label.clone());sub(0,*fee)
             }
             ReducerEvent::CorporateAction { action, envelope } => {
                 if action.source_action_id.is_empty() || action.source_row_id.is_empty()
                     || (action.kind != "dividend_simulated_settlement" && action.eligible_quantity_atoms.parse::<Atom>().ok() != Some(self.position.quantity)) {
                     return Err(ReducerError::InvalidValue("corporate_action_identity_or_entitlement"));
                 }
-                match action.kind.as_str() {
+                let posted = match action.kind.as_str() {
                     "dividend_receivable" => {
                         if action.per_share_money_scale != self.config.scales.money_scale {
                             return Err(ReducerError::InvalidScale("dividend_per_share_money"));
@@ -962,6 +1151,7 @@ impl CashQuantityReducer {
                         self.dividend_receivables.insert(action.source_action_id.clone(), DividendReceivableRecord {
                             amount, eligible_quantity:self.position.quantity, recognized_time:envelope.effective_time, settled:false,
                         });
+                        0
                     },
                     "dividend_simulated_settlement" => {
                         let parent=action.parent_action_id.as_deref().ok_or(ReducerError::InvalidValue("settlement_parent"))?;
@@ -983,6 +1173,7 @@ impl CashQuantityReducer {
                         let receivable=sub(self.corporate_action_receivable_atoms,amount)?;
                         self.cash=cash;self.corporate_action_receivable_atoms=receivable;
                         self.dividend_receivables.get_mut(parent).expect("checked original entitlement").settled=true;
+                        amount
                     },
                     "split" => {
                         if action.split_numerator <= 0 || action.split_denominator <= 0 {
@@ -997,10 +1188,18 @@ impl CashQuantityReducer {
                         let mark = if let Some(mark) = self.position.mark {
                             let value = (mark as Wide).checked_mul(action.split_denominator as Wide)
                                 .ok_or(ReducerError::Overflow)?;
-                            if value % action.split_numerator as Wide != 0 { return Err(ReducerError::Precision("split_mark_grid")); }
-                            let adjusted = Atom::try_from(value / action.split_numerator as Wide).map_err(|_| ReducerError::Overflow)?;
-                            ScaleSpec::divisible(adjusted, self.config.scales.price_increment, "split_mark_grid")?;
-                            Some(adjusted)
+                            let numerator = action.split_numerator as Wide;
+                            let tick = self.config.scales.price_increment as Wide;
+                            if value % (numerator * tick) != 0 {
+                                if self.position.quantity != 0 {
+                                    return Err(ReducerError::Precision("split_mark_grid"));
+                                }
+                                // A stale mark in old share units carries zero value on a flat book.
+                                // The next real mark supplies the new grid; never round a held position.
+                                None
+                            } else {
+                                Some(Atom::try_from(value / numerator).map_err(|_| ReducerError::Overflow)?)
+                            }
                         } else { None };
                         let cash=add(self.cash,credit)?;
                         let basis=sub(self.position.gross_basis,allocated_basis)?;
@@ -1012,11 +1211,12 @@ impl CashQuantityReducer {
                         if quantity == 0 && self.position.cycle_id.is_some() {
                             self.close_active_cycle(false)?;
                         }
+                        credit
                     },
                     _ => return Err(ReducerError::InvalidValue("corporate_action_kind")),
-                }
+                };
                 self.seen_corporate_actions.insert(action.source_action_id.clone(), action.clone());
-                Ok(())
+                Ok(posted)
             }
             ReducerEvent::Mark { price, .. } => {
                 if let Some(price) = price {
@@ -1027,7 +1227,7 @@ impl CashQuantityReducer {
                     )?;
                 }
                 self.position.mark = *price;
-                Ok(())
+                Ok(0)
             }
         }
     }
@@ -1273,6 +1473,7 @@ impl CashQuantityReducer {
                 let (side, quantity) = self.orders.get(order_id).map(|order|(format!("{:?}",order.side),if order.canceled>0 {order.canceled} else {order.remaining().unwrap_or(0)})).unwrap_or_default();
                 ("cancel_acknowledged", side, quantity, 0, 0, None, Some(order_id.clone()))
             }
+            ReducerEvent::CashInterestAccrual { .. } => ("cash_interest_accrual", String::new(), 0, 0, 0, None, None),
             ReducerEvent::StockBorrowFee {quantity,price,fee,..} => ("stock_borrow_fee",String::new(),*quantity,*price,*fee,None,None),
             ReducerEvent::CorporateAction { .. } => ("corporate_action", String::new(), 0, 0, 0, None, None),
             ReducerEvent::Mark { price, .. } => (
@@ -1292,6 +1493,10 @@ impl CashQuantityReducer {
             envelope.identity.account_id
         );
         CashFinancialEventV1 {
+            idle_cash_interest: match event {
+                ReducerEvent::CashInterestAccrual { accrual, .. } => Some(accrual.clone()),
+                _ => None,
+            },
             stock_borrow:match event {ReducerEvent::StockBorrowFee{source,..}=>Some(source.clone()),_=>None},
             schema: cash_event_sink::CANONICAL_SCHEMA.to_string(),
             scope_key: scope_key.clone(),
@@ -1451,6 +1656,44 @@ mod financial_event_contract_tests {
     }
 
     #[test]
+    fn off_grid_split_clears_only_the_stale_flat_mark() {
+        use super::cash_event_sink::CorporateActionPayloadV1;
+
+        for quantity in [0, 1] {
+            let mut book = reducer();
+            if quantity == 1 {
+                book.apply(ReducerEvent::AcceptedOrder {
+                    cash_budget_limit_atoms: None, order_metadata: None, envelope: envelope("buy", 1),
+                    order_id: "buy".into(), side: Side::Buy, requested_quantity: 1,
+                }).unwrap();
+                book.apply(ReducerEvent::Fill {
+                    envelope: envelope("fill", 2), order_id: "buy".into(),
+                    fill_id: "fill".into(), quantity: 1, price: 10_000, fee: 0,
+                }).unwrap();
+            }
+            book.apply(ReducerEvent::Mark { envelope: envelope("mark", 3), price: Some(10_000) }).unwrap();
+            let before = book.snapshot();
+            let action = CorporateActionPayloadV1 {
+                simulation_resolution: None, corporate_action_knowledge: None, settlement_policy: None,
+                source_action_id: "split-source".into(), source_row_id: "source-row".into(),
+                kind: "split".into(), per_share_money_atoms: None, split_numerator: 3, split_denominator: 1,
+                eligible_quantity_atoms: quantity.to_string(), per_share_money_scale: 2,
+                parent_action_id: None, simulated_settlement: None, settlement_money_atoms: None,
+            };
+            let result = book.apply(ReducerEvent::CorporateAction { envelope: envelope("split", 4), action });
+            if quantity == 0 {
+                result.unwrap();
+                assert_eq!(book.position.mark, None);
+            } else {
+                assert!(matches!(result, Err(super::ReducerError::Precision("split_mark_grid"))));
+                assert_eq!(book.snapshot().position, before.position);
+            }
+            assert_eq!(book.snapshot().cash, before.cash);
+            assert_eq!(book.snapshot().valuation, before.valuation);
+        }
+    }
+
+    #[test]
     fn stock_actions_receivable_split_and_exactly_once() {
         let mut reducer = reducer();
         reducer.apply(ReducerEvent::AcceptedOrder { cash_budget_limit_atoms: None, order_metadata: None,  envelope:envelope("buy",1), order_id:"buy".into(), side:Side::Buy, requested_quantity:2 }).unwrap();
@@ -1575,6 +1818,170 @@ mod financial_event_contract_tests {
                 instrument: "SPY".into(),
             },
         }
+    }
+
+    type CashReplayPosting = (
+        super::cash_event_sink::CashFinancialEventV1,
+        Option<crate::unified_ledger::JournalEvent>,
+    );
+
+    fn cash_unmarked_replay(
+        first_mark: i64,
+        check: impl FnOnce(
+            &super::cash_event_sink::CashEventSink,
+            &rusqlite::Connection,
+            &[CashReplayPosting],
+        ),
+    ) {
+        use super::{ValuationSnapshot, cash_event_sink::{CashEventSink, RetentionMode}};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cash.sqlite");
+        let mut producer = CashQuantityReducer::new_with_sink(
+            reducer().config.clone(), CashEventSink::open(&path, RetentionMode::Full).unwrap(),
+        ).unwrap();
+        let mut replay = reducer();
+        let events = [
+            ReducerEvent::AcceptedOrder {
+                envelope: envelope("buy", 1), order_id: "buy".into(), side: Side::Buy,
+                requested_quantity: 1, cash_budget_limit_atoms: None, order_metadata: None,
+            },
+            ReducerEvent::Fill {
+                envelope: envelope("fill", 2), order_id: "buy".into(), fill_id: "fill".into(),
+                quantity: 1, price: 10_000, fee: 7,
+            },
+            ReducerEvent::Mark { envelope: envelope("mark", 3), price: Some(first_mark) },
+            ReducerEvent::Mark { envelope: envelope("next-mark", 4), price: Some(10_200) },
+        ];
+        let mut entries = Vec::new();
+        for (index, event) in events.into_iter().enumerate() {
+            let financial = producer.to_financial_event(&event);
+            producer.apply(event.clone()).unwrap();
+            let (_, expected) = replay.apply_with_postings(event).unwrap();
+            assert_eq!(producer.cash(), replay.cash());
+            assert_eq!(producer.position(), replay.position());
+            assert_eq!(producer.valuation(), replay.valuation());
+            match producer.valuation() {
+                ValuationSnapshot::Unavailable { cash, reason } => {
+                    assert_eq!(index, 1);
+                    assert_eq!(cash, 989_993);
+                    assert_eq!(reason, "required_mark_unavailable");
+                }
+                ValuationSnapshot::Available { equity, .. } => {
+                    assert_eq!(equity, match index {
+                        0 => 1_000_000,
+                        2 => 989_993 + first_mark,
+                        3 => 1_000_193,
+                        _ => panic!("unmarked fill must have unavailable NAV"),
+                    });
+                }
+            }
+            entries.push((financial, expected));
+        }
+        let sink = producer.sink.as_ref().unwrap().lock().unwrap();
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        for (index, (financial, journal)) in entries.iter().enumerate() {
+            sink.verify_postings(financial, journal.as_ref(), index > 0).unwrap();
+        }
+        sink.validate_posting_ownership().unwrap();
+        check(&sink, &reader, &entries);
+    }
+
+    #[test]
+    fn cash_unmarked_fill_and_first_mark_have_exact_postings() {
+        use crate::unified_ledger::{Book, EventKind, Unit};
+        for first in [10_100, 10_000] {
+            cash_unmarked_replay(first, |_, reader, entries| {
+                let totals = |index: usize, book: Book| {
+                    entries[index].1.as_ref().unwrap().postings.iter()
+                        .filter(|leg| leg.book == book).map(|leg| leg.atoms).sum::<i128>()
+                };
+                assert!(entries[0].1.is_none());
+                assert_eq!(entries[1].1.as_ref().unwrap().kind, EventKind::Fill);
+                assert_eq!(totals(1, Book::Cash), -10_007);
+                assert_eq!(totals(1, Book::Position), 1);
+                assert_eq!(totals(1, Book::CostBasis), 10_000);
+                assert_eq!(totals(1, Book::ExecutionFee), 7);
+                assert_eq!(totals(1, Book::MarkedAssets), 0);
+                assert_eq!(entries[2].1.as_ref().unwrap().kind, EventKind::ValuationReady);
+                assert_eq!(totals(2, Book::MarkedAssets), i128::from(first - 10_000));
+                assert_eq!(totals(2, Book::CostBasis), 0);
+                assert_eq!(totals(3, Book::MarkedAssets), i128::from(10_200 - first));
+                for batch in entries.iter().filter_map(|(_, batch)| batch.as_ref()) {
+                    for unit in [Unit::Money("USD".into()), Unit::Quantity("SPY".into())] {
+                        assert_eq!(batch.postings.iter().filter(|leg| leg.unit == unit)
+                            .map(|leg| leg.atoms).sum::<i128>(), 0);
+                    }
+                }
+                let persisted: i64 = reader.query_row(
+                    "SELECT count(*) FROM unified_posting_batches", [], |row| row.get(0),
+                ).unwrap();
+                assert_eq!(persisted, 3);
+                println!("first={first}, opening_cash=1000000, cash=989993, basis=10000, fee=7, first_bridge={}, second_bridge={}, final_nav=1000193, persisted={persisted}",
+                    first - 10_000, 10_200 - first);
+            });
+        }
+    }
+
+    #[test]
+    fn cash_unmarked_replay_rejects_missing_fill_and_first_mark_even_when_builder_returns_none() {
+        use super::cash_event_sink::SinkError;
+        cash_unmarked_replay(10_100, |sink, db, entries| {
+            for (index, (financial, journal)) in entries.iter().enumerate().take(3).skip(1) {
+                let moved_key = format!("missing-test-{index}");
+                assert_eq!(db.execute(
+                    "UPDATE unified_posting_batches SET operation_key=?2 WHERE operation_key=?1",
+                    [&financial.domain_key, &moved_key],
+                ).unwrap(), 1);
+                // Fill is mandatory from sealed kind; mark from observed readiness.
+                for replayed in [journal.as_ref(), None] {
+                    assert!(matches!(
+                        sink.verify_postings(financial, replayed, index == 2),
+                        Err(SinkError::Stage { code: "required_missing", .. })
+                    ));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn cash_unmarked_replay_rejects_tampered_fill_and_marks() {
+        use super::cash_event_sink::SinkError;
+        cash_unmarked_replay(10_100, |sink, db, entries| {
+            for (financial, expected) in &entries[1..] {
+                assert_eq!(db.execute(
+                    "UPDATE unified_posting_batches SET payload=x'00' WHERE operation_key=?1",
+                    [&financial.domain_key],
+                ).unwrap(), 1);
+                assert!(matches!(
+                    sink.verify_postings(financial, expected.as_ref(), true),
+                    Err(SinkError::Stage { code: "replay_mismatch", .. })
+                ));
+            }
+        });
+    }
+
+    #[test]
+    fn cash_unmarked_replay_rejects_orphan_and_posting_attached_to_order() {
+        use super::cash_event_sink::SinkError;
+        cash_unmarked_replay(10_100, |sink, db, entries| {
+            let orphan = "unbound-test-posting";
+            let order = &entries[0].0;
+            let fill = &entries[1].0;
+            for key in [order.domain_key.as_str(), orphan] {
+                db.execute(
+                    "INSERT INTO unified_posting_batches SELECT ?1,payload FROM unified_posting_batches WHERE operation_key=?2",
+                    [key, fill.domain_key.as_str()],
+                ).unwrap();
+            }
+            assert!(matches!(
+                sink.validate_posting_ownership(),
+                Err(SinkError::Stage { code: "orphan", .. })
+            ));
+            assert!(matches!(
+                sink.verify_postings(order, None, false),
+                Err(SinkError::Stage { code: "replay_mismatch", .. })
+            ));
+        });
     }
 
     #[test]
@@ -1711,6 +2118,7 @@ impl ReducerEvent {
             | Self::CancelRequested { envelope, .. }
             | Self::CancelAcknowledged { envelope, .. }
             | Self::Mark { envelope, .. }
+            | Self::CashInterestAccrual { envelope, .. }
             | Self::StockBorrowFee { envelope, .. }
             | Self::CorporateAction { envelope, .. } => envelope,
         }
@@ -1855,7 +2263,7 @@ mod composition_split_resolution_tests {
                 price_increment: 1,
                 quantity_increment: 1,
             },
-            initial_cash: 100_00,
+            initial_cash: 10_000,
             identity: identity.clone(),
         };
         let env = |id: &str, t: i64, seq: u64| EventEnvelope {

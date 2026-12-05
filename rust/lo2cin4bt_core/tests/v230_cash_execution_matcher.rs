@@ -10,9 +10,9 @@ fn config(initial_cash: i64) -> ReducerConfig {
         identity: ReducerIdentity { execution_id: "exec-1".into(), candidate_id: "candidate-1".into(), account_id: "account-1".into(), strategy_id: "strategy-1".into(), base_currency: "USD".into(), instrument: "TEST".into() },
     }
 }
-fn matcher() -> ExecutionMatcher { ExecutionMatcher::new(config(1_000_000)).unwrap() }
 fn key(time: i64, sequence: u64) -> EventKey { EventKey { effective_time: time, sequence } }
 fn reference(cfg: &ReducerConfig, price: i64, available_at: EventKey) -> ReferenceQuote { ReferenceQuote { price, available_at, identity: cfg.identity.clone() } }
+#[expect(clippy::too_many_arguments, reason = "Keep the order and reference clock inputs explicit in causality fixtures")]
 fn intent(cfg: &ReducerConfig, event_id: &str, order_id: &str, side: Side, quantity: i64, submitted_at: EventKey, activation: EventKey, price: i64) -> ExplicitOrderIntent { ExplicitOrderIntent { cash_budget_limit_atoms: None, order_metadata: None,  event_id: event_id.into(), order_id: order_id.into(), side, quantity, submitted_at: submitted_at.clone(), activation, reference: reference(cfg, price, submitted_at), time_in_force: TimeInForce::IocMarket } }
 fn capacity(cfg: &ReducerConfig, quantity: i64, completed_at: EventKey) -> PriorCompletedCapacity { PriorCompletedCapacity { quantity, completed_at, source_id: "prior-bar-1".into(), identity: cfg.identity.clone() } }
 fn matching(cfg: &ReducerConfig, event_id: &str, event_key: EventKey, price: i64, capacity_value: Option<i64>) -> MatchingEvent { MatchingEvent { event_id: event_id.into(), key: event_key.clone(), raw_price: price, capacity: capacity_value.map(|quantity| capacity(cfg, quantity, key(event_key.effective_time - 1, event_key.sequence))), identity: cfg.identity.clone() } }

@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "account", "cost", "open_eligibility"],
   "properties": {
-    "schema_version": {"const": "perpetual_execution_spec.v1"},
+    "schema_version": {"const": "perpetual_execution_spec.v2"},
     "account": {"$ref": "#/$defs/account"},
     "cost": {"$ref": "#/$defs/cost"},
     "open_eligibility": {"enum": ["exact_next_bar", "first_strictly_later_open"]}

@@ -28,7 +28,7 @@ fn dividend_income_reconciles_without_becoming_trade_pnl() {
     let mut s = with_cash(source("a", &[100., 102., 102.], 3600, 10000), 0, None);
     let ledger = s.attribution.as_mut().unwrap();
     ledger.flows[1].gross_pnl = 0.0;
-    ledger.account_income.push(SourceAccountIncome {observation_index:1, dividend_income:2.0,
+    ledger.account_income.push(SourceAccountIncome {observation_index:1, dividend_income:2.0, idle_cash_interest:None,
         withholding_tax:None, tax_policy:"not_modeled".into()});
     v.sources = vec![s];
     v.config.mode = AllocationMode::InitialOnly;

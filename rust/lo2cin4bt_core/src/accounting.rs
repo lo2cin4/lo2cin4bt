@@ -260,6 +260,11 @@ struct DrawdownRecoveryState {
 }
 
 pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, AccountingError> {
+    run_accounting_with_policy(input, &Default::default())
+}
+
+pub(crate) fn run_accounting_with_policy(input: AccountingInput, policy: &crate::rebalance_policy::RebalancePolicy)
+    -> Result<AccountingSummary, AccountingError> {
     validate_config(&input.config)?;
     if input.checkpoints.is_empty() {
         return Err(AccountingError::EmptyCheckpoints);
@@ -449,6 +454,7 @@ pub fn run_accounting(input: AccountingInput) -> Result<AccountingSummary, Accou
                 }
             }
             if drawdown_recovery.control.live_orders_allowed() {
+                policy.blend(&drift_weights, &mut target_weights);
                 let (adjusted, mut events) = apply_risk_gates(
                     &input.config.risk_gates,
                     &assets,
@@ -2339,5 +2345,28 @@ mod tests {
         assert_eq!(day9_gates.len(), 1);
         assert_eq!(day9_gates[0].gate, "maintenance_margin");
         assert_eq!(day9_gates[0].action, "margin_liquidation");
+    }
+}
+
+#[cfg(test)]
+mod initial_entry_tests {
+    use super::*;
+
+    #[test]
+    fn full_entry_applies_again_after_blending_to_flat() {
+        let weights = [1.0, -1.0, 1.0];
+        let checkpoints = weights.iter().enumerate().map(|(i, w)| json!({
+            "time": format!("2024-07-0{}", i + 1), "returns": {"A": 0.0},
+            "target_weights": {"A": w}, "selected_assets":["A"]
+        })).collect::<Vec<_>>();
+        let input = serde_json::from_value(json!({"config":{
+            "starting_equity":100.0, "cost_rate":0.0, "max_gross_exposure":1.0, "allow_short":true
+        }, "checkpoints": checkpoints})).unwrap();
+        let policy = crate::rebalance_policy::RebalancePolicy::from_contract(
+            &json!({"initial_entry":"full","adjustment_fraction":0.5})).unwrap();
+        let summary = run_accounting_with_policy(input, &policy).unwrap();
+        let actual: Vec<_> = summary.events.iter().map(|e| e.gross_exposure).collect();
+        assert_eq!(actual, [1.0, 0.0, 1.0]);
+        assert_eq!(summary.final_equity, 100.0);
     }
 }

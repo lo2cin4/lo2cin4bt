@@ -22,7 +22,7 @@ fn request() -> EngineRequestV2 {
 
 fn spec(r: &EngineRequestV2) -> Value {
     json!({
-        "schema_version":"perpetual_execution_spec.v1",
+        "schema_version":"perpetual_execution_spec.v2",
         "account":{
             "identity":{"execution_id":r.request_id,"candidate_id":r.strategy.strategy_id,
                 "strategy_id":r.strategy.strategy_id,"account_id":"local-account",

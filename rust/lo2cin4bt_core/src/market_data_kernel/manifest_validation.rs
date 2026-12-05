@@ -1053,53 +1053,17 @@ pub(super) fn recompute_seal_hash(manifest: &MarketDataBundleV3) -> Result<Strin
             map.insert("request_coverage_contract_version".to_string(), json!(version));
         }
     }
+    if let Some(evidence) = &manifest.expiring_futures_evidence {
+        descriptor["expiring_futures_evidence_sha256"] =
+            json!(crate::expiring_futures::exact_digest(evidence)?);
+    }
+    if let Some(evidence) = &manifest.multivenue_perpetual_evidence {
+        descriptor["multivenue_perpetual_evidence_sha256"] =
+            json!(crate::perpetual_portfolio::exact_digest(evidence).map_err(|err|err.to_string())?);
+    }
     reject_non_nfc_or_float(&descriptor, "seal_descriptor")?;
     let canonical = serde_jcs::to_vec(&descriptor).map_err(|error| error.to_string())?;
     Ok(format!("{:x}", Sha256::digest(canonical)))
-}
-
-#[cfg(test)]
-mod xm1b_tests {
-    use super::*;
-
-    const MDB_V3_FIXTURE: &str = include_str!(
-        "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
-    );
-
-    #[test]
-    fn source_calendar_registry_requires_exact_id_version_and_timezone() {
-        let mut calendar = CalendarSpec {
-            calendar_id: "XNYS".into(),
-            timezone: "America/New_York".into(),
-            rules_version: "exchange_calendars-4.13.2".into(),
-            logical_rows_hash: String::new(),
-            session_window_table: "XNYS".into(),
-        };
-        assert!(validate_registered_source_schedule(&calendar).is_ok());
-        calendar.rules_version = "exchange_calendars-unregistered".into();
-        assert!(validate_registered_source_schedule(&calendar).is_err());
-        calendar.rules_version = "exchange_calendars-4.13.2".into();
-        calendar.timezone = "UTC".into();
-        assert!(validate_registered_source_schedule(&calendar).is_err());
-        calendar.timezone = "America/New_York".into();
-        calendar.calendar_id = "CBOE_VIX_HISTORY_20261118".into();
-        let registry: Value = serde_json::from_str(include_str!("../../../../runtime_contracts/calendar_registry.json")).unwrap();
-        calendar.rules_version = registry[&calendar.calendar_id]["versions"][0].as_str().unwrap().into();
-        assert!(validate_registered_source_schedule(&calendar).is_err());
-    }
-
-    #[test]
-    fn xm1b_production_seal_hash_changes_for_alignment_policy_identity() {
-        let mut manifest: MarketDataBundleV3 = serde_json::from_str(MDB_V3_FIXTURE).unwrap();
-        let legacy_hash = recompute_seal_hash(&manifest).unwrap();
-        let alignment = &mut manifest.reference_streams[0].feature_identity.alignment;
-        alignment.policy_version =
-            crate::engine_request::ExternalFeatureAlignmentPolicyV1::AsofAvailableV1;
-        alignment.session_relation = "latest_available_at_destination_cutoff".to_string();
-        alignment.carry_policy = "bounded_by_max_age".to_string();
-        let asof_hash = recompute_seal_hash(&manifest).unwrap();
-        assert_ne!(legacy_hash, asof_hash);
-    }
 }
 
 pub(super) fn reject_non_nfc_or_float(value: &Value, node: &str) -> Result<(), String> {
@@ -1199,4 +1163,48 @@ pub(super) fn is_lower_hex_64(value: &str) -> bool {
         && value
             .bytes()
             .all(|item| item.is_ascii_digit() || (b'a'..=b'f').contains(&item))
+}
+
+#[cfg(test)]
+mod xm1b_tests {
+    use super::*;
+
+    const MDB_V3_FIXTURE: &str = include_str!(
+        "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
+    );
+
+    #[test]
+    fn source_calendar_registry_requires_exact_id_version_and_timezone() {
+        let mut calendar = CalendarSpec {
+            calendar_id: "XNYS".into(),
+            timezone: "America/New_York".into(),
+            rules_version: "exchange_calendars-4.13.2".into(),
+            logical_rows_hash: String::new(),
+            session_window_table: "XNYS".into(),
+        };
+        assert!(validate_registered_source_schedule(&calendar).is_ok());
+        calendar.rules_version = "exchange_calendars-unregistered".into();
+        assert!(validate_registered_source_schedule(&calendar).is_err());
+        calendar.rules_version = "exchange_calendars-4.13.2".into();
+        calendar.timezone = "UTC".into();
+        assert!(validate_registered_source_schedule(&calendar).is_err());
+        calendar.timezone = "America/New_York".into();
+        calendar.calendar_id = "CBOE_VIX_HISTORY_20261118".into();
+        let registry: Value = serde_json::from_str(include_str!("../../../../runtime_contracts/calendar_registry.json")).unwrap();
+        calendar.rules_version = registry[&calendar.calendar_id]["versions"][0].as_str().unwrap().into();
+        assert!(validate_registered_source_schedule(&calendar).is_err());
+    }
+
+    #[test]
+    fn xm1b_production_seal_hash_changes_for_alignment_policy_identity() {
+        let mut manifest: MarketDataBundleV3 = serde_json::from_str(MDB_V3_FIXTURE).unwrap();
+        let legacy_hash = recompute_seal_hash(&manifest).unwrap();
+        let alignment = &mut manifest.reference_streams[0].feature_identity.alignment;
+        alignment.policy_version =
+            crate::engine_request::ExternalFeatureAlignmentPolicyV1::AsofAvailableV1;
+        alignment.session_relation = "latest_available_at_destination_cutoff".to_string();
+        alignment.carry_policy = "bounded_by_max_age".to_string();
+        let asof_hash = recompute_seal_hash(&manifest).unwrap();
+        assert_ne!(legacy_hash, asof_hash);
+    }
 }

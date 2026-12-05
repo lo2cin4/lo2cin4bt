@@ -23,7 +23,7 @@
     },
     "open_eligibility": {
       "enum": [
-        "exact_next_bar"
+        "exact_next_bar", "first_strictly_later_open"
       ]
     },
     "capacity_policy": {

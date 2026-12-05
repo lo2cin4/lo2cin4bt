@@ -7,7 +7,6 @@ use cash_runtime_audit::{
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use std::fs::File;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_ROOT: AtomicUsize = AtomicUsize::new(0);
@@ -234,7 +233,7 @@ fn oversized_page_is_rejected_without_publish() {
 #[test]
 fn control_digest_binds_source_identity_without_becoming_financial_digest() {
     let rows = records();
-    let mut first_config = config(AuditRetention::Summary);
+    let first_config = config(AuditRetention::Summary);
     let mut second_config = config(AuditRetention::Summary);
     second_config.source_bundle_hash = "different-sealed-bundle".into();
     let mut first = CashRuntimeAuditWriter::open(first_config).unwrap();

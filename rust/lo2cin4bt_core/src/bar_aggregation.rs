@@ -171,9 +171,9 @@ impl ExecutionBarIndex {
                     actual: bar.stream_id.to_string(),
                 });
             }
-            let open = parse_utc_nanos(&bar.bar_open_timestamp)?;
-            let close = parse_utc_nanos(&bar.event_timestamp)?;
-            let available = parse_utc_nanos(&bar.available_timestamp)?;
+            let open = parse_utc_nanos(bar.bar_open_timestamp)?;
+            let close = parse_utc_nanos(bar.event_timestamp)?;
+            let available = parse_utc_nanos(bar.available_timestamp)?;
             if open >= close {
                 return Err(BarAggregationError::InvalidBar {
                     timestamp: bar.event_timestamp.to_string(),

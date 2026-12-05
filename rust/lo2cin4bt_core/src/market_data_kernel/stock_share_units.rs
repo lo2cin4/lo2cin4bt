@@ -36,6 +36,7 @@ pub(crate) fn validate_policy(policy: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(test)]
 pub(crate) fn factor(
     rows: &BTreeMap<String, StockBasisRow>,
     symbol: &str,
@@ -76,8 +77,10 @@ pub(crate) fn factor(
 }
 /// One validated split-only index for this immutable source map. No prices,
 /// source identities, account events, or factor arithmetic are cached/changed.
+type ShareFactorSchedule = BTreeMap<String, (String, BTreeMap<String, (i64, i64)>)>;
+
 pub(crate) struct FactorIndex {
-    symbols: BTreeMap<String, (String, BTreeMap<String, (i64, i64)>)>,
+    symbols: ShareFactorSchedule,
 }
 impl FactorIndex {
     pub(crate) fn new(rows: &BTreeMap<String, StockBasisRow>) -> Result<Self, String> {
@@ -87,7 +90,7 @@ impl FactorIndex {
         Self::from_rows(rows.values().filter(|row|wanted.contains(&row.symbol)))
     }
     fn from_rows<'a>(rows: impl Iterator<Item=&'a StockBasisRow>) -> Result<Self,String> {
-        let mut symbols:BTreeMap<String,(String,BTreeMap<String,(i64,i64)>)>=BTreeMap::new();
+        let mut symbols = ShareFactorSchedule::new();
         for row in rows {
             let date=row.basis_asof.get(..10).ok_or("stock basis asof invalid")?;
             let (asof,events)=symbols.entry(row.symbol.clone()).or_insert_with(||(row.basis_asof.clone(),BTreeMap::new()));

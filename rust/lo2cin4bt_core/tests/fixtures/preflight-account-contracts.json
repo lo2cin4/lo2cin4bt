@@ -1,0 +1,3791 @@
+[
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:fixed",
+    "request_hash": "44c79a0fda1f286ac3d779adafc8041acdd76935647167641ff45a45864188c8",
+    "strategy": {
+      "base_strategy_id": "btcusdt_binance_1m_drop_hold",
+      "strategy_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "calendar_event_portfolio",
+      "strategy_preset_id": null,
+      "plan_hash": "65ec18caff3252f3d4c45dffc6b18b54eeb9d35f76b04c189c0a030877ddc46e",
+      "profile_contract": {
+        "profile_id": "calendar_event_portfolio",
+        "preset_id": "",
+        "contract_kind": "calendar_event",
+        "symbol_count": 1,
+        "timeline_actions_defined": true,
+        "timeline_actions_count": 3,
+        "allocation_method": "fixed_weights"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [
+          {
+            "name": "one_bar_return",
+            "op": "indicator.momentum",
+            "source": "close",
+            "period": 1
+          },
+          {
+            "name": "one_bar_drop_pct",
+            "op": "math.multiply",
+            "source": "one_bar_return",
+            "value": -100.0
+          }
+        ],
+        "signals": {
+          "entry": {
+            "field": "one_bar_drop_pct",
+            "op": "gt",
+            "value": {
+              "param_ref": "entry_drop_pct"
+            }
+          },
+          "conflict_policy": "reset_timer_on_reentry_signal"
+        },
+        "selection": {},
+        "allocation": {
+          "method": "fixed_weights",
+          "weights": {
+            "BTCUSDT": 0.0
+          },
+          "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {
+          "trigger": {
+            "op": "calendar.first_session"
+          }
+        },
+        "required_operations": [
+          "calendar.first_session",
+          "gt",
+          "indicator.momentum",
+          "math.multiply"
+        ],
+        "required_actions": [
+          "set_target_weights"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_1m",
+        "decision_stream_id": "execution_1m"
+      }
+    },
+    "workflow": {
+      "workflow_id": "parameter_matrix",
+      "run_scope": "matrix_batch",
+      "parameter_domains": {
+        "entry_drop_pct": {
+          "type": "set",
+          "values": [
+            1.0
+          ]
+        },
+        "hold_bars": {
+          "type": "set",
+          "values": [
+            1,
+            20
+          ]
+        }
+      },
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": 100,
+        "hard_cap_combos": 700,
+        "estimated_total_combos": 2,
+        "domain_count": 2,
+        "selected_count": 2,
+        "window_cap_combos": null
+      },
+      "window": null
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "binance",
+      "symbols": [
+        "BTCUSDT"
+      ],
+      "provider_config": {
+        "provider": "binance",
+        "start_date": "2026-09-15T00:00:00Z",
+        "end_date": "2026-10-15T00:00:00Z",
+        "start_policy": "common_available",
+        "benchmark": {
+          "provider": "binance",
+          "symbol": "BTCUSDT",
+          "label": "BTCUSDT buy and hold"
+        },
+        "provider_options": {
+          "market_type": "usdt_perpetual",
+          "account_inputs": {
+            "schema_version": "perpetual_account_inputs.v1",
+            "mark_interval": "1h"
+          }
+        },
+        "evaluation_policy": {
+          "contract_version": "evaluation-policy.v1",
+          "start_mode": "cold_start"
+        },
+        "market_type": "usdt_perpetual"
+      },
+      "universe_config": {
+        "symbols": [
+          "BTCUSDT"
+        ],
+        "universe_policy": "single_crypto_pair"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "CRYPTO_24_7",
+          "timezone": "UTC",
+          "session_scope": "24x7",
+          "session_label_policy": "utc_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "raw",
+          "corporate_action_policy": "not_available"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_1m",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "binance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "minute",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2026-09-15T00:00:00Z",
+      "end_date": "2026-10-15T00:00:00Z",
+      "start_policy": "common_available",
+      "external_features": [
+        {
+          "feature_id": "benchmark_btcusdt",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "provider_bars",
+            "provider_id": "binance",
+            "symbol": "BTCUSDT",
+            "window": {
+              "start": "2026-09-15T00:00:00Z",
+              "end_exclusive": "2026-10-15T00:00:00Z"
+            }
+          },
+          "field": "close",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "minute",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "CRYPTO_24_7",
+          "timezone": "UTC",
+          "availability": {
+            "model": "provider_bar_close_plus_assumed_lag",
+            "lag": "PT0S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "benchmark_bar_close",
+            "display_value": "BTCUSDT benchmark source-bar close",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "PT1M"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_1m",
+            "destination_calendar_id": "CRYPTO_24_7",
+            "destination_timezone": "UTC",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        }
+      ],
+      "benchmark": {
+        "provider": "binance",
+        "symbol": "BTCUSDT",
+        "label": "BTCUSDT buy and hold"
+      },
+      "evaluation_policy": {
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "cold_start"
+      }
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USDT",
+        "balance_mode": "cash",
+        "starting_balance": 1000000.0,
+        "position_mode": "netting",
+        "account_type": "usdt_perpetual",
+        "leverage_limit": 1.0,
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        },
+        "starting_balance_atoms": "100000000000000"
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "position_policy": {
+          "on_entry_signal_while_holding": "reset_timer"
+        },
+        "actions": [
+          {
+            "signal": "rebalance",
+            "offset_bars": 0,
+            "price": "open",
+            "action": "set_target_weights",
+            "weights": {
+              "BTCUSDT": 0.0
+            }
+          },
+          {
+            "signal": "entry",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "set_target_weights",
+            "weights": {
+              "BTCUSDT": 1.0
+            }
+          },
+          {
+            "signal": "entry",
+            "offset_bars": {
+              "param_ref": "hold_bars"
+            },
+            "price": "close",
+            "action": "set_target_weights",
+            "weights": {
+              "BTCUSDT": 0.0
+            }
+          }
+        ],
+        "adjacent_bar_boundary": "close_to_next_open_proxy",
+        "execution_model": "perpetual_ioc_bar_timeline.v2",
+        "time_in_force": "ioc_market"
+      },
+      "risk": {
+        "max_positions": 1,
+        "max_gross_exposure": 1,
+        "long_short": "long_only",
+        "allow_short": false
+      },
+      "perpetual_execution_spec": {
+        "account": {
+          "initial_margin_bps": 1000,
+          "maintenance_margin_bps": 500,
+          "max_events": 100000,
+          "max_mark_age_ns": "3600000000000",
+          "same_timestamp": "FundingBeforeFill",
+          "scales": {
+            "money_increment": "1",
+            "money_scale": 8,
+            "price_increment": "1000000",
+            "price_scale": 8,
+            "quantity_increment": "1",
+            "quantity_scale": 3
+          },
+          "terms_policy": "explicit-source-gate-assumptions.v1",
+          "initial_wallet": "100000000000000",
+          "identity": {
+            "execution_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:fixed",
+            "candidate_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:fixed",
+            "account_id": "local_simulated_perpetual",
+            "strategy_id": "btcusdt_binance_1m_drop_hold:parameter_matrix:fixed",
+            "base_currency": "USDT",
+            "instrument": "BTCUSDT"
+          }
+        },
+        "capacity_policy": "known_completed_volume.v1",
+        "cost": {
+          "fee": {
+            "fixed_fee": "0",
+            "notional_bps": 10
+          },
+          "max_fills_per_order": 1,
+          "slippage": {
+            "bps": 5
+          }
+        },
+        "liquidation_policy": "reject_unsupported.v1",
+        "open_eligibility": "exact_next_bar",
+        "schema_version": "perpetual_execution_request.v2"
+      }
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": true,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 365,
+        "risk_free_rate": 0.04
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "d73df69e6ff3dccac0feeb28f5f220ffa90f1088a7d88d6ff1fc4b148f09fb1f",
+      "plan_hash": "65ec18caff3252f3d4c45dffc6b18b54eeb9d35f76b04c189c0a030877ddc46e"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "btcusdt_binance_1m_sma_wide_matrix_example:parameter_matrix:fixed",
+    "request_hash": "ce340fa0a0a776e96768a39aab637f8a1872e3b39244ff8fa7e1b22a5fe3f2ee",
+    "strategy": {
+      "base_strategy_id": "btcusdt_binance_1m_sma_wide_matrix_example",
+      "strategy_id": "btcusdt_binance_1m_sma_wide_matrix_example:parameter_matrix:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "selection_timing_portfolio",
+      "strategy_preset_id": "single_asset_signal",
+      "plan_hash": "28de5efb6d4b856c029c08589715f664020402dcfb1de38fecc22d857863a499",
+      "profile_contract": {
+        "profile_id": "selection_timing_portfolio",
+        "preset_id": "single_asset_signal",
+        "contract_kind": "selection_timing",
+        "symbol_count": 1,
+        "universe_scan": false,
+        "eligible_defined": false,
+        "ranking_key": "",
+        "rank_order": "",
+        "holdings_cap": 1,
+        "entry_signal_defined": true,
+        "exit_signal_defined": true,
+        "allocation_method": "position_state",
+        "allow_short": false,
+        "long_short_mode": "long_only"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [
+          {
+            "name": "short_ma",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": {
+              "param_ref": "short_ma"
+            }
+          },
+          {
+            "name": "long_ma",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": {
+              "param_ref": "long_ma"
+            }
+          }
+        ],
+        "signals": {
+          "entry": {
+            "field": "short_ma",
+            "op": "crosses_above",
+            "right_field": "long_ma"
+          },
+          "exit": {
+            "field": "short_ma",
+            "op": "crosses_below",
+            "right_field": "long_ma"
+          }
+        },
+        "selection": {},
+        "allocation": {
+          "method": "position_state",
+          "target_weight": 1.0,
+          "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {},
+        "required_operations": [
+          "cross_down",
+          "cross_up",
+          "indicator.sma"
+        ],
+        "required_actions": [
+          "enter",
+          "exit"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_1m",
+        "decision_stream_id": "execution_1m"
+      }
+    },
+    "workflow": {
+      "workflow_id": "parameter_matrix",
+      "run_scope": "matrix_batch",
+      "parameter_domains": {
+        "short_ma": {
+          "type": "range",
+          "start": 10,
+          "end": 100,
+          "step": 10,
+          "inclusive_end": true
+        },
+        "long_ma": {
+          "type": "range",
+          "start": 200,
+          "end": 300,
+          "step": 10,
+          "inclusive_end": true
+        }
+      },
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": 100,
+        "hard_cap_combos": 110,
+        "estimated_total_combos": 110,
+        "domain_count": 110,
+        "selected_count": 1,
+        "execution_selection": [
+          {
+            "short_ma": 10,
+            "long_ma": 200
+          }
+        ],
+        "window_cap_combos": null
+      },
+      "window": null
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "binance",
+      "symbols": [
+        "BTCUSDT"
+      ],
+      "provider_config": {
+        "provider": "binance",
+        "start_date": "2026-06-01T00:00:00Z",
+        "end_date": "2026-07-01T00:00:00Z",
+        "start_policy": "common_available",
+        "benchmark": {
+          "provider": "binance",
+          "symbol": "BTCUSDT",
+          "label": "BTCUSDT buy and hold"
+        },
+        "provider_options": {
+          "market_type": "usdt_perpetual",
+          "account_inputs": {
+            "schema_version": "perpetual_account_inputs.v1",
+            "mark_interval": "1h"
+          }
+        },
+        "evaluation_policy": {
+          "contract_version": "evaluation-policy.v1",
+          "start_mode": "cold_start"
+        },
+        "market_type": "usdt_perpetual"
+      },
+      "universe_config": {
+        "symbols": [
+          "BTCUSDT"
+        ],
+        "universe_policy": "single_crypto_pair"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "CRYPTO_24_7",
+          "timezone": "UTC",
+          "session_scope": "24x7",
+          "session_label_policy": "utc_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "raw",
+          "corporate_action_policy": "not_available"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_1m",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "binance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "minute",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2026-06-01T00:00:00Z",
+      "end_date": "2026-07-01T00:00:00Z",
+      "start_policy": "common_available",
+      "external_features": [
+        {
+          "feature_id": "benchmark_btcusdt",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "provider_bars",
+            "provider_id": "binance",
+            "symbol": "BTCUSDT",
+            "window": {
+              "start": "2026-06-01T00:00:00Z",
+              "end_exclusive": "2026-07-01T00:00:00Z"
+            }
+          },
+          "field": "close",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "minute",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "CRYPTO_24_7",
+          "timezone": "UTC",
+          "availability": {
+            "model": "provider_bar_close_plus_assumed_lag",
+            "lag": "PT0S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "benchmark_bar_close",
+            "display_value": "BTCUSDT benchmark source-bar close",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "PT1M"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_1m",
+            "destination_calendar_id": "CRYPTO_24_7",
+            "destination_timezone": "UTC",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        }
+      ],
+      "benchmark": {
+        "provider": "binance",
+        "symbol": "BTCUSDT",
+        "label": "BTCUSDT buy and hold"
+      },
+      "evaluation_policy": {
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "cold_start"
+      }
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USDT",
+        "balance_mode": "cash",
+        "starting_balance": 1000000.0,
+        "position_mode": "netting",
+        "account_type": "usdt_perpetual",
+        "leverage_limit": 1.0,
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        },
+        "starting_balance_atoms": "100000000000000"
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "actions": [
+          {
+            "signal": "entry",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "enter"
+          },
+          {
+            "signal": "exit",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "exit"
+          }
+        ],
+        "adjacent_bar_boundary": "close_to_next_open_proxy",
+        "execution_model": "perpetual_ioc_bar_timeline.v2",
+        "time_in_force": "ioc_market"
+      },
+      "risk": {
+        "max_positions": 1,
+        "max_gross_exposure": 1,
+        "long_short": "long_only",
+        "allow_short": false
+      },
+      "perpetual_execution_spec": {
+        "account": {
+          "initial_margin_bps": 1000,
+          "maintenance_margin_bps": 500,
+          "max_events": 100000,
+          "max_mark_age_ns": "3600000000000",
+          "same_timestamp": "FundingBeforeFill",
+          "scales": {
+            "money_increment": "1",
+            "money_scale": 8,
+            "price_increment": "10000000",
+            "price_scale": 8,
+            "quantity_increment": "1",
+            "quantity_scale": 3
+          },
+          "terms_policy": "explicit-source-gate-assumptions.v1",
+          "initial_wallet": "100000000000000",
+          "identity": {
+            "execution_id": "btcusdt_binance_1m_sma_wide_matrix_example:parameter_matrix:fixed",
+            "candidate_id": "btcusdt_binance_1m_sma_wide_matrix_example:parameter_matrix:fixed",
+            "account_id": "local_simulated_perpetual",
+            "strategy_id": "btcusdt_binance_1m_sma_wide_matrix_example:parameter_matrix:fixed",
+            "base_currency": "USDT",
+            "instrument": "BTCUSDT"
+          }
+        },
+        "capacity_policy": "known_completed_volume.v1",
+        "cost": {
+          "fee": {
+            "fixed_fee": "0",
+            "notional_bps": 10
+          },
+          "max_fills_per_order": 1,
+          "slippage": {
+            "bps": 5
+          }
+        },
+        "liquidation_policy": "reject_unsupported.v1",
+        "open_eligibility": "exact_next_bar",
+        "schema_version": "perpetual_execution_request.v2"
+      }
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": true,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 365,
+        "risk_free_rate": 0.04
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "d2bfe7d58ffc10db59474a66ab3dcba8d4faa53ba15767420eee2fb9b05e4d33",
+      "plan_hash": "28de5efb6d4b856c029c08589715f664020402dcfb1de38fecc22d857863a499"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "kospi_sndk_yfinance_daily_same_session_example:single_backtest:fixed",
+    "request_hash": "7701cc3e5c930cdd885e411d4346fe9f0c8d06538c0049347a2a4f08e3c7c183",
+    "strategy": {
+      "base_strategy_id": "kospi_sndk_yfinance_daily_same_session_example",
+      "strategy_id": "kospi_sndk_yfinance_daily_same_session_example:single_backtest:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "selection_timing_portfolio",
+      "strategy_preset_id": "single_asset_signal",
+      "plan_hash": "c815358e80739cba0cf736a9e506c5487d717aefaa7c991f90d372120bb52a5f",
+      "profile_contract": {
+        "profile_id": "selection_timing_portfolio",
+        "preset_id": "single_asset_signal",
+        "contract_kind": "selection_timing",
+        "symbol_count": 1,
+        "universe_scan": false,
+        "eligible_defined": false,
+        "ranking_key": "",
+        "rank_order": "",
+        "holdings_cap": 1,
+        "entry_signal_defined": false,
+        "exit_signal_defined": false,
+        "allocation_method": "position_state",
+        "allow_short": true,
+        "long_short_mode": "long_short"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [
+          {
+            "name": "kospi_return",
+            "op": "indicator.momentum",
+            "source": "kospi_close",
+            "period": 1,
+            "evaluation_domain": {
+              "kind": "reference_stream",
+              "feature_id": "kospi_close"
+            }
+          }
+        ],
+        "signals": {
+          "position_decision": {
+            "kind": "long_short_flat",
+            "field": "kospi_return",
+            "positive": "long",
+            "negative": "short",
+            "zero": "flat",
+            "missing": "no_action"
+          }
+        },
+        "selection": {},
+        "allocation": {
+          "method": "position_state",
+          "long_weight": 1.0,
+          "short_weight": -1.0,
+          "flat_weight": 0.0,
+          "cash_policy": "keep_unallocated_cash",
+          "target_weight": 1.0
+        },
+        "rebalance": {},
+        "required_operations": [
+          "indicator.momentum"
+        ],
+        "required_actions": [
+          "apply_position_decision",
+          "flatten"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_daily",
+        "decision_stream_id": "execution_daily"
+      }
+    },
+    "workflow": {
+      "workflow_id": "single_backtest",
+      "run_scope": "single",
+      "parameter_domains": {},
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": null,
+        "hard_cap_combos": null,
+        "estimated_total_combos": 0,
+        "domain_count": 0,
+        "selected_count": 0,
+        "window_cap_combos": null
+      },
+      "window": null
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "yfinance",
+      "symbols": [
+        "SNDK"
+      ],
+      "provider_config": {
+        "provider": "yfinance",
+        "start_date": "2025-02-24",
+        "end_date": "2025-03-15",
+        "start_policy": "common_available",
+        "external_features": [
+          {
+            "feature_id": "kospi_close",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "provider_bars",
+              "provider_id": "yfinance",
+              "symbol": "^KS11",
+              "window": {
+                "start": "2025-02-24T00:00:00Z",
+                "end_exclusive": "2025-03-15T00:00:00Z"
+              }
+            },
+            "field": "close",
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "calendar_id": "XKRX",
+            "timezone": "Asia/Seoul",
+            "availability": {
+              "model": "provider_session_close_plus_assumed_lag",
+              "lag": "PT1S",
+              "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+              "identity_component": "assumed_lag_pt1s",
+              "display_value": "Assumed availability lag PT1S",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P1D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "session_relation": "same_official_session_label",
+              "carry_policy": "forbidden",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ]
+      },
+      "universe_config": {
+        "symbols": [
+          "SNDK"
+        ],
+        "universe_policy": "single_asset"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "session_scope": "regular",
+          "session_label_policy": "exchange_local_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "split_dividend_adjusted",
+          "corporate_action_policy": "provider_applied"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "yfinance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2025-02-24",
+      "end_date": "2025-03-15",
+      "start_policy": "common_available",
+      "external_features": [
+        {
+          "feature_id": "kospi_close",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "provider_bars",
+            "provider_id": "yfinance",
+            "symbol": "^KS11",
+            "window": {
+              "start": "2025-02-24T00:00:00Z",
+              "end_exclusive": "2025-03-15T00:00:00Z"
+            }
+          },
+          "field": "close",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "XKRX",
+          "timezone": "Asia/Seoul",
+          "availability": {
+            "model": "provider_session_close_plus_assumed_lag",
+            "lag": "PT1S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "assumed_lag_pt1s",
+            "display_value": "Assumed availability lag PT1S",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P1D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_daily",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        }
+      ],
+      "benchmark": null
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USD",
+        "balance_mode": "normalized_equity",
+        "starting_balance": 1000000.0,
+        "position_mode": "netting",
+        "account_type": "margin",
+        "leverage_limit": 1.0,
+        "dividend_settlement_policy": {
+          "schema_version": "dividend_settlement_policy.v2",
+          "kind": "simulated_after_ex_date",
+          "delay_calendar_days": 30
+        },
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        },
+        "dividend_settlement_provenance": "explicit",
+        "starting_balance_atoms": "1000000000000000"
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "actions": [
+          {
+            "signal": "position_decision",
+            "offset_bars": 0,
+            "price": "open",
+            "action": "apply_position_decision"
+          },
+          {
+            "signal": "position_decision",
+            "offset_bars": 0,
+            "price": "close",
+            "action": "flatten"
+          }
+        ],
+        "cost": {
+          "transaction_cost": 0.001,
+          "slippage": 0.0005,
+          "short_borrow_rate_annual": 0.0,
+          "borrow_day_count": 252
+        },
+        "price": "close_to_close",
+        "liquidity": {
+          "max_fill_fraction": 1.0
+        },
+        "min_order_delta": 1e-12,
+        "time_in_force": "gtc",
+        "atomic_batch": false,
+        "baseline_weights": {},
+        "margin": {
+          "maintenance_margin_ratio": 0.25
+        }
+      },
+      "risk": {
+        "max_positions": 1,
+        "max_gross_exposure": 1,
+        "long_short": "long_short",
+        "allow_short": true
+      },
+      "cash_quantity_capability": {
+        "schema_version": "cash_quantity_execution.v5",
+        "model": "stock_margin_quantity",
+        "account_scope": "margin",
+        "position_scope": "signed_netting",
+        "settlement_scope": "single_currency",
+        "base_currency": "USD",
+        "order_type": "market",
+        "time_in_force": "ioc",
+        "price_basis": "raw_tradable",
+        "price_scale": 3,
+        "quantity_scale": 6,
+        "money_scale": 9,
+        "price_increment": 1,
+        "quantity_increment": 1000000,
+        "money_increment": 1,
+        "rounding": "round_half_even",
+        "sizing_rounding": "floor_to_quantity_increment",
+        "fee_model": {
+          "kind": "fixed_plus_notional_bps",
+          "fixed_fee_atoms": "0",
+          "notional_bps": 10,
+          "fee_currency": "USD"
+        },
+        "slippage_model": {
+          "kind": "basis_points",
+          "bps": 5
+        },
+        "settlement_currency_source": {
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "settlement_currency",
+          "instrument": "SNDK",
+          "currency_field": "currency",
+          "source_identity": "simulation:yfinance:portfolio:quote-USD"
+        },
+        "raw_price_source": {
+          "basis": "raw_tradable",
+          "instrument_price_field": "close",
+          "execution_price_field": "close",
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "execution_daily",
+          "source_identity": "yfinance_v1:stock_margin:provider_split_adjusted_identity_no_splits",
+          "corporate_action_policy": "reject_if_unresolved"
+        },
+        "capacity_policy": {
+          "kind": "prior_completed_bar",
+          "quantity_field": "volume",
+          "completed_at_field": "close_timestamp",
+          "source_id_field": "source_id",
+          "identity_field": "source_identity",
+          "max_fills_per_order": 1
+        },
+        "execution_timing": {
+          "mode": "scheduled_bar_proxy",
+          "reference_policy": "previous_completed_close",
+          "rebalance_ordering": "reduce_then_short_then_long"
+        },
+        "stock_price_basis_policy": {
+          "schema_version": "stock_price_basis_authoring.v1",
+          "provider_quote_basis": "provider_split_adjusted",
+          "decision_basis": "provider_split_dividend_adjusted",
+          "execution_transform": "identity_if_no_splits",
+          "basis_asof_policy": "retrieval_time"
+        },
+        "corporate_actions": {
+          "schema_version": "corporate_action_policy.v2",
+          "event_clock_policy": "ex_date_open_assumed",
+          "dividends": {
+            "mode": "source_required",
+            "source": "same_provider"
+          },
+          "splits": {
+            "mode": "verified_none",
+            "source": "same_provider"
+          }
+        },
+        "stock_margin_policy": {
+          "schema_version": "stock_margin_policy.v1",
+          "initial_margin_ratio": 1.0,
+          "maintenance_margin_ratio": 0.25,
+          "short_sale_proceeds": "restricted",
+          "short_borrow_rate_annual": 0.0,
+          "borrow_day_count": 252,
+          "borrow_clock": "held_short_each_financial_session_close",
+          "borrow_availability": "assumed_available",
+          "borrow_cost_status": "not_modeled_zero_input"
+        }
+      },
+      "instrument_terms": [
+        {
+          "symbol": "SNDK",
+          "instrument_id": "SNDK",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        }
+      ]
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": true,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 252,
+        "risk_free_rate": 0.04
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "6cf14ccd635cd3d6be919aad2360b979c4b1dbd8e55b4059e117d1fdc244a97e",
+      "plan_hash": "c815358e80739cba0cf736a9e506c5487d717aefaa7c991f90d372120bb52a5f"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "qqq_daily_sma_cross_yfinance_example:parameter_matrix:fixed",
+    "request_hash": "43f497c446f10aa2d48edfe4fe5a278f4d985dad214e413868017e2ae9257909",
+    "strategy": {
+      "base_strategy_id": "qqq_daily_sma_cross_yfinance_example",
+      "strategy_id": "qqq_daily_sma_cross_yfinance_example:parameter_matrix:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "selection_timing_portfolio",
+      "strategy_preset_id": "single_asset_signal",
+      "plan_hash": "5c3934bfe19e40a29c9497911c7025444ca043a7a06c7060d88415809e264225",
+      "profile_contract": {
+        "profile_id": "selection_timing_portfolio",
+        "preset_id": "single_asset_signal",
+        "contract_kind": "selection_timing",
+        "symbol_count": 1,
+        "universe_scan": false,
+        "eligible_defined": false,
+        "ranking_key": "",
+        "rank_order": "",
+        "holdings_cap": 1,
+        "entry_signal_defined": true,
+        "exit_signal_defined": true,
+        "allocation_method": "position_state",
+        "allow_short": false,
+        "long_short_mode": "long_only"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [
+          {
+            "name": "short_ma",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": {
+              "param_ref": "short_ma"
+            }
+          },
+          {
+            "name": "long_ma",
+            "op": "indicator.sma",
+            "source": "close",
+            "period": {
+              "param_ref": "long_ma"
+            }
+          }
+        ],
+        "signals": {
+          "entry": {
+            "field": "short_ma",
+            "op": "crosses_above",
+            "right_field": "long_ma"
+          },
+          "exit": {
+            "field": "short_ma",
+            "op": "crosses_below",
+            "right_field": "long_ma"
+          },
+          "target_weight": 1.0
+        },
+        "selection": {},
+        "allocation": {
+          "method": "position_state",
+          "target_weight": 1.0,
+          "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {},
+        "required_operations": [
+          "cross_down",
+          "cross_up",
+          "indicator.sma"
+        ],
+        "required_actions": [
+          "enter",
+          "exit"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_daily",
+        "decision_stream_id": "execution_daily"
+      }
+    },
+    "workflow": {
+      "workflow_id": "parameter_matrix",
+      "run_scope": "matrix_batch",
+      "parameter_domains": {
+        "short_ma": {
+          "type": "range",
+          "start": 20,
+          "end": 50,
+          "step": 10
+        },
+        "long_ma": {
+          "type": "range",
+          "start": 120,
+          "end": 240,
+          "step": 30
+        }
+      },
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": 150,
+        "hard_cap_combos": 250,
+        "estimated_total_combos": 20,
+        "domain_count": 20,
+        "selected_count": 20,
+        "execution_selection": [
+          {
+            "short_ma": 20,
+            "long_ma": 120
+          },
+          {
+            "short_ma": 20,
+            "long_ma": 150
+          },
+          {
+            "short_ma": 20,
+            "long_ma": 180
+          },
+          {
+            "short_ma": 20,
+            "long_ma": 210
+          },
+          {
+            "short_ma": 20,
+            "long_ma": 240
+          },
+          {
+            "short_ma": 30,
+            "long_ma": 120
+          },
+          {
+            "short_ma": 30,
+            "long_ma": 150
+          },
+          {
+            "short_ma": 30,
+            "long_ma": 180
+          },
+          {
+            "short_ma": 30,
+            "long_ma": 210
+          },
+          {
+            "short_ma": 30,
+            "long_ma": 240
+          },
+          {
+            "short_ma": 40,
+            "long_ma": 120
+          },
+          {
+            "short_ma": 40,
+            "long_ma": 150
+          },
+          {
+            "short_ma": 40,
+            "long_ma": 180
+          },
+          {
+            "short_ma": 40,
+            "long_ma": 210
+          },
+          {
+            "short_ma": 40,
+            "long_ma": 240
+          },
+          {
+            "short_ma": 50,
+            "long_ma": 120
+          },
+          {
+            "short_ma": 50,
+            "long_ma": 150
+          },
+          {
+            "short_ma": 50,
+            "long_ma": 180
+          },
+          {
+            "short_ma": 50,
+            "long_ma": 210
+          },
+          {
+            "short_ma": 50,
+            "long_ma": 240
+          }
+        ],
+        "window_cap_combos": null
+      },
+      "window": null
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "yfinance",
+      "symbols": [
+        "QQQ"
+      ],
+      "provider_config": {
+        "provider": "yfinance",
+        "start_date": "2009-01-01",
+        "end_date": "2026-08-01",
+        "start_policy": "common_available",
+        "benchmark": {
+          "provider": "yfinance",
+          "symbol": "QQQ",
+          "label": "QQQ buy and hold"
+        }
+      },
+      "universe_config": {
+        "symbols": [
+          "QQQ"
+        ],
+        "universe_policy": "single_asset"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "session_scope": "regular",
+          "session_label_policy": "exchange_local_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "raw",
+          "corporate_action_policy": "separate_events"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "yfinance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2009-01-01",
+      "end_date": "2026-08-01",
+      "start_policy": "common_available",
+      "external_features": [
+        {
+          "feature_id": "benchmark_qqq",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "provider_bars",
+            "provider_id": "yfinance",
+            "symbol": "QQQ",
+            "window": {
+              "start": "2009-01-01T00:00:00Z",
+              "end_exclusive": "2026-08-01T00:00:00Z"
+            }
+          },
+          "field": "close",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "availability": {
+            "model": "provider_session_close_plus_assumed_lag",
+            "lag": "PT0S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "benchmark_session_close",
+            "display_value": "QQQ benchmark source-session close",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P1D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_daily",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        }
+      ],
+      "benchmark": {
+        "provider": "yfinance",
+        "symbol": "QQQ",
+        "label": "QQQ buy and hold"
+      }
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USD",
+        "balance_mode": "normalized_equity",
+        "starting_balance": 1000000.0,
+        "position_mode": "netting",
+        "account_type": "cash",
+        "leverage_limit": 1.0,
+        "dividend_settlement_policy": {
+          "schema_version": "dividend_settlement_policy.v2",
+          "kind": "simulated_after_ex_date",
+          "delay_calendar_days": 30
+        },
+        "dividend_settlement_provenance": "explicit",
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        },
+        "starting_balance_atoms": "100000000000000"
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "actions": [
+          {
+            "signal": "entry",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "enter"
+          },
+          {
+            "signal": "exit",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "exit"
+          }
+        ],
+        "cost": {
+          "transaction_cost": 0.001,
+          "slippage": 0.0005,
+          "short_borrow_rate_annual": 0.0,
+          "borrow_day_count": 252
+        },
+        "matrix_workers": 8,
+        "matrix_result_retention": 50,
+        "rust_timeout_seconds": 600,
+        "price": "close_to_close",
+        "liquidity": {
+          "max_fill_fraction": 1.0
+        },
+        "min_order_delta": 1e-12,
+        "time_in_force": "gtc",
+        "atomic_batch": false,
+        "baseline_weights": {},
+        "margin": {
+          "maintenance_margin_ratio": 1.0
+        }
+      },
+      "risk": {
+        "max_positions": 1,
+        "max_gross_exposure": 1,
+        "long_short": "long_only",
+        "allow_short": false
+      },
+      "cash_quantity_capability": {
+        "schema_version": "cash_quantity_execution.v3",
+        "model": "cash_spot_quantity",
+        "account_scope": "cash",
+        "position_scope": "long_only_netting",
+        "settlement_scope": "single_currency",
+        "base_currency": "USD",
+        "order_type": "market",
+        "time_in_force": "ioc",
+        "price_basis": "raw_tradable",
+        "price_scale": 2,
+        "quantity_scale": 6,
+        "money_scale": 8,
+        "price_increment": 1,
+        "quantity_increment": 1000000,
+        "money_increment": 1,
+        "rounding": "round_half_even",
+        "sizing_rounding": "floor_to_quantity_increment",
+        "fee_model": {
+          "kind": "fixed_plus_notional_bps",
+          "fixed_fee_atoms": "0",
+          "notional_bps": 10,
+          "fee_currency": "USD"
+        },
+        "slippage_model": {
+          "kind": "basis_points",
+          "bps": 5
+        },
+        "settlement_currency_source": {
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "settlement_currency",
+          "instrument": "QQQ",
+          "currency_field": "currency",
+          "source_identity": "simulation:yfinance:QQQ:quote-USD"
+        },
+        "raw_price_source": {
+          "basis": "raw_tradable",
+          "instrument_price_field": "close",
+          "execution_price_field": "open",
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "execution_daily",
+          "source_identity": "yfinance_v1:QQQ:provider_split_adjusted_identity_no_splits",
+          "corporate_action_policy": "reject_if_unresolved"
+        },
+        "capacity_policy": {
+          "kind": "prior_completed_bar",
+          "quantity_field": "volume",
+          "completed_at_field": "close_timestamp",
+          "source_id_field": "source_id",
+          "identity_field": "source_identity",
+          "max_fills_per_order": 1
+        },
+        "execution_timing": {
+          "mode": "next_bar_open_proxy"
+        },
+        "stock_price_basis_policy": {
+          "schema_version": "stock_price_basis_authoring.v1",
+          "basis_asof_policy": "retrieval_time",
+          "provider_quote_basis": "provider_split_adjusted",
+          "decision_basis": "provider_split_dividend_adjusted",
+          "execution_transform": "identity_if_no_splits"
+        },
+        "corporate_actions": {
+          "schema_version": "corporate_action_policy.v2",
+          "event_clock_policy": "ex_date_open_assumed",
+          "dividends": {
+            "mode": "source_required",
+            "source": "same_provider"
+          },
+          "splits": {
+            "mode": "source_required",
+            "source": "same_provider"
+          }
+        }
+      },
+      "instrument_terms": [
+        {
+          "symbol": "QQQ",
+          "instrument_id": "QQQ",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        }
+      ]
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": true,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 252,
+        "risk_free_rate": 0.04
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "b23af2ad3ad9c752afde3724af096a537783fed7b691ae3d147bec572a7ced37",
+      "plan_hash": "5c3934bfe19e40a29c9497911c7025444ca043a7a06c7060d88415809e264225"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
+    "request_hash": "15073c2dd28bbdbd2fbdc3380ecb107b03a6750dc778a062c86f9a429c5f33f6",
+    "strategy": {
+      "base_strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example",
+      "strategy_id": "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example:single_backtest:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "allocation_portfolio",
+      "strategy_preset_id": null,
+      "plan_hash": "67694666972ab3b0c6ceefc9cf5a20d5ad7705ed907a1f6d7080952d0e49aff1",
+      "profile_contract": {
+        "profile_id": "allocation_portfolio",
+        "preset_id": "",
+        "contract_kind": "allocation",
+        "symbol_count": 5,
+        "allocation_method": "fixed_weights",
+        "weight_keys": [
+          "AVUV",
+          "DBMF",
+          "SGOL",
+          "VTI",
+          "VXUS"
+        ]
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [],
+        "signals": {},
+        "selection": {},
+        "allocation": {
+          "method": "fixed_weights",
+          "weights": {
+            "VTI": 0.3,
+            "AVUV": 0.1,
+            "VXUS": 0.2,
+            "SGOL": 0.2,
+            "DBMF": 0.2
+          },
+          "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {
+          "trigger": {
+            "op": "calendar.year_start"
+          }
+        },
+        "required_operations": [
+          "calendar.year_start"
+        ],
+        "required_actions": [
+          "set_target_weights"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_daily",
+        "decision_stream_id": "execution_daily"
+      }
+    },
+    "workflow": {
+      "workflow_id": "single_backtest",
+      "run_scope": "single",
+      "parameter_domains": {},
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": null,
+        "hard_cap_combos": null,
+        "estimated_total_combos": 0,
+        "domain_count": 0,
+        "selected_count": 0,
+        "window_cap_combos": null
+      },
+      "window": null
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "yfinance",
+      "symbols": [
+        "VTI",
+        "AVUV",
+        "VXUS",
+        "SGOL",
+        "DBMF"
+      ],
+      "provider_config": {
+        "provider": "yfinance",
+        "start_date": "2021-01-01",
+        "end_date": "2026-08-01",
+        "start_policy": "common_available",
+        "price_adjustment": "split_dividend_adjusted",
+        "benchmark": {
+          "provider": "yfinance",
+          "symbol": "VTI",
+          "label": "VTI benchmark"
+        }
+      },
+      "universe_config": {
+        "symbols": [
+          "VTI",
+          "AVUV",
+          "VXUS",
+          "SGOL",
+          "DBMF"
+        ],
+        "universe_policy": "static_public_etf_list",
+        "survivorship_policy": "static_user_defined_etf_universe",
+        "as_of_date": "2026-05-19",
+        "delisted_policy": "not_applicable_for_static_current_etf_example",
+        "point_in_time_constituents": false
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "session_scope": "regular",
+          "session_label_policy": "exchange_local_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "split_dividend_adjusted",
+          "corporate_action_policy": "provider_applied"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "yfinance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2021-01-01",
+      "end_date": "2026-08-01",
+      "start_policy": "common_available",
+      "external_features": [
+        {
+          "feature_id": "benchmark_vti",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "provider_bars",
+            "provider_id": "yfinance",
+            "symbol": "VTI",
+            "window": {
+              "start": "2021-01-01T00:00:00Z",
+              "end_exclusive": "2026-08-01T00:00:00Z"
+            }
+          },
+          "field": "close",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "availability": {
+            "model": "provider_session_close_plus_assumed_lag",
+            "lag": "PT0S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "benchmark_session_close",
+            "display_value": "VTI benchmark source-session close",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P1D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_daily",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        }
+      ],
+      "benchmark": {
+        "provider": "yfinance",
+        "symbol": "VTI",
+        "label": "VTI benchmark"
+      }
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USD",
+        "balance_mode": "normalized_equity",
+        "starting_balance": 1000000.0,
+        "position_mode": "netting",
+        "account_type": "cash",
+        "leverage_limit": 1.0,
+        "dividend_settlement_policy": {
+          "schema_version": "dividend_settlement_policy.v2",
+          "kind": "simulated_after_ex_date",
+          "delay_calendar_days": 30
+        },
+        "dividend_settlement_provenance": "explicit",
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        },
+        "starting_balance_atoms": "1000000000000000"
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "actions": [
+          {
+            "signal": "rebalance",
+            "offset_bars": 0,
+            "price": "close",
+            "action": "set_target_weights"
+          }
+        ],
+        "cost": {
+          "transaction_cost": 0.001,
+          "slippage": 0.0005,
+          "short_borrow_rate_annual": 0.0,
+          "borrow_day_count": 252
+        },
+        "price": "close_to_close",
+        "liquidity": {
+          "max_fill_fraction": 1.0
+        },
+        "min_order_delta": 1e-12,
+        "time_in_force": "gtc",
+        "atomic_batch": false,
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "baseline_weights": {},
+        "margin": {
+          "maintenance_margin_ratio": 1.0
+        }
+      },
+      "risk": {
+        "max_positions": 5,
+        "max_gross_exposure": 1,
+        "long_short": "long_only",
+        "allow_short": false
+      },
+      "cash_quantity_capability": {
+        "schema_version": "cash_quantity_execution.v4",
+        "model": "cash_spot_quantity",
+        "account_scope": "cash",
+        "position_scope": "long_only_netting",
+        "settlement_scope": "single_currency",
+        "base_currency": "USD",
+        "order_type": "market",
+        "time_in_force": "ioc",
+        "price_basis": "raw_tradable",
+        "price_scale": 3,
+        "quantity_scale": 6,
+        "money_scale": 9,
+        "price_increment": 1,
+        "quantity_increment": 1000000,
+        "money_increment": 1,
+        "rounding": "round_half_even",
+        "sizing_rounding": "floor_to_quantity_increment",
+        "fee_model": {
+          "kind": "fixed_plus_notional_bps",
+          "fixed_fee_atoms": "0",
+          "notional_bps": 10,
+          "fee_currency": "USD"
+        },
+        "slippage_model": {
+          "kind": "basis_points",
+          "bps": 5
+        },
+        "settlement_currency_source": {
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "settlement_currency",
+          "instrument": "portfolio",
+          "currency_field": "currency",
+          "source_identity": "simulation:yfinance:portfolio:quote-USD"
+        },
+        "raw_price_source": {
+          "basis": "raw_tradable",
+          "instrument_price_field": "close",
+          "execution_price_field": "close",
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "execution_daily",
+          "source_identity": "yfinance_v1:portfolio:provider_split_adjusted_identity_no_splits",
+          "corporate_action_policy": "reject_if_unresolved"
+        },
+        "capacity_policy": {
+          "kind": "prior_completed_bar",
+          "quantity_field": "volume",
+          "completed_at_field": "close_timestamp",
+          "source_id_field": "source_id",
+          "identity_field": "source_identity",
+          "max_fills_per_order": 1
+        },
+        "execution_timing": {
+          "mode": "scheduled_bar_proxy",
+          "reference_policy": "previous_completed_close",
+          "rebalance_ordering": "sell_then_canonical_buy"
+        },
+        "stock_price_basis_policy": {
+          "schema_version": "stock_price_basis_authoring.v1",
+          "basis_asof_policy": "retrieval_time",
+          "provider_quote_basis": "provider_split_adjusted",
+          "decision_basis": "provider_split_dividend_adjusted",
+          "execution_transform": "identity_if_no_splits"
+        },
+        "corporate_actions": {
+          "schema_version": "corporate_action_policy.v2",
+          "event_clock_policy": "ex_date_open_assumed",
+          "dividends": {
+            "mode": "source_required",
+            "source": "same_provider"
+          },
+          "splits": {
+            "mode": "source_required",
+            "source": "same_provider"
+          }
+        }
+      },
+      "instrument_terms": [
+        {
+          "symbol": "VTI",
+          "instrument_id": "VTI",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        },
+        {
+          "symbol": "AVUV",
+          "instrument_id": "AVUV",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        },
+        {
+          "symbol": "VXUS",
+          "instrument_id": "VXUS",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        },
+        {
+          "symbol": "SGOL",
+          "instrument_id": "SGOL",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        },
+        {
+          "symbol": "DBMF",
+          "instrument_id": "DBMF",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        }
+      ]
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": false,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 252,
+        "risk_free_rate": 0.04
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "6c203322dad6128ed0e1ec78d280d8defd9e5ff2d06ac216cafcd466338a7b0f",
+      "plan_hash": "67694666972ab3b0c6ceefc9cf5a20d5ad7705ed907a1f6d7080952d0e49aff1"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "us_sector_etf_monthly_12_1_long_short_rotation_example:single_backtest:fixed",
+    "request_hash": "f248fa8e0269ecceb59ef7f8856ddc82594205de1900e78cf35c58c6d025609f",
+    "strategy": {
+      "base_strategy_id": "us_sector_etf_monthly_12_1_long_short_rotation_example",
+      "strategy_id": "us_sector_etf_monthly_12_1_long_short_rotation_example:single_backtest:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "rotation_portfolio",
+      "strategy_preset_id": null,
+      "plan_hash": "f159c4f05f3d6d183cf44d74ea2261fdf35d069dec6276164161cb6a700ea595",
+      "profile_contract": {
+        "profile_id": "rotation_portfolio",
+        "preset_id": "",
+        "contract_kind": "rotation",
+        "symbol_count": 11,
+        "universe_scan": true,
+        "ranking_key": "momentum_12_1",
+        "rank_order": "desc",
+        "holdings_cap": 11,
+        "allocation_method": "equal_weight_long_short"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [
+          {
+            "name": "momentum_12_1",
+            "op": "indicator.calendar_return",
+            "source": "close",
+            "sampling": "month_end",
+            "start_lag": 12,
+            "end_lag": 1
+          }
+        ],
+        "signals": {},
+        "selection": {
+          "rank_by": "momentum_12_1",
+          "rank_order": "desc",
+          "tie_breaker": "symbol",
+          "long_top_pct": 0.25,
+          "short_bottom_pct": 0.25,
+          "rounding": "floor"
+        },
+        "allocation": {
+          "method": "equal_weight_long_short",
+          "long_gross_exposure": 0.5,
+          "short_gross_exposure": 0.5,
+          "cash_policy": "keep_unallocated_cash",
+          "position_limit": 0.5
+        },
+        "rebalance": {
+          "trigger": {
+            "op": "calendar.month_end"
+          }
+        },
+        "required_operations": [
+          "calendar.month_end",
+          "indicator.calendar_return"
+        ],
+        "required_actions": []
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_daily",
+        "decision_stream_id": "execution_daily"
+      }
+    },
+    "workflow": {
+      "workflow_id": "single_backtest",
+      "run_scope": "single",
+      "parameter_domains": {},
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": null,
+        "hard_cap_combos": null,
+        "estimated_total_combos": 0,
+        "domain_count": 0,
+        "selected_count": 0,
+        "window_cap_combos": null
+      },
+      "window": null
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "yfinance",
+      "symbols": [
+        "XLB",
+        "XLC",
+        "XLE",
+        "XLF",
+        "XLI",
+        "XLK",
+        "XLP",
+        "XLRE",
+        "XLU",
+        "XLV",
+        "XLY"
+      ],
+      "provider_config": {
+        "provider": "yfinance",
+        "start_date": "2018-06-19",
+        "end_date": "2026-08-01",
+        "start_policy": "common_available"
+      },
+      "universe_config": {
+        "symbols": [
+          "XLB",
+          "XLC",
+          "XLE",
+          "XLF",
+          "XLI",
+          "XLK",
+          "XLP",
+          "XLRE",
+          "XLU",
+          "XLV",
+          "XLY"
+        ],
+        "universe_policy": "all_symbols"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "session_scope": "regular",
+          "session_label_policy": "exchange_local_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "split_dividend_adjusted",
+          "corporate_action_policy": "provider_applied"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "yfinance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2018-06-19",
+      "end_date": "2026-08-01",
+      "start_policy": "common_available",
+      "external_features": [],
+      "benchmark": null
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USD",
+        "balance_mode": "normalized_equity",
+        "starting_balance": 100.0,
+        "position_mode": "netting",
+        "account_type": "margin",
+        "leverage_limit": 1.0,
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        }
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "signal_close_for_next_bar",
+        "price": "next_open",
+        "cost": {
+          "transaction_cost": 0.001,
+          "slippage": 0.0,
+          "short_borrow_rate_annual": 0.003,
+          "borrow_day_count": 252
+        },
+        "liquidity": {
+          "max_fill_fraction": 1.0
+        },
+        "min_order_delta": 1e-12,
+        "time_in_force": "gtc",
+        "atomic_batch": false,
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "baseline_weights": {},
+        "margin": {
+          "maintenance_margin_ratio": 0.25
+        }
+      },
+      "risk": {
+        "max_positions": 11,
+        "max_gross_exposure": 1.0,
+        "target_net_exposure": 0.0,
+        "long_short": "market_neutral",
+        "allow_short": true
+      }
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 252,
+        "risk_free_rate": 0.04
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "124f7dfb1af658b9843233e07eb6b1cddd3c12a9fbba382a3ba1dd976da93277",
+      "plan_hash": "f159c4f05f3d6d183cf44d74ea2261fdf35d069dec6276164161cb6a700ea595"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "event_window_054:single_backtest:fixed",
+    "request_hash": "ab6582d5029cbc33bdf1dd85089efe865129d4d3071e0e77e6a9f3468a7582ab",
+    "strategy": {
+      "base_strategy_id": "event_window_054",
+      "strategy_id": "event_window_054:single_backtest:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "calendar_event_portfolio",
+      "strategy_preset_id": null,
+      "plan_hash": "1fc3d779a65d52698fa0f971e081250b0630c1c13bfd397356f90cec6b64b97a",
+      "profile_contract": {
+        "profile_id": "calendar_event_portfolio",
+        "preset_id": "",
+        "contract_kind": "calendar_event",
+        "symbol_count": 1,
+        "timeline_actions_defined": true,
+        "timeline_actions_count": 2,
+        "allocation_method": "calendar_event_overlay"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [],
+        "signals": {
+          "entry": {
+            "op": "calendar.every_session"
+          },
+          "exit": {
+            "op": "calendar.every_session"
+          }
+        },
+        "selection": {},
+        "allocation": {
+          "method": "calendar_event_overlay"
+        },
+        "rebalance": {
+          "trigger": {
+            "op": "calendar.every_session"
+          },
+          "event_window": {
+            "target": {
+              "weights": {
+                "GLD": 1
+              }
+            },
+            "exit_anchor": "announced_end",
+            "op": "target.event_window",
+            "missing": "require_all_inputs",
+            "announcements": [
+              {
+                "event_id": "meeting",
+                "published_at": "2024-01-03T12:00:00Z",
+                "start": "2024-01-16",
+                "end": "2024-01-17"
+              },
+              {
+                "event_id": "meeting",
+                "published_at": "2024-01-12T21:00:00.000000001Z",
+                "start": "2024-01-18",
+                "end": "2024-01-19"
+              }
+            ]
+          }
+        },
+        "required_operations": [
+          "calendar.every_session",
+          "target.event_window"
+        ],
+        "required_actions": [
+          "flatten",
+          "set_target_weights"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_daily",
+        "decision_stream_id": "execution_daily"
+      }
+    },
+    "workflow": {
+      "workflow_id": "single_backtest",
+      "run_scope": "single",
+      "parameter_domains": {},
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": null,
+        "hard_cap_combos": null,
+        "estimated_total_combos": 0,
+        "domain_count": 0,
+        "selected_count": 0,
+        "window_cap_combos": null
+      },
+      "window": {
+        "history_start": "2024-01-02",
+        "start": "2024-01-05",
+        "end": "2024-01-19"
+      }
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "yfinance",
+      "symbols": [
+        "GLD"
+      ],
+      "provider_config": {
+        "provider": "yfinance",
+        "start_date": "2024-01-02",
+        "end_date": "2024-01-22",
+        "start_policy": "common_available",
+        "external_features": [
+          {
+            "feature_id": "annual_rate",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "local_file",
+              "path": "workspace/datasets/annual-rate.csv",
+              "event_time_column": "event_timestamp",
+              "available_time_column": "available_timestamp"
+            },
+            "field": "close",
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "availability": {
+              "model": "explicit_column",
+              "lag": "PT0S",
+              "lag_semantics": "not_applicable_explicit_column",
+              "identity_component": "explicit_available_time",
+              "display_value": "Observation at official session close; availability comes from the separately sealed timestamp.",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P5D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "carry_policy": "bounded_by_max_age",
+              "policy_version": "asof_available.v1",
+              "session_relation": "latest_available_at_destination_cutoff",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
+        "evaluation_policy": {
+          "contract_version": "evaluation-policy.v1",
+          "start_mode": "prehistory"
+        }
+      },
+      "universe_config": {
+        "symbols": [
+          "GLD"
+        ],
+        "universe_policy": "single_asset"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "session_scope": "regular",
+          "session_label_policy": "exchange_local_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "split_dividend_adjusted",
+          "corporate_action_policy": "provider_applied"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "yfinance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2024-01-02",
+      "end_date": "2024-01-22",
+      "start_policy": "common_available",
+      "external_features": [
+        {
+          "feature_id": "annual_rate",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "local_file",
+            "path": "workspace/datasets/annual-rate.csv",
+            "event_time_column": "event_timestamp",
+            "available_time_column": "available_timestamp"
+          },
+          "field": "close",
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "availability": {
+            "model": "explicit_column",
+            "lag": "PT0S",
+            "lag_semantics": "not_applicable_explicit_column",
+            "identity_component": "explicit_available_time",
+            "display_value": "Observation at official session close; availability comes from the separately sealed timestamp.",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P5D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_daily",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "carry_policy": "bounded_by_max_age",
+            "policy_version": "asof_available.v1",
+            "session_relation": "latest_available_at_destination_cutoff",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        }
+      ],
+      "benchmark": null,
+      "evaluation_policy": {
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "prehistory"
+      }
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USD",
+        "balance_mode": "normalized_equity",
+        "starting_balance": 10000.0,
+        "position_mode": "netting",
+        "account_type": "cash",
+        "leverage_limit": 1.0,
+        "dividend_settlement_policy": {
+          "schema_version": "dividend_settlement_policy.v2",
+          "kind": "simulated_after_ex_date",
+          "delay_calendar_days": 30
+        },
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        },
+        "idle_cash_interest_policy": {
+          "rate_feature_id": "annual_rate",
+          "day_count": "ACT/360"
+        },
+        "dividend_settlement_provenance": "explicit",
+        "starting_balance_atoms": "10000000000000"
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "actions": [
+          {
+            "signal": "entry",
+            "offset_bars": 1,
+            "price": "close",
+            "action": "set_target_weights"
+          },
+          {
+            "signal": "exit",
+            "offset_bars": 0,
+            "price": "close",
+            "action": "flatten"
+          }
+        ],
+        "cost": {
+          "transaction_cost": 0.0003,
+          "slippage": 0,
+          "short_borrow_rate_annual": 0.0,
+          "borrow_day_count": 252
+        },
+        "price": "close_to_close",
+        "liquidity": {
+          "max_fill_fraction": 1.0
+        },
+        "min_order_delta": 1e-12,
+        "time_in_force": "gtc",
+        "atomic_batch": false,
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "baseline_weights": {},
+        "margin": {
+          "maintenance_margin_ratio": 1.0
+        }
+      },
+      "risk": {
+        "max_positions": 2,
+        "max_gross_exposure": 1,
+        "long_short": "long_only",
+        "allow_short": false
+      },
+      "cash_quantity_capability": {
+        "schema_version": "cash_quantity_execution.v4",
+        "model": "cash_spot_quantity",
+        "account_scope": "cash",
+        "position_scope": "long_only_netting",
+        "settlement_scope": "single_currency",
+        "base_currency": "USD",
+        "order_type": "market",
+        "time_in_force": "ioc",
+        "price_basis": "raw_tradable",
+        "price_scale": 3,
+        "quantity_scale": 6,
+        "money_scale": 9,
+        "price_increment": 1,
+        "quantity_increment": 1000000,
+        "money_increment": 1,
+        "rounding": "round_half_even",
+        "sizing_rounding": "floor_to_quantity_increment",
+        "fee_model": {
+          "kind": "fixed_plus_notional_bps",
+          "fixed_fee_atoms": "0",
+          "notional_bps": 3,
+          "fee_currency": "USD"
+        },
+        "slippage_model": {
+          "kind": "basis_points",
+          "bps": 0
+        },
+        "settlement_currency_source": {
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "settlement_currency",
+          "instrument": "portfolio",
+          "currency_field": "currency",
+          "source_identity": "simulation:yfinance:portfolio:quote-USD"
+        },
+        "raw_price_source": {
+          "basis": "raw_tradable",
+          "instrument_price_field": "close",
+          "execution_price_field": "close",
+          "provider": "yfinance",
+          "connector": "yfinance_v1",
+          "canonical_source_id": "execution_daily",
+          "source_identity": "yfinance_v1:portfolio:restored_historical_share_units",
+          "corporate_action_policy": "reject_if_unresolved"
+        },
+        "capacity_policy": {
+          "kind": "prior_completed_bar",
+          "quantity_field": "volume",
+          "completed_at_field": "close_timestamp",
+          "source_id_field": "source_id",
+          "identity_field": "source_identity",
+          "max_fills_per_order": 1
+        },
+        "execution_timing": {
+          "mode": "scheduled_bar_proxy",
+          "reference_policy": "previous_completed_close",
+          "rebalance_ordering": "sell_then_canonical_buy"
+        },
+        "stock_price_basis_policy": {
+          "schema_version": "stock_price_basis_authoring.v2",
+          "basis_asof_policy": "retrieval_time",
+          "provider_quote_basis": "provider_split_adjusted",
+          "decision_basis": "provider_split_dividend_adjusted",
+          "execution_transform": "restore_historical_share_units",
+          "source_unit_policy": "split_adjusted_prices_dividends_volume_to_asof.v1",
+          "derived_price_normalization": "simulation_price_grid_half_up.v1"
+        },
+        "corporate_actions": {
+          "schema_version": "corporate_action_policy.v2",
+          "event_clock_policy": "ex_date_open_assumed",
+          "dividends": {
+            "mode": "source_required",
+            "source": "same_provider"
+          },
+          "splits": {
+            "mode": "source_required",
+            "source": "same_provider"
+          }
+        }
+      },
+      "instrument_terms": [
+        {
+          "symbol": "GLD",
+          "instrument_id": "GLD",
+          "settlement_currency": "USD",
+          "corporate_action_status": "stock_basis_action_evidence"
+        }
+      ]
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": true,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 252,
+        "risk_free_rate": 0
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "3a69fa0aeafbb34b11efb41ad06793aca8d97b9d08734e5401e40afcbc4821b8",
+      "plan_hash": "1fc3d779a65d52698fa0f971e081250b0630c1c13bfd397356f90cec6b64b97a"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "event_window_018_balanced:single_backtest:fixed",
+    "request_hash": "4a42d10b8ec56907c7472a007686a71d8176ae7aa2b9dce10dc30c165c9e4c2d",
+    "strategy": {
+      "base_strategy_id": "event_window_018_balanced",
+      "strategy_id": "event_window_018_balanced:single_backtest:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "calendar_event_portfolio",
+      "strategy_preset_id": null,
+      "plan_hash": "478ea115f4aac751cb2ce3102b4a7e50bb2c1e04d5eb250c96368e79b64fcec2",
+      "profile_contract": {
+        "profile_id": "calendar_event_portfolio",
+        "preset_id": "",
+        "contract_kind": "calendar_event",
+        "symbol_count": 2,
+        "timeline_actions_defined": true,
+        "timeline_actions_count": 2,
+        "allocation_method": "calendar_event_overlay"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [
+          {
+            "name": "score",
+            "op": "indicator.rsi",
+            "period": 2,
+            "smoothing": "wilder",
+            "source": "close"
+          }
+        ],
+        "signals": {
+          "exit": {
+            "op": "calendar.month_end"
+          }
+        },
+        "selection": {},
+        "allocation": {
+          "method": "calendar_event_overlay"
+        },
+        "rebalance": {
+          "trigger": {
+            "op": "calendar.month_nth_trading_day",
+            "ordinal": 15
+          },
+          "event_window": {
+            "target": {
+              "when": {
+                "left": {
+                  "field": "score",
+                  "symbol": "SPY"
+                },
+                "compare": "lt",
+                "right": {
+                  "value": 10
+                }
+              },
+              "weights_if_true": {
+                "SPY": 1
+              },
+              "weights_if_false": {
+                "SPY": 0
+              }
+            },
+            "exit_anchor": "month_end",
+            "op": "target.event_window",
+            "missing": "require_all_inputs"
+          }
+        },
+        "required_operations": [
+          "calendar.month_end",
+          "calendar.month_nth_trading_day",
+          "indicator.rsi",
+          "target.event_window"
+        ],
+        "required_actions": [
+          "flatten",
+          "set_target_weights"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_daily",
+        "decision_stream_id": "execution_daily"
+      }
+    },
+    "workflow": {
+      "workflow_id": "single_backtest",
+      "run_scope": "single",
+      "parameter_domains": {},
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": null,
+        "hard_cap_combos": null,
+        "estimated_total_combos": 0,
+        "domain_count": 0,
+        "selected_count": 0,
+        "window_cap_combos": null
+      },
+      "window": null
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "yfinance",
+      "symbols": [
+        "SPY",
+        "TLT"
+      ],
+      "provider_config": {
+        "provider": "yfinance",
+        "start_date": "2004-12-01",
+        "end_date": "2026-01-01",
+        "start_policy": "common_available"
+      },
+      "universe_config": {
+        "symbols": [
+          "SPY",
+          "TLT"
+        ],
+        "universe_policy": "single_asset"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "session_scope": "regular",
+          "session_label_policy": "exchange_local_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "split_dividend_adjusted",
+          "corporate_action_policy": "provider_applied"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "yfinance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2004-12-01",
+      "end_date": "2026-01-01",
+      "start_policy": "common_available",
+      "external_features": [],
+      "benchmark": null
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USD",
+        "balance_mode": "normalized_equity",
+        "starting_balance": 1000000.0,
+        "position_mode": "netting",
+        "account_type": "cash",
+        "leverage_limit": 1.0,
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        }
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "actions": [
+          {
+            "signal": "entry",
+            "offset_bars": 1,
+            "price": "open",
+            "action": "set_target_weights"
+          },
+          {
+            "signal": "exit",
+            "offset_bars": 0,
+            "price": "close",
+            "action": "flatten"
+          }
+        ],
+        "cost": {
+          "transaction_cost": 0.0005,
+          "slippage": 0,
+          "short_borrow_rate_annual": 0.0,
+          "borrow_day_count": 252
+        },
+        "price": "close_to_close",
+        "liquidity": {
+          "max_fill_fraction": 1.0
+        },
+        "min_order_delta": 1e-12,
+        "time_in_force": "gtc",
+        "atomic_batch": false,
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "baseline_weights": {},
+        "margin": {
+          "maintenance_margin_ratio": 1.0
+        }
+      },
+      "risk": {
+        "max_positions": 2,
+        "max_gross_exposure": 1,
+        "long_short": "long_only",
+        "allow_short": false
+      }
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": true,
+        "rebalance_audit": true,
+        "holdings": true,
+        "asset_contribution": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 252,
+        "risk_free_rate": 0
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "6e15be89ebec777e3ae2052b52a11e889080025611a41561b519f66362a424ac",
+      "plan_hash": "478ea115f4aac751cb2ce3102b4a7e50bb2c1e04d5eb250c96368e79b64fcec2"
+    }
+  },
+  {
+    "schema_version": "engine_request.v2",
+    "contract_id": "lo2cin4bt.engine_request.v2",
+    "request_id": "spy_vix_7sigma_mean_exit_v1:single_backtest:fixed",
+    "request_hash": "ecd55b43e709a99669bbdb28f71ac42448012096e31d66c6e3bb7e77d196d240",
+    "strategy": {
+      "base_strategy_id": "spy_vix_7sigma_mean_exit_v1",
+      "strategy_id": "spy_vix_7sigma_mean_exit_v1:single_backtest:fixed",
+      "strategy_mode_id": "multi_asset_portfolio",
+      "strategy_profile_id": "selection_timing_portfolio",
+      "strategy_preset_id": "single_asset_signal",
+      "plan_hash": "8209d2f6fa62f6984750777e8b6f8aaf86d4a5b3fc3dd84f6107af2b8ab20d09",
+      "profile_contract": {
+        "profile_id": "selection_timing_portfolio",
+        "preset_id": "single_asset_signal",
+        "contract_kind": "selection_timing",
+        "symbol_count": 1,
+        "universe_scan": false,
+        "eligible_defined": false,
+        "ranking_key": "",
+        "rank_order": "",
+        "holdings_cap": 1,
+        "entry_signal_defined": true,
+        "exit_signal_defined": true,
+        "allocation_method": "position_state",
+        "allow_short": false,
+        "long_short_mode": "long_only"
+      },
+      "decision_plan": {
+        "factor_pipeline": {},
+        "computed_fields": [
+          {
+            "name": "vix_current",
+            "op": "math.multiply",
+            "source": "vix_close",
+            "value": 1,
+            "evaluation_domain": {
+              "kind": "reference_stream",
+              "feature_id": "vix_close"
+            }
+          },
+          {
+            "name": "vix_upper_current",
+            "op": "indicator.bollinger",
+            "source": "vix_close",
+            "period": 250,
+            "stddev": 7,
+            "band": "upper",
+            "evaluation_domain": {
+              "kind": "reference_stream",
+              "feature_id": "vix_close"
+            }
+          },
+          {
+            "name": "vix_mean_current",
+            "op": "indicator.sma",
+            "source": "vix_close",
+            "period": 250,
+            "evaluation_domain": {
+              "kind": "reference_stream",
+              "feature_id": "vix_close"
+            }
+          },
+          {
+            "name": "vix_upper_prior",
+            "op": "transform.lag",
+            "source": "vix_upper_current",
+            "period": 1,
+            "evaluation_domain": {
+              "kind": "reference_stream",
+              "feature_id": "vix_close"
+            }
+          },
+          {
+            "name": "vix_mean_prior",
+            "op": "transform.lag",
+            "source": "vix_mean_current",
+            "period": 1,
+            "evaluation_domain": {
+              "kind": "reference_stream",
+              "feature_id": "vix_close"
+            }
+          }
+        ],
+        "signals": {
+          "entry": {
+            "field": "vix_current",
+            "op": "gt",
+            "right_field": "vix_upper_prior"
+          },
+          "exit": {
+            "field": "vix_current",
+            "op": "le",
+            "right_field": "vix_mean_prior"
+          },
+          "target_weight": 1.0
+        },
+        "selection": {},
+        "allocation": {
+          "method": "position_state",
+          "target_weight": 1.0,
+          "cash_policy": "keep_unallocated_cash"
+        },
+        "rebalance": {},
+        "required_operations": [
+          "gt",
+          "indicator.bollinger",
+          "indicator.sma",
+          "le",
+          "math.multiply",
+          "transform.lag"
+        ],
+        "required_actions": [
+          "set_target_weights"
+        ]
+      },
+      "stream_binding": {
+        "execution_stream_id": "execution_daily",
+        "decision_stream_id": "execution_daily"
+      }
+    },
+    "workflow": {
+      "workflow_id": "single_backtest",
+      "run_scope": "single",
+      "parameter_domains": {},
+      "resolved_parameters": {},
+      "combo_guard": {
+        "warn_combos": null,
+        "hard_cap_combos": null,
+        "estimated_total_combos": 0,
+        "domain_count": 0,
+        "selected_count": 0,
+        "window_cap_combos": null
+      },
+      "window": {
+        "history_start": "2006-09-11",
+        "start": "2006-09-11",
+        "end": "2026-11-16"
+      }
+    },
+    "data_requirements": {
+      "bundle_schema_version": "market_data_bundle.v3",
+      "provider": "yfinance",
+      "symbols": [
+        "SPY"
+      ],
+      "provider_config": {
+        "provider": "yfinance",
+        "evaluation_policy": {
+          "contract_version": "evaluation-policy.v1",
+          "start_mode": "cold_start"
+        },
+        "start_date": "2006-09-11",
+        "start_policy": "common_available",
+        "benchmark": {
+          "provider": "yfinance",
+          "symbol": "SPY",
+          "label": "SPY buy and hold"
+        },
+        "external_features": [
+          {
+            "feature_id": "vix_close",
+            "schema_version": "external_feature_time.v1",
+            "contract_id": "lo2cin4bt.external_feature_time.v1",
+            "source": {
+              "kind": "local_file",
+              "path": "workspace/datasets/VIX_CBOE_observed_modeled_eod_sessions_20261119.csv",
+              "event_time_column": "event_timestamp",
+              "available_time_column": "available_timestamp"
+            },
+            "field": "close",
+            "calendar_id": "CBOE_VIX_HISTORY_20261118",
+            "timezone": "America/New_York",
+            "availability": {
+              "model": "explicit_column",
+              "lag": "PT0S",
+              "lag_semantics": "not_applicable_explicit_column",
+              "identity_component": "explicit_available_time",
+              "display_value": "Research assumption: prior observed Cboe VIX close available at 23:59:59 America/New_York; modeled marker, not actual release time",
+              "event_time_field": "event_timestamp",
+              "available_time_field": "available_timestamp",
+              "max_age": "P5D"
+            },
+            "alignment": {
+              "destination_execution_stream_id": "execution_daily",
+              "destination_calendar_id": "XNYS",
+              "destination_timezone": "America/New_York",
+              "carry_policy": "bounded_by_max_age",
+              "policy_version": "asof_available.v1",
+              "session_relation": "latest_available_at_destination_cutoff",
+              "order_cutoff": {
+                "model": "explicit_utc_timestamp_evidence",
+                "timestamp_field": "order_cutoff_timestamp",
+                "destination_open_field": "destination_open_timestamp",
+                "comparison": "available_time <= order_cutoff < destination_session_open"
+              },
+              "close_action": "pre_scheduled_destination_session_close",
+              "missing_destination_close": "fail_run"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "partial_final_bar_policy": "omit"
+            },
+            "validator_replay": {
+              "source": "raw_market_data_bundle_v3_tables",
+              "policy": "non_circular_recompute",
+              "evidence_fields": [
+                "source_row_id",
+                "value",
+                "event_timestamp",
+                "available_timestamp",
+                "source_session_label",
+                "destination_session_label",
+                "order_cutoff_timestamp",
+                "destination_open_timestamp",
+                "scheduled_close_timestamp"
+              ]
+            }
+          }
+        ],
+        "end_date": "2026-11-17"
+      },
+      "universe_config": {
+        "symbols": [
+          "SPY"
+        ],
+        "universe_policy": "single_asset"
+      },
+      "bar_time": {
+        "schema_version": "bar_time_contract.v1",
+        "contract_id": "lo2cin4bt.bar_time_contract.v1",
+        "session_model": {
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "session_scope": "regular",
+          "session_label_policy": "exchange_local_date",
+          "non_session_bar_policy": "reject"
+        },
+        "timestamp_model": {
+          "time_standard": "UTC",
+          "precision": "nanosecond",
+          "clock": "historical_available_time",
+          "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
+        },
+        "price_model": {
+          "price_basis": "split_dividend_adjusted",
+          "corporate_action_policy": "provider_applied"
+        },
+        "streams": [
+          {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {
+              "kind": "external",
+              "provider_id": "yfinance"
+            },
+            "bar_spec": {
+              "aggregation": "time",
+              "step": 1,
+              "unit": "day",
+              "price_type": "last",
+              "alignment": "session_open"
+            },
+            "timestamp_semantics": {
+              "timestamp_convention": "bar_close",
+              "interval_boundary": "left_open_right_closed",
+              "bar_open_time_column": "bar_open_timestamp",
+              "bar_close_time_column": "bar_close_timestamp",
+              "available_time_column": "available_timestamp",
+              "session_label_column": "session_label",
+              "availability_policy": "bar_close"
+            }
+          }
+        ]
+      },
+      "start_date": "2006-09-11",
+      "end_date": "2026-11-17",
+      "start_policy": "common_available",
+      "external_features": [
+        {
+          "feature_id": "vix_close",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "local_file",
+            "path": "workspace/datasets/VIX_CBOE_observed_modeled_eod_sessions_20261119.csv",
+            "event_time_column": "event_timestamp",
+            "available_time_column": "available_timestamp"
+          },
+          "field": "close",
+          "calendar_id": "CBOE_VIX_HISTORY_20261118",
+          "timezone": "America/New_York",
+          "availability": {
+            "model": "explicit_column",
+            "lag": "PT0S",
+            "lag_semantics": "not_applicable_explicit_column",
+            "identity_component": "explicit_available_time",
+            "display_value": "Research assumption: prior observed Cboe VIX close available at 23:59:59 America/New_York; modeled marker, not actual release time",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P5D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_daily",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "carry_policy": "bounded_by_max_age",
+            "policy_version": "asof_available.v1",
+            "session_relation": "latest_available_at_destination_cutoff",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        },
+        {
+          "feature_id": "benchmark_spy",
+          "schema_version": "external_feature_time.v1",
+          "contract_id": "lo2cin4bt.external_feature_time.v1",
+          "source": {
+            "kind": "provider_bars",
+            "provider_id": "yfinance",
+            "symbol": "SPY",
+            "window": {
+              "start": "2006-09-11T00:00:00Z",
+              "end_exclusive": "2026-11-17T00:00:00Z"
+            }
+          },
+          "field": "close",
+          "bar_spec": {
+            "aggregation": "time",
+            "step": 1,
+            "unit": "day",
+            "price_type": "last",
+            "partial_final_bar_policy": "omit"
+          },
+          "calendar_id": "XNYS",
+          "timezone": "America/New_York",
+          "availability": {
+            "model": "provider_session_close_plus_assumed_lag",
+            "lag": "PT0S",
+            "lag_semantics": "fixture_assumption_not_historical_provider_fact",
+            "identity_component": "benchmark_session_close",
+            "display_value": "SPY benchmark source-session close",
+            "event_time_field": "event_timestamp",
+            "available_time_field": "available_timestamp",
+            "max_age": "P1D"
+          },
+          "alignment": {
+            "destination_execution_stream_id": "execution_daily",
+            "destination_calendar_id": "XNYS",
+            "destination_timezone": "America/New_York",
+            "session_relation": "same_official_session_label",
+            "carry_policy": "forbidden",
+            "order_cutoff": {
+              "model": "explicit_utc_timestamp_evidence",
+              "timestamp_field": "order_cutoff_timestamp",
+              "destination_open_field": "destination_open_timestamp",
+              "comparison": "available_time <= order_cutoff < destination_session_open"
+            },
+            "close_action": "pre_scheduled_destination_session_close",
+            "missing_destination_close": "fail_run"
+          },
+          "validator_replay": {
+            "source": "raw_market_data_bundle_v3_tables",
+            "policy": "non_circular_recompute",
+            "evidence_fields": [
+              "source_row_id",
+              "value",
+              "event_timestamp",
+              "available_timestamp",
+              "source_session_label",
+              "destination_session_label",
+              "order_cutoff_timestamp",
+              "destination_open_timestamp",
+              "scheduled_close_timestamp"
+            ]
+          }
+        }
+      ],
+      "benchmark": {
+        "provider": "yfinance",
+        "symbol": "SPY",
+        "label": "SPY buy and hold"
+      },
+      "evaluation_policy": {
+        "contract_version": "evaluation-policy.v1",
+        "start_mode": "cold_start"
+      }
+    },
+    "simulation": {
+      "account": {
+        "base_currency": "USD",
+        "balance_mode": "normalized_equity",
+        "starting_balance": 1000000.0,
+        "position_mode": "netting",
+        "account_type": "cash",
+        "leverage_limit": 1.0,
+        "dividend_reinvestment_policy": {
+          "schema_version": "dividend_reinvestment_policy.v1",
+          "mode": "none"
+        }
+      },
+      "venue": {
+        "venue_id": "SIM",
+        "oms_type": "netting",
+        "book_type": "bar",
+        "routing": "simulated",
+        "settlement_days": 0
+      },
+      "clock": {
+        "mode": "historical_event_time",
+        "event_ordering": "event_time_then_sequence",
+        "tie_breaker": "source_then_sequence"
+      },
+      "fill_model": {
+        "timing": "timeline",
+        "actions": [
+          {
+            "signal": "entry",
+            "offset_bars": 0,
+            "price": "open",
+            "action": "set_target_weights",
+            "weights": {
+              "SPY": 1.0
+            }
+          },
+          {
+            "signal": "exit",
+            "offset_bars": 0,
+            "price": "open",
+            "action": "set_target_weights",
+            "weights": {
+              "SPY": 0.0
+            }
+          }
+        ],
+        "cost": {
+          "transaction_cost": 0.001,
+          "slippage": 0.0005,
+          "short_borrow_rate_annual": 0.0,
+          "borrow_day_count": 252
+        },
+        "price": "close_to_close",
+        "liquidity": {
+          "max_fill_fraction": 1.0
+        },
+        "min_order_delta": 1e-12,
+        "time_in_force": "gtc",
+        "atomic_batch": false,
+        "position_policy": {
+          "on_entry_signal_while_holding": "ignore_new_signal"
+        },
+        "baseline_weights": {},
+        "margin": {
+          "maintenance_margin_ratio": 1.0
+        }
+      },
+      "risk": {
+        "max_positions": 1,
+        "max_gross_exposure": 1.0,
+        "long_short": "long_only",
+        "allow_short": false,
+        "requires_previous_source_session_proof": true
+      }
+    },
+    "outputs": {
+      "result_contract": "canonical_result_bundle.v1",
+      "validation_contract": "result_validation_report.v1",
+      "requested": {
+        "equity_curve": true,
+        "trade_summary": true,
+        "entry_exit_markers": true,
+        "holdings": true
+      },
+      "metricstracker": {
+        "enable_metrics_analysis": true,
+        "time_unit": 252,
+        "risk_free_rate": 0.04
+      },
+      "statanalyser": {}
+    },
+    "lineage": {
+      "source_schema_version": "strategy_run",
+      "source_config_hash": "af4a79c64c462248081a1dcf4158652cd6b97cf8dcf35b37f9a4e6aba9d51a8e",
+      "plan_hash": "8209d2f6fa62f6984750777e8b6f8aaf86d4a5b3fc3dd84f6107af2b8ab20d09"
+    }
+  }
+]

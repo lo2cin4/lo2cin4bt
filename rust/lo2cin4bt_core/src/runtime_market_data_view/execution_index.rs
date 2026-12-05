@@ -82,6 +82,7 @@ impl DiskExecutionIndex {
             .transpose()
     }
 
+    #[cfg(test)]
     fn ordered_rows(&self, symbols: &[String], control: Option<RuntimeReplayControl<'_>>) -> Result<BTreeMap<String, RowHistory>, String> {
         self.ordered_rows_with_prehistory(symbols, control, None)
     }
@@ -124,7 +125,7 @@ impl DiskExecutionIndex {
                     Some(position) => usize::try_from(position).map_err(disk_error)?,
                     None => {
                         let key: Vec<u8> = row.get(1).map_err(disk_error)?;
-                        if symbols.first() == Some(symbol) || !sparse_prehistory_before.is_some_and(|start| key.as_slice() < start.as_bytes()) {
+                        if symbols.first() == Some(symbol) || sparse_prehistory_before.is_none_or(|start| key.as_slice() >= start.as_bytes()) {
                             return Err("v3 runtime execution symbols do not share one complete timeline".into());
                         }
                         usize::MAX

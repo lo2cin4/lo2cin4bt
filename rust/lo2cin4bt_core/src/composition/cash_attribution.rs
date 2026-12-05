@@ -59,12 +59,12 @@ fn validate(
         }
         while income_cursor < ledger.account_income.len() && ledger.account_income[income_cursor].observation_index == index {
             let item = &ledger.account_income[income_cursor];
-            if !item.dividend_income.is_finite() || !matches!(item.tax_policy.as_str(), "not_modeled" | "modeled")
+            if !item.dividend_income.is_finite() || item.idle_cash_interest.is_some_and(|value| !value.is_finite()) || !matches!(item.tax_policy.as_str(), "not_modeled" | "modeled")
                 || (item.tax_policy == "not_modeled" && item.withholding_tax.is_some())
                 || (item.tax_policy == "modeled" && item.withholding_tax.is_none_or(|tax| !tax.is_finite() || tax < 0.0)) {
                 return Err(fail());
             }
-            equity += item.dividend_income - item.withholding_tax.unwrap_or(0.0);
+            equity += item.dividend_income + item.idle_cash_interest.unwrap_or(0.0) - item.withholding_tax.unwrap_or(0.0);
             income_cursor += 1;
         }
         check(equity, observation.nav, "source valuation ledger/NAV")?;
@@ -184,7 +184,7 @@ fn attribute_with_boundary(
             while income_cursor < ledger.account_income.len()
                 && ledger.account_income[income_cursor].observation_index <= aligned.indices[s][i] {
                 let item = &ledger.account_income[income_cursor];
-                let income = (item.dividend_income - item.withholding_tax.unwrap_or(0.0)) * units;
+                let income = (item.dividend_income + item.idle_cash_interest.unwrap_or(0.0) - item.withholding_tax.unwrap_or(0.0)) * units;
                 interval += income;
                 account_income_total += income;
                 income_cursor += 1;
@@ -404,7 +404,7 @@ fn period_rows_with_boundary(
             while income_cursor < ledger.account_income.len()
                 && ledger.account_income[income_cursor].observation_index <= aligned.indices[source_index][interval] {
                 let item = &ledger.account_income[income_cursor];
-                let income = item.dividend_income * units;
+                let income = (item.dividend_income + item.idle_cash_interest.unwrap_or(0.0)) * units;
                 let tax = item.withholding_tax.map(|value| value * units);
                 let net = income - tax.unwrap_or(0.0);
                 if !net.is_finite() { return Err(CompositionError::Reconciliation("account income overflow".into())); }

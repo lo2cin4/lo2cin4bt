@@ -15,7 +15,7 @@ use account_policy::AccountPolicy;
 #[path = "perpetual_input_timeline.rs"]
 mod perpetual_input_timeline;
 #[path = "perpetual_execution_journal.rs"]
-mod perpetual_journal;
+pub(crate) mod perpetual_journal;
 #[path = "perpetual_result_receipt.rs"]
 mod perpetual_result;
 pub use crate::cash_quantity::cash_event_sink::execution_journal::JournalHead;
@@ -23,8 +23,9 @@ pub use perpetual_input_timeline::{
     AccountInputBoundary, AccountInputTimeline, PerpetualPeriodFrame, PerpetualPeriodOutcome,
     PerpetualTargetAdmission,
 };
-pub(crate) use perpetual_journal::{visit_bound_perpetual_rows, PerpetualJournalRow};
+pub(crate) use perpetual_journal::{visit_bound_perpetual_rows, visit_perpetual_rows, PerpetualJournalRow};
 pub use perpetual_result::{validate_perpetual_result_receipt, PerpetualResultReceipt};
+pub(crate) use perpetual_result::financial_snapshot as perpetual_financial_snapshot;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +114,38 @@ pub struct ExactWeight {
     pub denominator: Atom,
 }
 
+impl ExactWeight {
+    pub(crate) fn from_json(value: &serde_json::Value) -> Result<Self, &'static str> {
+        let fail = || "allocation weight cannot be represented as an exact i64 ratio";
+        let raw = value.as_number().ok_or_else(fail)?.to_string();
+        let (mantissa, exponent) = match raw.split_once(['e', 'E']) {
+            Some((m, e)) => (m, e.parse::<i32>().map_err(|_| fail())?),
+            None => (raw.as_str(), 0),
+        };
+        let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+        let scale = fraction.checked_sub(exponent).ok_or_else(fail)?;
+        let mut numerator = mantissa
+            .replace('.', "")
+            .parse::<i128>()
+            .map_err(|_| fail())?;
+        let mut denominator = 1_i128;
+        let power = 10_i128.checked_pow(scale.unsigned_abs()).ok_or_else(fail)?;
+        if scale >= 0 {
+            denominator = power;
+        } else {
+            numerator = numerator.checked_mul(power).ok_or_else(fail)?;
+        }
+        let (mut a, mut b) = (numerator.checked_abs().ok_or_else(fail)?, denominator);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Ok(Self {
+            numerator: i64::try_from(numerator / a).map_err(|_| fail())?,
+            denominator: i64::try_from(denominator / a).map_err(|_| fail())?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetWeightIntent {
     pub intent_id: String,
@@ -142,6 +175,7 @@ pub struct SizingAudit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::large_enum_variant, reason = "Keep the public variant payload type and its construction contract stable")]
 pub enum TargetSizingOutcome {
     Order {
         intent: ExplicitOrderIntent,
@@ -296,7 +330,65 @@ pub struct ExecutionMatcher {
     journal_source_sha256: Option<String>,
 }
 
+pub(crate) struct CashMatcherCheckpoint {
+    reducer: crate::cash_quantity::CashReducerCheckpoint,
+    orders: HashMap<String, OrderState>,
+    reserved_buy_cash: Atom,
+    reserved_sell_quantity: Atom,
+    reserved_margin: Atom,
+    next_acceptance_sequence: u64,
+    next_reducer_sequence: u64,
+}
+
 impl ExecutionMatcher {
+    pub(crate) fn private_cash_sink(&self) -> Result<std::sync::Arc<std::sync::Mutex<CashEventSink>>, MatcherError> {
+        let AccountPolicy::Cash(reducer) = &self.account else {
+            return Err(MatcherError::AccountModelMismatch);
+        };
+        reducer.cash_sink().ok_or(MatcherError::Journal("cash_sink_missing"))
+    }
+
+    pub(crate) fn commit_private_cash_run(&self) -> Result<(), MatcherError> {
+        let handle = self.private_cash_sink()?;
+        let sink = handle.lock().map_err(|_| MatcherError::Journal("cash_sink_poisoned"))?;
+        sink.commit_run().map_err(MatcherError::Sink)
+    }
+
+    pub(crate) fn intent_identity(&self) -> &ReducerIdentity {
+        &self.config.identity
+    }
+
+    pub(crate) fn cash_basket_checkpoint(
+        &self, wallet: &crate::cash_wallet::CashWallet,
+        sink: &std::sync::Arc<std::sync::Mutex<CashEventSink>>, session: &str,
+    ) -> Result<CashMatcherCheckpoint, MatcherError> {
+        let AccountPolicy::Cash(reducer) = &self.account else {
+            return Err(MatcherError::AccountModelMismatch);
+        };
+        Ok(CashMatcherCheckpoint {
+            reducer: reducer.basket_checkpoint(wallet, sink, session).map_err(MatcherError::Reducer)?,
+            orders: self.orders.clone(),
+            reserved_buy_cash: self.reserved_buy_cash,
+            reserved_sell_quantity: self.reserved_sell_quantity,
+            reserved_margin: self.reserved_margin,
+            next_acceptance_sequence: self.next_acceptance_sequence,
+            next_reducer_sequence: self.next_reducer_sequence,
+        })
+    }
+
+    pub(crate) fn restore_cash_basket(&mut self, before: CashMatcherCheckpoint, session: &str) {
+        let AccountPolicy::Cash(reducer) = &mut self.account else {
+            unreachable!("only a cash matcher can create a cash checkpoint");
+        };
+        reducer.restore_basket(before.reducer, session);
+        self.orders = before.orders;
+        self.reserved_buy_cash = before.reserved_buy_cash;
+        self.reserved_sell_quantity = before.reserved_sell_quantity;
+        self.reserved_margin = before.reserved_margin;
+        self.next_acceptance_sequence = before.next_acceptance_sequence;
+        self.next_reducer_sequence = before.next_reducer_sequence;
+    }
+
     /// Shared non-mutating shape checks for both individual activations and
     /// a complete period's preflight. Journal/capital checks remain at execution.
     fn validate_matching_event_shape(&self, event: &MatchingEvent) -> Result<(), MatcherError> {
@@ -1691,6 +1783,16 @@ pub(crate) fn derive_quantity(
     if delta_numerator <= 0 || delta_denominator <= 0 || price <= 0 {
         return Ok(0);
     }
+    derive_adjusted_quantity(delta_numerator, delta_denominator, price, scales, 0, None)
+}
+
+/// Blend the signed ideal quantity with actual holdings before rounding once to a tradable lot.
+pub(crate) fn derive_adjusted_quantity(
+    delta_numerator: i128, delta_denominator: i128, price: Atom, scales: &ScaleSpec,
+    held: Atom, fraction: Option<&ExactWeight>,
+) -> Result<Atom, MatcherError> {
+    let overflow = || MatcherError::Reducer(ReducerError::Overflow);
+    if delta_denominator <= 0 || price <= 0 { return Err(overflow()); }
     let source_scale = scales
         .price_scale
         .checked_add(scales.quantity_scale)
@@ -1715,6 +1817,14 @@ pub(crate) fn derive_quantity(
                 .ok_or(MatcherError::Reducer(ReducerError::Overflow))?,
         )
     };
+    let (numerator, denominator) = if let Some(ratio) = fraction {
+        let ideal = numerator.checked_mul(i128::from(ratio.numerator)).ok_or_else(overflow)?;
+        let retained = i128::from(held).checked_mul(denominator)
+            .and_then(|n| n.checked_mul(i128::from(ratio.denominator - ratio.numerator)))
+            .ok_or_else(overflow)?;
+        (ideal.checked_add(retained).ok_or_else(overflow)?,
+         denominator.checked_mul(i128::from(ratio.denominator)).ok_or_else(overflow)?)
+    } else { (numerator, denominator) };
     let raw_quantity = numerator
         .checked_div(denominator)
         .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
@@ -1737,6 +1847,9 @@ fn power10(scale: u32) -> Result<i128, MatcherError> {
 }
 
 impl ExecutionMatcher {
+ pub fn apply_cash_interest(&mut self, event_id: &str, key: EventKey, accrual: crate::idle_cash_interest::Accrual) -> Result<(), MatcherError> {
+     self.apply_reducer_event(event_id, &key, |envelope| ReducerEvent::CashInterestAccrual { envelope, accrual })
+ }
  pub fn apply_stock_borrow(&mut self,event_id:&str,key:EventKey,source:crate::cash_quantity::cash_event_sink::StockBorrowPayloadV1,quantity:i64,price:i64,fee:i64)->Result<(),MatcherError> {
   self.apply_reducer_event(event_id,&key,|envelope|ReducerEvent::StockBorrowFee{envelope,source,quantity,price,fee})
  }

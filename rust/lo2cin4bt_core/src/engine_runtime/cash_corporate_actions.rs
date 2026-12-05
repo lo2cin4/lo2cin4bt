@@ -53,6 +53,7 @@ pub(super) fn build_stock_settlement_schedule(
     }
     Ok(schedule)
 }
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 pub(super) fn apply_stock_actions(
     matcher: &mut ExecutionMatcher,
     rows: &BTreeMap<String, crate::market_data_kernel::StockBasisRow>,

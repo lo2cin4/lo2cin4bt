@@ -7,12 +7,14 @@
 #![recursion_limit = "256"]
 
 pub mod accounting;
+pub mod rebalance_policy;
 mod artifact_tables;
 pub mod bar_aggregation;
 pub mod binance_market_data_ingress;
 pub mod candidate_identity;
 pub mod cash_quantity;
 pub mod stock_margin;
+pub mod idle_cash_interest;
 mod stock_margin_source;
 pub use cash_quantity::cash_wallet;
 pub mod cash_quantity_contract;
@@ -27,6 +29,11 @@ pub mod detail;
 pub mod engine_request;
 pub mod engine_runtime;
 pub mod engine_service;
+mod preflight;
+#[cfg(test)]
+mod invariant_property_tests;
+mod fill_terms;
+pub(crate) mod calendar_schedule;
 pub mod exchange_calendar;
 pub use cash_quantity::cash_event_sink;
 pub mod cash_execution_matcher;
@@ -38,6 +45,11 @@ mod market_data_logical_hash;
 pub mod metrics;
 pub mod metrics_parquet;
 pub mod parquet_market_data_ingress;
+pub mod unified_ledger;
+mod expiring_futures;
+mod perpetual_portfolio;
+mod futures_lot_rank;
+mod unified_target_intent;
 pub mod perpetual_account;
 pub mod perpetual_account_data;
 pub mod perpetual_execution_contract;

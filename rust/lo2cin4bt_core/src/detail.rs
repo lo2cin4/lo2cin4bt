@@ -754,7 +754,7 @@ fn detail_arrow_value(array: &dyn arrow_array::Array, row: usize) -> Result<Valu
             }.ok_or("detail timestamp overflow")?;
             let value = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(nanos);
             let fraction = value.timestamp_subsec_nanos();
-            let precision = if fraction == 0 { chrono::SecondsFormat::Secs } else if fraction % 1000 == 0 { chrono::SecondsFormat::Micros } else { chrono::SecondsFormat::Nanos };
+            let precision = if fraction == 0 { chrono::SecondsFormat::Secs } else if fraction.is_multiple_of(1000) { chrono::SecondsFormat::Micros } else { chrono::SecondsFormat::Nanos };
             let text = match timezone.as_deref() {
                 Some("UTC"|"Etc/UTC"|"+00:00") => value.to_rfc3339_opts(precision, false),
                 None => value.to_rfc3339_opts(precision, false).trim_end_matches("+00:00").to_string(),

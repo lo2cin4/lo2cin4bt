@@ -72,6 +72,41 @@ impl EngineRequestV2 {
     }
 
     fn validate_internal(&self, defer_asof_proof: bool) -> Result<(), ConfigError> {
+        let decision = &self.strategy.decision_plan;
+        if let Some(capability) = self.simulation.cash_quantity_capability.as_ref().filter(|capability| {
+            matches!(capability["schema_version"].as_str(), Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5"))
+                && matches!(crate::runtime_route::classify_runtime_route(self), Ok(crate::runtime_route::RuntimeRoute::DailyRank))
+        }) {
+            ensure(
+                self.simulation.fill_model["timing"] == "signal_close_for_next_bar"
+                    && self.simulation.fill_model["price"] == "next_open"
+                    && capability["execution_timing"]["reference_policy"] == "previous_completed_close",
+                "cash ranked portfolio requires completed-close decisions and next-session open execution",
+            )?;
+        }
+        if self.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4")
+            && matches!(crate::runtime_route::classify_runtime_route(self), Ok(crate::runtime_route::RuntimeRoute::ResetTimer))
+        {
+            crate::engine_runtime::validate_cash_reset_timer(self)
+                .map_err(|err| ConfigError::InvalidEngineRequest(err.to_string()))?;
+        }
+        let sized = ["top_pct", "long_top_pct", "short_bottom_pct", "rounding"].iter().any(|key| decision.selection.get(key).is_some());
+        let adjusted = ["adjustment_fraction", "initial_entry"].iter().any(|key| decision.rebalance.get(key).is_some());
+        if sized || adjusted {
+            let route = crate::runtime_route::classify_runtime_route(self);
+            ensure(self.simulation.perpetual_execution_spec.is_none()
+                && matches!(route, Ok(crate::runtime_route::RuntimeRoute::DailyRank | crate::runtime_route::RuntimeRoute::FixedAllocation)),
+                "rank and adjustment policies require weight, cash portfolio or stock margin")?;
+        }
+        if adjusted {
+            ensure(matches!(decision.allocation["method"].as_str(), Some("fixed_weights" | "equal_weight" | "equal_weight_long_short")),
+                "partial rebalance requires fixed allocation or daily rank")?;
+            crate::rebalance_policy::RebalancePolicy::from_contract(&decision.rebalance)
+                .map_err(|reason| ConfigError::InvalidEngineRequest(reason.into()))?;
+        }
+        crate::selection::RankSizing::from_contract(
+            &decision.selection, decision.allocation["method"].as_str().unwrap_or(""), None,
+        ).map_err(|err| ConfigError::InvalidEngineRequest(err.to_string()))?;
         ensure(
             self.schema_version == ENGINE_REQUEST_SCHEMA_VERSION,
             format!("schema_version must be {ENGINE_REQUEST_SCHEMA_VERSION}"),
@@ -134,6 +169,22 @@ impl EngineRequestV2 {
         )?;
         crate::exchange_calendar::validate_data_requirements_calendars(&self.data_requirements)
             .map_err(ConfigError::InvalidEngineRequest)?;
+        let decision = &self.strategy.decision_plan;
+        let has_ptd = decision.computed_fields.iter().any(|field| field["op"] == "return.period_to_date");
+        let has_official_schedule = matches!(decision.rebalance["trigger"]["op"].as_str(),
+            Some("calendar.month_nth_trading_day" | "calendar.weekday"));
+        if has_ptd || has_official_schedule {
+            let data = &self.data_requirements;
+            let known_calendar = data.calendar.is_some()
+                || crate::exchange_calendar::ExchangeCalendarId::from_bar_time_calendar_id(
+                    &data.bar_time.session_model.calendar_id).is_some()
+                || data.asset_calendars.as_ref().is_some_and(|ids| data.symbols.iter().all(|s| ids.contains_key(s)));
+            ensure(known_calendar, "official session operation requires a declared exchange calendar")?;
+            for field in decision.computed_fields.iter().filter(|f| f["op"] == "return.period_to_date") {
+                ensure(field["source"] == "close" && matches!(field["period"].as_str(), Some("month" | "quarter" | "year")),
+                    "return.period_to_date requires close and a month, quarter or year period")?;
+            }
+        }
         if let Some(policy) = self.data_requirements.evaluation_policy.as_ref() {
             policy.validate()?;
         }
@@ -174,6 +225,14 @@ impl EngineRequestV2 {
             .map(crate::cash_quantity_contract::corporate_actions_enabled).transpose().map_err(|e|ConfigError::InvalidEngineRequest(e.to_string()))?.unwrap_or(false);
         ensure(!stock_actions || self.simulation.account.dividend_settlement_policy.is_some(),
             "stock cash requires explicit normalized dividend settlement account policy")?;
+        if let Some(policy) = &self.simulation.account.idle_cash_interest_policy {
+            let version = self.simulation.cash_quantity_capability.as_ref().and_then(|c| c["schema_version"].as_str());
+            if !matches!(version, Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5"))
+                || self.simulation.venue.settlement_days != 0 || policy.rate_feature_id.trim().is_empty()
+                || self.data_requirements.external_features.iter().filter(|f| f.feature_id == policy.rate_feature_id).count() != 1 {
+                return Err(ConfigError::InvalidEngineRequest("idle cash requires shared settled cash and a unique rate feature".into()));
+            }
+        }
         let reinvestment_enabled = crate::cash_quantity_contract::reinvestment_enabled(self.simulation.account.dividend_reinvestment_policy.as_ref()).map_err(ConfigError::InvalidEngineRequest)?;
         ensure(!reinvestment_enabled || (stock_actions && self.simulation.account.account_type == AccountType::Cash && self.simulation.account.dividend_settlement_policy.as_ref().is_some_and(|policy| policy["kind"] == "simulated_after_ex_date")), "reinvestment requires cash source_required dividends and simulated settlement")?;
         ensure(stock_actions || self.simulation.account.dividend_settlement_policy.is_none(),"disabled corporate actions cannot settle dividends")?;
@@ -880,18 +939,15 @@ pub struct ExternalFeatureTimeV1 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ExternalFeatureAlignmentPolicyV1 {
     #[serde(rename = "legacy_strict")]
+    #[default]
     LegacyStrict,
     #[serde(rename = "asof_available.v1", alias = "asof_available_v1")]
     AsofAvailableV1,
 }
 
-impl Default for ExternalFeatureAlignmentPolicyV1 {
-    fn default() -> Self {
-        Self::LegacyStrict
-    }
-}
 
 pub fn is_legacy_alignment_policy(policy: &ExternalFeatureAlignmentPolicyV1) -> bool {
     matches!(policy, ExternalFeatureAlignmentPolicyV1::LegacyStrict)
@@ -1391,6 +1447,14 @@ where
 }
 
 fn validate_cash_quantity_binding(request: &EngineRequestV2) -> Result<(), ConfigError> {
+    if crate::perpetual_portfolio::requested(request) {
+        return crate::perpetual_portfolio::request_plan(request).map(|_| ())
+            .map_err(|reason| ConfigError::InvalidEngineRequest(reason.to_string()));
+    }
+    if crate::expiring_futures::requested(request) {
+        return crate::expiring_futures::request_plan(request).map(|_| ())
+            .map_err(|reason| ConfigError::InvalidEngineRequest(reason.into()));
+    }
     if request.simulation.account.account_type == AccountType::UsdtPerpetual {
         return Ok(()); // The perpetual binder already verified the exact wallet.
     }
@@ -1908,6 +1972,8 @@ pub struct AccountRequestV1 {
     pub dividend_settlement_provenance: Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub dividend_reinvestment_policy: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_cash_interest_policy: Option<crate::idle_cash_interest::Policy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2052,6 +2118,15 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
         ),
     )?;
 
+    if request.strategy.decision_plan.rebalance.get("event_window").is_some() {
+        return ensure(
+            request.strategy.strategy_profile_id == StrategyProfileId::CalendarEventPortfolio
+                && method == "calendar_event_overlay"
+                && request.strategy.decision_plan.rebalance["event_window"]["op"] == "target.event_window"
+                && request.strategy.decision_plan.required_operations.contains(&OperationId::EventWindow),
+            "event_window requires calendar_event_portfolio and its declared target operation".to_string(),
+        );
+    }
     let allowed: &[&str] = match request.strategy.strategy_profile_id {
         StrategyProfileId::AllocationPortfolio => &["equal_weight", "fixed_weights"],
         StrategyProfileId::RotationPortfolio => &["equal_weight", "equal_weight_long_short"],
@@ -2101,11 +2176,11 @@ fn validate_timeline_target_actions(
     for action in actions {
         let offset = action.get("offset_bars").and_then(Value::as_u64);
         if offset == Some(0)
-            && !timeline_action_is_pre_session_known(action, request)
-            && !timeline_action_has_sealed_pre_session_proof(action, request)
-            && !timeline_action_is_sealed_same_session_flatten(action, request, defer_asof_proof)
-            && !(defer_asof_proof
-                && timeline_action_has_deferred_asof_reference_dependency(action, request))
+            && !(timeline_action_is_pre_session_known(action, request)
+                || timeline_action_has_sealed_pre_session_proof(action, request)
+                || timeline_action_is_sealed_same_session_flatten(action, request, defer_asof_proof)
+                || (defer_asof_proof
+                    && timeline_action_has_deferred_asof_reference_dependency(action, request)))
         {
             return Err(ConfigError::PreSessionDependencyProofInvalid(
                 "data-dependent offset_bars=0 action lacks one sealed reference proof".to_string(),
@@ -2421,9 +2496,9 @@ fn condition_has_sealed_reference_proof(
     }
     let left = condition.get("field").and_then(Value::as_str)
         .is_some_and(|field| field_has_sealed_reference_proof(field, request));
-    let right = condition.get("right_field").map_or(true, |value| value.as_str()
+    let right = condition.get("right_field").is_none_or(|value| value.as_str()
         .is_some_and(|field| field_has_sealed_reference_proof(field, request)));
-    let constant = condition.get("value").map_or(true, |value| value.is_number()
+    let constant = condition.get("value").is_none_or(|value| value.is_number()
         || value.as_object().is_some_and(|object| object.len() == 1 && object.get("param_ref").is_some_and(Value::is_string)));
     left && right && constant
 }
@@ -2482,9 +2557,9 @@ fn condition_has_deferred_asof_reference_dependency(
     }
     let left = condition.get("field").and_then(Value::as_str)
         .is_some_and(|field| field_has_deferred_asof_reference_dependency(field, request));
-    let right = condition.get("right_field").map_or(true, |value| value.as_str()
+    let right = condition.get("right_field").is_none_or(|value| value.as_str()
         .is_some_and(|field| field_has_deferred_asof_reference_dependency(field, request)));
-    let constant = condition.get("value").map_or(true, |value| value.is_number()
+    let constant = condition.get("value").is_none_or(|value| value.is_number()
         || value.as_object().is_some_and(|object| object.len() == 1 && object.get("param_ref").is_some_and(Value::is_string)));
     left && right && constant
 }
@@ -2662,6 +2737,10 @@ pub enum OperationId {
     CalendarNthWeekdayOfMonth,
     #[serde(rename = "calendar.quarter_end")]
     CalendarQuarterEnd,
+    #[serde(rename = "calendar.month_nth_trading_day")]
+    CalendarMonthNthTradingDay,
+    #[serde(rename = "calendar.weekday")]
+    CalendarWeekday,
     #[serde(rename = "calendar.quarter_start")]
     CalendarQuarterStart,
     #[serde(rename = "calendar.weekday_eq")]
@@ -2684,6 +2763,8 @@ pub enum OperationId {
     IndicatorAtr,
     #[serde(rename = "indicator.bollinger")]
     IndicatorBollinger,
+    #[serde(rename = "return.period_to_date")]
+    ReturnPeriodToDate,
     #[serde(rename = "indicator.calendar_return")]
     IndicatorCalendarReturn,
     #[serde(rename = "indicator.ema")]
@@ -2752,6 +2833,8 @@ pub enum OperationId {
     Or,
     #[serde(rename = "session.same_session_close")]
     SessionSameSessionClose,
+    #[serde(rename = "target.event_window")]
+    EventWindow,
     #[serde(rename = "target.change")]
     TargetChange,
     #[serde(rename = "template.cross_market_reference_signed_target")]
@@ -3314,6 +3397,12 @@ fn is_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn deserialize_optional_dividend_settlement_policy<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<Value>,D::Error> {
+    let value=Value::deserialize(deserializer)?;
+    crate::cash_quantity_contract::parse_dividend_settlement_policy(&value).map_err(serde::de::Error::custom)?;
+    Ok(Some(value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3757,10 +3846,4 @@ mod tests {
 
         assert!(serde_json::from_value::<MarketDataBundleV2>(value).is_err());
     }
-}
-
-fn deserialize_optional_dividend_settlement_policy<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<Value>,D::Error> {
-    let value=Value::deserialize(deserializer)?;
-    crate::cash_quantity_contract::parse_dividend_settlement_policy(&value).map_err(serde::de::Error::custom)?;
-    Ok(Some(value))
 }

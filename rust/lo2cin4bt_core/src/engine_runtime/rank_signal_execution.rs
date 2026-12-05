@@ -57,6 +57,14 @@ pub(super) fn execute_daily_rank_request_batch(
     }))
 }
 
+pub(super) fn official_session_labels(
+    bundle: &RuntimeMarketDataBundle, frame: &DataFrame, times: &[String],
+) -> Result<Vec<String>, EngineRuntimeError> {
+    let labels = bundle_session_label_map(bundle, frame)?;
+    times.iter().map(|time| labels.get(time).map(str::to_owned)
+        .ok_or_else(|| EngineRuntimeError::InvalidBundle(format!("missing official session for {time}")))).collect()
+}
+
 pub(super) fn execute_fixed_allocation(
     input: RuntimeEngineRequestExecutionInput,
 ) -> Result<Value, EngineRuntimeError> {
@@ -83,7 +91,8 @@ pub(super) fn execute_fixed_allocation(
     let frame = read_bundle_table(bundle, "close")?;
     let dates = bundle_time_strings(bundle, &frame)?;
     let prices = close_prices(&frame, &bundle.symbols)?;
-    let rebalance = rebalance_flags(&dates, trigger)?;
+    let labels = official_session_labels(bundle, &frame, &dates)?;
+    let rebalance = request_schedule(request, &labels, trigger)?;
     let selected_assets = weights
         .iter()
         .filter(|(_, weight)| weight.abs() > 1e-12)
@@ -146,12 +155,14 @@ pub(super) fn execute_fixed_allocation(
         .artifact_output_dir
         .as_ref()
         .map(|_| request.strategy.strategy_id.clone());
-    let summary = run_accounting(AccountingInput {
+    let policy = crate::rebalance_policy::RebalancePolicy::from_contract(&request.strategy.decision_plan.rebalance)
+        .map_err(|reason| EngineRuntimeError::InvalidAllocation(reason.into()))?;
+    let summary = crate::accounting::run_accounting_with_policy(AccountingInput {
         config,
         checkpoints,
         artifact_output_dir: input.artifact_output_dir,
         artifact_run_id: artifact_candidate_id,
-    })
+    }, &policy)
     .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
     serde_json::to_value(summary).map_err(|error| EngineRuntimeError::Accounting(error.to_string()))
 }
@@ -263,15 +274,16 @@ pub(super) fn daily_rank_evaluation_data(
             &candidate_close_frame,
             required_market_field_names(std::iter::once(request)),
         )?;
+        let schedule = official_session_labels(candidate_bundle, &candidate_close_frame, &history_dates)?;
         let mut candidate = daily_rank_candidate(
             request,
             request.strategy.strategy_id.clone(),
-            &history_dates,
+            &schedule,
         )?;
         materialize_daily_rank_candidate_for_evaluation(
             request,
             &mut candidate,
-            &history_dates,
+            &schedule,
             &candidate_history_close,
             &candidate_market_fields,
             history_rows,
@@ -446,6 +458,10 @@ pub(super) fn validate_daily_rank_trigger(
         | "calendar.first_session"
         | "calendar.month_start"
         | "calendar.month_end"
+        | "calendar.weekday"
+        | "calendar.month_nth_trading_day"
+        | "calendar.quarter_start"
+        | "calendar.quarter_end"
         | "calendar.year_start"
         | "calendar.year_end"
         | "target.change" => Ok(()),
@@ -470,36 +486,14 @@ pub(super) fn daily_rank_candidate(
         .ok_or_else(|| {
             EngineRuntimeError::InvalidAllocation("allocation.method is required".to_string())
         })?;
-    let top_n = selection
-        .get(if allocation_method == "equal_weight_long_short" {
-            "long_top_n"
-        } else {
-            "top_n"
-        })
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            EngineRuntimeError::InvalidAllocation(
-                if allocation_method == "equal_weight_long_short" {
-                    "selection.long_top_n is required".to_string()
-                } else {
-                    "selection.top_n is required".to_string()
-                },
-            )
-        })? as usize;
-    let short_bottom_n = allocation_method
-        .eq("equal_weight_long_short")
-        .then(|| {
-            selection
-                .get("short_bottom_n")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    EngineRuntimeError::InvalidAllocation(
-                        "selection.short_bottom_n is required".to_string(),
-                    )
-                })
-        })
-        .transpose()?
-        .unwrap_or(0) as usize;
+    let cap = request.simulation.risk["max_positions"].as_u64().map(|n| n as usize);
+    let sizing = crate::selection::RankSizing::from_contract(selection, allocation_method, cap)
+        .map_err(|error| EngineRuntimeError::InvalidAllocation(error.to_string()))?;
+    let signed = allocation_method == "equal_weight_long_short";
+    let count = |key: &str| selection.get(key).and_then(Value::as_u64).map(|n| n as usize)
+        .ok_or_else(|| EngineRuntimeError::InvalidAllocation(format!("selection.{key} is required")));
+    let top_n = if sizing.long_pct.is_some() { 0 } else { count(if signed { "long_top_n" } else { "top_n" })? };
+    let short_bottom_n = if signed && sizing.short_pct.is_none() { count("short_bottom_n")? } else { 0 };
     let long_gross_exposure = allocation
         .get("long_gross_exposure")
         .and_then(Value::as_f64)
@@ -542,6 +536,8 @@ pub(super) fn daily_rank_candidate(
             EngineRuntimeError::InvalidAllocation("rebalance.trigger.op is required".to_string())
         })?;
     Ok(DailyRankBatchCandidateInput {
+        adjustment: crate::rebalance_policy::RebalancePolicy::from_contract(&decision.rebalance)
+            .map_err(|reason| EngineRuntimeError::InvalidAllocation(reason.into()))?,
         candidate_id,
         resolved_params: resolved_params(request),
         eligible: Vec::new(),
@@ -549,12 +545,13 @@ pub(super) fn daily_rank_candidate(
         rebalance: if trigger == "target.change" {
             Vec::new()
         } else {
-            rebalance_flags(dates, trigger)?
+            request_schedule(request, dates, trigger)?
         },
         ascending: selection
             .get("rank_order")
             .and_then(Value::as_str)
             .is_some_and(|value| value.eq_ignore_ascii_case("asc")),
+        sizing,
         top_n,
         short_bottom_n,
         long_gross_exposure,
@@ -626,6 +623,13 @@ pub(super) fn required_market_field_names<'a>(
         if let Some(name) = decision.selection.get("rank_by").and_then(Value::as_str) {
             names.insert(name.trim().to_lowercase());
         }
+        if let Some(predicate) = decision.rebalance.pointer("/event_window/target/when") {
+            let mut operands = BTreeSet::new();
+            collect_condition_field_names(predicate, &mut operands);
+            names.extend(operands.into_iter().filter(|name| matches!(
+                name.as_str(), "open" | "high" | "low" | "volume"
+            )));
+        }
         if let Some(rule) = decision.selection.get("eligible") {
             collect_condition_field_names(rule, &mut names);
         }
@@ -660,7 +664,7 @@ pub(super) fn collect_condition_field_names(value: &Value, names: &mut BTreeSet<
             }
         }
     }
-    for key in ["not", "node"] {
+    for key in ["not", "node", "left", "right"] {
         if let Some(child) = value.get(key) {
             collect_condition_field_names(child, names);
         }

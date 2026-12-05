@@ -293,7 +293,7 @@ fn references_for_spec(
     operation: &str,
     spec: &ComputedFieldSpec,
 ) -> Result<SpecReferences, ComputedFieldError> {
-    let supported = operation.starts_with("indicator.")
+    let supported = operation == "return.period_to_date" || operation.starts_with("indicator.")
         || operation.starts_with("rolling.")
         || operation.starts_with("math.")
         || operation.starts_with("transform.")
@@ -309,10 +309,8 @@ fn references_for_spec(
     }
     match operation {
         "indicator.atr" => {
-            for source in [&spec.high_source, &spec.low_source, &spec.close_source] {
-                if let Some(source) = source {
-                    references.names.insert(normalize(source));
-                }
+            for source in [&spec.high_source, &spec.low_source, &spec.close_source].into_iter().flatten() {
+                references.names.insert(normalize(source));
             }
         }
         "rolling.correlation" => {
@@ -326,10 +324,8 @@ fn references_for_spec(
             }
         }
         "transform.where" => {
-            for source in [&spec.right_source, &spec.true_source, &spec.false_source] {
-                if let Some(source) = source {
-                    references.names.insert(normalize(source));
-                }
+            for source in [&spec.right_source, &spec.true_source, &spec.false_source].into_iter().flatten() {
+                references.names.insert(normalize(source));
             }
         }
         "transform.lag" => {

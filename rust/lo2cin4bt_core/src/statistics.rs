@@ -88,7 +88,7 @@ pub fn rolling_correlation(left: &[f64], right: &[f64], window: usize) -> Vec<Op
             x_changes += usize::from(left[end - 2] != left[end - 1]);
             y_changes += usize::from(right[end - 2] != right[end - 1]);
         }
-        if end == window || (end - window) % window == 0 {
+        if end == window || (end - window).is_multiple_of(window) {
             let x = &left[end - window..end];
             let y = &right[end - window..end];
             mx = x.iter().sum::<f64>() / window as f64;

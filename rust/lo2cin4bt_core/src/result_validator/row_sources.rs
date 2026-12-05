@@ -452,7 +452,7 @@ mod spool_writer_tests {
             source.visit(&mut |_| Ok(())).unwrap();
             let mut smaller = JsonLinesResultWriter::create(directory.path().join("small.jsonl"), expected.len()-1).unwrap();
             assert!(smaller.append_serializable(&row).is_err());
-            assert!(smaller.row_buffer.capacity() <= expected.len()-1);
+            assert!(smaller.row_buffer.capacity() < expected.len());
             assert!(smaller.finish().is_err());
         }
     }

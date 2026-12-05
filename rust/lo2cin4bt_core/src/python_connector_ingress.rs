@@ -697,10 +697,9 @@ fn validate_window_identity(value: &Value) -> IngressResult<()> {
         }
     }
     for key in fields {
-        if !object
+        if object
             .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty())
+            .and_then(Value::as_str).is_none_or(|text| text.trim().is_empty())
         {
             return Err(PythonConnectorIngressError::new(
                 "python_connector_request_coverage_missing",

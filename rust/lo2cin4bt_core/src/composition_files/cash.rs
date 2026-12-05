@@ -177,7 +177,7 @@ fn verified_cycles(
                     _=>return Err("unsupported cash corporate action".into()),
                 }
             }
-            "mark"|"accepted_order"|"cancel_requested"|"cancel_acknowledged"|"stock_borrow_fee"=>{},
+            "mark"|"accepted_order"|"cancel_requested"|"cancel_acknowledged"|"stock_borrow_fee"|"cash_interest_accrual"=>{},
             _=>return Err("unsupported cash financial event kind".into()),
         }
     }
@@ -265,7 +265,7 @@ pub(super) fn dividend_income(
                     balance=balance.checked_add(amount as i128).ok_or("receivable overflow")?;
                     if actions[action_index].0.0 < opening_ns && amount != 0 {return Err("dividend income predates source opening anchor".into());}
                     if actions[action_index].0.0 >= opening_ns {output.push(crate::composition::SourceAccountIncome {observation_index:index,
-                        dividend_income:amount as f64/10f64.powi(spec.money_scale as i32),
+                        idle_cash_interest:None, dividend_income:amount as f64/10f64.powi(spec.money_scale as i32),
                         withholding_tax:None,tax_policy:"not_modeled".into()});}
                 }
                 Some("dividend_simulated_settlement")=>{
@@ -419,6 +419,7 @@ mod tests {
 /// authenticated projection and marked positions. Realized deltas and marked
 /// unrealized amounts are source values; the resulting flows must later pass
 /// the composition core's independent NAV reconciliation.
+#[expect(clippy::too_many_arguments, reason = "Keep source, clock, units and financial proof explicit at the attribution boundary")]
 fn attribution(
     projection:&[Row],events:&[Row],valuations:&[Row],marks:&[(i64,i64)],verified:&Value,
     income:Vec<crate::composition::SourceAccountIncome>,money_scale:u32,split_proofs:&[SplitProof],opening_ns:i64,opening_atoms:i64,
@@ -527,8 +528,8 @@ fn attribution(
             let q=atom(p,"quantity_atoms")?;let unrealized=atom(p,"unrealized_atoms")?;
             let cycle=match p["cycle_id"].as_str(){Some(id)=>Some(*index.get(&(symbol.clone(),id.to_owned())).ok_or("marked cycle not in native projection")?),None=>None};
             if (q==0)!=cycle.is_none() || (q==0 && unrealized!=0){return Err("marked position/cycle differs".into());}
-            if let Some((old,old_unrealized))=previous.get(symbol) {
-                if let Some(i)=old {amounts.entry((at,*i)).or_insert([0;4])[0]-=*old_unrealized as i128;}
+            if let Some((Some(i), old_unrealized)) = previous.get(symbol) {
+                amounts.entry((at,*i)).or_insert([0;4])[0]-=*old_unrealized as i128;
             }
             if let Some(i)=cycle {amounts.entry((at,i)).or_insert([0;4])[0]+=unrealized as i128;}
             previous.insert(symbol.clone(),(cycle,unrealized));
@@ -599,7 +600,7 @@ fn single_position_views(d:&SavedSource, valuations:&[Row], events:&[Row], proje
 /// the already-verified native fill transitions and original financial order.
 #[derive(Clone,Debug)]
 struct SplitProof { event_id:String, instrument:String, cycle_id:Option<String>, time:i64, sequence:i64,
-    before:i64, basis:i64, fee_pool:i64, after:i64, credit:i64, allocated_basis:i64, allocated_fee:i64, scales:ScaleSpec }
+    basis:i64, fee_pool:i64, after:i64, credit:i64, allocated_basis:i64, allocated_fee:i64, scales:ScaleSpec }
 
 fn validate_corporate_positions(events:&[Row],projection:&[Row],scales:&BTreeMap<String,ScaleSpec>)->Result<Vec<SplitProof>,String> {
     use std::collections::HashMap;
@@ -642,7 +643,7 @@ fn validate_corporate_positions(events:&[Row],projection:&[Row],scales:&BTreeMap
                     let new_basis=basis.checked_sub(allocated_basis).ok_or("split basis overflow")?;
                     let new_fee=fee_pool.checked_sub(allocated_fee).ok_or("split fee overflow")?;
                     splits.push(SplitProof{event_id:v["event_id"].as_str().ok_or("split event id missing")?.to_owned(),instrument:symbol.to_owned(),cycle_id:cycle.clone(),
-                        time:row_atom(row,"effective_time_decimal")?,sequence:row_atom(row,"sequence_decimal")?,before:current,basis,fee_pool,after,credit,allocated_basis,allocated_fee,scales:spec});
+                        time:row_atom(row,"effective_time_decimal")?,sequence:row_atom(row,"sequence_decimal")?,basis,fee_pool,after,credit,allocated_basis,allocated_fee,scales:spec});
                     positions.insert(symbol.to_owned(),(after,new_basis,new_fee,cycle));
                 }
                 Some("dividend_simulated_settlement")=>{},
@@ -788,7 +789,23 @@ pub(super) fn load(root:&std::path::Path,d:&SavedSource,budget:&mut io::ReadBudg
     let verified=verified_cycles(d,&projection,&events,&meta.trade_summary,&d.tables["cash_execution_projection"].content_hash,&d.tables["cash_financial_events"].content_hash,&split_proofs)?;
     let marks=financial_mark_keys(&events,&valuations)?;
     let opening_ns=bars[0].open.checked_mul(1_000_000).ok_or("source opening time overflow")?;
-    let income=dividend_income(&events,&valuations,&marks,&scales,&meta.tax_policy,opening_ns)?;
+    let mut income=dividend_income(&events,&valuations,&marks,&scales,&meta.tax_policy,opening_ns)?;
+    for row in &events {
+        if io::text(row, "event_kind")? != "cash_interest_accrual" { continue; }
+        let key = (row_atom(row,"effective_time_decimal")?,row_atom(row,"sequence_decimal")?);
+        let index = marks.partition_point(|mark| *mark < key);
+        if key.0 < opening_ns || index == marks.len() { return Err("interest outside valuation intervals".into()); }
+        let event: Value = serde_json::from_str(io::text(row,"canonical_payload")?).map_err(|e|e.to_string())?;
+        let accrual: crate::idle_cash_interest::Accrual = serde_json::from_value(event["idle_cash_interest"].clone()).map_err(|e|e.to_string())?;
+        let spec = event["instrument"].as_str().and_then(|symbol| scales.get(symbol)).ok_or("interest currency scale missing")?;
+        if accrual.amount(spec.money_increment).map_err(|e|e.to_string())? != accrual.interest_atoms {
+            return Err("idle cash interest amount differs".into());
+        }
+        income.push(crate::composition::SourceAccountIncome {observation_index:index, dividend_income:0.0,
+            idle_cash_interest:Some(accrual.interest_atoms as f64 / 10f64.powi(spec.money_scale as i32)),
+            withholding_tax:None, tax_policy:"not_modeled".into()});
+    }
+    income.sort_by_key(|row| row.observation_index);
     let (attribution,closed)=attribution(&projection,&events,&valuations,&marks,&verified,income,meta.money_scale,&split_proofs,opening_ns,opening)?;
     Ok(StrategySource {identity:d.identity.clone(),weight_bps:d.weight_bps,period:SamplingPeriod::Fixed{seconds:d.period_seconds},
         valuation_currency:d.valuation_currency.clone(),cash_flow_adjusted:true,observations,closed_asset_trades:Some(closed),attribution:Some(attribution)})

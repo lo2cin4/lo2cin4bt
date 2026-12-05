@@ -215,6 +215,8 @@ fn consumes_worker_resources(command: EngineServiceCommand) -> bool {
         EngineServiceCommand::Execute
             | EngineServiceCommand::ExecuteEngineRequest
             | EngineServiceCommand::ExecuteEngineRequestBatch
+            | EngineServiceCommand::Prepare
+            | EngineServiceCommand::BindSealed
             | EngineServiceCommand::ValidateEngineRequest
     )
 }

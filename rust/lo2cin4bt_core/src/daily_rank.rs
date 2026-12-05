@@ -50,6 +50,8 @@ pub struct DailyRankAccountingInput {
     pub score: Vec<f64>,
     #[serde(default)]
     pub ascending: bool,
+    #[serde(default)]
+    pub sizing: crate::selection::RankSizing,
     pub top_n: usize,
     #[serde(default)]
     pub short_bottom_n: usize,
@@ -71,6 +73,8 @@ pub struct DailyRankAccountingInput {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DailyRankBatchCandidateInput {
+    #[serde(default)]
+    pub adjustment: crate::rebalance_policy::RebalancePolicy,
     pub candidate_id: String,
     #[serde(default)]
     pub resolved_params: BTreeMap<String, String>,
@@ -82,6 +86,8 @@ pub struct DailyRankBatchCandidateInput {
     pub rebalance: Vec<bool>,
     #[serde(default)]
     pub ascending: bool,
+    #[serde(default)]
+    pub sizing: crate::selection::RankSizing,
     pub top_n: usize,
     #[serde(default)]
     pub short_bottom_n: usize,
@@ -313,8 +319,13 @@ fn default_long_gross_exposure() -> f64 {
 }
 
 pub fn run_daily_rank_accounting(
-    mut input: DailyRankAccountingInput,
+    input: DailyRankAccountingInput,
 ) -> Result<DailyRankAccountingSummary, DailyRankAccountingError> {
+    run_daily_rank_with_policy(input, &Default::default())
+}
+
+fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crate::rebalance_policy::RebalancePolicy)
+    -> Result<DailyRankAccountingSummary, DailyRankAccountingError> {
     materialize_rust_producer_fields(&mut input)?;
     validate_input(&input)?;
     validate_accounting_config(&input.config)?;
@@ -326,6 +337,7 @@ pub fn run_daily_rank_accounting(
         eligible: input.eligible.clone(),
         score: input.score.clone(),
         ascending: input.ascending,
+        sizing: input.sizing.clone(),
         top_n: input.top_n,
         short_bottom_n: input.short_bottom_n,
         long_gross_exposure: input.long_gross_exposure,
@@ -527,7 +539,10 @@ pub fn run_daily_rank_accounting(
                 });
             }
         }
-        let target_map = vector_weights_to_map(&input.symbols, &selected_target_weights);
+        let mut target_map = vector_weights_to_map(&input.symbols, &selected_target_weights);
+        if is_rebalance && !maintenance_liquidation {
+            policy.blend(&before_map, &mut target_map);
+        }
         let (adjusted_map, mut row_risk_events) =
             if risk_control.is_shadow() && risk_control.recovery_armed() && is_rebalance {
                 let recovery_target = risk_control.recovery_target();
@@ -826,7 +841,7 @@ pub fn run_daily_rank_accounting_batch(
             ));
         }
         let candidate_id = candidate.candidate_id;
-        let summary = run_daily_rank_accounting(DailyRankAccountingInput {
+        let summary = run_daily_rank_with_policy(DailyRankAccountingInput {
             config: input.config.clone(),
             dates: input.dates.clone(),
             symbols: input.symbols.clone(),
@@ -838,6 +853,7 @@ pub fn run_daily_rank_accounting_batch(
             eligible: candidate.eligible,
             score: candidate.score,
             ascending: candidate.ascending,
+            sizing: candidate.sizing.clone(),
             top_n: candidate.top_n,
             short_bottom_n: candidate.short_bottom_n,
             long_gross_exposure: candidate.long_gross_exposure,
@@ -847,7 +863,7 @@ pub fn run_daily_rank_accounting_batch(
             eligible_rule: candidate.eligible_rule,
             rank_by: candidate.rank_by,
             target_change: candidate.target_change,
-        })?;
+        }, &candidate.adjustment)?;
         if export_artifacts {
             full_summaries.push((candidate_id.clone(), summary.clone()));
         }
@@ -1146,6 +1162,7 @@ fn materialize_rust_producer_fields(
             eligible: input.eligible.clone(),
             score: input.score.clone(),
             ascending: input.ascending,
+            sizing: input.sizing.clone(),
             top_n: input.top_n,
             short_bottom_n: input.short_bottom_n,
             long_gross_exposure: input.long_gross_exposure,
@@ -1187,6 +1204,7 @@ pub(crate) fn compute_feature_fields(
     compute_feature_fields_with_market_fields(close, &BTreeMap::new(), rows, cols, feature_specs)
 }
 
+#[cfg(test)]
 pub(crate) fn compute_feature_fields_with_market_fields(
     close: &[f64],
     market_fields: &BTreeMap<String, Vec<f64>>,
@@ -1841,6 +1859,7 @@ mod tests {
             eligible: vec![true],
             score: vec![1.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -1873,6 +1892,7 @@ mod tests {
             eligible: vec![true, true],
             score: vec![1.0, 1.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -1905,6 +1925,7 @@ mod tests {
             eligible: vec![true, true, true, true, true, true],
             score: vec![100.0, 90.0, 80.0, 110.0, 95.0, 70.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 2,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -1950,6 +1971,7 @@ mod tests {
             eligible: vec![true; 4],
             score: vec![1.0; 4],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -1995,6 +2017,7 @@ mod tests {
             eligible: vec![true, true, true],
             score: vec![100.0, 90.0, 80.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 3,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -2033,6 +2056,7 @@ mod tests {
             eligible: vec![true; 4],
             score: vec![1.0; 4],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -2077,6 +2101,7 @@ mod tests {
             eligible: vec![true; 4],
             score: vec![1.0; 4],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -2120,6 +2145,7 @@ mod tests {
             eligible: Vec::new(),
             score: Vec::new(),
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -2508,6 +2534,7 @@ mod tests {
             eligible: vec![true; 8],
             score: vec![4.0, 1.0, 5.0, 2.0, 1.0, 6.0, 0.0, 7.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -2576,6 +2603,7 @@ mod tests {
             eligible: vec![true; 6],
             score: vec![2.0, 1.0, 2.0, 1.0, 2.0, 1.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 0,
             long_gross_exposure: 1.0,
@@ -2626,6 +2654,7 @@ mod tests {
             eligible: vec![true; 4],
             score: vec![2.0, 1.0, 2.0, 1.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 1,
             long_gross_exposure: 0.5,
@@ -2693,6 +2722,7 @@ mod tests {
             eligible: vec![true; 8],
             score: vec![2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0],
             ascending: false,
+            sizing: Default::default(),
             top_n: 1,
             short_bottom_n: 1,
             long_gross_exposure: 0.5,

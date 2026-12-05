@@ -142,16 +142,19 @@ pub(crate) fn validate_valuation_pnl_with_visitor(
     view: LedgerTableView<'_>, curve_count: usize,
     visit: impl FnOnce(&mut dyn FnMut(&BTreeMap<String, Value>) -> Result<(), LedgerError>) -> Result<(), LedgerError>,
 ) -> Result<(), LedgerError> {
-    validate_valuation_pnl_sources_with_visitor(view.sources().view(),curve_count,visit)
+    let sources = view.sources();
+    let ledger = sources.view();
+    validate_ledger_sources(ledger)?;
+    reconcile_validated_ledger_nav(ledger, curve_count, visit)
 }
 
-pub(crate) fn validate_valuation_pnl_sources_with_visitor(
+/// Caller has already validated the complete ledger.
+pub(crate) fn reconcile_validated_ledger_nav(
     view: LedgerSourceView<'_>, curve_count: usize,
     visit: impl FnOnce(&mut dyn FnMut(&BTreeMap<String, Value>) -> Result<(), LedgerError>) -> Result<(), LedgerError>,
 ) -> Result<(), LedgerError> {
     use super::validation::{count, number, text};
     let Some(rows) = view.pnl else { return Err(fail("missing valuation P&L ledger")); };
-    validate_ledger_sources(view)?;
     let summary = &view.summary[0];
     if count(summary, "Valuation_count")? != curve_count {
         return Err(fail("attribution/NAV valuation count mismatch"));

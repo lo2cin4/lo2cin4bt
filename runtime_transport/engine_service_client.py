@@ -314,7 +314,7 @@ class EngineServiceClient:
         response_queue: queue.Queue[Dict[str, Any]] = queue.Queue()
         self._register_pending(
             process, resolved_request_id, response_queue,
-            worker=command in {"execute", "execute_engine_request", "execute_engine_request_batch", "validate_engine_request"},
+            worker=command in {"execute", "execute_engine_request", "execute_engine_request_batch", "validate_engine_request", "prepare", "bind_sealed"},
         )
 
         envelope = {
@@ -415,6 +415,10 @@ class EngineServiceClient:
                 if status == "error":
                     raw_error = response.get("error")
                     error = raw_error if isinstance(raw_error, dict) else {}
+                    context = dict(workload_context or {})
+                    result = response.get("result")
+                    if isinstance(result, dict) and isinstance(result.get("diagnostics"), list):
+                        context["diagnostics"] = result["diagnostics"]
                     raise EngineServiceError(
                         str(error.get("code") or "operation_failed"),
                         str(
@@ -422,7 +426,7 @@ class EngineServiceClient:
                             or "Rust engine service operation failed"
                         ),
                         retryable=bool(error.get("retryable")),
-                        context=workload_context,
+                        context=context,
                     )
                 if status not in {"ok", "shutting_down"}:
                     raise RuntimeError(f"unknown Rust engine service status: {status}")
@@ -572,14 +576,12 @@ class EngineServiceClient:
         stdout = process.stdout
         if stdout is None:
             return
-        invalid_frame = False
         try:
             for line in stdout:
                 decode_started = time.perf_counter()
                 try:
                     response = json.loads(line)
                 except json.JSONDecodeError:
-                    invalid_frame = True
                     self._fail_pending(
                         process,
                         "invalid_service_response",
@@ -587,7 +589,6 @@ class EngineServiceClient:
                     )
                     break
                 if not isinstance(response, dict):
-                    invalid_frame = True
                     self._fail_pending(
                         process,
                         "invalid_service_response",
@@ -611,14 +612,15 @@ class EngineServiceClient:
                 if target is not None and target[0] is process:
                     target[1].put(response)
         finally:
-            self._fail_pending(process, "service_exited", "Rust engine service exited")
-            with self._lifecycle_lock:
-                if self._process is process:
-                    self._process = None
-            if invalid_frame and process.poll() is None:
+            try:
                 self._terminate_process(process)
-            elif process.poll() is not None:
-                _close_process_pipes(process)
+            finally:
+                # Readiness can be waiting while start() owns the lifecycle lock.
+                self._fail_pending(process, "service_exited", "Rust engine service exited")
+                with self._lifecycle_lock:
+                    if self._process is process:
+                        self._process = None
+
 
     def _stderr_loop(self, stderr: Any, startup_stderr: deque[str] | None = None) -> None:
         try:

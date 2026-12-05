@@ -174,7 +174,7 @@ pub fn append_sink_full_page(
                     payload: verified.event.sequence_decimal,
                 });
             }
-            let event_order = ordinal_base.checked_add(index as u64 + 1).ok_or_else(|| {
+            let event_order = ordinal_base.checked_add(index as u64 + 1).ok_or({
                 SinkAdapterError::Writer(WriterError::Poisoned {
                     stage: "event_order",
                 })
@@ -300,6 +300,7 @@ pub struct CashValuationSeriesArtifact {
 
 /// Publish exact valuation rows independently of the locked financial-event v1
 /// artifact. The manifest binds the series to the sealed run and input.
+#[expect(clippy::too_many_arguments, reason = "Keep the independent evidence and economic identity inputs explicit at the artifact boundary")]
 pub fn write_cash_valuation_series(
     run_root: &Path,
     run_id: &str,
@@ -1326,6 +1327,7 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 }
 
 /// Bounded display projection of the same committed reducer events. Canonical event bytes never change.
+#[expect(clippy::too_many_arguments, reason = "Keep the independent evidence and economic identity inputs explicit at the artifact boundary")]
 pub fn write_cash_execution_projection(
     source: &crate::cash_event_sink::CashEventSink,
     published_root: &Path,
@@ -1555,7 +1557,6 @@ pub fn write_cash_execution_projection(
     for active in active_by_instrument.values() {
         emit("open_cycle", active)?;
     }
-    drop(emit);
     if !available {
         return Ok(json!({"available":false,"reason":"original_reducer_projection_unavailable"}));
     }

@@ -23,7 +23,7 @@ fn context() -> CanonicalContext {
 
 fn event(sequence: u64) -> CashFinancialEventV1 {
     let id = format!("memory-event-{sequence}");
-    CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, cash_budget_limit_atoms: None, order_metadata: None,
+    CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, idle_cash_interest: None, cash_budget_limit_atoms: None, order_metadata: None,
         schema: cash_event_sink::CANONICAL_SCHEMA.into(),
         scope_key: "memory-baseline".into(),
         domain_key: format!("memory-baseline:event:{id}"),

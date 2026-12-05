@@ -219,15 +219,14 @@ impl<'a> RoleAnalysis<'a> {
         let mut fields = BTreeSet::new();
         let mut previous = BTreeSet::new();
         condition.collect_dependency_references(&mut fields, &mut previous);
-        if fields.is_empty() && !condition_is_pure_calendar(condition) && !condition.is_null() {
-            if !condition
+        if fields.is_empty() && !condition_is_pure_calendar(condition) && !condition.is_null()
+            && !condition
                 .as_object()
                 .is_some_and(|object| object.is_empty())
             {
                 self.unsupported(root_path, "opaque condition has no typed field roots");
                 return;
             }
-        }
         let Some(plan) = self.plan.as_ref() else {
             self.unsupported(root_path, "static dependency plan is unavailable");
             return;
@@ -321,7 +320,7 @@ impl<'a> RoleAnalysis<'a> {
             for (index, action) in actions.iter().enumerate() {
                 let path = format!("simulation.fill_model.actions[{index}].price");
                 match action.get("price").and_then(Value::as_str) {
-                    Some(price) if execution_fields().iter().any(|field| *field == price) => {
+                    Some(price) if execution_fields().contains(&price) => {
                         self.record_raw(&path, price, "timeline action consumes execution price");
                     }
                     Some(price) => {

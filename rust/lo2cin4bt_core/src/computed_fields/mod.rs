@@ -1,3 +1,4 @@
+pub(crate) mod availability;
 mod history_storage;
 pub(crate) use history_storage::{NumericHistory, RowHistory, StoredField};
 mod cross_section;
@@ -64,6 +65,8 @@ pub struct ComputedFieldSpec {
     pub close_source: Option<String>,
     #[serde(default)]
     pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<String>,
     #[serde(default)]
     pub sampling: Option<String>,
     #[serde(default)]
@@ -111,6 +114,10 @@ pub(crate) fn materialize_computed_field_specs(
             let op = string_field(value, "op")?.ok_or_else(|| {
                 ComputedFieldError::InvalidParameter("computed field op is required".to_string())
             })?;
+            let smoothing = string_field(value, "smoothing")?;
+            if smoothing.as_ref().is_some_and(|s| op != "indicator.rsi" || !matches!(s.as_str(), "simple" | "wilder")) {
+                return Err(ComputedFieldError::InvalidParameter("indicator.rsi smoothing requires simple or wilder".into()));
+            }
             let evaluation_domain = value
                 .get("evaluation_domain")
                 .map(|domain| {
@@ -132,13 +139,18 @@ pub(crate) fn materialize_computed_field_specs(
                         })
                 })
                 .transpose()?;
+            let (period, sampling) = if op == "return.period_to_date" {
+                (None, string_field(value, "period")?)
+            } else {
+                (resolved_usize_field(value, "period", parameters, true)?, string_field(value, "sampling")?)
+            };
             Ok(ComputedFieldSpec {
                 name,
                 op,
                 source: string_field(value, "source")?,
                 right_source: string_field(value, "right_source")?,
                 value: resolved_f64_field(value, "value", parameters)?,
-                period: resolved_usize_field(value, "period", parameters, true)?,
+                period,
                 fastperiod: resolved_usize_field(value, "fastperiod", parameters, true)?,
                 slowperiod: resolved_usize_field(value, "slowperiod", parameters, true)?,
                 signalperiod: resolved_usize_field(value, "signalperiod", parameters, true)?,
@@ -151,7 +163,8 @@ pub(crate) fn materialize_computed_field_specs(
                 low_source: string_field(value, "low_source")?.or(string_field(value, "low")?),
                 close_source: string_field(value, "close_source")?,
                 method: string_field(value, "method")?.or(string_field(value, "average")?),
-                sampling: string_field(value, "sampling")?,
+                smoothing,
+                sampling,
                 start_lag: resolved_usize_field(value, "start_lag", parameters, true)?,
                 end_lag: resolved_usize_field(value, "end_lag", parameters, false)?,
                 lower: resolved_f64_field(value, "lower", parameters)?,
@@ -319,25 +332,6 @@ impl FieldStorage for StoredField {
     }
 }
 
-pub(crate) fn prepare_computed_fields_backed<F: FieldStorage>(
-    close: &[f64],
-    market_fields: &BTreeMap<String, F>,
-    dates: &DateView<'_>,
-    rows: usize,
-    cols: usize,
-    specs: &[ComputedFieldSpec],
-) -> Result<PreparedComputedFields, ComputedFieldError> {
-    prepare_computed_fields_backed_with_calendars(
-        close,
-        market_fields,
-        dates,
-        rows,
-        cols,
-        specs,
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_computed_fields_backed_with_calendars<F: FieldStorage>(
     close: &[f64],
@@ -414,7 +408,7 @@ pub(crate) fn prepare_computed_fields_backed_with_calendars<F: FieldStorage>(
             )));
         }
         let op = spec.op.trim().to_lowercase();
-        let values = if op.starts_with("indicator.") || op.starts_with("rolling.") {
+        let values = if op == "return.period_to_date" || op.starts_with("indicator.") || op.starts_with("rolling.") {
             indicators::compute(&op, spec, &fields, dates, rows, cols, asset_calendars)?
         } else if op.starts_with("math.") {
             math::compute(&op, spec, &fields, expected_len)?
@@ -435,6 +429,7 @@ pub(crate) fn prepare_computed_fields_backed_with_calendars<F: FieldStorage>(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_computed_fields(
     close: &[f64],
     market_fields: &BTreeMap<String, Vec<f64>>,
@@ -556,6 +551,25 @@ pub(crate) fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn period_clock_includes_delayed_base_even_when_current_price_is_already_available() {
+        use super::{availability::derived_clocks, ComputedFieldSpec};
+        use crate::exchange_calendar::{ExchangeCalendar, ExchangeCalendarId};
+        use std::collections::BTreeMap;
+
+        let spec: ComputedFieldSpec = serde_json::from_value(serde_json::json!({
+            "name": "mtd", "op": "return.period_to_date", "source": "close", "sampling": "month"
+        })).unwrap();
+        let dates = ["2024-06-28", "2024-07-01", "2024-07-02"].map(str::to_owned);
+        let calendar = ExchangeCalendar::new(ExchangeCalendarId::Xnys);
+        for (base, expected) in [(Some(103), Some(103)), (Some(60), Some(80)), (None, None)] {
+            let input = BTreeMap::from([("close".to_owned(), vec![base, Some(70), Some(80)])]);
+            let out = derived_clocks(input, &dates, std::slice::from_ref(&spec),
+                &BTreeMap::new(), 1, Some(std::slice::from_ref(&calendar))).unwrap();
+            assert_eq!(out["mtd"][2], expected);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -598,6 +612,38 @@ mod tests {
             source: Some(source.to_string()),
             ..ComputedFieldSpec::default()
         }
+    }
+
+    #[test]
+    fn recursive_rsi_clock_keeps_seed_and_restarts_after_missing_prices() {
+        let prices = [1., 2., 3., 4., f64::NAN, 5., 6., 7.];
+        let dates: Vec<_> = (1..=8).map(|d| format!("2024-01-{d:02}")).collect();
+        let mut rsi = spec("oscillator", "indicator.rsi", "close");
+        rsi.period = Some(2);
+        rsi.smoothing = Some("wilder".into());
+        let specs = [rsi];
+        let fields = compute_fields(&prices, &BTreeMap::new(), &dates, 8, 1, &specs).unwrap();
+        for (seed, expected) in [(Some(99), Some(99)), (None, None)] {
+            let raw = vec![seed, Some(2), Some(3), Some(4), None, Some(6), Some(7), Some(8)];
+            let clocks = super::availability::derived_clocks(
+                BTreeMap::from([("close".into(), raw)]), &dates, &specs, &fields, 1, None,
+            ).unwrap();
+            assert_eq!(clocks["oscillator"], [None, None, expected, expected, None, None, None, Some(8)]);
+        }
+    }
+
+    #[test]
+    fn one_change_rsi_drops_zero_weight_history_from_clock() {
+        let dates = ["2024-01-02", "2024-01-03", "2024-01-04"].map(str::to_owned);
+        let mut rsi = spec("rsi", "indicator.rsi", "close");
+        rsi.period = Some(1);
+        rsi.smoothing = Some("wilder".into());
+        let specs = [rsi];
+        let fields = compute_fields(&[1., 2., 1.], &BTreeMap::new(), &dates, 3, 1, &specs).unwrap();
+        let clocks = super::availability::derived_clocks(
+            BTreeMap::from([("close".into(), vec![None, Some(2), Some(3)])]), &dates, &specs, &fields, 1, None,
+        ).unwrap();
+        assert_eq!(clocks["rsi"], [None, None, Some(3)]);
     }
 
     #[test]

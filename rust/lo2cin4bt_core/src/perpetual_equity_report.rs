@@ -140,6 +140,22 @@ pub struct RecoverySegment {
     pub status: &'static str,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct MaximumDrawdownSegment {
+    pub peak_row_index: usize,
+    pub first_underwater_row_index: usize,
+    pub trough_row_index: usize,
+    pub recovery_row_index: Option<usize>,
+    pub peak_time_ns: String,
+    pub trough_time_ns: String,
+    pub recovery_time_ns: Option<String>,
+    pub observed_until_time_ns: String,
+    pub duration_ns: String,
+    /// Signed fraction equal to statistics.maximum_drawdown, e.g. -0.166 means 16.6% below peak.
+    pub drawdown: f64,
+    pub status: &'static str,
+}
+
 #[derive(Debug, Serialize)]
 pub struct EquityPoint {
     pub row_index: usize,
@@ -195,6 +211,7 @@ pub struct EquityReport {
     pub statistics: Option<EquityStatistics>,
     pub months: Vec<PeriodReturn>,
     pub years: Vec<PeriodReturn>,
+    pub maximum_drawdown_segment: Option<MaximumDrawdownSegment>,
     pub recovery_segments: Vec<RecoverySegment>,
     pub recovery_segments_omitted_count: usize,
     pub display_points: Vec<EquityPoint>,
@@ -361,12 +378,13 @@ pub fn project_perpetual_equity_report(input: EquityReportInput) -> Result<Equit
         source_hash: input.source_hash, scope: "candidate", currency: input.currency, money_scale: input.money_scale,
         available: false, reason: None, capability_status: "unavailable",
         valuation_row_count: input.valuations.as_ref().map_or(0, Vec::len), statistics: None,
-        months: vec![], years: vec![], recovery_segments: vec![], recovery_segments_omitted_count: 0, display_points: vec![],
+        months: vec![], years: vec![], maximum_drawdown_segment: None, recovery_segments: vec![], recovery_segments_omitted_count: 0, display_points: vec![],
         definitions: BTreeMap::from([
             ("ordering", "native row order; equal observation timestamps retained"),
             ("anchor", "unique first opening_equity_anchor; denominator and initial peak only, excluded from session groups"),
             ("drawdown", "equity / running positive peak - 1; signed fraction; all saved rows used"),
             ("maximum_drawdown", "minimum signed drawdown over all rows with positive running peak"),
+            ("maximum_drawdown_segment", "complete peak-to-recovery (or observed end) underwater episode containing the deepest negative drawdown across all native rows; ties retain the earlier episode; null when no negative drawdown occurred"),
             ("average_drawdown", "arithmetic mean of the deepest signed drawdown in each observed underwater episode, including open episodes; zero if none; all native rows, not display points"),
             ("recovery_factor", "observed full-range simple return divided by absolute maximum negative drawdown; not annualized Calmar"),
             ("recovered_duration_percentiles", "all recovered peak-to-recovery nanosecond durations, excluding open segments; sorted nearest-rank ceil(p*N), p=0.75/0.90; never the retained display sample"),
@@ -416,9 +434,11 @@ pub fn project_perpetual_equity_report(input: EquityReportInput) -> Result<Equit
     report.observation_risk = observation_risk(&times, &values);
     let mut peak = values[0];
     let mut peak_index = 0;
-    let mut underwater: Option<(usize, usize)> = None;
+    // (peak_row, first_underwater_row, episode_trough_row, episode_trough_drawdown)
+    let mut underwater: Option<(usize, usize, usize, f64)> = None;
     let mut deepest = None;
     let mut minimum = None::<f64>;
+    let mut max_dd_segment: Option<MaximumDrawdownSegment> = None;
     let mut all_points = Vec::with_capacity(rows.len());
     let mut longest = 0i128;
     let mut recovered = 0;
@@ -431,12 +451,32 @@ pub fn project_perpetual_equity_report(input: EquityReportInput) -> Result<Equit
     for (index, row) in rows.iter().enumerate() {
         let value = values[index];
         if peak > 0 && value >= peak {
-            if let Some((peak_row, first_underwater)) = underwater.take() {
+            if let Some((peak_row, first_underwater, ep_trough_row, ep_trough_dd)) =
+                underwater.take()
+            {
                 let duration = i128::from(times[index]) - i128::from(times[peak_row]);
                 longest = longest.max(duration);
                 recovered += 1;
                 recovered_durations.push(duration);
                 segment_count += 1;
+                if max_dd_segment
+                    .as_ref()
+                    .is_none_or(|prior| ep_trough_dd < prior.drawdown)
+                {
+                    max_dd_segment = Some(MaximumDrawdownSegment {
+                        peak_row_index: peak_row,
+                        first_underwater_row_index: first_underwater,
+                        trough_row_index: ep_trough_row,
+                        recovery_row_index: Some(index),
+                        peak_time_ns: rows[peak_row].observation_time_ns.clone(),
+                        trough_time_ns: rows[ep_trough_row].observation_time_ns.clone(),
+                        recovery_time_ns: Some(row.observation_time_ns.clone()),
+                        observed_until_time_ns: row.observation_time_ns.clone(),
+                        duration_ns: duration.to_string(),
+                        drawdown: ep_trough_dd,
+                        status: "recovered",
+                    });
+                }
                 retain_recovery(
                     &mut retained_segments,
                     duration,
@@ -452,8 +492,19 @@ pub fn project_perpetual_equity_report(input: EquityReportInput) -> Result<Equit
                     },
                 );
             }
-        } else if peak > 0 && underwater.is_none() {
-            underwater = Some((peak_index, index));
+        } else if peak > 0 {
+            let dd = simple_return(value, peak).unwrap_or(0.0);
+            match &mut underwater {
+                None => {
+                    underwater = Some((peak_index, index, index, dd));
+                }
+                Some((_, _, ep_trough_row, ep_trough_dd)) => {
+                    if dd < *ep_trough_dd {
+                        *ep_trough_row = index;
+                        *ep_trough_dd = dd;
+                    }
+                }
+            }
         }
         if value >= peak {
             peak = value;
@@ -483,11 +534,29 @@ pub fn project_perpetual_equity_report(input: EquityReportInput) -> Result<Equit
             drawdown_reason: (peak <= 0).then_some("non_positive_running_peak"),
         });
     }
-    if let Some((peak_row, first_underwater)) = underwater {
+    if let Some((peak_row, first_underwater, ep_trough_row, ep_trough_dd)) = underwater {
         let last = rows.len() - 1;
         let duration = i128::from(times[last]) - i128::from(times[peak_row]);
         longest = longest.max(duration);
         segment_count += 1;
+        if max_dd_segment
+            .as_ref()
+            .is_none_or(|prior| ep_trough_dd < prior.drawdown)
+        {
+            max_dd_segment = Some(MaximumDrawdownSegment {
+                peak_row_index: peak_row,
+                first_underwater_row_index: first_underwater,
+                trough_row_index: ep_trough_row,
+                recovery_row_index: None,
+                peak_time_ns: rows[peak_row].observation_time_ns.clone(),
+                trough_time_ns: rows[ep_trough_row].observation_time_ns.clone(),
+                recovery_time_ns: None,
+                observed_until_time_ns: rows[last].observation_time_ns.clone(),
+                duration_ns: duration.to_string(),
+                drawdown: ep_trough_dd,
+                status: "open",
+            });
+        }
         retain_recovery(
             &mut retained_segments,
             duration,
@@ -540,6 +609,7 @@ pub fn project_perpetual_equity_report(input: EquityReportInput) -> Result<Equit
         longest_observed_duration_ns: longest.to_string(),
     });
     retained_segments.sort_by_key(|(_, segment)| segment.peak_row_index);
+    report.maximum_drawdown_segment = max_dd_segment;
     report.recovery_segments = retained_segments
         .into_iter()
         .map(|(_, segment)| segment)
@@ -745,6 +815,120 @@ mod tests {
         assert_eq!(stats.recovery_factor_reason, Some("no_negative_drawdown"));
         assert_eq!(stats.recovered_duration_p75_ns, None);
         assert_eq!(stats.recovery_percentile_reason, Some("no_recovered_segments"));
+        assert!(report.maximum_drawdown_segment.is_none());
+    }
+
+    #[test]
+    fn maximum_drawdown_segment_selects_deeper_later_episode_over_longer_earlier_episode() {
+        // Episode 1 (rows 1..=3): -10% shallow, long duration 1000ns (t=10 -> t=1010)
+        // Episode 2 (rows 3..=6): -25% deeper, short duration 20ns (t=1010 -> t=1030)
+        let report = project_perpetual_equity_report(fixture(&[
+            ("0", "2020-01-01", true, "1000"),
+            ("10", "2020-01-02", false, "1000"),
+            ("500", "2021-01-02", false, "900"),
+            ("1010", "2022-01-02", false, "1000"),
+            ("1015", "2022-01-03", false, "850"),
+            ("1020", "2022-01-04", false, "750"),
+            ("1030", "2022-01-05", false, "1000"),
+        ]))
+        .unwrap();
+        let stats = report.statistics.as_ref().unwrap();
+        assert_eq!(stats.maximum_drawdown, Some(-0.25));
+        assert_eq!(stats.deepest_drawdown_row_index, Some(5));
+        assert_eq!(stats.longest_observed_duration_ns, "1000");
+        let seg = report
+            .maximum_drawdown_segment
+            .as_ref()
+            .expect("maximum_drawdown_segment present");
+        assert_eq!(seg.peak_row_index, 3);
+        assert_eq!(seg.first_underwater_row_index, 4);
+        assert_eq!(seg.trough_row_index, 5);
+        assert_eq!(seg.recovery_row_index, Some(6));
+        assert_eq!(seg.peak_time_ns, "1010");
+        assert_eq!(seg.trough_time_ns, "1020");
+        assert_eq!(seg.recovery_time_ns.as_deref(), Some("1030"));
+        assert_eq!(seg.observed_until_time_ns, "1030");
+        assert_eq!(seg.duration_ns, "20");
+        assert_eq!(seg.drawdown, -0.25);
+        assert_eq!(seg.status, "recovered");
+    }
+
+    #[test]
+    fn maximum_drawdown_segment_survives_when_evicted_from_top_20_longest_segments_and_handles_open() {
+        // 25 long shallow episodes (-10%, duration 100ns each) + 1 short deeper episode (-40%, duration 2ns).
+        // The short deeper episode is NOT in the 20 longest recovery_segments, yet maximum_drawdown_segment retains it.
+        let mut input = fixture(&[("0", "2020-01-01", true, "100")]);
+        let rows = input.valuations.as_mut().unwrap();
+        let mut time: i64 = 0;
+        for _ in 0..25 {
+            rows.push(ValuationRow {
+                observation_time_ns: (time + 50).to_string(),
+                session_label: "2020-01-02".into(),
+                opening_equity_anchor: false,
+                equity_atoms: "90".into(),
+            });
+            time += 100;
+            rows.push(ValuationRow {
+                observation_time_ns: time.to_string(),
+                session_label: "2020-01-02".into(),
+                opening_equity_anchor: false,
+                equity_atoms: "100".into(),
+            });
+        }
+        let deep_peak_row = rows.len() - 1;
+        let deep_peak_time = time;
+        rows.push(ValuationRow {
+            observation_time_ns: (time + 1).to_string(),
+            session_label: "2020-01-03".into(),
+            opening_equity_anchor: false,
+            equity_atoms: "60".into(),
+        });
+        rows.push(ValuationRow {
+            observation_time_ns: (time + 2).to_string(),
+            session_label: "2020-01-03".into(),
+            opening_equity_anchor: false,
+            equity_atoms: "100".into(),
+        });
+        let report = project_perpetual_equity_report(input.clone()).unwrap();
+        assert_eq!(report.recovery_segments.len(), 20);
+        assert!(report
+            .recovery_segments
+            .iter()
+            .all(|s| s.peak_row_index != deep_peak_row));
+        let seg = report.maximum_drawdown_segment.as_ref().unwrap();
+        assert_eq!(seg.peak_row_index, deep_peak_row);
+        assert_eq!(seg.trough_row_index, deep_peak_row + 1);
+        assert_eq!(seg.recovery_row_index, Some(deep_peak_row + 2));
+        assert_eq!(seg.peak_time_ns, deep_peak_time.to_string());
+        assert_eq!(seg.duration_ns, "2");
+        assert_eq!(seg.drawdown, -0.4);
+        assert_eq!(seg.status, "recovered");
+
+        // Now add an even deeper unrecovered (open) episode at the end (-50%).
+        let open_rows = input.valuations.as_mut().unwrap();
+        let open_peak_row = open_rows.len() - 1;
+        open_rows.push(ValuationRow {
+            observation_time_ns: (time + 3).to_string(),
+            session_label: "2020-01-04".into(),
+            opening_equity_anchor: false,
+            equity_atoms: "50".into(),
+        });
+        open_rows.push(ValuationRow {
+            observation_time_ns: (time + 10).to_string(),
+            session_label: "2020-01-05".into(),
+            opening_equity_anchor: false,
+            equity_atoms: "75".into(),
+        });
+        let open_report = project_perpetual_equity_report(input).unwrap();
+        let open_seg = open_report.maximum_drawdown_segment.as_ref().unwrap();
+        assert_eq!(open_seg.peak_row_index, open_peak_row);
+        assert_eq!(open_seg.trough_row_index, open_peak_row + 1);
+        assert_eq!(open_seg.recovery_row_index, None);
+        assert_eq!(open_seg.recovery_time_ns, None);
+        assert_eq!(open_seg.observed_until_time_ns, (time + 10).to_string());
+        assert_eq!(open_seg.duration_ns, "8");
+        assert_eq!(open_seg.drawdown, -0.5);
+        assert_eq!(open_seg.status, "open");
     }
 
     #[test]

@@ -369,9 +369,9 @@ pub(crate) fn run_timeline_accounting_with_control(
         checkpoints,
         days: daily_events.len(),
         active_rebalances,
-        average_turnover: average_turnover,
-        average_gross_exposure: average_gross_exposure,
-        intraday_max_drawdown: intraday_max_drawdown,
+        average_turnover,
+        average_gross_exposure,
+        intraday_max_drawdown,
         events,
         daily_events,
         risk_gate_events,
@@ -465,7 +465,7 @@ fn build_execution_equity_rows(
         row.insert("Selected_count".to_string(), json!(event.active_positions));
         row.insert("Gross_exposure".to_string(), json!(event.gross_exposure));
         row.insert("Cash_weight".to_string(), json!(event.cash_weight));
-        crate::artifact_tables::append_actual_position(&mut row, &event.target_weights, &assets);
+        crate::artifact_tables::append_actual_position(&mut row, &event.target_weights, assets);
         if rows.last().and_then(|prior| prior.get("Time")) == row.get("Time") {
             rows.pop();
         }
@@ -2290,6 +2290,7 @@ pub(crate) struct TimelineKernelSummary {
     pub ledger:crate::trade_ledger::LedgerOutput,
     pub config:std::sync::Arc<TimelineAccountingConfig>,
 }
+#[cfg(test)]
 pub(crate) fn run_timeline_kernel_with_sink(
     input:TimelineAccountingInput, canceled:&dyn Fn()->bool, progress:&dyn Fn(&str,usize),
     sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,
@@ -2846,6 +2847,7 @@ mod kernel_spool_tests {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
 fn emit_materialized_batch(
     rows:Vec<BTreeMap<String,Value>>, source_rows:usize, operation:&str,
     collapse_same_time:bool, canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),

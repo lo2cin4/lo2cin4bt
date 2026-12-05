@@ -8,7 +8,7 @@
 
 use crate::bar_aggregation::parse_utc_nanos;
 use crate::computed_fields::{
-    materialize_computed_field_specs, prepare_computed_fields_backed, ComputedFieldSpec, DateView,
+    materialize_computed_field_specs, prepare_computed_fields_backed_with_calendars, ComputedFieldSpec, DateView,
     NumericHistory, RowHistory, StoredField,
 };
 use crate::engine_request::EvaluationStartModeV1;
@@ -22,7 +22,7 @@ use crate::engine_request::{
     MarketDataTimestampSemanticsV2,
 };
 use crate::engine_runtime::{
-    evaluation_seed_context, EffectiveScoringContextV1, EvaluationSeedContext,
+    EffectiveScoringContextV1, EvaluationSeedContext,
 };
 use crate::market_data_kernel::{
     reference_is_fresh, replay_market_data_bundle_v3_with_consumer, MarketDataBundleV3,
@@ -350,6 +350,12 @@ fn validate_runtime_request_coverage(
     }
     Ok(())
 }
+pub(crate) struct WindowReferenceHistory {
+    pub(crate) clocks: BTreeMap<String, Vec<Option<i64>>>,
+    pub(crate) fields: BTreeMap<String, StoredField>,
+    pub(crate) rows: BTreeMap<String, (usize, String, i64, i64)>,
+}
+
 impl RuntimeMarketDataBundle {
     #[cfg(test)]
     pub(crate) fn from_v2(bundle: &MarketDataBundleV2) -> Self {
@@ -390,6 +396,7 @@ impl RuntimeMarketDataBundle {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_v3(
         request: &EngineRequestV2,
         manifest: &MarketDataBundleV3,
@@ -397,7 +404,7 @@ impl RuntimeMarketDataBundle {
     ) -> Result<Self, String> {
         let mut counts = RuntimeMarketDataOperationCounts::default();
         let base = Self::from_v3_base_with_counts(request, manifest, bundle_root, &mut counts)?;
-        let seed_context = evaluation_seed_context(request).map_err(|error| error.to_string())?;
+        let seed_context = crate::engine_runtime::evaluation_seed_context(request).map_err(|error| error.to_string())?;
         base.materialize_source_domain_fields_with_counts(
             request,
             seed_context.as_ref(),
@@ -450,16 +457,7 @@ impl RuntimeMarketDataBundle {
         Self::from_v3_base_for_account(request, manifest, bundle_root, counts, false, Some(control), Some(consumer))
     }
 
-    /// Account-typed preparation for the same sealed decoder. This is not an
-    /// ordinary margin/cash execution admission: those paths retain the guard.
-    /// The account attachment is verified before any strategy-readable view.
-    pub(crate) fn from_v3_perpetual_preparation(
-        request: &EngineRequestV2,
-        manifest: &MarketDataBundleV3,
-        bundle_root: &str,
-        config: crate::perpetual_account::Config,
-        control: Option<RuntimeReplayControl<'_>>,
-    ) -> Result<(Self, crate::cash_execution_matcher::AccountInputTimeline), String> {
+    pub(crate) fn verify_perpetual_account_inputs(manifest:&MarketDataBundleV3, bundle_root:&str,config:crate::perpetual_account::Config)->Result<crate::cash_execution_matcher::AccountInputTimeline,String>{
         if manifest.execution_stream.market_type
             != Some(crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual)
             || manifest.execution_stream.symbols != vec![config.identity.instrument.clone()]
@@ -471,13 +469,26 @@ impl RuntimeMarketDataBundle {
             .account_inputs
             .as_ref()
             .ok_or("perpetual preparation requires sealed account inputs")?;
-        let inputs = crate::cash_execution_matcher::AccountInputTimeline::load(
+        crate::cash_execution_matcher::AccountInputTimeline::load(
             std::path::Path::new(bundle_root),
             descriptor,
             &manifest.execution_stream.symbols,
             config,
             &manifest.seal.content_hash,
-        )?;
+        )
+    }
+
+    /// Account-typed preparation for the same sealed decoder. This is not an
+    /// ordinary margin/cash execution admission: those paths retain the guard.
+    /// The account attachment is verified before any strategy-readable view.
+    pub(crate) fn from_v3_perpetual_preparation(
+        request: &EngineRequestV2,
+        manifest: &MarketDataBundleV3,
+        bundle_root: &str,
+        config: crate::perpetual_account::Config,
+        control: Option<RuntimeReplayControl<'_>>,
+    ) -> Result<(Self, crate::cash_execution_matcher::AccountInputTimeline), String> {
+        let inputs=Self::verify_perpetual_account_inputs(manifest,bundle_root,config)?;
         let mut counts = RuntimeMarketDataOperationCounts::default();
         let bundle = Self::from_v3_base_for_account(
             request,
@@ -731,6 +742,11 @@ impl RuntimeMarketDataBundle {
 
         let projected_session_windows = if let Some(start) = sparse_prehistory_before {
             stock_margin_runtime_windows(&session_windows, &string_values(&timeline, "session_label")?, start)?
+        } else if request.data_requirements.start_policy.as_deref() == Some("common_available")
+            && execution_stream.bar_spec.unit == ContractBarUnitV1::Day
+            && execution_stream.row_key_kind == MarketDataIndexKind::SessionLabel
+        {
+            common_available_runtime_windows(&session_windows, &string_values(&timeline, "session_label")?)?
         } else { session_windows.clone() };
         let adjustment_policy = match manifest.execution_stream.price_basis {
             BarPriceBasisV1::Raw => "raw",
@@ -770,7 +786,7 @@ impl RuntimeMarketDataBundle {
 
     pub(crate) fn slice_execution_coverage_facts(&mut self, first: usize, length: usize) -> Result<(), String> {
         let facts = &self.execution_coverage_facts;
-        if facts.len() == 0 {
+        if facts.is_empty() {
             return Ok(());
         }
         let end = first.checked_add(length).ok_or("execution coverage slice overflow")?;
@@ -933,6 +949,7 @@ impl RuntimeMarketDataBundle {
         .finalize()
     }
 
+    #[cfg(test)]
     pub(crate) fn source_domain_plan_key(
         &self,
         request: &EngineRequestV2,
@@ -978,6 +995,54 @@ impl RuntimeMarketDataBundle {
             effective_context_identity,
         ))
         .map_err(|error| format!("v3 runtime source-domain plan key failed: {error}"))
+    }
+
+    /// Read original observation sessions from verified V3 tables. A scheduled close
+    /// may use information published after that destination's opening auction.
+    pub(crate) fn window_reference_histories(
+        &self, request: &EngineRequestV2, seed: Option<&EvaluationSeedContext>,
+    ) -> Result<BTreeMap<String, WindowReferenceHistory>, String> {
+        let mut histories = BTreeMap::new();
+        if request.data_requirements.external_features.is_empty() { return Ok(histories); }
+        let state = self.reference_materialization.as_ref().ok_or("event window requires sealed reference sources")?;
+        let specs = materialized_source_domain_specs(request)?;
+        for source in &state.sources {
+            let id = &source.reference.feature_id;
+            let frame = &source.frame;
+            let dates = reference_string_column(frame,"source_session_label")?;
+            let dates = dates.str().map_err(|e|e.to_string())?;
+            let ids = reference_string_column(frame,"source_row_id")?;
+            let ids = ids.str().map_err(|e|e.to_string())?;
+            let events = reference_timestamp_column(frame,"event_timestamp")?;
+            let events = events.i64().map_err(|e|e.to_string())?;
+            let available = reference_timestamp_column(frame,"available_timestamp")?;
+            let available = available.i64().map_err(|e|e.to_string())?;
+            let raw = backed_float_values(frame,"value")?;
+            let seeded = backed_source_domain_values(&raw,available,&state.projection_context,seed)?;
+            let local_specs = specs.iter().filter(|f|f.evaluation_domain.as_ref().is_some_and(|d|d.feature_id()==id)).cloned().collect::<Vec<_>>();
+            let fields = compute_reference_source_fields(&source.reference,&seeded,&seeded,dates,&local_specs)?;
+            let mut rows = BTreeMap::new();
+            let mut previous = None;
+            for row in 0..frame.height() {
+                let label = dates.get(row).ok_or("reference session missing")?;
+                let event = events.get(row).ok_or("reference observation clock missing")?;
+                let published = available.get(row).ok_or("reference availability clock missing")?;
+                if published < event || previous.is_some_and(|(date,t)|label<=date || published<t) {
+                    return Err(format!("event window requires ordered point-in-time daily reference observations: {id}"));
+                }
+                previous=Some((label,published));
+                rows.insert(label.to_owned(),(row,ids.get(row).ok_or("reference row id missing")?.to_owned(),event,published));
+            }
+            let labels = (0..frame.height()).map(|i| dates.get(i).map(str::to_owned).ok_or("reference session missing")).collect::<Result<Vec<_>,_>>()?;
+            let raw = (0..frame.height()).map(|i| available.get(i)).collect::<Vec<_>>();
+            // Source-domain computation uses the same raw series as both its ID and close.
+            let clocks = crate::computed_fields::availability::derived_clocks(
+                BTreeMap::from([(id.clone(),raw.clone()),("close".into(),raw)]), &labels, &local_specs,
+                &fields, 1, reference_calendar(&source.reference, &local_specs)?.as_ref().map(std::slice::from_ref),
+            )?;
+            histories.insert(id.clone(),WindowReferenceHistory { fields,rows,clocks });
+        }
+        Ok(histories)
     }
 
     pub(crate) fn release_reference_source_frames(&mut self) {
@@ -1895,6 +1960,7 @@ fn timestamp_strings(frame: &DataFrame, name: &str) -> Result<Vec<String>, Strin
         .collect()
 }
 
+#[cfg(test)]
 fn float_values(frame: &DataFrame, name: &str) -> Result<Vec<f64>, String> {
     frame
         .column(name)
@@ -1970,6 +2036,71 @@ fn stock_margin_runtime_windows(windows: &[MarketDataSessionWindowV2], labels: &
     Ok(projected)
 }
 
+fn common_available_runtime_windows(
+    windows: &[MarketDataSessionWindowV2],
+    labels: &[String],
+) -> Result<Vec<MarketDataSessionWindowV2>, String> {
+    let Some(first_label) = labels.first().map(String::as_str) else {
+        return Err("v3 runtime execution_timeline is empty".into());
+    };
+    let projected: Vec<MarketDataSessionWindowV2> = windows
+        .iter()
+        .filter(|window| window.session_label.as_str() >= first_label)
+        .cloned()
+        .collect();
+    if projected.len() != labels.len()
+        || !projected
+            .iter()
+            .map(|window| window.session_label.as_str())
+            .eq(labels.iter().map(String::as_str))
+    {
+        return Ok(windows.to_vec());
+    }
+    Ok(projected)
+}
+
+#[cfg(test)]
+mod common_available_runtime_windows_tests {
+    use super::*;
+
+    fn sw(label: &str) -> MarketDataSessionWindowV2 {
+        MarketDataSessionWindowV2 {
+            session_label: label.to_string(),
+            open_timestamp: format!("{label}T14:30:00Z"),
+            close_timestamp: format!("{label}T21:00:00Z"),
+        }
+    }
+
+    #[test]
+    fn trims_only_leading_pre_inception_sessions_when_coverage_from_first_bar_is_exact() {
+        let windows = vec![sw("1993-01-27"), sw("1993-01-28"), sw("1993-01-29"), sw("1993-02-01")];
+        let labels = vec!["1993-01-29".to_string(), "1993-02-01".to_string()];
+        let projected = common_available_runtime_windows(&windows, &labels).unwrap();
+        assert_eq!(
+            projected.iter().map(|w| w.session_label.as_str()).collect::<Vec<_>>(),
+            vec!["1993-01-29", "1993-02-01"]
+        );
+    }
+
+    #[test]
+    fn preserves_mismatch_on_interior_or_trailing_missing_sessions_to_fail_closed() {
+        let windows = vec![sw("1993-01-28"), sw("1993-01-29"), sw("1993-02-01"), sw("1993-02-02")];
+        // Interior gap (1993-02-01 missing)
+        let interior_gap = vec!["1993-01-29".to_string(), "1993-02-02".to_string()];
+        assert_eq!(
+            common_available_runtime_windows(&windows, &interior_gap).unwrap().len(),
+            windows.len()
+        );
+        // Trailing gap (1993-02-02 missing)
+        let trailing_gap = vec!["1993-01-29".to_string(), "1993-02-01".to_string()];
+        assert_eq!(
+            common_available_runtime_windows(&windows, &trailing_gap).unwrap().len(),
+            windows.len()
+        );
+    }
+}
+
+#[cfg(test)]
 fn build_execution_frames(
     source: &DataFrame,
     symbols: &[String],
@@ -2206,7 +2337,7 @@ fn build_execution_frames_controlled(
         let available_column = timeline_available
             .map(|builder| builder.finish().into_series().into())
             .unwrap_or_else(|| renamed(&event_column, "available_timestamp"));
-        let timeline = DataFrame::new(
+        let mut timeline = DataFrame::new(
             block_len,
             vec![
                 time_column.clone(),
@@ -2222,6 +2353,16 @@ fn build_execution_frames_controlled(
             ],
         )
         .map_err(|error| error.to_string())?;
+        if execution.bar_spec.unit == ContractBarUnitV1::Day {
+            for symbol in symbols {
+                let rows = &ordered_rows[symbol.as_str()][block_start..block_end];
+                let clocks: Vec<Option<i64>> = rows.iter().map(|&row| {
+                    if row == usize::MAX { None } else { available_values.get(row) }
+                }).collect();
+                timeline.with_column(Series::new(format!("available_ns:{symbol}").into(), clocks).into())
+                    .map_err(|err| err.to_string())?;
+            }
+        }
         timeline_sink.push(timeline)?;
     }
     let timeline = timeline_sink.finish()?;
@@ -2330,7 +2471,6 @@ impl ExecutionCoverageFacts {
     fn len(&self) -> usize {
         self.source_rows.len()
     }
-    #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.source_rows.is_empty()
     }
@@ -2401,6 +2541,7 @@ impl ExecutionCoverageFacts {
     }
 }
 
+#[cfg(test)]
 fn build_execution_coverage_facts(
     source: &DataFrame,
     timeline: &DataFrame,
@@ -3389,6 +3530,18 @@ fn backed_source_domain_values(
     Ok(StoredField::new(output))
 }
 
+fn reference_calendar(reference: &crate::market_data_kernel::ReferenceStream, specs: &[ComputedFieldSpec])
+    -> Result<Option<crate::exchange_calendar::ExchangeCalendar>, String>
+{
+    use crate::exchange_calendar::{ExchangeCalendar, ExchangeCalendarId};
+    if !specs.iter().any(|spec| matches!(spec.op.as_str(), "return.period_to_date" | "indicator.calendar_return")) {
+        return Ok(None);
+    }
+    ExchangeCalendarId::from_bar_time_calendar_id(&reference.calendar_id)
+        .map(|id| Some(ExchangeCalendar::new(id)))
+        .ok_or_else(|| format!("unsupported sealed reference calendar: {}", reference.calendar_id))
+}
+
 fn compute_reference_source_fields(
     reference: &crate::market_data_kernel::ReferenceStream,
     source_values: &StoredField,
@@ -3415,13 +3568,15 @@ fn compute_reference_source_fields(
         reference.feature_id.trim().to_lowercase(),
         computation_values.clone(),
     )]);
-    let mut computed = prepare_computed_fields_backed(
+    let calendar = reference_calendar(reference, specs)?;
+    let mut computed = prepare_computed_fields_backed_with_calendars(
         computation_values.as_slice(),
         &market_fields,
         &DateView::Chunked(source_session_labels),
         computation_values.len(),
         1,
         specs,
+        calendar.as_ref().map(std::slice::from_ref),
     )
     .map_err(|error| format!("v3 runtime source-domain computation failed: {error}"))?
     .fields;
@@ -4925,6 +5080,7 @@ mod tests {
 
     fn sealed_execution_stream() -> SealedExecutionStream {
         SealedExecutionStream {
+            archived_contract_spec_sha256: None,
             account_inputs: None,
             market_type: None,
             stream_id: "execution_1m".to_string(),
@@ -5423,9 +5579,7 @@ mod tests {
             rows.get(&reference_source_key(&other_feature, &row_id)),
             Some(&20)
         );
-        assert!(rows
-            .get(&reference_source_key(&feature, "absent"))
-            .is_none());
+        assert!(!rows.contains_key(&reference_source_key(&feature, "absent")));
     }
 
     #[test]
@@ -6644,14 +6798,14 @@ mod tests {
         ]);
         let raw_rows = compact_reference_index(feature, &fixture);
 
-        let row_id_tie = vec![key_b.clone(), key_a.clone()];
+        let row_id_tie = vec![key_b, key_a];
         let (selected, _, _) =
             select_reference_evidence(&row_id_tie, &raw_rows, Some(100)).unwrap();
         assert_eq!(selected, key_a);
-        let event_tie = vec![key_b.clone(), key_a, key_event.clone()];
+        let event_tie = vec![key_b, key_a, key_event];
         let (selected, _, _) = select_reference_evidence(&event_tie, &raw_rows, Some(100)).unwrap();
         assert_eq!(selected, key_event);
-        let availability_tie = vec![key_b, key_event, key_available.clone()];
+        let availability_tie = vec![key_b, key_event, key_available];
         let (selected, _, _) =
             select_reference_evidence(&availability_tie, &raw_rows, Some(100)).unwrap();
         assert_eq!(selected, key_available);
@@ -7367,6 +7521,43 @@ mod tests {
                 optional_string_values(&after_cutoff, "source_row_id").unwrap(),
                 vec![None, None, None]
             );
+        }
+
+        #[test]
+        fn preflight_binding_accepts_only_verified_source_bytes() {
+            let ingress = xm2a_raw_ingress();
+            let output = tempfile::tempdir().expect("XM-2A seal output");
+            let manifest = xm2a_asof_manifest();
+            let report = seal_market_data_bundle_v3(MarketDataBundleV3SealInput {
+                draft_manifest: manifest,
+                ingress_root: ingress.path().to_string_lossy().into_owned(),
+                output_root: output.path().to_string_lossy().into_owned(),
+                batch_rows: 2,
+            })
+            .expect("XM-2A real raw seal");
+            let bundle_root = PathBuf::from(&report.bundle_root);
+            let sealed: MarketDataBundleV3 = serde_json::from_slice(
+                &std::fs::read(bundle_root.join("manifest.json")).expect("XM-2A sealed manifest"),
+            )
+            .expect("XM-2A sealed manifest JSON");
+            let mut request = xm2a_asof_request(&sealed);
+            xm2d_add_fixture_selection_specs(&mut request);
+            request.data_requirements.evaluation_policy = Some(serde_json::from_value(json!({
+                "contract_version": "evaluation-policy.v1", "start_mode": "cold_start"
+            })).unwrap());
+            request.workflow.window = Some(serde_json::from_value(json!({
+                "history_start": "2024-03-08", "start": "2024-03-08", "end": "2024-07-08"
+            })).unwrap());
+            request.request_hash = request.computed_hash().unwrap();
+            let prepared=crate::preflight::command(false,serde_json::json!({"request":request,"rules_version":crate::preflight::RULES_VERSION}),&||false).unwrap();
+            let input=serde_json::json!({"request":request,"rules_version":crate::preflight::RULES_VERSION,
+                "plan_hash":prepared["plan_hash"],"sealed_manifest":sealed,"bundle_root":bundle_root});
+            let bound=crate::preflight::command(true,input.clone(),&||false).unwrap();
+            assert_eq!(bound["sealed_content_hash"],sealed.seal.content_hash);
+            let evidence=bundle_root.join(&sealed.tables.execution_rows.path);
+            std::fs::write(evidence,b"truncated fixture").unwrap();
+            let failure=crate::preflight::command(true,input,&||false).unwrap_err();
+            assert_eq!(failure.code,"invalid_bundle");
         }
 
         #[test]

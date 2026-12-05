@@ -50,14 +50,6 @@ pub(super) fn required_frame<'a>(
         .ok_or_else(|| EngineRuntimeError::InvalidBundle(format!("{name} frame is missing")))
 }
 
-pub(super) fn table_string_column(
-    frame: &DataFrame,
-    column: &str,
-) -> Result<Vec<String>, EngineRuntimeError> {
-    Ok(table_string_values(frame, column)?
-        .iter().flatten().map(str::to_string).collect())
-}
-
 pub(super) fn table_string_values<'a>(
     frame: &'a DataFrame,
     column: &str,

@@ -60,17 +60,19 @@ pub fn period_cash_attribution(
     cash_attribution::period_rows(input, &aligned, rows, cancelled)
 }
 
+type CommonRowGrid = (
+        SamplingPeriod,
+        Vec<i64>,
+        Vec<Vec<usize>>,
+        Vec<CompositionRow>,
+    );
+
 fn one_common_row(
     input: &CompositionInput,
     period: SamplingPeriod,
     time: i64,
 ) -> Result<
-    (
-        SamplingPeriod,
-        Vec<i64>,
-        Vec<Vec<usize>>,
-        Vec<CompositionRow>,
-    ),
+    CommonRowGrid,
     CompositionError,
 > {
     // The full input and alignment have already passed validation. Each source
@@ -458,6 +460,7 @@ fn namespace_window_trade_definitions(definitions: &mut BTreeMap<String, MetricD
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep source, clock, units and financial proof explicit at the attribution boundary")]
 pub fn analyze_saved(
     mut input: CompositionInput,
     period: SamplingPeriod,

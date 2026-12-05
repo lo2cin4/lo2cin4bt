@@ -31,6 +31,9 @@ use crate::file_market_data_ingress::{
 };
 use crate::market_data_kernel::LogicalRecordBatchHasher;
 
+mod archive;
+pub(crate) mod contract_spec;
+
 pub const MAX_KLINES_PER_REQUEST: usize = 1000;
 const BINANCE_PARALLEL_REQUESTS: usize = 8;
 pub const BINANCE_MAX_ATTEMPTS: usize = 3;
@@ -252,9 +255,16 @@ pub struct BinanceReqwestTransport {
     client: reqwest::blocking::Client,
     market: BinanceMarket,
     perpetual_symbols: Option<std::collections::BTreeSet<String>>,
+    spot_reference: bool,
+    archive: archive::Archive,
 }
 
 impl BinanceReqwestTransport {
+    pub(crate) fn bind_archived_contract_spec(&mut self, digest: &str, symbols: &[String]) -> Result<(), String> {
+        self.perpetual_symbols = Some(contract_spec::verify_local(digest, symbols)?);
+        Ok(())
+    }
+
     pub fn account_inputs(
         &mut self,
         config: &crate::perpetual_account_data::AccountInputConfig,
@@ -263,23 +273,12 @@ impl BinanceReqwestTransport {
     ) -> Result<crate::perpetual_account_data::AccountInputDescriptor, String> {
         if self.market != BinanceMarket::UsdtPerpetual { return Err("account_inputs requires usdt_perpetual".into()); }
         for symbol in symbols { self.prepare_symbol(symbol).map_err(|e| e.to_string())?; }
-        let pack = crate::perpetual_account_data::collect(config, symbols, start_ms, end_ms, Utc::now().timestamp_millis(),
+        let step = config.interval_ms()?;
+        let pack = crate::perpetual_account_data::collect_with_opening_mark(config, symbols, start_ms, end_ms, Utc::now().timestamp_millis(),
             |kind, symbol, start, end| {
-                let endpoint = match kind {
-                    "fundingRate" => "https://fapi.binance.com/fapi/v1/fundingRate",
-                    "markPriceKlines" => "https://fapi.binance.com/fapi/v1/markPriceKlines",
-                    _ => return Err("unknown account_inputs endpoint".into()),
-                };
-                let mut query = vec![("symbol", symbol.to_string()), ("startTime", start.to_string()), ("endTime", end.to_string()), ("limit", "1000".into())];
-                if kind == "markPriceKlines" { query.push(("interval", config.mark_interval.clone())); }
-                let response = self.client.get(endpoint).query(&query).send().map_err(|e|e.to_string())?
-                    .error_for_status().map_err(|e|e.to_string())?;
-                use std::io::Read;
-                let mut body=Vec::new();
-                response.take(2*1024*1024+1).read_to_end(&mut body).map_err(|e|e.to_string())?;
-                if body.len()>2*1024*1024 { return Err("account_inputs page exceeds 2MiB".into()); }
-                serde_json::from_slice(&body).map_err(|e|e.to_string())
-            }, canceled)?;
+                self.archive.page(&self.client, kind, symbol, &config.mark_interval,
+                    (kind == "markPriceKlines").then_some(step), start, end, MAX_KLINES_PER_REQUEST)
+            }, canceled, true)?;
         if canceled() { return Err("account_inputs download canceled".into()); }
         crate::perpetual_account_data::write_artifact(root, &pack)
     }
@@ -297,7 +296,11 @@ impl BinanceReqwestTransport {
             .timeout(StdDuration::from_secs(60))
             .build()
             .map_err(|error| BinanceHttpError::Network(error.to_string()))?;
-        Ok(Self { client, market, perpetual_symbols: None })
+        Ok(Self { client, market, perpetual_symbols: None, spot_reference: false, archive: archive::Archive::default() })
+    }
+
+    pub(crate) fn use_public_spot_reference_endpoint(&mut self) {
+        self.spot_reference = true;
     }
 }
 
@@ -322,19 +325,6 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
 
     fn prepare_symbol(&mut self, symbol: &str) -> Result<(), BinanceHttpError> {
         if self.market == BinanceMarket::Spot { return Ok(()); }
-        if self.perpetual_symbols.is_none() {
-            let response = self.client.get("https://fapi.binance.com/fapi/v1/exchangeInfo")
-                .send().map_err(|e| BinanceHttpError::Network(e.to_string()))?
-                .error_for_status().map_err(|e| BinanceHttpError::Network(e.to_string()))?;
-            // Bound metadata independently of history paging.
-            use std::io::Read;
-            let mut body = String::new();
-            response.take(4 * 1024 * 1024 + 1).read_to_string(&mut body)
-                .map_err(|e| BinanceHttpError::Network(e.to_string()))?;
-            if body.len() > 4 * 1024 * 1024 { return Err(BinanceHttpError::Network("exchangeInfo exceeds 4MiB".into())); }
-            let info: Value = serde_json::from_str(&body).map_err(|e| BinanceHttpError::Network(e.to_string()))?;
-            self.perpetual_symbols = Some(usdt_perpetual_symbols(&info)?);
-        }
         if !self.perpetual_symbols.as_ref().is_some_and(|symbols| symbols.contains(symbol)) {
             return Err(BinanceHttpError::Network(format!("symbol is not a verified USDT perpetual: {symbol}")));
         }
@@ -349,9 +339,20 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
     ) -> Result<BinanceHttpResponse, BinanceHttpError> {
         let start_ms = window.start.timestamp_millis();
         let end_ms = window.end.timestamp_millis();
+        if self.market == BinanceMarket::UsdtPerpetual {
+            let step = interval_seconds(interval).and_then(|seconds| seconds.checked_mul(1000))
+                .ok_or_else(|| BinanceHttpError::Network("unknown Binance archive interval".into()))?;
+            let rows = self.archive.page(&self.client, "klines", symbol, interval, Some(step),
+                start_ms, end_ms - 1, MAX_KLINES_PER_REQUEST).map_err(BinanceHttpError::Network)?;
+            return Ok(BinanceHttpResponse { status: 200, body: rows.to_string(), retry_after_seconds: None });
+        }
         let response = self
             .client
-            .get(self.market.kline_endpoint())
+            .get(if self.spot_reference {
+                "https://data-api.binance.vision/api/v3/klines"
+            } else {
+                self.market.kline_endpoint()
+            })
             .query(&[
                 ("symbol", symbol.to_string()),
                 ("interval", interval.to_string()),
@@ -382,16 +383,21 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
         interval: &str,
         max_attempts: usize,
     ) -> Result<Option<Vec<(BinanceHttpResponse, usize)>>, BinanceIngressError> {
+        if self.market == BinanceMarket::UsdtPerpetual {
+            return Ok(None);
+        }
         let handles = windows
             .iter()
             .cloned()
             .map(|window| {
                 let client = self.client.clone();
                 let market = self.market;
+                let spot_reference = self.spot_reference;
                 let symbol = symbol.to_string();
                 let interval = interval.to_string();
                 std::thread::spawn(move || {
-                    let mut transport = BinanceReqwestTransport { client, market, perpetual_symbols: None };
+                    let mut transport = BinanceReqwestTransport { client, market, perpetual_symbols: None, spot_reference,
+                        archive: archive::Archive::default() };
                     fetch_page_with_retry(&mut transport, &symbol, &window, &interval, max_attempts)
                 })
             })
@@ -965,6 +971,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 /// allocator-owned v2 per-bar cash evidence artifact. This runs only when the
 /// v3 cash opt-in is present; it reads the already validated execution rows,
 /// so the sidecar row IDs and row count are bound to that exact artifact.
+#[expect(clippy::too_many_arguments, reason = "Keep returned file identity, source bounds and cancellation independently visible at ingress")]
 pub fn tee_binance_cash_execution_evidence_v2(
     execution_path: impl AsRef<Path>,
     cash_request: &Value,
@@ -1021,7 +1028,7 @@ pub fn tee_binance_cash_execution_evidence_v2(
     if expected_rows == 0 {
         return Err("cash evidence cannot tee an empty execution artifact".to_string());
     }
-    let mut reader = builder
+    let reader = builder
         .with_batch_size(BINANCE_BATCH_ROWS)
         .build()
         .map_err(|error| format!("execution Parquet batch reader failed: {error}"))?;
@@ -1031,7 +1038,7 @@ pub fn tee_binance_cash_execution_evidence_v2(
     >::new();
     let mut rows_written = 0usize;
     let mut sidecar_ledger = FileIngressLiveByteLedger::new(BINANCE_MAX_LIVE_BYTES);
-    while let Some(batch) = reader.next() {
+    for batch in reader {
         if canceled() {
             return Err("cash evidence tee canceled between batches".into());
         }
@@ -1444,7 +1451,7 @@ fn validate_multi_ingress_request(
     for symbol in &input.symbols {
         if !unique.insert(symbol)
             || symbol.trim().is_empty()
-            || !symbol.chars().all(|c| c.is_ascii_alphanumeric())
+            || !valid_ingress_symbol(input.market, symbol)
         {
             return Err(BinanceIngressError::InvalidRequest(
                 "symbols must be non-empty unique Binance identifiers".to_string(),
@@ -1828,6 +1835,13 @@ fn canonical_execution_rows(
         .collect()
 }
 
+fn valid_ingress_symbol(market: BinanceMarket, symbol: &str) -> bool {
+    match market {
+        BinanceMarket::Spot => symbol.chars().all(|c| c.is_ascii_alphanumeric()),
+        BinanceMarket::UsdtPerpetual => contract_spec::valid_symbol(symbol),
+    }
+}
+
 fn validate_ingress_request(
     input: &BinanceMarketDataIngressInput,
 ) -> Result<(), BinanceIngressError> {
@@ -1840,7 +1854,7 @@ fn validate_ingress_request(
     let interval_seconds = interval_seconds(&input.interval)
         .ok_or_else(|| BinanceIngressError::InvalidRequest("unsupported interval".to_string()))?;
     if input.symbol.trim().is_empty()
-        || !input.symbol.chars().all(|c| c.is_ascii_alphanumeric())
+        || !valid_ingress_symbol(input.market, &input.symbol)
         || input.source_identity.trim().is_empty()
     {
         return Err(BinanceIngressError::InvalidRequest(

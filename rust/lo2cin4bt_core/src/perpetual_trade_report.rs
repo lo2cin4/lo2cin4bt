@@ -598,7 +598,9 @@ mod tests {
 }
 
 /// Verify the same close chronology for all account statistics.
-pub(crate) fn verified_close_order(input: &TradeReportInput, evidence: Option<&serde_json::Value>, cash: bool) -> Result<(Vec<(usize,i128)>, &'static str), &'static str> {
+type VerifiedCloseOrder = (Vec<(usize,i128)>, &'static str);
+
+pub(crate) fn verified_close_order(input: &TradeReportInput, evidence: Option<&serde_json::Value>, cash: bool) -> Result<VerifiedCloseOrder, &'static str> {
     let count=input.expected_summary.completed_count;
     let saved=input.cycles.as_ref().ok_or("cycles_not_generated")?;
     if saved.len()>MAX_REPORT_CYCLES {return Err("cycle_budget_exceeded");}

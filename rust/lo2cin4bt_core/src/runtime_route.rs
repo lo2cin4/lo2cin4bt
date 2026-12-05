@@ -3,7 +3,8 @@
 use crate::{EngineRequestV2, OperationId};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum RuntimeRoute {
     PositionDecisionSameSession,
     PositionDecisionNextOpen,
@@ -12,6 +13,8 @@ pub(crate) enum RuntimeRoute {
     CalendarOverlay,
     SingleAssetSignal,
     FixedAllocation,
+    ExpiringFutures,
+    MultivenuePerpetual,
     DailyRank,
 }
 
@@ -24,11 +27,22 @@ pub(crate) enum RuntimeRouteError {
 pub(crate) fn classify_runtime_route(
     request: &EngineRequestV2,
 ) -> Result<RuntimeRoute, RuntimeRouteError> {
-    if request.simulation.cash_quantity_capability.as_ref().is_some_and(|capability| !matches!(capability["schema_version"].as_str(),Some("cash_quantity_execution.v4"|"cash_quantity_execution.v5"))) {
-        return Err(RuntimeRouteError::Unsupported(
-            "cash_quantity_runtime_adapter_unavailable".to_string(),
-        ));
+    let route = if crate::perpetual_portfolio::requested(request) {
+        RuntimeRoute::MultivenuePerpetual
+    } else if crate::expiring_futures::requested(request) {
+        RuntimeRoute::ExpiringFutures
+    } else { classify_shape(request)? };
+    if let Some(capability) = &request.simulation.cash_quantity_capability {
+        match capability["schema_version"].as_str() {
+            Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5") => (),
+            Some("cash_quantity_execution.v3") if matches!(route, RuntimeRoute::SingleAssetSignal | RuntimeRoute::PositionDecisionNextOpen) => (),
+            _ => return Err(RuntimeRouteError::Unsupported("cash_quantity_runtime_adapter_unavailable".into())),
+        }
     }
+    Ok(route)
+}
+
+fn classify_shape(request: &EngineRequestV2) -> Result<RuntimeRoute, RuntimeRouteError> {
     let mut specialized = Vec::new();
     if is_position_decision_same_session_request(request) {
         specialized.push(RuntimeRoute::PositionDecisionSameSession);
@@ -140,6 +154,10 @@ fn is_calendar_same_session_request(request: &EngineRequestV2) -> bool {
 fn is_calendar_overlay_request(request: &EngineRequestV2) -> bool {
     let decision = &request.strategy.decision_plan;
     let allocation_method = decision.allocation.get("method").and_then(Value::as_str);
+    if decision.rebalance.get("event_window").is_some() {
+        return allocation_method == Some("calendar_event_overlay")
+            && request.simulation.cash_quantity_capability.as_ref().is_none_or(|c| c["schema_version"]=="cash_quantity_execution.v4");
+    }
     let is_overlay_allocation = matches!(
         allocation_method,
         Some("calendar_event_overlay" | "fixed_weights")
@@ -160,6 +178,15 @@ fn is_calendar_overlay_request(request: &EngineRequestV2) -> bool {
                 .is_some_and(|capability| capability["schema_version"] == "cash_quantity_execution.v4")
                 && decision.signals["entry"]["op"] == "calendar.event_date"
                 && decision.signals["exit"]["op"] == "calendar.event_date";
+            if explicit_dates {
+                return actions.len() == 2 && ["entry", "exit"].iter().all(|signal| {
+                    actions.iter().any(|action| action["signal"].as_str() == Some(*signal)
+                        && matches!(action["price"].as_str(), Some("open" | "close"))
+                        && action["offset_bars"].as_u64() == Some(0)
+                        && action["action"] == "set_target_weights"
+                        && action["weights"].is_object())
+                });
+            }
             let has_open = actions.iter().any(|action| {
                 action.get("signal").and_then(Value::as_str) == Some("entry")
                     && action.get("price").and_then(Value::as_str) == Some("open")
@@ -167,7 +194,7 @@ fn is_calendar_overlay_request(request: &EngineRequestV2) -> bool {
             });
             let has_close = actions.iter().any(|action| {
                 action.get("signal").and_then(Value::as_str)
-                    == Some(if explicit_dates { "exit" } else { "entry" })
+                    == Some("entry")
                     && action.get("price").and_then(Value::as_str) == Some("close")
                     && (action.get("weights").is_some()
                         || action.get("action").and_then(Value::as_str) == Some("flatten"))

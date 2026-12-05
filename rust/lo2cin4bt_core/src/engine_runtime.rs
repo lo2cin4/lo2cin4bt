@@ -19,7 +19,7 @@ use crate::runtime_route::{
     RuntimeRouteError,
 };
 use crate::{
-    aggregate_time_bars, run_accounting, run_calendar_overlay_batch,
+    aggregate_time_bars, run_calendar_overlay_batch,
     run_daily_rank_accounting_batch, run_single_asset_calendar_same_session_batch,
     AccountingConfig, AccountingInput, AccountingRiskGateConfig, AggregationRequest,
     BarAggregationError, BarAlignment as RuntimeBarAlignment, BarPriceBasisV1,
@@ -48,6 +48,12 @@ mod runtime_table_access;
 use runtime_table_access::*;
 mod accounting_inputs;
 mod cash_runtime_v230;
+pub(crate) use cash_runtime_v230::portfolio::cash_sources::event_window::validate_window_contract;
+
+pub(crate) fn supports_preopen_reference_actions(request: &EngineRequestV2) -> bool {
+    position_decision::is_preopen_reference_signal_actions(request)
+}
+
 pub(crate) mod cash_corporate_actions;
 mod cash_reinvestment;
 use accounting_inputs::*;
@@ -56,6 +62,7 @@ use bar_time_audit::*;
 mod runtime_stream_columns;
 use runtime_stream_columns::*;
 mod batch_plans;
+mod candidate_workers;
 mod perpetual_batch;
 use batch_plans::*;
 mod calendar_execution;
@@ -68,8 +75,10 @@ use execution_identity::*;
 pub(crate) mod position_decision;
 use position_decision::*;
 pub use position_decision::{prepare_position_target_series, PositionTargetSeries};
+#[path = "engine_runtime/target_compiler/perpetual.rs"]
+mod perpetual_sources;
 mod perpetual_timeline;
-pub(crate) use perpetual_timeline::validate_timeline_actions as validate_perpetual_timeline_actions;
+pub(crate) use perpetual_sources::validate_timeline_actions as validate_perpetual_timeline_actions;
 mod perpetual_preparation;
 pub(crate) use perpetual_preparation::{PerpetualValuationCut,prepare_sealed_perpetual_period_with_policy_control};
 pub use perpetual_preparation::{
@@ -84,7 +93,9 @@ mod request_projection;
 use request_projection::*;
 mod workflow_window;
 use workflow_window::*;
-pub(crate) use workflow_window::{evaluation_seed_context, EvaluationSeedContext};
+pub(crate) use workflow_window::{
+    evaluation_seed_context, validate_workflow_window, EvaluationSeedContext,
+};
 
 #[cfg(test)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -298,6 +309,10 @@ struct ResetTimerSpec {
     hold_bars: usize,
 }
 
+pub(crate) fn validate_cash_reset_timer(request: &EngineRequestV2) -> Result<(), EngineRuntimeError> {
+    cash_runtime_v230::portfolio::cash_sources::validate_cash_reset_timer(request, true)
+}
+
 type AssetWeights = BTreeMap<String, f64>;
 
 #[derive(Debug, Clone)]
@@ -444,6 +459,8 @@ pub enum EngineRuntimeError {
     InvalidBundle(String),
     #[error("unsupported EngineRequest profile: {0}")]
     UnsupportedProfile(String),
+    #[error("{0}")]
+    InvalidFuturesSessionCutoff(String),
     #[error("invalid fixed-allocation strategy: {0}")]
     InvalidAllocation(String),
     #[error("failed to read market data: {0}")]
@@ -472,6 +489,7 @@ impl EngineRuntimeError {
     pub fn error_code(&self) -> &'static str {
         match self {
             Self::Resource(_) => "runtime_resource_error",
+            Self::InvalidFuturesSessionCutoff(_) => crate::expiring_futures::SESSION_CUTOFF_CODE,
             Self::InvalidBundle(message) | Self::MarketData(message)
                 if message.contains("resource_error")
                     || message.contains("disk index failed")
@@ -615,7 +633,105 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Value, EngineRuntimeError> {
+    if crate::perpetual_portfolio::requested(&input.engine_request) {
+        if materialization != ResultMaterializationV1::Full {
+            return Err(EngineRuntimeError::UnsupportedProfile("wallet portfolio requires its full journal".into()));
+        }
+        return run_multivenue_perpetual(input,canceled);
+    }
+    if crate::expiring_futures::requested(&input.engine_request) {
+        if materialization != ResultMaterializationV1::Full {
+            return Err(EngineRuntimeError::UnsupportedProfile("expiring futures require full exact journal".into()));
+        }
+        return run_expiring_futures(input, canceled);
+    }
     execute_engine_request_v3_with_batch_source(input, materialization, canceled, progress, None)
+}
+
+fn run_multivenue_perpetual(
+    input: EngineRequestExecutionV3Input,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Value,EngineRuntimeError> {
+    use crate::perpetual_portfolio as portfolio;
+    input.engine_request.validate_v3_preparation().map_err(runtime_request_error)?;
+    validate_sealed_execution_identity_request(&input.engine_request)?;
+    let plan=portfolio::request_plan(&input.engine_request)
+        .map_err(|e|EngineRuntimeError::InvalidRequest(e.to_string()))?
+        .ok_or_else(||EngineRuntimeError::InvalidRequest("missing wallet portfolio plan".into()))?;
+    let evidence=portfolio::evidence(&plan,&input.market_data_bundle)
+        .map_err(|e|EngineRuntimeError::InvalidBundle(e.to_string()))?;
+    crate::market_data_kernel::replay_market_data_bundle_v3_with_cancellation(
+        crate::market_data_kernel::MarketDataBundleV3ReplayInput{manifest:input.market_data_bundle.clone(),
+            bundle_root:input.market_data_bundle_root,batch_rows:crate::market_data_kernel::MAX_BATCH_ROWS},canceled,
+    ).map_err(|e|if canceled(){EngineRuntimeError::Canceled}else{EngineRuntimeError::InvalidBundle(e)})?;
+    let context=format!("multivenue_perpetual.v1:{}:{}",portfolio::exact_digest(&plan)
+        .map_err(|e|EngineRuntimeError::InvalidRequest(e.to_string()))?,input.market_data_bundle.seal.content_hash);
+    let io_error=|e:std::io::Error|EngineRuntimeError::Accounting(format!("wallet portfolio artifact: {e}"));
+    let target=input.artifact_output_dir.as_deref().map(std::path::Path::new)
+        .map(std::path::Path::canonicalize).transpose().map_err(io_error)?;
+    let temp=match &target {Some(dir)=>tempfile::tempdir_in(dir),None=>tempfile::tempdir()}.map_err(io_error)?;
+    let staged=temp.path().join("journal.sqlite");
+    let mut response=portfolio::execute(&plan,evidence,context.as_bytes(),&staged,canceled)
+        .map_err(|e|if canceled(){EngineRuntimeError::Canceled}else{EngineRuntimeError::Accounting(e.to_string())})?;
+    response["schema_version"]=serde_json::json!("multivenue_perpetual_result.v1");
+    response["source_content_hash"]=serde_json::json!(input.market_data_bundle.seal.content_hash);
+    response["request_hash"]=serde_json::json!(input.engine_request.request_hash);
+    if let Some(dir)=target {
+        if canceled(){return Err(EngineRuntimeError::Canceled);}
+        let id=portfolio::exact_digest(&context).map_err(|e|EngineRuntimeError::Accounting(e.to_string()))?;
+        let path=dir.join(format!("wallets-{id}.sqlite"));
+        std::fs::hard_link(&staged,&path).map_err(io_error)?;
+        response["journal_path"]=serde_json::json!(path);
+    }
+    Ok(response)
+}
+
+fn run_expiring_futures(
+    input: EngineRequestExecutionV3Input,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Value, EngineRuntimeError> {
+    use crate::expiring_futures as lifecycle;
+    input.engine_request.validate_v3_preparation().map_err(runtime_request_error)?;
+    validate_sealed_execution_identity_request(&input.engine_request)?;
+    let plan = lifecycle::request_plan(&input.engine_request)
+        .map_err(|e| EngineRuntimeError::InvalidRequest(e.into()))?
+        .ok_or_else(|| EngineRuntimeError::InvalidRequest("missing futures plan".into()))?;
+    let bound = lifecycle::replay_sealed(
+        &plan, &input.market_data_bundle, &input.market_data_bundle_root, canceled,
+    ).map_err(|error| {
+        if canceled() {
+            EngineRuntimeError::Canceled
+        } else if error.code() == lifecycle::SESSION_CUTOFF_CODE {
+            EngineRuntimeError::InvalidFuturesSessionCutoff(error.to_string())
+        } else {
+            EngineRuntimeError::InvalidBundle(error.to_string())
+        }
+    })?;
+    let context = format!("expiring_futures.v1:{}:{}", lifecycle::exact_digest(&plan).map_err(|e| EngineRuntimeError::InvalidRequest(e.into()))?,
+        input.market_data_bundle.seal.content_hash);
+    let io_error = |e: std::io::Error| EngineRuntimeError::Accounting(format!("futures artifact: {e}"));
+    let output = input.artifact_output_dir.as_deref().map(std::path::Path::new)
+        .map(std::path::Path::canonicalize).transpose().map_err(io_error)?;
+    let temp = match &output {
+        Some(dir) => tempfile::tempdir_in(dir),
+        None => tempfile::tempdir(),
+    }.map_err(io_error)?;
+    let staged = temp.path().join("journal.sqlite");
+    let (head, result) = lifecycle::execute(bound,context.as_bytes(),&staged,canceled)
+        .map_err(|e| if canceled() { EngineRuntimeError::Canceled } else { EngineRuntimeError::Accounting(e.into()) })?;
+    let mut response = serde_json::json!({
+        "schema_version":"expiring_futures_execution_result.v1",
+        "terminal":result,"journal_head":head,"source_content_hash":input.market_data_bundle.seal.content_hash,
+        "request_hash":input.engine_request.request_hash,"result_validation":{"status":"valid","checks":["economic_replay","exact_postings","wallet_balance"]},
+    });
+    if let Some(dir) = output {
+        if canceled() { return Err(EngineRuntimeError::Canceled); }
+        let digest = lifecycle::exact_digest(&context).map_err(|e| EngineRuntimeError::Accounting(e.into()))?;
+        let dest = dir.join(format!("futures-{digest}.sqlite"));
+        std::fs::hard_link(&staged,&dest).map_err(io_error)?;
+        response["journal_path"] = serde_json::json!(dest);
+    }
+    Ok(response)
 }
 
 fn execute_engine_request_v3_with_batch_source(
@@ -623,7 +739,7 @@ fn execute_engine_request_v3_with_batch_source(
     materialization: ResultMaterializationV1,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
-    mut prepared: Option<&mut Option<CashBatchPreparedSource>>,
+    mut prepared: Option<&mut Option<std::sync::Arc<CashBatchPreparedSource>>>,
 ) -> Result<Value, EngineRuntimeError> {
     if materialization == ResultMaterializationV1::SummaryOnly
         && (input
@@ -728,7 +844,10 @@ fn execute_engine_request_v3_with_batch_source(
         "operation_phase": "single_source_prepare", "operation": operation,
         "state": state, "candidate_completed": 0, "candidate_total": 1,
     }));
-    source_phase("sealed_source_replay", "started");
+    let replay_needed = !matches!(prepared.as_deref(), Some(Some(_)));
+    if replay_needed {
+        source_phase("sealed_source_replay", "started");
+    }
     let fingerprint = if let Some(Some(shared)) = prepared.as_deref() {
         source_phase("cash_batch_source_hash", "started");
         crate::market_data_kernel::verify_cash_batch_source_fingerprint(
@@ -748,7 +867,9 @@ fn execute_engine_request_v3_with_batch_source(
         .filter(|cap| cap["schema_version"] == "cash_quantity_execution.v5"
             || (cap["schema_version"] == "cash_quantity_execution.v3"
                 && input.engine_request.data_requirements.symbols.len() == 1
-                && crate::runtime_route::is_single_asset_signal_request(&input.engine_request)))
+                && crate::runtime_route::is_single_asset_signal_request(&input.engine_request))
+            || (prepared.is_some() && cap["schema_version"] == "cash_quantity_execution.v4"
+                && classify_runtime_route(&input.engine_request).is_ok_and(|route| route == RuntimeRoute::CalendarSameSession)))
         .map(|_| cash_runtime_v230::portfolio::PortfolioEvidenceSnapshot::new(&input.market_data_bundle, &input.engine_request.data_requirements.symbols, canceled));
     let control = crate::runtime_market_data_view::RuntimeReplayControl {
         canceled, progress: &source_progress, phase_progress: &source_phase,
@@ -789,10 +910,12 @@ fn execute_engine_request_v3_with_batch_source(
                 captured.take().ok_or_else(|| EngineRuntimeError::InvalidBundle("cash batch evidence missing".into()))?,
                 &sealed_content_hash, &input.engine_request.data_requirements.symbols[0],
             )?;
-            *slot = Some(CashBatchPreparedSource { base: base_bundle.clone(), evidence, fingerprint: after });
+            *slot = Some(std::sync::Arc::new(CashBatchPreparedSource { base: base_bundle.clone(), evidence, fingerprint: after }));
         }
     }
-    source_phase("sealed_source_replay", "completed");
+    if replay_needed {
+        source_phase("sealed_source_replay", "completed");
+    }
     let admission = if projection_admission_required(&input.engine_request) {
         Some(
             derive_single_projection_admission(
@@ -849,7 +972,9 @@ fn execute_engine_request_v3_with_batch_source(
     runtime_bundle.effective_scoring_context = effective_context.clone();
     let outside_window_next = outside_window_next_bar(&input.engine_request, &runtime_bundle)?;
     apply_workflow_history_window(&input.engine_request, &mut runtime_bundle)?;
-    runtime_bundle.release_reference_source_frames();
+    if input.engine_request.strategy.decision_plan.rebalance.get("event_window").is_none() {
+        runtime_bundle.release_reference_source_frames();
+    }
     drop(base_bundle);
     if input
         .engine_request
@@ -958,6 +1083,9 @@ fn execute_runtime_engine_request(
         }
         RuntimeRoute::FixedAllocation => execute_fixed_allocation(input),
         RuntimeRoute::DailyRank => execute_daily_rank(input),
+        RuntimeRoute::ExpiringFutures | RuntimeRoute::MultivenuePerpetual => Err(EngineRuntimeError::UnsupportedProfile(
+            "expiring futures require sealed v3 admission and single execution".into(),
+        )),
     }
 }
 

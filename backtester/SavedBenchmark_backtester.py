@@ -49,7 +49,7 @@ def financial_terms(request):
     return result
 
 
-def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, source_run_id=None):
+def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, source_run_id=None, *, acquire_source=None):
     from backtester.EngineRequest_backtester import build_engine_request, validate_engine_request
     from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
     from backtester.PerpetualResult_backtester import publication_artifacts
@@ -74,7 +74,9 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, so
     validate_declaration(admission_config)
     if any(a['artifact_type'] == 'cash_valuation_result.v1' and a.get('candidate_id') == candidate_id
            for a in registry.result_packages.load_committed(run_id)['artifacts']):
-        return _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id)
+        if acquire_source is None:
+            return _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id)
+        return _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id, acquire_source=acquire_source)
     if 'execution_policy' not in declaration and declaration != {'kind': 'buy_and_hold'}:
         raise ValueError('saved benchmark: unsupported declaration')
     store = registry.result_packages
@@ -150,7 +152,7 @@ def prepare_saved_benchmark(registry, run_id, candidate_id, declaration=None, so
     config['data']['end_date'] = config['data']['end_date'].split('T')[0]
     config['parameter_domains'] = {}
     config['computed_fields'] = [dict(name='hold_decision', op='transform.where', source='close', condition='gt', value=0, true_value=1, false_value=1)]
-    if primary['simulation']['fill_model']['execution_model'] == 'perpetual_ioc_bar_open.v1':
+    if 'position_decision' in primary['strategy']['decision_plan']['signals']:
         config['signals'] = {'position_decision': dict(field='hold_decision', kind='long_flat', missing='no_action', positive='long', negative='flat', zero='no_action', same_target_policy='hold_until_change')}
         config['allocation'].pop('short_weight', None)
     else:
@@ -275,7 +277,7 @@ def _validate_wfa_cash_primary_source(context, declaration, primary, manifest_pa
         raise ValueError('saved cash benchmark: WFA primary differs from validated source')
 
 
-def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id, *, derive=True, common_inputs=None):
+def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_id, *, derive=True, common_inputs=None, acquire_source=None):
     """Bind the saved native cash account before deriving a single hold request."""
     from backtester.EngineRequest_backtester import build_engine_request, validate_engine_request
     from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
@@ -371,7 +373,7 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
         if source_ref_path.is_file():
             immutable[str(source_ref_path)] = digest(source_ref_path)
             immutable[str(context_path)] = digest(context_path)
-        return prepare_initial(registry,run_id,candidate_id,declaration,primary,native,native_path,report,manifest_path,immutable,performance_path,source_run_id,verified_wfa_context=context)
+        return prepare_initial(registry,run_id,candidate_id,declaration,primary,native,native_path,report,manifest_path,immutable,performance_path,source_run_id,verified_wfa_context=context,acquire_source=acquire_source)
     config = copy.deepcopy(json.loads(read_text(config_path, encoding='utf-8-sig')))
     config['data'].pop('tradable_benchmark', None)
     config['data']['evaluation_policy'] = dict(contract_version='evaluation-policy.v1',
@@ -589,7 +591,7 @@ def _verify_saved_cash(registry, run_id, native_path, request, validation, plan)
     UnifiedBacktestRunnerBacktester._verify_cash_valuation_artifacts(result=valuation, output_root=root, expected_run_id=run)
 
 
-def produce_config_benchmarks(registry, run_id, config):
+def produce_config_benchmarks(registry, run_id, config, *, acquire_source=None):
     """Post-publish CONFIG entry uses the identical saved producer and cache."""
     declaration = (config.get('data') or {}).get('tradable_benchmark')
     if declaration is None:
@@ -601,7 +603,8 @@ def produce_config_benchmarks(registry, run_id, config):
         if a['artifact_type'] in ('perpetual_backtest_result.v1', 'cash_valuation_result.v1') and a.get('candidate_id')})
     if not candidates:
         raise ValueError('tradable_benchmark: no committed native primary candidate')
-    return [produce_prepared(registry, prepare_saved_benchmark(registry, run_id, cid, declaration)) for cid in candidates]
+    options = {'acquire_source': acquire_source} if acquire_source is not None else {}
+    return [produce_prepared(registry, prepare_saved_benchmark(registry, run_id, cid, declaration, **options)) for cid in candidates]
 
 
 def main():

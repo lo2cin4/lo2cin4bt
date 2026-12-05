@@ -192,7 +192,7 @@ fn plan_with_required_ids_and_labels(
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         let Some(stream_first) = usable.first().copied() else {
-            return Ok(ProjectionIntervalPlanV1 {
+            return ProjectionIntervalPlanV1 {
                 schema_version: PROJECTION_INTERVAL_PLAN_SCHEMA_VERSION.to_string(),
                 contract_id: PROJECTION_INTERVAL_PLAN_CONTRACT_ID.to_string(),
                 request_hash: facts.request_hash.clone(),
@@ -215,7 +215,7 @@ fn plan_with_required_ids_and_labels(
                 )],
                 projection_interval_identity_hash: String::new(),
             }
-            .finalize()?);
+            .finalize();
         };
         first = first.max(stream_first);
         last = last.min(usable.last().copied().unwrap_or(stream_first));

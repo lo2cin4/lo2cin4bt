@@ -4,10 +4,11 @@ pub(super) mod scheduled_actions;
 #[path = "cash_portfolio_runtime.rs"]
 pub(super) mod portfolio;
 use super::*;
+use crate::unified_target_intent::{DecisionClock, ExecutionAt, ExecutionPhase, IntentBinding, UnifiedTargetIntent};
 use crate::cash_execution_matcher::{
     DeterministicExecutionCost, DeterministicFeeModel, DeterministicSlippageModel, EventKey,
     ExactWeight, ExecutionMatcher, ExplicitOrderIntent, MatchingEvent, PriorCompletedCapacity,
-    ReferenceQuote, TargetSizingOutcome, TargetWeightIntent, TimeInForce,
+    ReferenceQuote, TargetSizingOutcome, TimeInForce,
 };
 use crate::cash_financial_artifact_writer::{
     append_sink_full_page, write_cash_fill_lineage, write_cash_valuation_series,
@@ -251,38 +252,7 @@ impl MarketDataBundleV3ReplayBatchConsumer for CashEvidenceCollector {
     }
 }
 
-pub(super) fn execute(
-    request: &EngineRequestV2,
-    bundle: &RuntimeMarketDataBundle,
-    manifest: &MarketDataBundleV3,
-    bundle_root: &str,
-    artifact_output_dir: Option<&str>,
-    artifact_run_id: Option<&str>,
-) -> Result<Value, EngineRuntimeError> {
-    execute_retained(
-        request,
-        bundle,
-        manifest,
-        bundle_root,
-        artifact_output_dir,
-        artifact_run_id,
-        ResultMaterializationV1::Full,
-    )
-}
-
-pub(super) fn execute_retained(
-    request: &EngineRequestV2,
-    bundle: &RuntimeMarketDataBundle,
-    manifest: &MarketDataBundleV3,
-    bundle_root: &str,
-    artifact_output_dir: Option<&str>,
-    artifact_run_id: Option<&str>,
-    materialization: ResultMaterializationV1,
-) -> Result<Value, EngineRuntimeError> {
-    execute_retained_with_callbacks(request, bundle, manifest, bundle_root,
-        artifact_output_dir, artifact_run_id, materialization, &|| false, &|_| {}, None, None, None)
-}
-
+#[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
 pub(super) fn execute_retained_with_callbacks(
     request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
     manifest: &MarketDataBundleV3, bundle_root: &str,
@@ -293,11 +263,11 @@ pub(super) fn execute_retained_with_callbacks(
     outside_window_next: Option<&OutsideWindowNextBar>,
     shared: Option<&SharedSingleCashEvidence>,
 ) -> Result<Value, EngineRuntimeError> {
-    request.validate().map_err(runtime_request_error)?;
+    super::batch_plans::validate_runtime_request_for_bundle(request, bundle)?;
     if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap|cap["schema_version"]=="cash_quantity_execution.v5") {
         return portfolio::execute_with_callbacks(request,bundle,manifest,bundle_root,artifact_output_dir,artifact_run_id,materialization,canceled,progress,captured);
     }
-    if crate::runtime_route::classify_runtime_route(request).is_ok_and(|route| matches!(route, crate::runtime_route::RuntimeRoute::FixedAllocation | crate::runtime_route::RuntimeRoute::DailyRank | crate::runtime_route::RuntimeRoute::CalendarOverlay))
+    if crate::runtime_route::classify_runtime_route(request).is_ok_and(|route| matches!(route, crate::runtime_route::RuntimeRoute::FixedAllocation | crate::runtime_route::RuntimeRoute::DailyRank | crate::runtime_route::RuntimeRoute::CalendarOverlay | crate::runtime_route::RuntimeRoute::ResetTimer))
         && request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4") {
         return portfolio::execute_with_callbacks(request, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id, materialization,canceled,progress,None);
     }
@@ -348,7 +318,7 @@ pub(super) fn execute_retained_with_callbacks(
             .tables
             .cash_execution_evidence
             .as_ref()
-            .map_or(true, |table| {
+            .is_none_or(|table| {
                 !matches!(
                     table.role.as_str(),
                     "cash_execution_evidence_v2" | "cash_execution_evidence_v3"
@@ -439,9 +409,9 @@ pub(super) fn execute_retained_with_callbacks(
             .ok_or_else(|| EngineRuntimeError::InvalidBundle("cash stock evidence missing".into()))?
     };
     let actions_enabled=crate::cash_quantity_contract::corporate_actions_enabled(capability).map_err(|e|EngineRuntimeError::InvalidRequest(e.to_string()))?;
-    if actions_enabled {crate::market_data_kernel::require_stock_action_coverage(&stock_basis_rows).map_err(EngineRuntimeError::InvalidBundle)?;}
-    super::cash_corporate_actions::validate_stock_action_sources(&stock_basis_rows,capability)?;
-    let stock_action_rows=crate::market_data_kernel::stock_share_units::financial_rows(&stock_basis_rows,&capability["stock_price_basis_policy"],&capability_scales(capability)?).map_err(EngineRuntimeError::InvalidBundle)?;
+    if actions_enabled {crate::market_data_kernel::require_stock_action_coverage(stock_basis_rows).map_err(EngineRuntimeError::InvalidBundle)?;}
+    super::cash_corporate_actions::validate_stock_action_sources(stock_basis_rows,capability)?;
+    let stock_action_rows=crate::market_data_kernel::stock_share_units::financial_rows(stock_basis_rows,&capability["stock_price_basis_policy"],&capability_scales(capability)?).map_err(EngineRuntimeError::InvalidBundle)?;
     if crate::market_data_kernel::stock_share_units::restores(&capability["stock_price_basis_policy"])
         && manifest.tables.stock_basis_action_evidence.as_ref().and_then(|spec|spec.stock_price_basis_policy.as_ref())!=Some(&capability["stock_price_basis_policy"]) {
         return unsupported("bound restoration policy differs from sealed producer");
@@ -649,10 +619,10 @@ pub(super) fn execute_retained_with_callbacks(
                 artifact_run_id,
                 false,
             )?;
-            if validation_window && materialization == ResultMaterializationV1::Full {
+            if materialization == ResultMaterializationV1::Full {
                 publish_no_entry_full_performance(
                     &mut result, request, manifest, capability, account_atoms,
-                    &collector.rows, execution_bars, &stock_basis_rows, bundle_root,
+                    &collector.rows, execution_bars, stock_basis_rows, bundle_root,
                     artifact_output_dir, artifact_run_id, &valuation_rows,
                 )?;
             }
@@ -878,11 +848,7 @@ pub(super) fn execute_retained_with_callbacks(
     std::fs::create_dir(&run_root).map_err(|error| {
         EngineRuntimeError::Accounting(format!("cash run output must be new and unique: {error}"))
     })?;
-    let temporary_sink = tempfile::tempdir()
-        .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
-    let sink_path = temporary_sink.path().join("cash_financial_events.sqlite3");
-    let sink = CashEventSink::open(&sink_path, RetentionMode::Full)
-        .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+    let (journal, sink) = PrivateCashJournal::open(request, materialization)?;
     let config = ReducerConfig {
         scales: scales.clone(),
         initial_cash: account_atoms,
@@ -938,8 +904,8 @@ pub(super) fn execute_retained_with_callbacks(
                 .find(|next_bar| next_bar.session_label > bar.session_label)
                 .and_then(|next_bar| parse_utc_nanos(&next_bar.bar_open_timestamp).ok());
             let timely = row.is_some_and(|row| {
-                next_open_ns.map_or(true, |next_open| row.available_ns < next_open)
-                    && signal_mark_index.map_or(true, |signal_index| {
+                next_open_ns.is_none_or(|next_open| row.available_ns < next_open)
+                    && signal_mark_index.is_none_or(|signal_index| {
                         index >= signal_index || row.available_ns < submit_ns
                     })
             });
@@ -983,24 +949,23 @@ pub(super) fn execute_retained_with_callbacks(
         },
         identity: identity.clone(),
     };
+    let observed = DecisionClock::Observed {
+        source_ns: parse_utc_nanos(&decision.event_timestamp)
+            .map_err(|error| EngineRuntimeError::InvalidBundle(error.to_string()))?,
+        available_ns: submit_ns,
+    };
+    let binding = IntentBinding::new(&identity, &scales, observed, ExecutionAt::Open(activation_ns), false);
+    let plan = UnifiedTargetIntent {
+        phase: ExecutionPhase::Open, schedule: (), weights: ExactWeight { numerator: 1, denominator: 1 },
+    };
+    let order = plan.compile_order(
+        &binding, format!("{}::cash-entry", request.request_id),
+        EventKey { effective_time: submit_ns, sequence: decision.source_execution_sequence },
+        EventKey { effective_time: activation_ns, sequence: execution.external_execution_sequence },
+        reference,
+    ).map_err(|reason| EngineRuntimeError::Accounting(reason.into()))?;
     let sizing = matcher
-        .size_target_weight(TargetWeightIntent {
-            intent_id: format!("{}::cash-entry", request.request_id),
-            target: ExactWeight {
-                numerator: 1,
-                denominator: 1,
-            },
-            submitted_at: EventKey {
-                effective_time: submit_ns,
-                sequence: decision.source_execution_sequence,
-            },
-            activation: EventKey {
-                effective_time: activation_ns,
-                sequence: execution.external_execution_sequence,
-            },
-            reference,
-            time_in_force: TimeInForce::IocMarket,
-        })
+        .size_target_weight(order)
         .map_err(|error| {
             EngineRuntimeError::Accounting(format!("cash target sizing failed: {error:?}"))
         })?;
@@ -1031,17 +996,12 @@ pub(super) fn execute_retained_with_callbacks(
             let snapshot = matcher.snapshot().map_err(|error| {
                 EngineRuntimeError::Accounting(format!("cash no-trade snapshot: {error:?}"))
             })?;
+            if canceled() { return Err(EngineRuntimeError::Canceled); }
+            let reader = journal.reader(&matcher)?;
             drop(matcher);
-            let (count, digest, retained) = publish_financial_artifact(
-                &run_root,
-                &sink_path,
-                &context,
-                run_id,
-                &identity,
-                manifest,
-                request,
-                materialization,
-            )?;
+            let (count, digest, retained) = reader.with_source(|source| publish_financial_artifact(
+                &run_root, source, &context, run_id, &identity, manifest, request, materialization,
+            ))?;
             let nav_available = valuation_unavailable_reason.is_none()
                 && expected_mark_count > 0
                 && valuation_series_rows.len() as u64 == expected_mark_count;
@@ -1270,6 +1230,7 @@ pub(super) fn execute_retained_with_callbacks(
                             request,
                             capability,
                             &identity,
+                            &scales,
                             &collector.rows,
                             execution_bars,
                             decisions[0],
@@ -1373,26 +1334,20 @@ pub(super) fn execute_retained_with_callbacks(
         })?;
     phase("financial_loop", "completed");
     phase("artifact_writes", "started");
+    if canceled() { return Err(EngineRuntimeError::Canceled); }
+    let reader = journal.reader(&matcher)?;
     drop(matcher);
-    let (financial_count, financial_digest, artifact) = publish_financial_artifact(
-        &run_root,
-        &sink_path,
-        &context,
-        run_id,
-        &identity,
-        manifest,
-        request,
-        materialization,
-    )?;
-    let source_projection = CashEventSink::open(&sink_path, RetentionMode::Full)
-        .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+    let (financial_count, financial_digest, artifact) = reader.with_source(|source| publish_financial_artifact(
+        &run_root, source, &context, run_id, &identity, manifest, request, materialization,
+    ))?;
     let financial_hash = match &artifact {
         RetainedCashArtifact::Full(artifact) => Some(artifact.artifact_file_sha256.as_str()),
         _ => None,
     };
-    let execution_projection =
+    let execution_projection = reader.with_source(|source| {
+        let source = source.open().map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
         crate::cash_financial_artifact_writer::write_cash_execution_projection(
-            &source_projection,
+            &source,
             &run_root.join("published"),
             run_id,
             &identity.candidate_id,
@@ -1403,7 +1358,8 @@ pub(super) fn execute_retained_with_callbacks(
         )
         .map_err(|error| {
             EngineRuntimeError::Accounting(format!("cash display projection: {error:?}"))
-        })?;
+        })
+    })?;
     let artifact = match artifact {
         RetainedCashArtifact::Full(artifact) => artifact,
         RetainedCashArtifact::Summary(artifact) => {
@@ -1438,7 +1394,7 @@ pub(super) fn execute_retained_with_callbacks(
         Some(
             write_cash_valuation_series(
                 &run_root,
-                &run_id,
+                run_id,
                 &identity.candidate_id,
                 &request.request_id,
                 &request.request_hash,
@@ -1600,11 +1556,11 @@ pub(super) fn execute_retained_with_callbacks(
             }
             phase("artifact_writes", "completed");
             phase("native_validation", "started");
-            let validation=crate::result_validator::validate_cash_account_projection(
-                ReducerConfig {scales:scales.clone(),initial_cash:account_atoms,identity:identity.clone()},&context,&cost,&sink_path,
+            let validation=reader.with_source(|source| crate::result_validator::validate_cash_account_projection(
+                ReducerConfig {scales:scales.clone(),initial_cash:account_atoms,identity:identity.clone()},&context,&cost,source,
                 &sources,&valuation_series_rows,&lineage_rows,&snapshot.reducer,&manifest.seal.content_hash,&request.request_hash,&financial_digest,
-                capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(),&stock_basis_rows,true,request.simulation.account.dividend_settlement_policy.as_ref(),None,Some(request),None)
-                .map_err(|e|EngineRuntimeError::Accounting(format!("cash native validation: {e:?}")))?;
+                capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(),stock_basis_rows,true,request.simulation.account.dividend_settlement_policy.as_ref(),None,Some(request),None,None)
+                .map_err(|e|EngineRuntimeError::Accounting(format!("cash native validation: {e:?}"))))?;
             phase("native_validation", "completed");
             phase("performance_export", "started");
             response["cash_performance"]=scheduled_actions::write_performance(request,manifest,&identity,&scales,account_atoms,&sources,&valuation_series_rows,
@@ -1714,11 +1670,13 @@ pub(super) fn execute_retained_with_callbacks(
 
 /// Admit the next position transition on the existing matcher; the caller applies
 /// the signal close mark before activating this order at the following open.
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 fn admit_v3_transition<'a>(
     matcher: &mut ExecutionMatcher,
     request: &EngineRequestV2,
     capability: &Value,
     identity: &ReducerIdentity,
+    scales: &ScaleSpec,
     rows: &'a [CashEvidenceRow],
     execution_bars: &[super::SourceBar],
     decision: &super::PreparedDecisionBar,
@@ -1792,32 +1750,34 @@ fn admit_v3_transition<'a>(
         if held_quantity > 0 { "exit" } else { "entry" },
         decision.source_execution_sequence
     );
+    let observed = DecisionClock::Observed {
+        source_ns: parse_utc_nanos(&decision.event_timestamp).map_err(|error| fail(&error.to_string()))?,
+        available_ns: submit_ns,
+    };
+    let binding = IntentBinding::new(identity, scales, observed, ExecutionAt::Open(activation_ns), false);
     let intent = if held_quantity > 0 {
         // A close means the exact remaining holding, not target sizing using an
         // earlier mark (which could otherwise under-sell or over-sell on a gap).
+        let plan = UnifiedTargetIntent { phase: ExecutionPhase::Open, schedule: (), weights: held_quantity };
+        let quantity = plan.compile_quantity(&binding).map_err(fail)?;
         ExplicitOrderIntent { cash_budget_limit_atoms: None, order_metadata: None,
             event_id: format!("{order_id}::submit"),
             order_id,
             side: Side::Sell,
-            quantity: held_quantity,
+            quantity,
             submitted_at,
             activation: activation.clone(),
             reference,
             time_in_force: TimeInForce::IocMarket,
         }
     } else {
+        let plan = UnifiedTargetIntent {
+            phase: ExecutionPhase::Open, schedule: (), weights: ExactWeight { numerator: 1, denominator: 1 },
+        };
+        let order = plan.compile_order(&binding, order_id, submitted_at, activation.clone(), reference)
+            .map_err(fail)?;
         match matcher
-            .size_target_weight(TargetWeightIntent {
-                intent_id: order_id,
-                target: ExactWeight {
-                    numerator: 1,
-                    denominator: 1,
-                },
-                submitted_at,
-                activation: activation.clone(),
-                reference,
-                time_in_force: TimeInForce::IocMarket,
-            })
+            .size_target_weight(order)
             .map_err(|error| {
                 EngineRuntimeError::Accounting(format!("cash re-entry sizing: {error:?}"))
             })? {
@@ -1853,6 +1813,7 @@ fn admit_v3_transition<'a>(
 
 /// Publish the actual unchanged account for the existing zero-event early returns.
 /// The same canonical context binds its empty digest; no Full curve is materialized.
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 fn publish_no_trade_summary(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -2027,6 +1988,7 @@ fn no_trade_result(
     })
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 fn materialize_no_entry_v3_valuation(
     response: &mut Value,
     request: &EngineRequestV2,
@@ -2085,7 +2047,7 @@ fn materialize_no_entry_v3_valuation(
             .find(|next_bar| next_bar.session_label > bar.session_label)
             .and_then(|next_bar| parse_utc_nanos(&next_bar.bar_open_timestamp).ok());
         let timely = row
-            .is_some_and(|row| next_open_ns.map_or(true, |next_open| row.available_ns < next_open));
+            .is_some_and(|row| next_open_ns.is_none_or(|next_open| row.available_ns < next_open));
         let Some(row) = row.filter(|_| timely) else {
             unavailable_reason = Some(if row.is_some() {
                 "required_close_available_after_next_session_open"
@@ -2239,6 +2201,7 @@ fn materialize_no_entry_v3_valuation(
     Ok(series_rows)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 fn publish_no_entry_full_performance(
     response: &mut Value, request: &EngineRequestV2, manifest: &MarketDataBundleV3,
     capability: &Value, initial_cash: i64, rows: &[CashEvidenceRow],
@@ -2261,9 +2224,7 @@ fn publish_no_entry_full_performance(
     let run_id = artifact_run_id.filter(|v| !v.is_empty()).unwrap_or(&request.request_id);
     let root = Path::new(output.ok_or_else(|| fail("cash no-entry output missing".into()))?)
         .join("cash-runtime-v230").join(safe_component(run_id));
-    let temporary = tempfile::tempdir().map_err(|e| fail(e.to_string()))?;
-    let sink_path = temporary.path().join("cash_financial_events.sqlite3");
-    let sink = CashEventSink::open(&sink_path, RetentionMode::Full).map_err(|e| fail(e.to_string()))?;
+    let (journal, sink) = PrivateCashJournal::open(request, ResultMaterializationV1::Full)?;
     let config = ReducerConfig { scales: scales.clone(), initial_cash, identity: identity.clone() };
     let mut matcher = ExecutionMatcher::new_with_cost_and_sink(config.clone(), cost.clone(), sink)
         .map_err(|e| fail(format!("cash no-entry matcher: {e:?}")))?;
@@ -2284,18 +2245,21 @@ fn publish_no_entry_full_performance(
         || snapshot.reserved_buy_cash != 0 || snapshot.reserved_sell_quantity != 0 {
         return Err(fail("cash no-entry account is not initial and flat".into()));
     }
+    let reader = journal.reader(&matcher)?;
     drop(matcher);
     let context = matcher_context(&identity, initial_cash, &scales, &cost);
-    let (count, digest, retained) = publish_financial_artifact(
-        &root, &sink_path, &context, run_id, &identity, manifest, request, ResultMaterializationV1::Full,
-    )?;
+    let (count, digest, retained) = reader.with_source(|source| publish_financial_artifact(
+        &root, source, &context, run_id, &identity, manifest, request, ResultMaterializationV1::Full,
+    ))?;
     if count != valuation_rows.len() as u64 { return Err(fail("cash no-entry journal mark count differs".into())); }
     let RetainedCashArtifact::Full(artifact) = retained else { return Err(fail("cash no-entry full artifact missing".into())); };
-    let source = CashEventSink::open(&sink_path, RetentionMode::Full).map_err(|e| fail(e.to_string()))?;
-    let projection = crate::cash_financial_artifact_writer::write_cash_execution_projection(
-        &source, &artifact.published_root, run_id, &identity.candidate_id, &manifest.seal.content_hash,
-        &digest, Some(&artifact.artifact_file_sha256), false,
-    ).map_err(|e| fail(format!("cash no-entry projection: {e:?}")))?;
+    let projection = reader.with_source(|journal| {
+        let source = journal.open().map_err(|e| fail(e.to_string()))?;
+        crate::cash_financial_artifact_writer::write_cash_execution_projection(
+            &source, &artifact.published_root, run_id, &identity.candidate_id, &manifest.seal.content_hash,
+            &digest, Some(&artifact.artifact_file_sha256), false,
+        ).map_err(|e| fail(format!("cash no-entry projection: {e:?}")))
+    })?;
     let lineage = Vec::new();
     let fill_lineage = write_cash_fill_lineage(&artifact.published_root, run_id, &identity.candidate_id,
         &manifest.seal.content_hash, &artifact.artifact_file_sha256, &lineage)
@@ -2310,12 +2274,12 @@ fn publish_no_entry_full_performance(
             return Err(fail("cash no-entry source mapping differs".into()));
         }
     }
-    let validation = crate::result_validator::validate_cash_account_projection(
-        config, &context, &cost, &sink_path, &sources, valuation_rows, &lineage, &snapshot.reducer,
+    let validation = reader.with_source(|source| crate::result_validator::validate_cash_account_projection(
+        config, &context, &cost, source, &sources, valuation_rows, &lineage, &snapshot.reducer,
         &manifest.seal.content_hash, &request.request_hash, &digest,
         capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(), stock, true,
-        request.simulation.account.dividend_settlement_policy.as_ref(), None, Some(request), None,
-    ).map_err(|e| fail(format!("cash no-entry native validation: {e:?}")))?;
+        request.simulation.account.dividend_settlement_policy.as_ref(), None, Some(request), None, None,
+    ).map_err(|e| fail(format!("cash no-entry native validation: {e:?}"))))?;
     let series_hash = response["cash_valuation_result"]["artifacts"]["valuation_series"]["sha256"]
         .as_str().ok_or_else(|| fail("cash no-entry valuation hash missing".into()))?;
     let performance = scheduled_actions::write_performance(request, manifest, &identity, &scales, initial_cash,
@@ -2495,6 +2459,7 @@ pub(super) fn validate_v3_destination_evidence(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 fn select_v3_reference_close<'a>(
     rows: &'a [CashEvidenceRow],
     execution_bars: &[super::SourceBar],
@@ -2607,6 +2572,7 @@ fn valid_mark<'a>(row: &'a CashEvidenceRow, bar: &super::SourceBar, price_source
         && cash_row_close_matches_bar(row, row.price_scale, bar.close)).then_some(row)
 }
 
+#[cfg(test)]
 fn v3_legal_mark_row<'a>(
     rows: &'a [CashEvidenceRow],
     bar: &super::SourceBar,
@@ -3248,7 +3214,7 @@ mod tests {
             )
             .is_some()
         };
-        assert!(is_found(&[mark.clone()], &bar));
+        assert!(is_found(std::slice::from_ref(&mark), &bar));
         assert!(!is_found(&[], &bar), "missing close mark fails closed");
         assert!(
             !is_found(&[mark.clone(), mark.clone()], &bar),
@@ -3256,7 +3222,7 @@ mod tests {
         );
         assert!(
             v3_legal_mark_row(
-                &[mark.clone()],
+                std::slice::from_ref(&mark),
                 &bar,
                 "provider:other:SNDK:raw",
                 "USD",
@@ -3268,7 +3234,7 @@ mod tests {
         let mut stale_bar = bar.clone();
         stale_bar.event_timestamp = "2024-07-02T17:00:00Z".into();
         assert!(
-            !is_found(&[mark.clone()], &stale_bar),
+            !is_found(std::slice::from_ref(&mark), &stale_bar),
             "stale close cannot mark a later row"
         );
         let mut changed_close = bar;
@@ -3282,7 +3248,7 @@ mod tests {
     #[test]
     fn permits_only_first_ordered_zero_self_capacity_sentinel() {
         let first = row("warmup", 10, 0, "warmup", 10, "volume-v1");
-        assert!(valid_capacity_provenance(&[first.clone()], 0));
+        assert!(valid_capacity_provenance(std::slice::from_ref(&first), 0));
 
         let next = row("next", 20, 0, "next", 20, "volume-v1");
         assert!(!valid_capacity_provenance(&[first.clone(), next], 1));
@@ -3336,14 +3302,74 @@ pub(super) fn matcher_context(
     }
 }
 
+/// The output policy and the private journal lifetime are independent.
+/// Cash WFA's existing public full-artifact contract still uses the exact
+/// same validated rows produced by this bounded in-memory journal.
+pub(super) struct PrivateCashJournal {
+    directory: Option<tempfile::TempDir>,
+    scan: bool,
+}
+impl PrivateCashJournal {
+    pub(super) fn open(request: &EngineRequestV2, materialization: ResultMaterializationV1)
+        -> Result<(Self, CashEventSink), EngineRuntimeError>
+    {
+        let scan = materialization == ResultMaterializationV1::SummaryOnly
+            || request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow;
+        let directory = if scan { None } else {
+            Some(tempfile::tempdir().map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?)
+        };
+        let sink = match &directory {
+            Some(directory) => CashEventSink::open(directory.path().join("cash_financial_events.sqlite3"), RetentionMode::Full),
+            None => CashEventSink::open_scan(),
+        }.map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+        sink.begin_run().map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+        Ok((Self { directory, scan }, sink))
+    }
+
+    pub(super) fn reader(&self, matcher: &ExecutionMatcher) -> Result<CashJournalReaderOwner, EngineRuntimeError> {
+        matcher.commit_private_cash_run()
+            .map_err(|error| EngineRuntimeError::Accounting(format!("cash journal commit: {error:?}")))?;
+        if self.scan {
+            let sink = matcher.private_cash_sink()
+                .map_err(|error| EngineRuntimeError::Accounting(format!("cash scan journal: {error:?}")))?;
+            Ok(CashJournalReaderOwner::Scan(sink))
+        } else {
+            let path = self.directory.as_ref().ok_or_else(|| EngineRuntimeError::Accounting("cash journal directory missing".into()))?
+                .path().join("cash_financial_events.sqlite3");
+            Ok(CashJournalReaderOwner::Durable(path))
+        }
+    }
+}
+
+pub(super) enum CashJournalReaderOwner {
+    Durable(std::path::PathBuf),
+    Scan(std::sync::Arc<std::sync::Mutex<CashEventSink>>),
+}
+impl CashJournalReaderOwner {
+    pub(super) fn with_source<T>(&self,
+        work: impl FnOnce(crate::cash_quantity::cash_event_sink::CashJournalSource<'_>) -> Result<T, EngineRuntimeError>
+    ) -> Result<T, EngineRuntimeError> {
+        use crate::cash_quantity::cash_event_sink::CashJournalSource;
+        match self {
+            Self::Durable(path) => work(CashJournalSource::Durable(path)),
+            Self::Scan(sink) => {
+                let guard = sink.lock().map_err(|_| EngineRuntimeError::Accounting("cash journal lock failed".into()))?;
+                work(CashJournalSource::Scan(&guard))
+            }
+        }
+    }
+}
+
+#[expect(clippy::large_enum_variant, reason = "Keep materialized and streamed route payloads owned by the existing transfer boundary")]
 pub(super) enum RetainedCashArtifact {
     Full(crate::cash_financial_artifact_writer::CashArtifactManifest),
     Summary(Value),
 }
 
-pub(super) fn publish_financial_artifact(
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
+pub(super) fn publish_financial_artifact<'a>(
     run_root: &Path,
-    sink_path: &Path,
+    journal: impl Into<crate::cash_quantity::cash_event_sink::CashJournalSource<'a>>,
     context: &CanonicalContext,
     run_id: &str,
     identity: &ReducerIdentity,
@@ -3351,7 +3377,7 @@ pub(super) fn publish_financial_artifact(
     request: &EngineRequestV2,
     materialization: ResultMaterializationV1,
 ) -> Result<(u64, String, RetainedCashArtifact), EngineRuntimeError> {
-    let source = CashEventSink::open(sink_path, RetentionMode::Full)
+    let source = journal.into().open()
         .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
     source.checkpoint().map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
     // Recompute the committed sink digest in a bounded pass, then stream the same rows into the writer.

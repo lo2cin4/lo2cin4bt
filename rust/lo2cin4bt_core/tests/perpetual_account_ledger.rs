@@ -389,3 +389,28 @@ fn independent_flat_roundtrip_oracle_covers_both_sides_and_many_prices() {
         }
     }
 }
+
+#[test]
+fn signed_cross_zero_events_match_independent_atom_oracle() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/perpetual/signed-cross-zero-oracle.json"
+    )).unwrap();
+    let mut ledger = PerpetualAccount::new(config()).unwrap();
+    for (i, row) in rows.iter().enumerate() {
+        let seq = (i + 1) as u64;
+        let time = seq as i64;
+        let n = |field: &str| row[field].as_i64().unwrap();
+        let amount = n("amount");
+        let event = match row["action"].as_str().unwrap() {
+            "mark" => mark(seq, time, n("quote")),
+            "fund" => funding(seq, time, amount, n("quote")),
+            "fill" => fill(seq, time, if amount > 0 { Side::Buy } else { Side::Sell },
+                           amount.abs(), n("price"), n("fee")),
+            other => panic!("unexpected oracle event {other}"),
+        };
+        let a = ledger.apply(event).unwrap().unwrap().after;
+        assert_eq!([a.wallet, a.quantity, a.entry_basis, a.realized_pnl, a.fees, a.funding_net, a.equity],
+                   [n("wallet"), n("quantity"), n("basis"), n("pnl"), n("fees"), n("funding"), n("equity")],
+                   "journal entry {seq}");
+    }
+}

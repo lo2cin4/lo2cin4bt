@@ -365,15 +365,15 @@ fn mutate_v3_bar_tables(
             ("close", values("close")),
             ("volume", values("volume")),
         ] {
-            for row in 0..batch.num_rows() {
+            for (row, value) in field_values.iter_mut().enumerate() {
                 match ids.value(row) {
                     "sndk-20240705" if final_close_override.is_some() => {
                         if name == "high" || name == "close" {
-                            field_values[row] = final_close_override.unwrap();
+                            *value = final_close_override.unwrap();
                         }
                     }
                     "sndk-20240311" => {
-                        field_values[row] = match name {
+                        *value = match name {
                             "open" => 90.0,
                             "high" => 101.0,
                             "low" => 89.0,
@@ -383,7 +383,7 @@ fn mutate_v3_bar_tables(
                         };
                     }
                     "sndk-20240703" => {
-                        field_values[row] = match name {
+                        *value = match name {
                             "open" => destination.open,
                             "high" => destination.high,
                             "low" => destination.low,
@@ -406,9 +406,9 @@ fn mutate_v3_bar_tables(
                 .downcast_ref::<TimestampNanosecondArray>()
                 .unwrap();
             let mut values = availability.values().to_vec();
-            for row in 0..batch.num_rows() {
+            for (row, value) in values.iter_mut().enumerate() {
                 if ids.value(row) == "sndk-20240311" {
-                    values[row] = destination_open_ns;
+                    *value = destination_open_ns;
                 }
             }
             columns[availability_index] =
@@ -449,14 +449,14 @@ fn mutate_v3_bar_tables(
                 .iter()
                 .map(|value| value.unwrap().to_owned())
                 .collect::<Vec<_>>();
-            for row in 0..batch.num_rows() {
+            for (row, value) in values.iter_mut().enumerate() {
                 match (ids.value(row), name) {
-                    ("sndk-20240311", "raw_price_atoms") => values[row] = "10000".to_owned(),
-                    ("sndk-20240311", "price_field") => values[row] = "close".to_owned(),
+                    ("sndk-20240311", "raw_price_atoms") => *value = "10000".to_owned(),
+                    ("sndk-20240311", "price_field") => *value = "close".to_owned(),
                     ("sndk-20240703", "raw_price_atoms") => {
-                        values[row] = destination.open_atoms.to_owned()
+                        *value = destination.open_atoms.to_owned()
                     }
-                    ("sndk-20240703", "price_field") => values[row] = "open".to_owned(),
+                    ("sndk-20240703", "price_field") => *value = "open".to_owned(),
                     _ => {}
                 }
             }
@@ -471,9 +471,9 @@ fn mutate_v3_bar_tables(
                 .downcast_ref::<TimestampNanosecondArray>()
                 .unwrap();
             let mut values = availability.values().to_vec();
-            for row in 0..batch.num_rows() {
+            for (row, value) in values.iter_mut().enumerate() {
                 if ids.value(row) == "sndk-20240311" {
-                    values[row] = destination_open_ns;
+                    *value = destination_open_ns;
                 }
             }
             columns[availability_index] =
@@ -2398,190 +2398,6 @@ fn v3_cold_sma3_materializes_flat_waiting_nav_for_all_five_scored_sessions() {
 }
 
 #[test]
-fn v3_no_entry_signal_publishes_only_flat_cash_nav_for_each_scored_session() {
-    let fixture = seal_v3_waiting_nav_fixture(5.0);
-    let output = tempfile::tempdir().expect("runtime output");
-    let mut value = serde_json::to_value(v3_cold_sma3_request()).expect("cold request JSON");
-    value["strategy"]["decision_plan"]["signals"]["entry"]["right"] = json!(9999.0);
-    value["request_hash"] = json!("");
-    let mut request: EngineRequestV2 = serde_json::from_value(value).expect("no-entry request");
-    request.request_hash = request.computed_hash().expect("no-entry request hash");
-    request
-        .validate()
-        .expect("valid nonzero-target no-entry request");
-
-    let result = execute_v3(request, fixture, &output, "cash-v3-no-entry-flat-score-nav")
-        .expect("a complete sealed score window with no entry should return flat NAV");
-
-    let ledger = &result["cash_ledger_result"];
-    assert_eq!(ledger["status"], "no_trade");
-    assert_eq!(ledger["cash_atoms"], "200000");
-    assert_eq!(ledger["position_quantity_atoms"], "0");
-    assert_eq!(ledger["position_basis_atoms"], "0");
-    assert_eq!(ledger["artifacts"], json!({}));
-    assert_eq!(result["cash_runtime"]["financial_event_count"], 0);
-    assert_eq!(result["cash_runtime"]["reason"], "no_entry_signal");
-
-    let valuation = &result["cash_valuation_result"];
-    assert_eq!(valuation["nav_status"], "available");
-    assert_eq!(valuation["series_complete"], true);
-    assert_eq!(valuation["expected_mark_count"], "5");
-    assert_eq!(valuation["observed_mark_count"], "5");
-    assert_eq!(valuation["window_start"], "2024-07-03");
-    assert_eq!(valuation["window_end"], "2024-07-10");
-    assert_eq!(valuation["final_nav_atoms"], "200000");
-    assert_eq!(valuation["terminal_position_open"], false);
-    assert_eq!(valuation["performance_claims"], false);
-    assert_eq!(valuation["total_return_status"], "unavailable");
-    let expected_sources = [
-        "sndk-2024-07-03",
-        "sndk-2024-07-05",
-        "sndk-2024-07-08",
-        "sndk-2024-07-09",
-        "sndk-2024-07-10",
-    ];
-    let snapshots = result["cash_runtime"]["valuation"]["snapshots"]
-        .as_array()
-        .expect("flat cash snapshots");
-    assert_eq!(snapshots.len(), expected_sources.len());
-    let expected_marks = ["300", "400", "500", "600", "500"];
-    let request_id = ledger["request_id"].as_str().expect("ledger request ID");
-    for ((snapshot, expected_source), expected_mark) in
-        snapshots.iter().zip(expected_sources).zip(expected_marks)
-    {
-        let expected_event_id = format!(
-            "{request_id}::valuation_mark:{}:{expected_source}",
-            expected_source.len()
-        );
-        assert_eq!(snapshot["event_id"], expected_event_id);
-        assert_eq!(snapshot["source_row_id"], expected_source);
-        assert_eq!(snapshot["mark_price_atoms"], expected_mark);
-        assert_eq!(snapshot["cash_atoms"], "200000");
-        assert_eq!(snapshot["position_quantity_atoms"], "0");
-        assert_eq!(snapshot["market_value_atoms"], "0");
-        assert_eq!(snapshot["unrealized_atoms"], "0");
-        assert_eq!(snapshot["equity_atoms"], "200000");
-    }
-    assert_eq!(snapshots[0]["source_row_id"], "sndk-2024-07-03");
-
-    let series = &valuation["artifacts"]["valuation_series"];
-    assert_eq!(series["schema_version"], "cash_valuation_series.v1");
-    assert_eq!(series["row_count"], "5");
-    let series_path = PathBuf::from(series["path"].as_str().expect("series path"));
-    let manifest_path = PathBuf::from(
-        series["manifest_path"]
-            .as_str()
-            .expect("series manifest path"),
-    );
-    assert_eq!(series["sha256"], file_hash_for_descriptor(&series_path));
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(&manifest_path).expect("valuation manifest bytes"))
-            .expect("valuation manifest JSON");
-    assert_eq!(manifest["row_count"], 5);
-    assert_eq!(manifest["expected_mark_count"], 5);
-    assert_eq!(manifest["artifact_file_sha256"], series["sha256"]);
-    assert_eq!(
-        series["manifest_sha256"],
-        file_hash_for_descriptor(&manifest_path)
-    );
-    let reader = ParquetRecordBatchReaderBuilder::try_new(
-        File::open(&series_path).expect("valuation series bytes"),
-    )
-    .expect("valuation series reader builder")
-    .build()
-    .expect("valuation series reader");
-    let mut row_count = 0;
-    for batch in reader {
-        let batch = batch.expect("valuation series batch");
-        let values = [
-            "cash_atoms",
-            "position_quantity_atoms",
-            "position_basis_atoms",
-            "entry_fee_pool_atoms",
-            "market_value_atoms",
-            "unrealized_atoms",
-            "nav_atoms",
-        ]
-        .into_iter()
-        .map(|name| {
-            batch
-                .column_by_name(name)
-                .expect("valuation accounting field")
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .expect("string atom field")
-        })
-        .collect::<Vec<_>>();
-        for row in 0..batch.num_rows() {
-            assert_eq!(values[0].value(row), "200000");
-            for value in &values[1..6] {
-                assert_eq!(value.value(row), "0");
-            }
-            assert_eq!(values[6].value(row), "200000");
-            row_count += 1;
-        }
-    }
-    assert_eq!(row_count, 5);
-}
-
-#[test]
-fn v3_no_entry_signal_late_close_leaves_unavailable_flat_nav_prefix() {
-    let fixture = seal_v3_waiting_nav_fixture_with_late_close(5.0, Some(3));
-    let output = tempfile::tempdir().expect("runtime output");
-    let mut value = serde_json::to_value(v3_cold_sma3_request()).expect("cold request JSON");
-    value["strategy"]["decision_plan"]["signals"]["entry"]["right"] = json!(9999.0);
-    value["request_hash"] = json!("");
-    let mut request: EngineRequestV2 = serde_json::from_value(value).expect("no-entry request");
-    request.request_hash = request.computed_hash().expect("no-entry request hash");
-    request
-        .validate()
-        .expect("valid nonzero-target no-entry request");
-
-    let result = execute_v3(request, fixture, &output, "cash-v3-no-entry-late-close")
-        .expect("a late scored close should retain only the authenticated prefix");
-    let valuation = &result["cash_valuation_result"];
-    assert_eq!(valuation["nav_status"], "unavailable");
-    assert_eq!(valuation["series_complete"], false);
-    assert_eq!(valuation["expected_mark_count"], "5");
-    assert_eq!(valuation["observed_mark_count"], "1");
-    assert_eq!(valuation["final_nav_atoms"], Value::Null);
-    assert_eq!(
-        valuation["unavailable_reason"],
-        "required_close_available_after_next_session_open"
-    );
-    let snapshots = result["cash_runtime"]["valuation"]["snapshots"]
-        .as_array()
-        .expect("only the valid close prefix is materialized");
-    assert_eq!(snapshots.len(), 1);
-    assert_eq!(snapshots[0]["source_row_id"], "sndk-2024-07-03");
-    assert!(snapshots
-        .iter()
-        .all(|row| { row["cash_atoms"] == "200000" && row["position_quantity_atoms"] == "0" }));
-    assert_eq!(snapshots[0]["mark_price_atoms"], "300");
-    let series = &valuation["artifacts"]["valuation_series"];
-    assert_eq!(series["row_count"], "1");
-    let manifest: Value = serde_json::from_slice(
-        &std::fs::read(
-            series["manifest_path"]
-                .as_str()
-                .expect("series manifest path"),
-        )
-        .expect("valuation manifest bytes"),
-    )
-    .expect("valuation manifest JSON");
-    assert_eq!(manifest["row_count"], 1);
-    assert_eq!(manifest["expected_mark_count"], 5);
-    assert_eq!(
-        series["manifest_sha256"],
-        file_hash_for_descriptor(Path::new(
-            series["manifest_path"]
-                .as_str()
-                .expect("series manifest path")
-        ))
-    );
-}
-
-#[test]
 fn v3_t12_prehistory_uses_history_for_sma3_but_scores_from_jan5() {
     let fixture = seal_v3_waiting_nav_fixture_for_sessions(8.0, None, &t12_prehistory_sessions());
     let output = tempfile::tempdir().expect("runtime output");
@@ -2972,4 +2788,168 @@ fn v3_unusable_final_mark_returns_unavailable_without_terminal_sell() {
         sell_fill_count, 0,
         "unusable NAV must not synthesize a terminal sell"
     );
+}
+
+#[test]
+fn v3_no_entry_publishes_verified_marks_and_no_trades_for_all_scored_sessions() {
+    let fixture = seal_v3_waiting_nav_fixture(5.0);
+    let output = tempfile::tempdir().expect("runtime output");
+    let mut value = serde_json::to_value(v3_cold_sma3_request()).expect("cold request JSON");
+    value["strategy"]["decision_plan"]["signals"]["entry"]["right"] = json!(9999.0);
+    value["request_hash"] = json!("");
+    let mut request: EngineRequestV2 = serde_json::from_value(value).expect("no-entry request");
+    request.request_hash = request.computed_hash().expect("no-entry request hash");
+    request
+        .validate()
+        .expect("valid nonzero-target no-entry request");
+
+    let result = execute_v3(request, fixture, &output, "cash-v3-no-entry-flat-score-nav")
+        .expect("a complete sealed score window with no entry should return flat NAV");
+
+    let ledger = &result["cash_ledger_result"];
+    assert_eq!(ledger["status"], "no_trade");
+    assert_eq!(ledger["cash_atoms"], "200000");
+    assert_eq!(ledger["position_quantity_atoms"], "0");
+    assert_eq!(ledger["position_basis_atoms"], "0");
+    let artifacts = &ledger["artifacts"];
+    assert_eq!(artifacts["financial_events"]["row_count"], 5);
+    assert_eq!(artifacts["fill_lineage"]["row_count"], 0);
+    assert_eq!(artifacts["execution_projection"]["row_count"], 0);
+    let journal = Path::new(artifacts["financial_events"]["path"].as_str().unwrap());
+    assert_eq!(artifacts["financial_events"]["sha256"], file_hash_for_descriptor(journal));
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(journal).unwrap())
+        .unwrap().build().unwrap();
+    let mut mark_count = 0;
+    for batch in reader {
+        let batch = batch.unwrap();
+        let kinds = batch.column_by_name("event_kind").unwrap()
+            .as_any().downcast_ref::<StringArray>().unwrap();
+        for row in 0..batch.num_rows() {
+            assert_eq!(kinds.value(row), "mark");
+            mark_count += 1;
+        }
+    }
+    assert_eq!(mark_count, 5);
+    assert_eq!(result["cash_native_validation"]["status"], "valid");
+    assert_eq!(result["cash_runtime"]["financial_event_count"], 5);
+    assert_eq!(result["cash_runtime"]["reason"], "no_entry_signal");
+
+    let valuation = &result["cash_valuation_result"];
+    assert_eq!(valuation["nav_status"], "available");
+    assert_eq!(valuation["series_complete"], true);
+    assert_eq!(valuation["expected_mark_count"], "5");
+    assert_eq!(valuation["observed_mark_count"], "5");
+    assert_eq!(valuation["window_start"], "2024-07-03");
+    assert_eq!(valuation["window_end"], "2024-07-10");
+    assert_eq!(valuation["final_nav_atoms"], "200000");
+    assert_eq!(valuation["terminal_position_open"], false);
+    assert_eq!(valuation["performance_claims"], false);
+    assert_eq!(valuation["total_return_status"], "unavailable");
+    let expected_sources = [
+        "sndk-2024-07-03",
+        "sndk-2024-07-05",
+        "sndk-2024-07-08",
+        "sndk-2024-07-09",
+        "sndk-2024-07-10",
+    ];
+    let snapshots = result["cash_runtime"]["valuation"]["snapshots"]
+        .as_array()
+        .expect("flat cash snapshots");
+    assert_eq!(snapshots.len(), expected_sources.len());
+    let expected_marks = ["300", "400", "500", "600", "500"];
+    let request_id = ledger["request_id"].as_str().expect("ledger request ID");
+    for ((snapshot, expected_source), expected_mark) in
+        snapshots.iter().zip(expected_sources).zip(expected_marks)
+    {
+        let expected_event_id = format!(
+            "{request_id}::valuation_mark:{}:{expected_source}",
+            expected_source.len()
+        );
+        assert_eq!(snapshot["event_id"], expected_event_id);
+        assert_eq!(snapshot["source_row_id"], expected_source);
+        assert_eq!(snapshot["mark_price_atoms"], expected_mark);
+        assert_eq!(snapshot["cash_atoms"], "200000");
+        assert_eq!(snapshot["position_quantity_atoms"], "0");
+        assert_eq!(snapshot["market_value_atoms"], "0");
+        assert_eq!(snapshot["unrealized_atoms"], "0");
+        assert_eq!(snapshot["equity_atoms"], "200000");
+    }
+    assert_eq!(snapshots[0]["source_row_id"], "sndk-2024-07-03");
+
+    let series = &valuation["artifacts"]["valuation_series"];
+    assert_eq!(series["schema_version"], "cash_valuation_series.v1");
+    assert_eq!(series["row_count"], "5");
+    let series_path = PathBuf::from(series["path"].as_str().expect("series path"));
+    let manifest_path = PathBuf::from(
+        series["manifest_path"]
+            .as_str()
+            .expect("series manifest path"),
+    );
+    assert_eq!(series["sha256"], file_hash_for_descriptor(&series_path));
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("valuation manifest bytes"))
+            .expect("valuation manifest JSON");
+    assert_eq!(manifest["row_count"], 5);
+    assert_eq!(manifest["expected_mark_count"], 5);
+    assert_eq!(manifest["artifact_file_sha256"], series["sha256"]);
+    assert_eq!(
+        series["manifest_sha256"],
+        file_hash_for_descriptor(&manifest_path)
+    );
+    let reader = ParquetRecordBatchReaderBuilder::try_new(
+        File::open(&series_path).expect("valuation series bytes"),
+    )
+    .expect("valuation series reader builder")
+    .build()
+    .expect("valuation series reader");
+    let mut row_count = 0;
+    for batch in reader {
+        let batch = batch.expect("valuation series batch");
+        let values = [
+            "cash_atoms",
+            "position_quantity_atoms",
+            "position_basis_atoms",
+            "entry_fee_pool_atoms",
+            "market_value_atoms",
+            "unrealized_atoms",
+            "nav_atoms",
+        ]
+        .into_iter()
+        .map(|name| {
+            batch
+                .column_by_name(name)
+                .expect("valuation accounting field")
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .expect("string atom field")
+        })
+        .collect::<Vec<_>>();
+        for row in 0..batch.num_rows() {
+            assert_eq!(values[0].value(row), "200000");
+            for value in &values[1..6] {
+                assert_eq!(value.value(row), "0");
+            }
+            assert_eq!(values[6].value(row), "200000");
+            row_count += 1;
+        }
+    }
+    assert_eq!(row_count, 5);
+}
+
+#[test]
+fn v3_no_entry_late_close_rejects_full_financial_publication() {
+    let fixture = seal_v3_waiting_nav_fixture_with_late_close(5.0, Some(3));
+    let output = tempfile::tempdir().expect("runtime output");
+    let mut value = serde_json::to_value(v3_cold_sma3_request()).expect("cold request JSON");
+    value["strategy"]["decision_plan"]["signals"]["entry"]["right"] = json!(9999.0);
+    value["request_hash"] = json!("");
+    let mut request: EngineRequestV2 = serde_json::from_value(value).expect("no-entry request");
+    request.request_hash = request.computed_hash().expect("no-entry request hash");
+    request.validate().expect("valid no-entry request");
+
+    let run = "cash-v3-no-entry-reject-incomplete-full";
+    let result = execute_v3(request, fixture, &output, run).unwrap_err();
+    assert!(format!("{result:?}").contains("cash no-entry full result requires complete sealed valuation"));
+    assert!(!output.path().join("cash-runtime-v230").join(run)
+        .join("published").join("cash_financial_events.v1.parquet").exists());
 }

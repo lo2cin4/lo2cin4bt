@@ -521,6 +521,7 @@ fn verify_shared_table_readback_with_progress(
 
 /// Independently derived expected rows must come from the owning source and
 /// financial validator. Hash checks alone cannot authorize changed table values.
+#[cfg(test)]
 pub(crate) fn validate_result_rows_parquet(
     path: &Path,
     rows: &[BTreeMap<String, Value>],
@@ -674,6 +675,7 @@ pub(crate) fn validate_result_source_parquet(
     Ok(())
 }
 
+#[cfg(test)]
 fn resolved_table_schema(
     table_key: &str,
     rows: &[BTreeMap<String, Value>],
@@ -1246,12 +1248,14 @@ fn table_schema(table_key: &str) -> &'static [(&'static str, ColumnKind)] {
             ("Target_weight", ColumnKind::Float),
             ("Filled_delta", ColumnKind::Float),
             ("Filled_notional", ColumnKind::Float),
+            ("Pre_fill_equity", ColumnKind::Float),
             ("Allocated_cost", ColumnKind::Float),
             ("Closed_trade_id", ColumnKind::String),
             ("Opened_trade_id", ColumnKind::String),
             ("Position_trade_id", ColumnKind::String),
         ],
         "asset_ledger_summary" => &[
+            ("Fill_notional_basis", ColumnKind::String),
             ("Backtest_id", ColumnKind::String),
             ("Ledger_contract", ColumnKind::String),
             ("Status", ColumnKind::String),
@@ -1359,7 +1363,7 @@ mod tests {
                     std::env::temp_dir().join(format!("phase23a-{role}-{stamp}-{empty}.parquet"));
                 let mut writer = SharedResultTableWriter::create(&path, role, &[]).unwrap();
                 if !empty {
-                    writer.append(&[row.clone()]).unwrap();
+                    writer.append(std::slice::from_ref(&row)).unwrap();
                 }
                 writer.finish().unwrap();
                 let builder =

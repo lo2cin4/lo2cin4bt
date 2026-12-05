@@ -97,6 +97,69 @@ fn logarithmic_return(current: f64, previous: f64) -> f64 {
     (current / previous).ln()
 }
 
+pub(crate) fn period_to_date(
+    prices: &[f64],
+    dates: &super::DateView<'_>,
+    rows: usize,
+    cols: usize,
+    period: &str,
+    calendars: Option<&[crate::exchange_calendar::ExchangeCalendar]>,
+) -> Result<super::NumericHistory, super::ComputedFieldError> {
+    use super::ComputedFieldError::InvalidParameter;
+    use crate::calendar_schedule::Period;
+    let period = match period {
+        "month" => Period::Month,
+        "quarter" => Period::Quarter,
+        "year" => Period::Year,
+        _ => return Err(InvalidParameter("invalid return.period_to_date period".into())),
+    };
+    let calendars = calendars.filter(|items| items.len() == cols)
+        .ok_or_else(|| InvalidParameter("period-to-date requires each asset's calendar".into()))?;
+    if dates.len() != rows || rows.checked_mul(cols) != Some(prices.len()) {
+        return Err(InvalidParameter("period-to-date input dimensions differ".into()));
+    }
+    let mut result = super::nan_history(rows, cols)?;
+    let mut last_session = vec![None; cols];
+    let mut base = vec![f64::NAN; cols];
+    let mut previous_period = None;
+    let mut previous_label = None;
+    for row in 0..rows {
+        let date = crate::exchange_calendar::parse_strict_iso_date(dates.at(row))
+            .map_err(InvalidParameter)?;
+        if previous_label.is_some_and(|prior| prior >= date) {
+            return Err(InvalidParameter("period-to-date requires increasing daily session labels".into()));
+        }
+        let start = period.start(date);
+        for (col, calendar) in calendars.iter().enumerate() {
+            if previous_period != Some(start) {
+                let mut expected = start.pred_opt();
+                let prior_start = expected.map(|d| period.start(d));
+                while let Some(day) = expected {
+                    if Some(period.start(day)) != prior_start {
+                        expected = None;
+                        break;
+                    }
+                    if calendar.is_trading_day(day) { break; }
+                    expected = day.pred_opt();
+                }
+                base[col] = last_session[col].filter(|(label, _)| Some(*label) == expected)
+                    .map_or(f64::NAN, |(_, close)| close);
+            }
+            if calendar.is_trading_day(date) {
+                let index = row * cols + col;
+                let close = prices[index];
+                if close.is_finite() && close > 0.0 && base[col].is_finite() && base[col] > 0.0 {
+                    result[index] = simple_return(close, base[col]);
+                }
+                last_session[col] = Some((date, close));
+            }
+        }
+        previous_period = Some(start);
+        previous_label = Some(date);
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +228,35 @@ mod tests {
         assert!(annualized_return(0.21, 0.0).is_nan());
         assert!(annualized_return(0.21, f64::NAN).is_nan());
         assert_abs_diff_eq!(excess_return(0.12, 0.05), 0.07, epsilon = 1e-12);
+    }
+}
+
+
+#[cfg(test)]
+mod period_to_date_tests {
+    use super::*;
+    use crate::computed_fields::DateView;
+    use crate::exchange_calendar::ExchangeCalendar;
+
+    #[test]
+    fn previous_official_close_is_required_and_future_prices_do_not_enter() {
+        let labels = ["2023-12-29", "2024-01-02", "2024-02-01", "2024-04-01"].map(str::to_owned);
+        let dates = DateView::Slice(&labels);
+        let calendars = [ExchangeCalendar::weekday_only()];
+        for (period, expected) in [
+            ("month", [false, true, false, false]),
+            ("quarter", [false, true, true, false]),
+            ("year", [false, true, true, true]),
+        ] {
+            let prices = [100.0, 105.0, 110.0, 80.0];
+            let values = period_to_date(&prices, &dates, 4, 1, period, Some(&calendars)).unwrap();
+            for row in 0..4 {
+                if expected[row] {
+                    assert!((values[row] - (prices[row] / 100.0 - 1.0)).abs() < 1e-12);
+                } else {
+                    assert!(values[row].is_nan());
+                }
+            }
+        }
     }
 }

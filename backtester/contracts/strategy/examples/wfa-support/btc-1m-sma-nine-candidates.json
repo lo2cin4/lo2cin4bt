@@ -135,6 +135,7 @@
   },
   "rebalance": {},
   "fill_model": {
+    "adjacent_bar_boundary": "close_to_next_open_proxy",
     "timing": "timeline",
     "position_policy": {
       "on_entry_signal_while_holding": "ignore_new_signal"

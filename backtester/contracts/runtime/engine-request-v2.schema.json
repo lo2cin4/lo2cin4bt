@@ -152,6 +152,8 @@
         "computed_fields": {
           "type": "array",
           "items": {
+            "properties": {"smoothing": {"enum": ["simple", "wilder"], "default": "simple"} },
+            "dependentSchemas": {"smoothing": {"required": ["op"], "properties": {"op": {"const": "indicator.rsi"}}}},
             "type": "object"
           }
         },
@@ -162,7 +164,32 @@
           "type": "object"
         },
         "allocation": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "multivenue_perpetual": {
+              "description": "Native perpetual wallet portfolio. Rust binds each venue-wallet and its sealed clocks before execution.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["wallets", "operations"],
+              "properties": {
+                "wallets": {"type": "array", "minItems": 1, "maxItems": 32},
+                "operations": {"type": "array", "minItems": 1, "maxItems": 50000}
+              }
+            },
+            "expiring_futures": {
+              "description": "Native single-run expiring futures lifecycle plan. Rust validates operation, contract, clock and margin terms before requesting market data.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["account", "contracts", "calendar_id", "strategy_id", "operations"],
+              "properties": {
+                "account": {"type": "object"},
+                "contracts": {"type": "array", "minItems": 1},
+                "calendar_id": {"type": "string", "minLength": 1},
+                "strategy_id": {"type": "string", "minLength": 1},
+                "operations": {"type": "array", "minItems": 1, "maxItems": 100000}
+              }
+            }
+          }
         },
         "rebalance": {
           "type": "object"
@@ -184,6 +211,8 @@
               "calendar.nth_weekday_of_month",
               "calendar.quarter_end",
               "calendar.quarter_start",
+        "calendar.month_nth_trading_day",
+        "calendar.weekday",
               "calendar.weekday_eq",
               "calendar.year_end",
               "calendar.year_start",
@@ -195,6 +224,7 @@
               "indicator.atr",
               "indicator.bollinger",
               "indicator.calendar_return",
+        "return.period_to_date",
               "indicator.ema",
               "indicator.macd",
               "indicator.momentum",
@@ -229,6 +259,7 @@
               "or",
               "session.same_session_close",
               "target.change",
+        "target.event_window",
               "template.cross_market_reference_signed_target",
               "template.fixed_allocation_rebalance",
               "template.intraday_drop_hold",
@@ -2211,6 +2242,7 @@
             "explicit"
           ]
         },
+        "idle_cash_interest_policy": {"type": "object", "additionalProperties": false, "required": ["rate_feature_id", "day_count"], "properties": {"rate_feature_id": {"type": "string", "minLength": 1}, "day_count": {"enum": ["ACT/360", "ACT/365"]}}},
         "dividend_reinvestment_policy": {
           "$ref": "#/$defs/dividendReinvestmentPolicy"
         }
@@ -2339,7 +2371,7 @@
       ],
       "properties": {
         "schema_version": {
-          "enum": ["perpetual_execution_request.v1", "perpetual_execution_request.v2"]
+          "const": "perpetual_execution_request.v2"
         },
         "account": {
           "$ref": "#/$defs/perpetualExecutionSpec/$defs/account"

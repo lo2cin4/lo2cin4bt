@@ -2,10 +2,11 @@
 //! perpetual clock. This prepares inputs, not a second financial engine or a
 //! public execution service operation.
 use super::*;
+use crate::unified_target_intent::{DecisionClock, ExecutionAt, ExecutionPhase, IntentBinding, UnifiedTargetIntent};
 use crate::cash_execution_matcher::{
     AccountInputTimeline, EventKey, ExecutionMatcher, MatchingEvent, PerpetualPeriodFrame,
     PerpetualPeriodOutcome, PriorCompletedCapacity, ReferenceQuote, TargetWeightIntent,
-    TimeInForce,
+
 };
 use crate::perpetual_account::Config;
 use crate::perpetual_account_data::decimal_to_atoms;
@@ -22,6 +23,7 @@ pub enum PerpetualOpenEligibility {
 
 /// Opaque prepared inputs. Callers cannot replace a validated quote, capacity,
 /// target, window or bundle identity after preparation.
+#[derive(Clone)]
 pub struct PreparedPerpetualPeriod {
     request_hash: String,
     sealed_bundle_hash: String,
@@ -34,7 +36,6 @@ pub struct PreparedPerpetualPeriod {
     open_eligibility: PerpetualOpenEligibility,
     valuation_cuts: Vec<PerpetualValuationCut>,
     display_timing: Value,
-    typed_timeline: bool,
     expiry_targets: BTreeMap<String,TargetWeightIntent>,
 }
 
@@ -47,9 +48,6 @@ pub(crate) struct PerpetualValuationCut {
 
 impl PreparedPerpetualPeriod {
     pub(crate) fn display_timing(&self) -> &Value { &self.display_timing }
-    pub(crate) fn valuation_cuts(&self) -> &[PerpetualValuationCut] {
-        &self.valuation_cuts
-    }
     pub(crate) fn take_valuation_cuts(&mut self) -> Vec<PerpetualValuationCut> {
         std::mem::take(&mut self.valuation_cuts)
     }
@@ -92,11 +90,10 @@ impl PreparedPerpetualPeriod {
         mut self,
         matcher: &mut ExecutionMatcher,
     ) -> Result<PerpetualPeriodOutcome, EngineRuntimeError> {
-        let outcome = if self.typed_timeline {
-            matcher.execute_perpetual_timeline_period(&mut self.inputs,&self.frames,self.terminal_ns,&self.request_hash,self.hold_until_change,&self.expiry_targets)
-        } else {
-            matcher.execute_perpetual_position_period(&mut self.inputs,&self.frames,self.terminal_ns,&self.request_hash,self.hold_until_change)
-        };
+        let outcome = matcher.execute_perpetual_timeline_period(
+            &mut self.inputs, &self.frames, self.terminal_ns, &self.request_hash,
+            self.hold_until_change, &self.expiry_targets,
+        );
         outcome
             .map_err(|error| {
                 EngineRuntimeError::Accounting(format!("sealed perpetual period: {error:?}"))
@@ -145,8 +142,7 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
             return Err(invalid("account or timing differs from canonical request"));
         }
     }
-    let typed_timeline = request.simulation.fill_model["execution_model"] == "perpetual_ioc_bar_timeline.v2";
-    if typed_timeline {super::perpetual_timeline::validate_timeline_actions(request)?;} else {validate_position_decision_next_open_actions(request)?;}
+    super::perpetual_sources::validate_timeline_actions(request)?;
     let request_wallet = if request.simulation.perpetual_execution_spec.is_some() {
         request
             .simulation
@@ -195,7 +191,7 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
     drop(base);
     if let Some(control) = control {(control.phase_progress)("perpetual_workflow_window_release", "completed");}
     if let Some(control) = control {(control.phase_progress)("perpetual_runtime_streams", "started");}
-    if typed_timeline && request.strategy.stream_binding.decision_stream_id == bundle.execution_stream.stream_id {
+    if request.strategy.stream_binding.decision_stream_id == bundle.execution_stream.stream_id {
         return direct::prepare(request, manifest, bundle, inputs, config, open_eligibility, control);
     }
     let prepared = prepare_runtime_streams(request, &bundle)?;
@@ -252,13 +248,25 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
     }
     let decision_dates = decisions.iter().map(|bar| bar.session_label.clone()).collect::<Vec<_>>();
     let dates = crate::computed_fields::DateView::Slice(&decision_dates);
-    let sparse = if typed_timeline {super::perpetual_timeline::prepare_sparse_targets(request,&closes,&fields,&dates,projection.decision_start)?} else {Vec::new()};
-    let series = if typed_timeline {PositionTargetSeries {candidate_id:request.strategy.strategy_id.clone(),targets:Vec::new(),hold_until_change:true,first_ready_index:None}} else {super::position_decision::prepare_position_target_series_with_dates(request, &closes, &fields, &dates, projection.decision_start)?};
+    let (mut sparse, first_ready) = super::perpetual_timeline::prepare_sparse_targets(
+        request, &closes, &fields, &dates, projection.decision_start,
+    )?;
+    // Convert decision-domain indices to the actual underlying execution row.
+    // An aggregate candle never inherits same-stream closing-auction eligibility.
+    for target in &mut sparse {
+        let decision = &decisions[target.schedule.source_row];
+        let source = execution.binary_search_by_key(&decision.source_execution_sequence,
+            |bar| bar.external_execution_sequence).map_err(|_| invalid("unbound decision source sequence"))?;
+        if target.phase != ExecutionPhase::Open || target.schedule.schedule_expiry.is_some() {
+            return Err(invalid("aggregate timed targets require execution-clock binding"));
+        }
+        target.schedule.decision_available_ns = Some(parse_utc_nanos(&decision.available_timestamp).map_err(|e|invalid(&e.to_string()))?);
+        target.schedule.source_row = source;
+        target.schedule.execution_row = decision.next_execution_index.unwrap_or(execution.len());
+    }
     let mut display_timing = super::workflow_window::perpetual_display_timing(request, bundle.effective_scoring_context.as_ref())?;
-    let first_ready = series.first_ready_index
-        .and_then(|index| decisions.get(index))
-        .map(|bar| bar.available_timestamp.clone());
-    set_display_readiness(&mut display_timing, first_ready, if typed_timeline { "typed_timeline_readiness_not_retained" } else { "no_finite_position_decision_in_score_window" });
+    set_display_readiness(&mut display_timing, first_ready.map(|i| decisions[i].available_timestamp.clone()),
+        if request.strategy.decision_plan.signals.get("position_decision").is_some() { "no_finite_position_decision_in_score_window" } else { "typed_timeline_readiness_not_retained" });
     let window = canonical_workflow_window(request)?;
     if let Some(window) = &window {
         if execution
@@ -272,12 +280,16 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
     }
     // Convert every quote/capacity in the selected history view before account
     // mutation, with explicit precision. No financial floating-point math.
+    let timeline = read_bundle_table(&bundle, &bundle.execution_stream.timeline_table)?;
+    let sealed_closes = table_timestamp_values(&timeline, &bundle.execution_stream.timestamp_semantics.bar_close_time_column)?;
+    if sealed_closes.len() != execution.len() {return Err(invalid("execution close clock length differs"));}
     let rows = execution
-        .iter()
-        .map(|bar| {
+        .iter().enumerate()
+        .map(|(index,bar)| {
             Ok(BoundBar {
                 open_ns: parse_utc_nanos(&bar.bar_open_timestamp)
                     .map_err(|e| invalid(&e.to_string()))?,
+                close_ns: parse_utc_nanos(sealed_closes.get(index).ok_or_else(||invalid("missing sealed close clock"))?).map_err(|e| invalid(&e.to_string()))?,
                 available_ns: parse_utc_nanos(&bar.available_timestamp)
                     .map_err(|e| invalid(&e.to_string()))?,
                 sequence: bar.external_execution_sequence,
@@ -292,171 +304,14 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
             bar.session_label >= window.start && bar.session_label <= window.end
         })
     }).ok_or_else(|| invalid("empty scoring execution window"))?;
-    if typed_timeline {
-        return direct::finish(request,manifest,inputs,&config,open_eligibility,&rows,
-            execution.iter().map(|bar|bar.session_label.as_str()),&sparse,first_scored,display_timing);
-    }
-    let start_ns = rows[first_scored].open_ns;
-    let terminal_ns = rows.last().ok_or_else(|| invalid("empty execution window"))?.available_ns;
-    let inputs = inputs.into_window(start_ns, terminal_ns).map_err(|error| invalid(&error))?;
-    let mut references: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| (row.available_ns, i))
-        .collect();
-    references.sort_unstable();
-    let mut reference_cursor = 0;
-    let mut available = BTreeMap::new();
-    let expiry_targets = if typed_timeline {bind_expiry_targets(&sparse,&rows,&config,request)?} else {BTreeMap::new()};
-    let mut frames = if typed_timeline {bind_sparse_frames(&sparse,&rows,&config,request,&manifest.seal.content_hash,&manifest.tables.execution_rows.logical_rows_hash,start_ns,terminal_ns)?} else {Vec::new()};
-    let mut terminal_decisions = 0;
-    let mut delayed_open_decisions = 0;
-    for (i, decision) in decisions.iter().enumerate() {
-        if typed_timeline {break;}
-        if window.as_ref().is_some_and(|window| {
-            decision.session_label < window.start || decision.session_label > window.end
-        }) {
-            continue;
-        }
-        let submit =
-            parse_utc_nanos(&decision.available_timestamp).map_err(|e| invalid(&e.to_string()))?;
-        let Some(nominal_next) = decision.next_execution_index else {
-            terminal_decisions += 1;
-            continue; // Preserve the terminal decision; never fabricate a fill.
-        };
-        if open_eligibility == PerpetualOpenEligibility::ExactNextBar
-            && rows
-                .get(nominal_next)
-                .is_none_or(|row| row.open_ns <= submit)
-        {
-            return Err(invalid("exact next bar open is not later than source availability; an explicit later-open policy is required"));
-        }
-        let Some(next) = first_eligible_open(&rows, nominal_next, submit, terminal_ns) else {
-            terminal_decisions += 1;
-            continue;
-        };
-        if next != nominal_next {
-            delayed_open_decisions += 1;
-        }
-        let destination = rows
-            .get(next)
-            .ok_or_else(|| invalid("destination execution row is missing"))?;
-        if submit < start_ns || submit >= destination.open_ns || destination.open_ns >= terminal_ns
-        {
-            return Err(invalid(
-                "decision must precede a next open inside the account period",
-            ));
-        }
-        // Availability-sorted cursor plus original source sequence avoids a
-        // quadratic history scan and cannot select a future reference quote.
-        while let Some((time, index)) = references.get(reference_cursor) {
-            if *time > submit {
-                break;
-            }
-            available.insert(rows[*index].sequence, *index);
-            reference_cursor += 1;
-        }
-        let reference_index = available
-            .range(..=decision.source_execution_sequence)
-            .next_back()
-            .map(|(_, index)| *index)
-            .ok_or_else(|| invalid("decision has no already-available completed reference bar"))?;
-        let reference = &rows[reference_index];
-        // Capacity comes from the completed reference already known when the
-        // order was submitted, never from the destination bar's future volume.
-        let capacity = reference;
-        if capacity.available_ns >= destination.open_ns || capacity.capacity <= 0 {
-            return Err(invalid(
-                "prior capacity is unavailable or zero at the next open",
-            ));
-        }
-        let key = EventKey {
-            effective_time: destination.open_ns,
-            sequence: destination.sequence,
-        };
-        let submitted = EventKey {
-            effective_time: submit,
-            sequence: decision.source_execution_sequence,
-        };
-        let target = series.targets[i].as_ref().map(|weight| TargetWeightIntent {
-            intent_id: format!("{}::decision::{i}", request.request_hash),
-            target: weight.clone(),
-            submitted_at: submitted.clone(),
-            activation: key.clone(),
-            reference: ReferenceQuote {
-                price: reference.close,
-                available_at: EventKey {
-                    effective_time: reference.available_ns,
-                    sequence: reference.sequence,
-                },
-                identity: config.identity.clone(),
-            },
-            time_in_force: TimeInForce::IocMarket,
-        });
-        frames.push(PerpetualPeriodFrame {
-            decision_at: submitted,
-            target,
-            execution: MatchingEvent {
-                event_id: format!(
-                    "{}::open::{}",
-                    manifest.seal.content_hash, destination.sequence
-                ),
-                key,
-                raw_price: destination.open,
-                capacity: Some(PriorCompletedCapacity {
-                    quantity: capacity.capacity,
-                    completed_at: EventKey {
-                        effective_time: capacity.available_ns,
-                        sequence: capacity.sequence,
-                    },
-                    source_id: format!(
-                        "{}::execution::{}",
-                        manifest.tables.execution_rows.logical_rows_hash, capacity.sequence
-                    ),
-                    identity: config.identity.clone(),
-                }),
-                identity: config.identity.clone(),
-            },
-        });
-    }
-    Ok(PreparedPerpetualPeriod {
-        request_hash: request.request_hash.clone(),
-        sealed_bundle_hash: manifest.seal.content_hash.clone(),
-        inputs,
-        frames,
-        terminal_ns,
-        hold_until_change: series.hold_until_change,
-        terminal_decisions,
-        delayed_open_decisions,
-        open_eligibility,
-        display_timing,
-        typed_timeline,
-        expiry_targets,
-        valuation_cuts: execution
-            .iter()
-            .enumerate()
-            .filter_map(|(index, bar)| {
-                let label_in_window = window.as_ref().is_none_or(|window| {
-                    bar.session_label >= window.start && bar.session_label <= window.end
-                });
-                let available_ns = rows[index].available_ns;
-                (label_in_window && available_ns > start_ns && available_ns <= terminal_ns).then(
-                    || PerpetualValuationCut {
-                        session_label: bar.session_label.clone(),
-                        source_row_id: format!(
-                            "{}::execution::{}",
-                            manifest.tables.execution_rows.logical_rows_hash, rows[index].sequence
-                        ),
-                        available_ns,
-                    },
-                )
-            })
-            .collect(),
-    })
+    direct::finish(request, manifest, inputs, &config, open_eligibility, &rows,
+        execution.iter().map(|bar| bar.session_label.as_str()), &sparse, first_scored, display_timing)
+
 }
 
 struct BoundBar {
     open_ns: i64,
+    close_ns: i64,
     available_ns: i64,
     sequence: u64,
     open: i64,
@@ -486,6 +341,7 @@ mod tests {
             .enumerate()
             .map(|(i, time)| BoundBar {
                 open_ns: time,
+                close_ns: time+10,
                 available_ns: time + 10,
                 sequence: i as u64,
                 open: 100,
@@ -558,36 +414,120 @@ fn source_atoms(value: f64, scale: u32, positive: bool) -> Result<i64, EngineRun
     decimal_to_atoms(&value.to_string(), scale, positive).map_err(|error| invalid(&error))
 }
 
-fn bind_sparse_frames(targets:&[super::perpetual_timeline::SparseTarget],rows:&[BoundBar],config:&Config,request:&EngineRequestV2,content_hash:&str,execution_hash:&str,start:i64,terminal:i64)->Result<Vec<PerpetualPeriodFrame>,EngineRuntimeError> {
-    use super::perpetual_timeline::ExecutionPhase;
+fn stage_key(time: i64, sequence: u64, stage: crate::bar_aggregation::LifecycleStage) -> Result<EventKey,EngineRuntimeError> {
+    use crate::bar_aggregation::LifecycleStage::*;
+    let offset = match stage {DataIngest=>0, DerivedBarClose=>1, Signal=>2, Order=>3, EligibleFill=>4};
+    Ok(EventKey{effective_time:time, sequence:sequence.checked_mul(5).and_then(|n|n.checked_add(offset))
+        .ok_or_else(||invalid("lifecycle sequence overflow"))?})
+}
+
+fn eligible_open(policy: &str, calendar: &str, same_stream_adjacent: bool, close: i64, available: i64, open: i64) -> bool {
+    if available < close || available > open { return false; }
+    available < open || (policy == "close_to_next_open_proxy" && calendar == "CRYPTO_24_7"
+        && same_stream_adjacent && close == open)
+}
+
+#[cfg(test)]
+#[test]
+fn adjacent_open_never_substitutes_for_late_or_external_evidence() {
+    for (policy, local, close, available, expected) in [
+        ("strict_gap", true, 99, 99, true), ("strict_gap", true, 100, 100, false),
+        ("close_to_next_open_proxy", true, 100, 100, true), ("close_to_next_open_proxy", true, 100, 101, false),
+        ("close_to_next_open_proxy", false, 99, 99, true), ("close_to_next_open_proxy", false, 99, 100, false),
+        ("close_to_next_open_proxy", false, 99, 101, false), ("close_to_next_open_proxy", true, 99, 100, false),
+    ] { assert_eq!(eligible_open(policy,"CRYPTO_24_7",local,close,available,100),expected); }
+}
+
+#[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
+fn bind_sparse_frames(targets:&[super::perpetual_sources::PerpetualBarIntent],rows:&[BoundBar],config:&Config,request:&EngineRequestV2,content_hash:&str,execution_hash:&str,start:i64,terminal:i64)->Result<Vec<PerpetualPeriodFrame>,EngineRuntimeError> {
+
+    // Benchmarks may be sealed alongside the execution tape without participating
+    // in a strategy decision. Only source operands consumed by this plan count.
+    let computed: BTreeSet<_> = request.strategy.decision_plan.computed_fields.iter()
+        .filter_map(|field| field.get("name").and_then(Value::as_str))
+        .map(|name| name.trim().to_lowercase()).collect();
+    let local_inputs = required_market_field_names(std::iter::once(request)).iter()
+        .all(|name| matches!(name.as_str(), "open" | "high" | "low" | "close" | "volume") || computed.contains(name));
     let mut frames=Vec::with_capacity(targets.len());
     for target in targets {
-        let row=&rows[target.execution_row];
+        let row=&rows[target.schedule.execution_row];
         if row.open_ns<start || row.available_ns>terminal {continue;}
-        let prior_index=target.execution_row.checked_sub(1).ok_or_else(||invalid("timeline needs completed reference history"))?;
-        let prior=&rows[if target.phase==ExecutionPhase::Close {target.source_row} else {prior_index}];
-        // Exact adjacent minute. Missing bars must not silently become later opens.
-        if row.open_ns.checked_sub(rows[prior_index].open_ns)!=Some(60_000_000_000) || prior.available_ns>row.open_ns || prior.capacity<=0 {return Err(invalid("timeline missing adjacent minute or completed capacity"));}
+        let prior_index=target.schedule.execution_row.checked_sub(1).ok_or_else(||invalid("timeline needs completed reference history"))?;
+        let source_index = if target.schedule.source_row == target.schedule.execution_row {prior_index} else {target.schedule.source_row};
+        let prior = rows.get(source_index).ok_or_else(||invalid("unbound sparse target source"))?;
+        let ready = prior.available_ns.max(target.schedule.decision_available_ns.unwrap_or(prior.available_ns));
+        if prior.capacity <= 0 || prior.available_ns > row.open_ns {
+            return Err(invalid("completed capacity unavailable at execution"));
+        }
+        let calendar = &request.data_requirements.bar_time.session_model.calendar_id;
+        let same_stream = request.strategy.stream_binding.decision_stream_id == request.strategy.stream_binding.execution_stream_id;
+        let policy = request.simulation.fill_model.get("adjacent_bar_boundary").and_then(Value::as_str).unwrap_or("strict_gap");
+        let local = same_stream && local_inputs
+            && (target.schedule.source_row == prior_index || (target.schedule.source_row == target.schedule.execution_row
+                && request.strategy.decision_plan.allocation["method"] == "fixed_weights"));
+        let allow_proxy = ready == row.open_ns
+            && eligible_open(policy, calendar, local, prior.close_ns, ready, row.open_ns);
+        if calendar == "CRYPTO_24_7" && rows[prior_index].close_ns != row.open_ns {
+            return Err(invalid("missing adjacent continuous-market bar"));
+        }
+        if target.phase == ExecutionPhase::Close && row.available_ns != row.close_ns { return Err(invalid("closing quote unavailable at close")); }
         let phase=match target.phase {ExecutionPhase::Open=>"open",ExecutionPhase::Close=>"close"};
-        let activation=EventKey {effective_time:if target.phase==ExecutionPhase::Open {row.open_ns}else{row.available_ns},sequence:row.sequence.checked_mul(2).and_then(|x|x.checked_add(u64::from(target.phase==ExecutionPhase::Close))).ok_or_else(||invalid("timeline sequence overflow"))?};
-        // Known timer expiry activates after the open fill, using the earlier
-        // completed quote/capacity. No destination-close volume is submitted.
-        let submitted=EventKey {effective_time:if target.phase==ExecutionPhase::Open {prior.available_ns}else{row.open_ns.checked_add(1).ok_or_else(||invalid("clock overflow"))?},sequence:prior.sequence*2+1};
-        if submitted>=activation {return Err(invalid("timeline source clock does not precede phase"));}
-        let reference_key=EventKey {effective_time:prior.available_ns,sequence:prior.sequence*2+1};
-        let intent=TargetWeightIntent {intent_id:format!("{}::timeline::{phase}::{}::parent::{}",request.request_hash,target.execution_row,target.source_row),target:target.target.clone(),submitted_at:submitted.clone(),activation:activation.clone(),reference:ReferenceQuote {price:prior.close,available_at:reference_key.clone(),identity:config.identity.clone()},time_in_force:TimeInForce::IocMarket};
-        frames.push(PerpetualPeriodFrame {decision_at:submitted,target:Some(intent),execution:MatchingEvent {event_id:format!("{}::{phase}::{}::parent::{}",content_hash,row.sequence,target.source_row),key:activation,raw_price:if target.phase==ExecutionPhase::Open {row.open}else{row.close},capacity:Some(PriorCompletedCapacity {quantity:prior.capacity,completed_at:reference_key,source_id:format!("{}::execution::{}",execution_hash,prior.sequence),identity:config.identity.clone()}),identity:config.identity.clone()}});
+        use crate::bar_aggregation::LifecycleStage::{DerivedBarClose, Signal, Order, EligibleFill};
+        let activation = stage_key(if target.phase == ExecutionPhase::Open {row.open_ns} else {row.close_ns}, row.sequence, EligibleFill)?;
+        let submit_time = if target.phase == ExecutionPhase::Open {ready} else {
+            row.open_ns.checked_add(1).ok_or_else(||invalid("clock overflow"))?
+        };
+        let signal = stage_key(submit_time, prior.sequence, Signal)?;
+        let submitted = stage_key(submit_time, prior.sequence, Order)?;
+        let reference_key = stage_key(prior.available_ns, prior.sequence, DerivedBarClose)?;
+        if reference_key >= signal || signal >= submitted || submitted >= activation {
+            return Err(invalid("close, signal, order and fill lifecycle order differs"));
+        }
+        let execution = if target.phase == ExecutionPhase::Open {
+            ExecutionAt::Open(row.open_ns)
+        } else {
+            ExecutionAt::Close(row.close_ns)
+        };
+        let binding = IntentBinding::new(&config.identity, &config.scales,
+            DecisionClock::Observed { source_ns: prior.close_ns, available_ns: ready }, execution, allow_proxy);
+        let intent = target.compile_order(
+            &binding,
+            format!("{}::timeline::{phase}::{}::parent::{}", request.request_hash,
+                target.schedule.execution_row, target.schedule.source_row),
+            submitted, activation.clone(),
+            ReferenceQuote { price: prior.close, available_at: reference_key.clone(), identity: config.identity.clone() },
+        ).map_err(|reason| invalid(&format!(
+            "{reason}; source_row={source_index} cutoff_row={} source_close_ns={} source_available_ns={} decision_available_ns={ready} cutoff_ns={} boundary_policy={policy} same_stream={same_stream} local_inputs={local_inputs}",
+            target.schedule.execution_row, prior.close_ns, prior.available_ns,
+            if target.phase == ExecutionPhase::Open { row.open_ns } else { row.close_ns },
+        )))?;
+        frames.push(PerpetualPeriodFrame {decision_at:signal,target:Some(intent),execution:MatchingEvent {event_id:format!("{}::{phase}::{}::parent::{}",content_hash,row.sequence,target.schedule.source_row),key:activation,raw_price:if target.phase==ExecutionPhase::Open {row.open}else{row.close},capacity:Some(PriorCompletedCapacity {quantity:prior.capacity,completed_at:reference_key,source_id:format!("{}::execution::{}",execution_hash,prior.sequence),identity:config.identity.clone()}),identity:config.identity.clone()}});
     }
     Ok(frames)
 }
 
-fn bind_expiry_targets(targets:&[super::perpetual_timeline::SparseTarget],rows:&[BoundBar],config:&Config,request:&EngineRequestV2)->Result<BTreeMap<String,TargetWeightIntent>,EngineRuntimeError> {
+fn bind_expiry_targets(targets:&[super::perpetual_sources::PerpetualBarIntent],rows:&[BoundBar],config:&Config,request:&EngineRequestV2)->Result<BTreeMap<String,TargetWeightIntent>,EngineRuntimeError> {
  let mut plans=BTreeMap::new();
  for t in targets {
-  let Some(expiry)=t.schedule_expiry.filter(|i|*i<rows.len()) else {continue;};
-  let entry=&rows[t.execution_row];let source=&rows[t.source_row];let exit=&rows[expiry];
-  let id=format!("{}::timeline::open::{}::parent::{}",request.request_hash,t.execution_row,t.source_row);
-  plans.insert(id.clone(),TargetWeightIntent {intent_id:format!("{id}::expiry::{expiry}"),target:crate::cash_execution_matcher::ExactWeight{numerator:0,denominator:1},submitted_at:EventKey{effective_time:entry.open_ns.checked_add(1).ok_or_else(||invalid("expiry clock overflow"))?,sequence:entry.sequence*2},activation:EventKey{effective_time:exit.available_ns,sequence:exit.sequence*2+1},reference:ReferenceQuote{price:source.close,available_at:EventKey{effective_time:source.available_ns,sequence:source.sequence*2+1},identity:config.identity.clone()},time_in_force:TimeInForce::IocMarket});
+  let Some(expiry)=t.schedule.schedule_expiry.filter(|i|*i<rows.len()) else {continue;};
+  let entry=&rows[t.schedule.execution_row];let source=&rows[t.schedule.source_row];let exit=&rows[expiry];
+  let id=format!("{}::timeline::open::{}::parent::{}",request.request_hash,t.schedule.execution_row,t.schedule.source_row);
+  let submit_ns=entry.open_ns.checked_add(1).ok_or_else(||invalid("expiry clock overflow"))?;
+  let intent = UnifiedTargetIntent {
+      phase: ExecutionPhase::Close, schedule: (),
+      weights: crate::cash_execution_matcher::ExactWeight { numerator: 0, denominator: 1 },
+  };
+  let binding = IntentBinding::new(&config.identity, &config.scales,
+      DecisionClock::Observed { source_ns: source.close_ns, available_ns: source.available_ns.max(submit_ns) },
+      ExecutionAt::Close(exit.close_ns), false);
+  let order = intent.compile_order(&binding, format!("{id}::expiry::{expiry}"),
+      EventKey { effective_time: submit_ns, sequence: stage_key(0, entry.sequence, crate::bar_aggregation::LifecycleStage::Order)?.sequence },
+      EventKey { effective_time: exit.close_ns, sequence: stage_key(0, exit.sequence, crate::bar_aggregation::LifecycleStage::EligibleFill)?.sequence },
+      ReferenceQuote { price: source.close, available_at: EventKey { effective_time: source.available_ns,
+          sequence: stage_key(0, source.sequence, crate::bar_aggregation::LifecycleStage::DerivedBarClose)?.sequence },
+          identity: config.identity.clone() },
+  ).map_err(invalid)?;
+  plans.insert(id, order);
  }
  Ok(plans)
 }
@@ -603,19 +543,19 @@ mod r3_account_tests {
  fn pack()->AccountInputPack {AccountInputPack{schema_version:"perpetual_account_inputs.v1".into(),provider_id:"binance".into(),market_type:"usdt_perpetual".into(),symbols:vec!["ANYUSDT".into()],start_ms:0,end_exclusive_ms:1_500_000,mark_interval:"1m".into(),retrieved_at_ms:1_500_001,strategy_access:"forbidden".into(),funding_time_policy:"exchange_settlement_time".into(),mark_time_policy:"bar_end_proxy".into(),publication_time_evidence:"not_provided_by_historical_api".into(),source_response_hash:"b".repeat(64),funding:vec![FundingEvent{symbol:"ANYUSDT".into(),funding_time_ms:120000,rate:"0.01".into(),settlement_mark:"100".into(),rate_type:None,mark_source:None}],marks:(0..25).map(|i|MarkBar{symbol:"ANYUSDT".into(),open_time_ms:i*60000,close_time_ms:(i+1)*60000-1,available_at_proxy_ms:(i+1)*60000,open:"100".into(),high:"100".into(),low:"100".into(),close:"100".into()}).collect()}}
  #[test] fn r3_common_native_timeline_composite() {
   let fixture:Value=serde_json::from_str(include_str!("../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json")).unwrap();
-  let request:EngineRequestV2=serde_json::from_value(fixture["requests"][0].clone()).unwrap();
+  let mut request:EngineRequestV2=serde_json::from_value(fixture["requests"][0].clone()).unwrap(); request.simulation.fill_model["adjacent_bar_boundary"]=serde_json::json!("close_to_next_open_proxy"); request.data_requirements.bar_time.session_model.calendar_id="CRYPTO_24_7".into();request.strategy.stream_binding.decision_stream_id=request.strategy.stream_binding.execution_stream_id.clone();request.data_requirements.external_features.clear();
   let cfg=config();let root=tempfile::tempdir().unwrap();let desc=write_artifact(root.path(),&pack()).unwrap();let hash="a".repeat(64);
   let mut manifest:MarketDataBundleV3=serde_json::from_str(include_str!("../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json")).unwrap();
   manifest.seal.content_hash=hash.clone();manifest.tables.execution_rows.logical_rows_hash=hash.clone();
-  let rows:Vec<_>=(0..25).map(|i|BoundBar{open_ns:i*60_000_000_000,available_ns:(i+1)*60_000_000_000,sequence:i as u64,open:10000,close:10000,capacity:2}).collect();
+  let rows:Vec<_>=(0..25).map(|i|BoundBar{open_ns:i*60_000_000_000,close_ns:(i+1)*60_000_000_000,available_ns:(i+1)*60_000_000_000,sequence:i as u64,open:10000,close:10000,capacity:2}).collect();
   let open_text=(0..25).map(|i|format!("1970-01-01T00:{i:02}:00Z")).collect::<Vec<_>>();
   let available_text=(1..26).map(|i|format!("1970-01-01T00:{i:02}:00Z")).collect::<Vec<_>>();
   let open_clock=Series::new("open".into(),open_text);let available_clock=Series::new("available".into(),available_text);
-  let compact=direct::compact_rows(open_clock.str().unwrap(),available_clock.str().unwrap(),&(0..25).collect::<Vec<_>>(),&[100.0;25],&[100.0;25],&[2.0;25],&cfg).unwrap();
+  let compact=direct::compact_rows(open_clock.str().unwrap(),available_clock.str().unwrap(),available_clock.str().unwrap(),&(0..25).collect::<Vec<_>>(),&[100.0;25],&[100.0;25],&[2.0;25],&cfg).unwrap();
   for (left,right) in rows.iter().zip(&compact) {assert_eq!((left.open_ns,left.available_ns,left.sequence,left.open,left.close,left.capacity),(right.open_ns,right.available_ns,right.sequence,right.open,right.close,right.capacity));}
   for hold in [1,20] {
    let mut signals=vec![false;25];signals[0]=true;if hold==20 {signals[1]=true;signals[21]=true;}
-   let sparse=super::super::perpetual_timeline::sparse_targets(&signals,None,Some(hold),0).unwrap();
+   let sparse=super::super::perpetual_sources::schedule_transitions(&signals,None,Some(hold),0,crate::cash_execution_matcher::ExactWeight{numerator:1,denominator:1}).unwrap();
    let frames=bind_sparse_frames(&sparse,&rows,&cfg,&request,&hash,&hash,0,1_500_000_000_000).unwrap();
    let compact_frames=bind_sparse_frames(&sparse,&compact,&cfg,&request,&hash,&hash,0,1_500_000_000_000).unwrap();
    assert_eq!(frames,compact_frames);
@@ -634,7 +574,7 @@ mod r3_account_tests {
    let transferred=owned_period.take_valuation_cuts();
    assert!(owned_period.valuation_cuts.is_empty());assert_eq!(transferred.as_ptr(),original_pointer);
    assert_eq!(transferred.iter().map(|cut|(&cut.session_label,&cut.source_row_id,cut.available_ns)).collect::<Vec<_>>(),compact_period.valuation_cuts.iter().map(|cut|(&cut.session_label,&cut.source_row_id,cut.available_ns)).collect::<Vec<_>>());
-   let mut compact_matcher=ExecutionMatcher::create_perpetual_journal(&root.path().join(format!("compact-{hold}.sqlite3")),cfg.clone(),DeterministicExecutionCost::zero(),compact_period.source_binding_hash()).unwrap();
+   let mut compact_matcher=ExecutionMatcher::create_perpetual_journal(root.path().join(format!("compact-{hold}.sqlite3")),cfg.clone(),DeterministicExecutionCost::zero(),compact_period.source_binding_hash()).unwrap();
    let compact_outcome=compact_period.execute(&mut compact_matcher).unwrap();
    let expiry=bind_expiry_targets(&sparse,&rows,&cfg,&request).unwrap();
    let mut inputs=AccountInputTimeline::load(root.path(),&desc,&["ANYUSDT".into()],cfg.clone(),&hash).unwrap();
@@ -657,7 +597,7 @@ mod r3_account_tests {
   let mut stale_cfg=cfg.clone();stale_cfg.max_mark_age_ns=1;
   let mut stale_inputs=AccountInputTimeline::load(root.path(),&desc,&["ANYUSDT".into()],stale_cfg.clone(),&hash).unwrap();
   let mut stale=ExecutionMatcher::create_perpetual_verification_journal(stale_cfg.clone(),DeterministicExecutionCost::zero(),stale_inputs.source_binding_hash()).unwrap();
-  let target=TargetWeightIntent{intent_id:"stale".into(),target:crate::cash_execution_matcher::ExactWeight{numerator:1,denominator:1},submitted_at:EventKey{effective_time:60_000_001_000,sequence:3},activation:EventKey{effective_time:120_000_000_000,sequence:4},reference:ReferenceQuote{price:10000,available_at:EventKey{effective_time:60_000_000_000,sequence:1},identity:stale_cfg.identity.clone()},time_in_force:TimeInForce::IocMarket};
+  let target=TargetWeightIntent{intent_id:"stale".into(),target:crate::cash_execution_matcher::ExactWeight{numerator:1,denominator:1},submitted_at:EventKey{effective_time:60_000_001_000,sequence:3},activation:EventKey{effective_time:120_000_000_000,sequence:4},reference:ReferenceQuote{price:10000,available_at:EventKey{effective_time:60_000_000_000,sequence:1},identity:stale_cfg.identity.clone()},time_in_force:crate::cash_execution_matcher::TimeInForce::IocMarket};
   assert!(stale.admit_perpetual_target_weight(&mut stale_inputs,target).is_err());
  }
 
@@ -676,12 +616,13 @@ mod r3_account_tests {
   let cfg=config();let root=tempfile::tempdir().unwrap();let desc=write_artifact(root.path(),&source).unwrap();let hash="a".repeat(64);
   let mut tampered=source.clone();if let Some(FundingMarkSource::CompletedMarkBarCloseProxy {mark_bar,..})=&mut tampered.funding[1].mark_source {mark_bar.available_at_proxy_ms+=1;}assert!(write_artifact(root.path().join("bad").as_path(),&tampered).is_err());
   let mut inputs=AccountInputTimeline::load(root.path(),&desc,&["ANYUSDT".into()],cfg.clone(),&hash).unwrap();
-  let fixture:Value=serde_json::from_str(include_str!("../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json")).unwrap();let request:EngineRequestV2=serde_json::from_value(fixture["requests"][0].clone()).unwrap();
-  let rows:Vec<_>=(0..25).map(|i|BoundBar{open_ns:i*60_000_000_000,available_ns:(i+1)*60_000_000_000,sequence:i as u64,open:10000,close:10000,capacity:2}).collect();let mut signals=vec![false;25];signals[0]=true;
-  let sparse=super::super::perpetual_timeline::sparse_targets(&signals,None,Some(30),0).unwrap();let frames=bind_sparse_frames(&sparse,&rows,&cfg,&request,&hash,&hash,0,1_500_000_000_000).unwrap();let expiry=bind_expiry_targets(&sparse,&rows,&cfg,&request).unwrap();
+  let fixture:Value=serde_json::from_str(include_str!("../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json")).unwrap();let mut request:EngineRequestV2=serde_json::from_value(fixture["requests"][0].clone()).unwrap(); request.simulation.fill_model["adjacent_bar_boundary"]=serde_json::json!("close_to_next_open_proxy"); request.data_requirements.bar_time.session_model.calendar_id="CRYPTO_24_7".into();request.strategy.stream_binding.decision_stream_id=request.strategy.stream_binding.execution_stream_id.clone();request.data_requirements.external_features.clear();
+  let rows:Vec<_>=(0..25).map(|i|BoundBar{open_ns:i*60_000_000_000,close_ns:(i+1)*60_000_000_000,available_ns:(i+1)*60_000_000_000,sequence:i as u64,open:10000,close:10000,capacity:2}).collect();let mut signals=vec![false;25];signals[0]=true;
+  let sparse=super::super::perpetual_sources::schedule_transitions(&signals,None,Some(30),0,crate::cash_execution_matcher::ExactWeight{numerator:1,denominator:1}).unwrap();let frames=bind_sparse_frames(&sparse,&rows,&cfg,&request,&hash,&hash,0,1_500_000_000_000).unwrap();let expiry=bind_expiry_targets(&sparse,&rows,&cfg,&request).unwrap();
   let journal=root.path().join("source.sqlite3");let mut matcher=ExecutionMatcher::create_perpetual_journal(&journal,cfg.clone(),DeterministicExecutionCost::zero(),inputs.source_binding_hash()).unwrap();
   let outcome=matcher.execute_perpetual_timeline_period(&mut inputs,&frames,1_500_000_000_000,&request.request_hash,true,&expiry).unwrap();assert_eq!(matcher.perpetual_snapshot().unwrap().account.funding_net,-402);assert_eq!(outcome.processed_account_inputs,source.marks.len()+source.funding.len());
-  let mut skip_count=0;let mut proxy_count=0;crate::cash_execution_matcher::visit_bound_perpetual_rows(&journal,&cfg,&DeterministicExecutionCost::zero(),&outcome.receipt.source_binding_sha256,&outcome.receipt.journal_head,&mut |row| {if row.kind=="funding_source_skip" {skip_count+=1;assert_eq!(row.snapshot.account.quantity,0);assert_eq!(row.snapshot.account.funding_net,0);assert!(row.payload.to_string().contains("initial_flat_skip"));}if row.payload.to_string().contains("completed_mark_bar_close_proxy") {proxy_count+=1;}Ok(())}).unwrap();assert_eq!(skip_count,1);assert_eq!(proxy_count,1);
+  let mut skip_count=0;let mut proxy_count=0;crate::cash_execution_matcher::visit_bound_perpetual_rows(&journal,&cfg,&DeterministicExecutionCost::zero(),&outcome.receipt.source_binding_sha256,&outcome.receipt.journal_head,&mut |row| {if row.kind=="funding_source_skip" {skip_count+=1;assert_eq!(row.snapshot.account.quantity,0);assert_eq!(row.snapshot.account.funding_net,0);assert!(row.payload.to_string().contains("initial_flat_skip"));}
+                        if row.payload.to_string().contains("completed_mark_bar_close_proxy") {proxy_count+=1;}Ok(())}).unwrap();assert_eq!(skip_count,1);assert_eq!(proxy_count,1);
   crate::cash_execution_matcher::validate_perpetual_result_receipt(&journal,cfg.clone(),DeterministicExecutionCost::zero(),&outcome.receipt.source_binding_sha256,&request.request_hash,&outcome.receipt).unwrap();
   let before=matcher.perpetual_snapshot().unwrap();assert_eq!(before.account.quantity,2);
   // The same committed source command is an idempotent retry, never a new charge.

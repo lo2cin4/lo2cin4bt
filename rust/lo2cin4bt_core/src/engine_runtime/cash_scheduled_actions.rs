@@ -38,9 +38,7 @@ pub(super) fn execute(
         .join("cash-runtime-v230").join(safe_component(run_id));
     std::fs::create_dir_all(run_root.parent().unwrap()).map_err(|e| fail(format!("{e:?}")))?;
     std::fs::create_dir(&run_root).map_err(|e| fail(format!("scheduled output must be new: {e}")))?;
-    let temporary_sink = tempfile::tempdir().map_err(|e| fail(format!("{e:?}")))?;
-    let sink_path = temporary_sink.path().join("cash_financial_events.sqlite3");
-    let sink = CashEventSink::open(&sink_path, RetentionMode::Full).map_err(|e| fail(format!("{e:?}")))?;
+    let (journal, sink) = PrivateCashJournal::open(request, materialization)?;
     let context = matcher_context(&identity, initial_cash, &scales, &cost);
     let mut matcher = ExecutionMatcher::new_with_cost_and_sink(ReducerConfig { scales:scales.clone(), initial_cash, identity: identity.clone() }, cost.clone(), sink)
         .map_err(accounting_error)?;
@@ -101,12 +99,20 @@ pub(super) fn execute(
             let target = exact_target_weight(request)?;
             // Preserve ignore-new-entry while holding: a partial close cannot
             // turn the next calendar event into another increase of exposure.
-            let intent = if matcher.snapshot().map_err(accounting_error)?.reducer.position.quantity > 0 { None } else { match matcher.size_target_weight(TargetWeightIntent { intent_id: order_id,
-                target: ExactWeight { numerator: target, denominator: 1 }, submitted_at,
-                activation: open_key.clone(), reference: reference.clone(), time_in_force: TimeInForce::IocMarket }).map_err(accounting_error)? {
-                TargetSizingOutcome::Order { intent, .. } => Some(intent),
-                TargetSizingOutcome::NotSubmitted { .. } => None,
-            }};
+            let intent = if matcher.snapshot().map_err(accounting_error)?.reducer.position.quantity > 0 {
+                None
+            } else {
+                let binding = IntentBinding::new(&identity, &scales, DecisionClock::PreScheduled,
+                    ExecutionAt::Open(open_ns), false);
+                let plan = UnifiedTargetIntent { phase: ExecutionPhase::Open, schedule: (),
+                    weights: ExactWeight { numerator: target, denominator: 1 } };
+                let order = plan.compile_order(&binding, order_id, submitted_at, open_key.clone(), reference.clone())
+                    .map_err(|reason| fail(reason.into()))?;
+                match matcher.size_target_weight(order).map_err(accounting_error)? {
+                    TargetSizingOutcome::Order { intent, .. } => Some(intent),
+                    TargetSizingOutcome::NotSubmitted { .. } => None,
+                }
+            };
             if let Some(intent) = intent {
                 matcher.admit(intent).map_err(accounting_error)?;
                 let event_id = format!("{}::match-open::{}", request.request_id, row.source_row_id);
@@ -123,7 +129,11 @@ pub(super) fn execute(
                 let order_id = format!("{}::scheduled-close::{}", request.request_id, row.source_row_id);
                 let close_key = EventKey { effective_time: close_ns, sequence: phase_sequence + 32 };
                 if close_ns <= open_ns || row.available_ns > close_ns { return Err(fail("scheduled close price is unavailable at declared close".into())); }
-                matcher.admit(ExplicitOrderIntent { cash_budget_limit_atoms: None, order_metadata: None,  event_id: format!("{order_id}::submit"), order_id, side: Side::Sell, quantity: held,
+                let binding = IntentBinding::new(&identity, &scales, DecisionClock::PreScheduled,
+                    ExecutionAt::Close(close_ns), false);
+                let plan = UnifiedTargetIntent { phase: ExecutionPhase::Close, schedule: (), weights: held };
+                let quantity = plan.compile_quantity(&binding).map_err(|reason| fail(reason.into()))?;
+                matcher.admit(ExplicitOrderIntent { cash_budget_limit_atoms: None, order_metadata: None,  event_id: format!("{order_id}::submit"), order_id, side: Side::Sell, quantity,
                     submitted_at: EventKey { effective_time: open_ns, sequence: phase_sequence + 24 }, activation: close_key.clone(),
                     reference, time_in_force: TimeInForce::IocMarket }).map_err(accounting_error)?;
                 let event_id = format!("{}::match-close::{}", request.request_id, row.source_row_id);
@@ -137,13 +147,18 @@ pub(super) fn execute(
         }
     }
     let snapshot = matcher.snapshot().map_err(accounting_error)?;
+    let reader = journal.reader(&matcher)?;
     drop(matcher);
-    let (count, digest, retained) = publish_financial_artifact(&run_root, &sink_path, &context, run_id, &identity, manifest, request, materialization)?;
+    let (count, digest, retained) = reader.with_source(|source| publish_financial_artifact(
+        &run_root, source, &context, run_id, &identity, manifest, request, materialization,
+    ))?;
     let RetainedCashArtifact::Full(artifact) = retained else { unreachable!() };
-    let source = CashEventSink::open(&sink_path, RetentionMode::Full).map_err(|e| fail(format!("{e:?}")))?;
-    let projection = crate::cash_financial_artifact_writer::write_cash_execution_projection(&source, &artifact.published_root,
-        run_id, &identity.candidate_id, &manifest.seal.content_hash, &digest, Some(&artifact.artifact_file_sha256), false)
-        .map_err(|e| fail(format!("{e:?}")))?;
+    let projection = reader.with_source(|journal| {
+        let source = journal.open().map_err(|e| fail(format!("{e:?}")))?;
+        crate::cash_financial_artifact_writer::write_cash_execution_projection(&source, &artifact.published_root,
+            run_id, &identity.candidate_id, &manifest.seal.content_hash, &digest, Some(&artifact.artifact_file_sha256), false)
+            .map_err(|e| fail(format!("{e:?}")))
+    })?;
     let series = write_cash_valuation_series(&run_root, run_id, &identity.candidate_id, &request.request_id, &request.request_hash,
         &manifest.bundle_id, &manifest.seal.content_hash, "sealed_raw_bar_close_r1", true, valuation_rows.len() as u64, &valuation_rows)
         .map_err(|e| fail(format!("{e:?}")))?;
@@ -156,11 +171,11 @@ pub(super) fn execute(
         let row = by_bar[&(bar.stream_id.as_str(), bar.session_label.as_str(), bar.external_execution_sequence)];
         (row.source_row_id.clone(), bar.clone())
     }).collect::<BTreeMap<_, _>>();
-    let validation = crate::result_validator::validate_cash_account_projection(
-        ReducerConfig { scales:scales.clone(), initial_cash, identity:identity.clone() }, &context, &cost, &sink_path,
+    let validation = reader.with_source(|source| crate::result_validator::validate_cash_account_projection(
+        ReducerConfig { scales:scales.clone(), initial_cash, identity:identity.clone() }, &context, &cost, source,
         &sources, &valuation_rows, &lineage, &snapshot.reducer, &manifest.seal.content_hash, &request.request_hash, &digest,
-        capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(), &BTreeMap::new(),false,None,None,Some(request),None)
-        .map_err(|e| fail(format!("{e:?}")))?;
+        capability["raw_price_source"]["source_identity"].as_str().unwrap_or_default(), &BTreeMap::new(),false,None,None,Some(request),None,None)
+        .map_err(|e| fail(format!("{e:?}"))))?;
     let performance = write_performance(request, manifest, &identity, &scales, initial_cash, &sources, &valuation_rows,
         &run_root, &validation, &series.artifact_file_sha256, &lineage,None,None,None)?;
     let initial = first_row.or_else(|| rows.first()).ok_or_else(|| fail("no cash source rows".into()))?;
@@ -194,6 +209,7 @@ fn append_lineage(rows: &mut Vec<CashFillLineageRow>, outcome: &crate::cash_exec
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketDataBundleV3, identity: &ReducerIdentity,
     scales: &ScaleSpec, opening_cash: i64, sources: &BTreeMap<String, super::super::SourceBar>,
     rows: &[CashValuationSeriesRow], root: &Path, validation: &crate::result_validator::ResultValidationReport,
@@ -239,7 +255,7 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
     let time_unit = config.get("time_unit").and_then(Value::as_u64).unwrap_or(365) as usize;
     let risk_free_rate = config.get("risk_free_rate").and_then(Value::as_f64).unwrap_or(0.04);
     let benchmark_symbol = request.data_requirements.benchmark["symbol"].as_str().unwrap_or_default();
-    let benchmark_equity = if !benchmark_symbol.is_empty() && benchmark_bundle_root.is_some() {
+    let benchmark_equity = if let Some(bundle_root) = benchmark_bundle_root.filter(|_| !benchmark_symbol.is_empty()) {
         let stream = manifest.reference_streams.iter().find(|stream| {
             stream.feature_id.starts_with("benchmark_") && match &stream.source {
                 crate::market_data_kernel::ReferenceSource::ProviderBars { symbol, provider_id } => symbol == benchmark_symbol
@@ -249,7 +265,7 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
         }).ok_or_else(|| fail("configured benchmark sealed reference missing".into()))?;
         let table = manifest.tables.reference_rows.get(&stream.feature_id)
             .ok_or_else(|| fail("configured benchmark sealed table missing".into()))?;
-        let benchmark_path = Path::new(benchmark_bundle_root.unwrap()).join(&table.path);
+        let benchmark_path = Path::new(bundle_root).join(&table.path);
         let benchmark = crate::metrics_parquet::read_benchmark_parquet(benchmark_path.to_str().ok_or_else(||fail("benchmark path encoding".into()))?, benchmark_symbol)
             .map_err(|error|fail(error.to_string()))?;
         let source = DataFrame::new(labels.len(),vec![Series::new("Session_label".into(), labels.clone()).into()]).map_err(|error|fail(error.to_string()))?;

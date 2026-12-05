@@ -5,7 +5,7 @@ use cash_quantity::cash_event_sink::{CashEventSink, CashFinancialEventV1, Retent
 use tempfile::tempdir;
 
 fn event(id: &str, sequence: u64) -> CashFinancialEventV1 {
-    CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, cash_budget_limit_atoms: None, order_metadata: None,  schema: "cash_financial_event.v1".into(), scope_key: "exec-1/account-1".into(), domain_key: format!("exec-1/account-1/event:{id}"), event_id: id.into(), effective_time_decimal: sequence.to_string(), sequence_decimal: sequence.to_string(), event_kind: "fill".into(), side: "buy".into(), quantity_decimal: "10".into(), price_decimal: "10000".into(), fee_decimal: "11".into(), fill_id: Some(format!("fill-{id}")), order_id: None }
+    CashFinancialEventV1 { corporate_action: None, instrument: None, stock_borrow: None, idle_cash_interest: None, cash_budget_limit_atoms: None, order_metadata: None,  schema: "cash_financial_event.v1".into(), scope_key: "exec-1/account-1".into(), domain_key: format!("exec-1/account-1/event:{id}"), event_id: id.into(), effective_time_decimal: sequence.to_string(), sequence_decimal: sequence.to_string(), event_kind: "fill".into(), side: "buy".into(), quantity_decimal: "10".into(), price_decimal: "10000".into(), fee_decimal: "11".into(), fill_id: Some(format!("fill-{id}")), order_id: None }
 }
 
 fn config() -> ReducerConfig {

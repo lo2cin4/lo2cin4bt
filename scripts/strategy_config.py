@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from autorunner.StrategyPreparation_autorunner import prepare_strategy_run
+from backtester.StrategyRunConfig_backtester import is_strategy_run_schema_version
 
 REPO = Path(__file__).resolve().parents[1]
 RUNS = (REPO / "workspace" / "runs").resolve()
@@ -26,8 +27,36 @@ def _target(path: Path, *, runs_root: Path = RUNS) -> Path:
     return target
 
 
+def _is_historical_weight_config(content: bytes | None) -> bool:
+    if content is None:
+        return False
+    try:
+        document = json.loads(content.decode("utf-8-sig"))
+    except ValueError:
+        return False
+    if not isinstance(document, dict) or not is_strategy_run_schema_version(document.get("schema_version")):
+        return False
+    simulation = document.get("simulation")
+    if not isinstance(simulation, dict):
+        return False
+    account = simulation.get("account")
+    return (
+        isinstance(account, dict)
+        and account.get("balance_mode") == "normalized_equity"
+        and "cash_quantity_capability" not in simulation
+        and "perpetual_execution_config" not in simulation
+    )
+
+
 def check_content(target: Path, content: bytes) -> dict:
-    config, _ = prepare_strategy_run(str(target), content=content)
+    existing = target.read_bytes() if target.is_file() else None
+    return _check_content(target, content, existing)
+
+
+def _check_content(target: Path, content: bytes, existing: bytes | None) -> dict:
+    config, _ = prepare_strategy_run(
+        str(target), content=content, new_account_only=not _is_historical_weight_config(existing),
+    )
     request = config.engine_request
     return {"status":"static_preflight_passed_data_pending", "config_path":str(target),
         "content_sha256":hashlib.sha256(content).hexdigest(), "request_hash":request["request_hash"],
@@ -45,7 +74,8 @@ def _save_content(target: Path, content: bytes, *, expected_current_sha256: str 
     old_hash = hashlib.sha256(old_bytes).hexdigest() if old_bytes is not None else None
     if expected_current_sha256 is not None and old_hash != expected_current_sha256:
         raise ValueError("CONFIG changed since it was opened; reload before saving")
-    result = check_content(target, content)
+    # Classify the same bytes used by the optimistic concurrency and backup checks.
+    result = _check_content(target, content, old_bytes)
     stage = target.with_name(f".{target.name}.{secrets.token_hex(8)}.pending")
     backup = None
     try:

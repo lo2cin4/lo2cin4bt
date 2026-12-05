@@ -695,6 +695,13 @@ pub fn corporate_actions_enabled(capability: &Value) -> Result<bool, ContractErr
     Ok(common)
 }
 
+pub(crate) fn reinvestment_enabled(policy: Option<&serde_json::Value>) -> Result<bool,String> {
+    let Some(policy) = policy else { return Ok(false); };
+    let fields=policy.as_object().ok_or("dividend_reinvestment_policy must be object")?;
+    if fields.len()!=2 || policy["schema_version"]!="dividend_reinvestment_policy.v1" || !matches!(policy["mode"].as_str(),Some("none"|"simulated_same_asset")) { return Err("invalid dividend_reinvestment_policy.v1".into()); }
+    Ok(policy["mode"]=="simulated_same_asset")
+}
+
 #[cfg(test)]
 mod dividend_pipeline_contract_tests {
     use super::*;
@@ -719,11 +726,4 @@ mod dividend_pipeline_contract_tests {
         );
         assert!(parse_dividend_settlement_policy(&json!({"schema_version":"dividend_settlement_policy.v2","kind":"simulated_after_ex_date","delay_calendar_days":0})).is_err());
     }
-}
-
-pub(crate) fn reinvestment_enabled(policy: Option<&serde_json::Value>) -> Result<bool,String> {
-    let Some(policy) = policy else { return Ok(false); };
-    let fields=policy.as_object().ok_or("dividend_reinvestment_policy must be object")?;
-    if fields.len()!=2 || policy["schema_version"]!="dividend_reinvestment_policy.v1" || !matches!(policy["mode"].as_str(),Some("none"|"simulated_same_asset")) { return Err("invalid dividend_reinvestment_policy.v1".into()); }
-    Ok(policy["mode"]=="simulated_same_asset")
 }

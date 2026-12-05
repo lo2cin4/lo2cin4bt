@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct WalletState {
     assets: BTreeMap<String, (Option<Atom>, Atom)>,
     reservations: BTreeMap<String, Atom>,
@@ -22,7 +22,32 @@ pub struct CashWallet {
     pub money_scale: u32,
     pub money_increment: Atom,
 }
+pub(crate) struct CashWalletCheckpoint {
+    cash: Atom,
+    sequence: u64,
+    state: WalletState,
+}
+
 impl CashWallet {
+    pub(crate) fn same_wallet(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
+    pub(crate) fn cash_checkpoint(&self) -> Result<CashWalletCheckpoint, ReducerError> {
+        let state = self.state.lock()
+            .map_err(|_| ReducerError::InvalidValue("wallet_lock_poisoned"))?;
+        Ok(CashWalletCheckpoint { cash: self.cash(), sequence: self.next_sequence(), state: state.clone() })
+    }
+
+    pub(crate) fn restore_cash_checkpoint(&self, before: CashWalletCheckpoint) -> Result<(), ReducerError> {
+        let mut state = self.state.lock()
+            .map_err(|_| ReducerError::InvalidValue("wallet_lock_poisoned"))?;
+        *state = before.state;
+        self.cash.store(before.cash, Ordering::SeqCst);
+        self.sequence.store(before.sequence, Ordering::SeqCst);
+        Ok(())
+    }
+
     pub fn new(cash: Atom, currency: String, scales: &ScaleSpec) -> Result<Self, ReducerError> {
         scales.validate()?;
         if cash < 0 || currency.is_empty() || cash % scales.money_increment != 0 {
@@ -137,6 +162,15 @@ impl CashWallet {
  pub fn sync_stock_borrow(&self,instrument:&str,amount:Atom)->Result<(),ReducerError> {if amount<0 {return Err(ReducerError::InvalidValue("stock_borrow_total"));}self.state.lock().map_err(|_|ReducerError::InvalidValue("wallet_lock_poisoned"))?.stock_borrow.insert(instrument.into(),amount);Ok(())}
  pub fn stock_margin_snapshot(&self)->Result<Option<serde_json::Value>,ReducerError> {
   self.stock_policy()?.map(|p|{let mut v=p.snapshot(self.cash(),self.equity()?,self.gross_exposure()?,self.restricted()?,self.reserved()?,self.risk_reserved()?)?;let paid=self.state.lock().map_err(|_|ReducerError::InvalidValue("wallet_lock_poisoned"))?.stock_borrow.values().try_fold(0i64,|n,v|n.checked_add(*v).ok_or(ReducerError::Overflow))?;v["borrow_cost_atoms"]=serde_json::json!(paid.to_string());Ok(v)}).transpose()
+ }
+ pub fn interest_principal(&self) -> Result<Atom, ReducerError> {
+     let free = self.free_cash()?;
+     let Some(policy) = self.stock_policy()? else { return Ok(free); };
+     let required = policy.requirement(self.gross_exposure()?, false)?;
+     let risk_reserved = self.risk_reserved()?;
+     let excess = self.equity()?.checked_sub(required)
+         .and_then(|v| v.checked_sub(risk_reserved)).ok_or(ReducerError::Overflow)?;
+     Ok(free.min(excess.max(0)))
  }
  pub fn free_cash(&self)->Result<Atom,ReducerError> {self.cash().checked_sub(self.restricted()?).and_then(|v|v.checked_sub(self.reserved().ok()?)).map(|v|v.max(0)).ok_or(ReducerError::Overflow)}
 }

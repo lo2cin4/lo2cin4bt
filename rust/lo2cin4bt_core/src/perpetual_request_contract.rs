@@ -3,10 +3,9 @@
 use crate::config::ConfigError;
 use crate::engine_request::{AccountType, BalanceMode, BookType, EngineRequestV2, PositionMode};
 use crate::engine_runtime::EngineRuntimeError;
-use crate::perpetual_execution_contract::{PerpetualExecutionSpec, SCHEMA};
+use crate::perpetual_execution_contract::PerpetualExecutionSpec;
 use serde_json::{json, Value};
 
-pub const REQUEST_SCHEMA: &str = "perpetual_execution_request.v1";
 pub const REQUEST_SCHEMA_V2: &str = "perpetual_execution_request.v2";
 const STRING_ATOMS: [&str; 6] = [
     "/account/initial_wallet",
@@ -19,8 +18,8 @@ const STRING_ATOMS: [&str; 6] = [
 
 /// Canonical decimal strings never round through JavaScript numbers or f64.
 pub fn decode(raw: &Value) -> Result<PerpetualExecutionSpec, EngineRuntimeError> {
-    if !matches!(raw.get("schema_version").and_then(Value::as_str), Some(REQUEST_SCHEMA | REQUEST_SCHEMA_V2))
-        || raw.get("capacity_policy").and_then(Value::as_str) != Some("known_completed_volume.v1")
+    if raw["schema_version"] != REQUEST_SCHEMA_V2 {return Err(invalid("retired or unsupported request; use perpetual_execution_request.v2"));}
+    if raw.get("capacity_policy").and_then(Value::as_str) != Some("known_completed_volume.v1")
         || raw.get("liquidation_policy").and_then(Value::as_str) != Some("reject_unsupported.v1")
     {
         return Err(invalid("version, capacity or liquidation policy"));
@@ -46,10 +45,9 @@ pub fn decode(raw: &Value) -> Result<PerpetualExecutionSpec, EngineRuntimeError>
         .ok_or_else(|| invalid("model must be an object"))?;
     fields.remove("capacity_policy");
     fields.remove("liquidation_policy");
-    fields.insert("schema_version".into(), json!(if raw["schema_version"]==REQUEST_SCHEMA_V2 { crate::perpetual_execution_contract::SCHEMA_V2 } else { SCHEMA }));
+    fields.insert("schema_version".into(), json!(crate::perpetual_execution_contract::SCHEMA_V2));
     let spec: PerpetualExecutionSpec =
         serde_json::from_value(value).map_err(|error| invalid(&error.to_string()))?;
-    if raw["schema_version"]==REQUEST_SCHEMA_V2 && spec.open_eligibility!=crate::engine_runtime::PerpetualOpenEligibility::ExactNextBar {return Err(invalid("v2 requires exact adjacent-bar timing"));}
     if !(0..=10000).contains(&spec.cost.fee.notional_bps) {
         return Err(invalid("public fee bps outside supported range"));
     }
@@ -57,8 +55,9 @@ pub fn decode(raw: &Value) -> Result<PerpetualExecutionSpec, EngineRuntimeError>
 }
 
 pub fn encode(spec: &PerpetualExecutionSpec) -> Result<Value, EngineRuntimeError> {
+    if spec.schema_version != crate::perpetual_execution_contract::SCHEMA_V2 {return Err(invalid("retired native spec; use perpetual_execution_spec.v2"));}
     let mut value = serde_json::to_value(spec).map_err(|error| invalid(&error.to_string()))?;
-    value["schema_version"] = json!(if spec.schema_version==crate::perpetual_execution_contract::SCHEMA_V2 {REQUEST_SCHEMA_V2} else {REQUEST_SCHEMA});
+    value["schema_version"] = json!(REQUEST_SCHEMA_V2);
     value["capacity_policy"] = json!("known_completed_volume.v1");
     value["liquidation_policy"] = json!("reject_unsupported.v1");
     for pointer in STRING_ATOMS {
@@ -143,14 +142,13 @@ pub(crate) fn validate_binding(request: &EngineRequestV2) -> Result<(), ConfigEr
         .fill_model
         .as_object()
         .ok_or_else(|| fail("fill model object required"))?;
-    let v2 = raw["schema_version"] == REQUEST_SCHEMA_V2;
-    let allowed = if v2 {vec!["execution_model", "timing", "time_in_force", "actions", "position_policy"]} else {vec!["execution_model", "timing", "time_in_force", "actions"]};
+    let allowed = ["execution_model","timing","time_in_force","actions","position_policy","adjacent_bar_boundary"];
     if fill.keys().any(|key| !allowed.contains(&key.as_str()))
         || simulation
             .fill_model
             .get("execution_model")
             .and_then(Value::as_str)
-            != Some(if v2 {"perpetual_ioc_bar_timeline.v2"} else {"perpetual_ioc_bar_open.v1"})
+            != Some("perpetual_ioc_bar_timeline.v2")
         || simulation.fill_model.get("timing").and_then(Value::as_str) != Some("timeline")
         || simulation
             .fill_model
@@ -162,38 +160,7 @@ pub(crate) fn validate_binding(request: &EngineRequestV2) -> Result<(), ConfigEr
             "legacy fees, margin, price, liquidity or GTC must not be silently ignored",
         ));
     }
-    let actions = simulation
-        .fill_model
-        .get("actions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| fail("explicit position decision action required"))?;
-    if v2 {
-        crate::engine_runtime::validate_perpetual_timeline_actions(request).map_err(|e| fail(&e.to_string()))?;
-    } else if actions.len() != 1
-        || actions[0].get("signal").and_then(Value::as_str) != Some("position_decision")
-        || actions[0].get("action").and_then(Value::as_str) != Some("apply_position_decision")
-        || actions[0].get("offset_bars").and_then(Value::as_u64) != Some(1)
-        || actions[0].get("price").and_then(Value::as_str) != Some("open")
-        || actions[0].as_object().is_none_or(|map| {
-            map.keys()
-                .any(|key| !["signal", "action", "offset_bars", "price"].contains(&key.as_str()))
-        })
-        || request
-            .strategy
-            .decision_plan
-            .signals
-            .get("position_decision")
-            .is_none()
-        || request
-            .strategy
-            .decision_plan
-            .allocation
-            .get("method")
-            .and_then(Value::as_str)
-            != Some("position_state")
-    {
-        return Err(fail("unsupported perpetual decision/execution declaration"));
-    }
+    crate::engine_runtime::validate_perpetual_timeline_actions(request).map_err(|e| fail(&e.to_string()))?;
     let risk = simulation
         .risk
         .as_object()

@@ -20,7 +20,7 @@ pub(crate) use storage::LedgerOutput;
 use storage::{CycleStore,StagedOutputs};
 mod validation;
 pub use attribution::validate_valuation_pnl;
-pub(crate) use attribution::validate_valuation_pnl_sources_with_visitor;
+pub(crate) use attribution::reconcile_validated_ledger_nav;
 pub use validation::{validate_ledger_tables, validate_ledger_sources, LedgerTableView, LedgerSourceView};
 
 #[derive(Debug, Error, PartialEq)]
@@ -393,6 +393,7 @@ impl AssetTradeLedger {
                 ("Before_weight".into(), json!(b)),
                 ("Target_weight".into(), json!(a)),
                 ("Filled_delta".into(), json!(order.filled_delta)),
+                ("Pre_fill_equity".into(), json!(before_equity)),
                 (
                     "Filled_notional".into(),
                     json!(before_equity * order.filled_delta.abs()),
@@ -442,6 +443,7 @@ impl AssetTradeLedger {
             Ok(c) if c.exit_time.is_none()=>Some(Ok(c.net_pnl())),Ok(_)=>None,Err(e)=>Some(Err(e)),
         }).sum::<Result<f64,LedgerError>>()?;
         let mut summary = BTreeMap::from([
+            ("Fill_notional_basis".into(), json!("pre_fill_equity")),
             ("Ledger_contract".into(), json!(CONTRACT)),
             ("Status".into(), json!("validated")),
             (

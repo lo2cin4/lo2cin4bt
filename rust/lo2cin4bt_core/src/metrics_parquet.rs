@@ -96,9 +96,9 @@ fn metrics_from_dataframe(input: &MetricsParquetInput, df: &DataFrame, time_cont
 fn metrics_from_dataframe_with_benchmark(input: &MetricsParquetInput, df: &DataFrame, time_contract: &MetricsTimeContract, benchmark: Option<&DataFrame>) -> Result<MetricsBatchSummary, MetricsParquetError> {
     let benchmark_symbol = input.benchmark_symbol.as_deref().unwrap_or("");
     let periods_per_year =
-        validate_time_contract(&df, benchmark, time_contract, input.time_unit)?;
+        validate_time_contract(df, benchmark, time_contract, input.time_unit)?;
     let batch = metrics_batch_from_dataframe(
-        &df,
+        df,
         benchmark,
         benchmark_symbol,
         time_contract,
@@ -189,7 +189,7 @@ fn visit_candidate_frames(
                     return Err(MetricsParquetError::Metrics(format!("duplicate Backtest_id group: {id}")));
                 }
                 let shard = tempfile::NamedTempFile::new().map_err(|error| fail(error.to_string()))?;
-                let properties = WriterProperties::builder().set_max_row_group_size(8192).build();
+                let properties = WriterProperties::builder().set_max_row_group_row_count(Some(8192)).build();
                 let writer = ArrowWriter::try_new(shard.reopen().map_err(|error| fail(error.to_string()))?, schema.clone(), Some(properties))
                     .map_err(|error| fail(error.to_string()))?;
                 current = Some((id.to_string(), shard, writer));
@@ -1069,9 +1069,11 @@ fn string_column(df: &DataFrame, name: &str) -> Result<Option<Vec<String>>, Metr
     ))
 }
 
+type BacktestGroupBoundaries = (Vec<String>, Vec<usize>, Vec<usize>);
+
 fn group_boundaries(
     backtest_id_values: &StringChunked,
-) -> Result<(Vec<String>, Vec<usize>, Vec<usize>), MetricsParquetError> {
+) -> Result<BacktestGroupBoundaries, MetricsParquetError> {
     let mut ids = Vec::new();
     let mut starts = Vec::new();
     let mut ends = Vec::new();
@@ -1158,8 +1160,8 @@ mod candidate_event_coverage_tests {
     #[test]
     fn bounded_group_crosses_reader_batch_without_resetting_financial_series() {
         let count = 8201;
-        let ids = std::iter::repeat("a:parameter_matrix:fixed").take(count)
-            .chain(std::iter::repeat("b:parameter_matrix:fixed").take(7)).collect::<Vec<_>>();
+        let ids = std::iter::repeat_n("a:parameter_matrix:fixed", count)
+            .chain(std::iter::repeat_n("b:parameter_matrix:fixed", 7)).collect::<Vec<_>>();
         let frame = df!("Backtest_id" => ids, "Time" => (0..count+7).map(|i| i as i64).collect::<Vec<_>>(),
             "Session_label" => vec!["2024-01-01"; count+7],
             "Equity_value" => (0..count+7).map(|i| 100.0+i as f64/100.0).collect::<Vec<_>>()).unwrap();
@@ -1222,8 +1224,8 @@ mod candidate_event_coverage_tests {
     fn long_repeated_identity_is_owned_only_at_group_boundaries() {
         let id = format!("{}:parameter_matrix:fixed", "strategy".repeat(40));
         let values = StringChunked::from_iter_values("Backtest_id".into(),
-            std::iter::repeat(id.as_str()).take(100_000)
-                .chain(std::iter::repeat("other:parameter_matrix:fixed").take(3)));
+            std::iter::repeat_n(id.as_str(), 100_000)
+                .chain(std::iter::repeat_n("other:parameter_matrix:fixed", 3)));
         let (ids, starts, ends) = group_boundaries(&values).unwrap();
         assert_eq!(ids, vec![id, "other:parameter_matrix:fixed".to_string()]);
         assert_eq!(starts, vec![0, 100_000]);

@@ -123,7 +123,7 @@
   },
   "fill_model": {
     "timing": "signal_close_for_next_bar",
-    "price": "close_to_close",
+    "price": "next_open",
     "cost": {
       "transaction_cost": 0.001,
       "slippage": 0.0005
@@ -156,7 +156,7 @@
     "notes": [
       "Each session ranks VOO and GLD by trailing 90-session return.",
       "The strategy holds the highest ranked asset only when it is above its own 250-session SMA; otherwise it stays in cash.",
-      "Each session close determines the target for the next return period; the strategy never earns the same close that produced its signal.",
+      "The completed session close determines the target for the next official session open.",
       "This public example is for local research and contract testing only.",
       "It is not a profitability claim, WFA pass, live-trading signal, broker instruction, or investment advice.",
       "Adjusted strategy decisions are unchanged. Historical execution share units are reconstructed in Rust from sealed split-adjusted quotes/dividends/volume; derived price grid half-up and reverse-split cash-in-lieu at effective open are explicit simulation assumptions."
@@ -233,7 +233,7 @@
       },
       "execution_timing": {
         "mode": "scheduled_bar_proxy",
-        "reference_policy": "decision_completed_close",
+        "reference_policy": "previous_completed_close",
         "rebalance_ordering": "sell_then_canonical_buy"
       },
       "stock_price_basis_policy": {

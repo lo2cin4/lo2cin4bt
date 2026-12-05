@@ -217,6 +217,39 @@ def normalize_strategy_run_config(
     - already-normalized canonical schema
     """
 
+    normalized = normalize_strategy_run_document(raw_config)
+    simulation = normalized["simulation"]
+    if "perpetual_execution_config" in simulation or "idle_cash_interest_policy" in simulation["account"]:
+        from backtester.EngineRequest_backtester import build_engine_request
+
+        # Standalone authoring callers receive the same native decision as execution.
+        workflow = normalized["platform"]["workflow_id"]
+        scope = "single" if workflow in {"walk_forward_analysis", "rolling_validation"} else ""
+        build_engine_request(raw_config, run_scope=scope)
+    return normalized
+
+
+def new_strategy_account_defaults(raw_config: Mapping[str, Any]) -> Dict[str, Any]:
+    """Resolve a newly authored run from its explicit execution contract."""
+    raw = deepcopy(dict(raw_config))
+    simulation = _dict(raw.get("simulation"))
+    account = _dict(simulation.get("account"))
+    perpetual = "perpetual_execution_config" in simulation
+    cash = "cash_quantity_capability" in simulation
+    if perpetual == cash or account.get("balance_mode", "cash") != "cash":
+        raise StrategyRunConfigError(
+            "normalized_equity_new_run_retired: declare one cash, margin or perpetual execution contract for a new run"
+        )
+    account.setdefault("balance_mode", "cash")
+    if perpetual:
+        account.setdefault("account_type", "usdt_perpetual")
+    simulation["account"] = account
+    raw["simulation"] = simulation
+    return raw
+
+
+def normalize_strategy_run_document(raw_config: Mapping[str, Any]) -> Dict[str, Any]:
+    """Normalize the public document before constructing the canonical request."""
     from backtester.PerpetualConfig_backtester import validate_authoring
 
     validate_authoring(raw_config)
@@ -700,6 +733,13 @@ def _finalize_normalized(config: Dict[str, Any]) -> Dict[str, Any]:
         out["computed_fields"],
         out["data"].get("external_features"),
     )
+    validate_rank_and_rebalance_parameters(
+        _dict(out.get("selection")), _dict(out.get("rebalance")),
+        _dict(out.get("allocation")).get("method"), _dict(out.get("simulation")), out["computed_fields"],
+    )
+    validate_event_window(out, _dict(out.get("fill_model")), _dict(out.get("universe")).get("symbols", []),
+                          _dict(out.get("data")).get("external_features") or [], _dict(out.get("simulation")),
+                          _dict(out.get("platform")).get("workflow_id"), _dict(out.get("platform")).get("strategy_profile_id"))
     _validate_long_short_rotation_contract(out)
     _materialize_runtime_execution_defaults(out)
     _align_simulated_account_with_risk(
@@ -1452,12 +1492,14 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
             "Unknown simulation fields: " + ", ".join(unknown_sections)
         )
 
+    perpetual_native = "perpetual_execution_config" in simulation
+    cash_native = "cash_quantity_capability" in simulation
     account = {
         "base_currency": "USD",
-        "balance_mode": "normalized_equity",
+        "balance_mode": "cash" if cash_native or perpetual_native else "normalized_equity",
         "starting_balance": 1000000.0,
         "position_mode": "netting",
-        "account_type": "cash",
+        "account_type": "usdt_perpetual" if perpetual_native else "cash",
         "leverage_limit": 1.0,
         **_dict(simulation.get("account")),
     }
@@ -1582,6 +1624,7 @@ def _materialize_simulation(raw_simulation: Any) -> Dict[str, Any]:
             "dividend_settlement_policy",
             "dividend_reinvestment_policy",
             "dividend_settlement_provenance",
+            "idle_cash_interest_policy",
         },
         section="simulation.account",
     )
@@ -1695,6 +1738,11 @@ def _align_simulated_account_with_risk(
         account["account_type"] = "margin"
     if requires_margin and not leverage_limit_explicit:
         account["leverage_limit"] = required_leverage
+    if "perpetual_execution_config" in simulation:
+        # Preserve authoring defaults. The compiled model binds account and leverage in Rust.
+        simulation["account"] = account
+        config["simulation"] = simulation
+        return
     if requires_margin and account.get("account_type") not in {
         "margin",
         "usdt_perpetual",
@@ -1878,6 +1926,166 @@ def _validate_strategy_profile(config: Mapping[str, Any]) -> None:
             )
 
 
+def validate_event_window(decision, fill_model, symbols, external_features, simulation, workflow, profile):
+    rebalance = _dict(decision.get("rebalance"))
+    if "event_window" not in rebalance:
+        if profile == "calendar_event_portfolio" and _dict(decision.get("allocation")).get("method") == "calendar_event_overlay":
+            raise StrategyRunConfigError("rebalance.event_window is required for this profile and allocation.method")
+        return
+    from jsonschema import Draft202012Validator
+
+    capability = simulation.get("cash_quantity_capability")
+    if (capability is not None and _dict(capability).get("schema_version") != "cash_quantity_execution.v4"
+            or "perpetual_execution_spec" in simulation or "perpetual_execution_config" in simulation):
+        raise StrategyRunConfigError("simulation account cannot execute long-only event_window targets")
+    if profile != "calendar_event_portfolio":
+        raise StrategyRunConfigError("strategy_profile_id must be calendar_event_portfolio for event_window")
+    if workflow != "single_backtest":
+        raise StrategyRunConfigError("workflow must be single_backtest for event_window")
+    rule = rebalance["event_window"]
+    schema_path = Path(__file__).parent / "contracts/strategy/strategy-run.schema.json"
+    definitions = json.loads(schema_path.read_text(encoding="utf-8"))["$defs"]
+    validator = Draft202012Validator({"$defs": definitions, "$ref": "#/$defs/eventWindow"})
+    issue = next(validator.iter_errors(rule), None)
+    if issue:
+        raise StrategyRunConfigError(f"rebalance.event_window{issue.json_path[1:]}: {issue.message}")
+    if (rule["exit_anchor"] == "announced_end") != ("announcements" in rule):
+        raise StrategyRunConfigError("announced_end requires an announcement history")
+    if _dict(decision.get("allocation")).get("method") != "calendar_event_overlay":
+        raise StrategyRunConfigError("allocation.method must be calendar_event_overlay for event_window")
+    if not _dict(rebalance.get("trigger")).get("op"):
+        raise StrategyRunConfigError("rebalance.trigger.op required for event_window")
+    actions = fill_model.get("actions")
+    if not isinstance(actions, list) or len(actions) != 2:
+        raise StrategyRunConfigError("fill_model.actions requires exactly one entry and exit")
+    seen = set()
+    for index, action in enumerate(actions):
+        path = f"fill_model.actions[{index}]"
+        name = _dict(action).get("signal")
+        if name not in ("entry", "exit") or name in seen:
+            raise StrategyRunConfigError(f"{path}.signal must uniquely identify entry or exit")
+        seen.add(name)
+        expected = "set_target_weights" if name == "entry" else "flatten"
+        if action.get("action") != expected or "weights" in action:
+            raise StrategyRunConfigError(f"{path}.action requires {expected} with event_window target")
+        if action.get("price") not in ("open", "close"):
+            raise StrategyRunConfigError(f"{path}.price must be open or close")
+        offset = action.get("offset_bars")
+        zero = name == "exit" and rule["exit_anchor"] in ("month_end", "announced_end")
+        if type(offset) is not int or (offset != 0 if zero else offset < 1):
+            raise StrategyRunConfigError(f"{path}.offset_bars inconsistent with event_window anchor")
+
+    target = rule["target"]
+    for name in ("weights", "weights_if_true", "weights_if_false"):
+        if name not in target:
+            continue
+        weights = target[name]
+        if not weights or set(weights).difference(symbols):
+            raise StrategyRunConfigError(f"rebalance.event_window.target.{name} requires known universe symbols")
+        if sum(Decimal(str(v)) for v in weights.values()) > 1:
+            raise StrategyRunConfigError(f"rebalance.event_window.target.{name} exceeds 100%")
+
+    external = {item["feature_id"] for item in external_features}
+    fields = {item["name"] for item in decision.get("computed_fields", [])}
+    reference = external | {item["name"] for item in decision.get("computed_fields", [])
+                            if _dict(item.get("evaluation_domain")).get("kind") == "reference_stream"}
+    pending = [target["when"]] if "when" in target else []
+    while pending:
+        node = pending.pop()
+        if "compare" not in node:
+            pending.extend(node.get("all", node.get("any", [])))
+            continue
+        for operand in (node["left"], node["right"]):
+            if "field" not in operand:
+                continue
+            field, symbol = operand["field"], operand.get("symbol")
+            if field not in fields | external | {"open", "high", "low", "close", "volume"}:
+                raise StrategyRunConfigError(f"rebalance.event_window.target.when references unknown field {field}")
+            if symbol is not None and symbol not in symbols:
+                raise StrategyRunConfigError(f"rebalance.event_window.target.when references unknown symbol {symbol}")
+            if symbol is None and len(symbols) > 1 and field not in reference:
+                raise StrategyRunConfigError(f"rebalance.event_window.target.when requires symbol for {field}")
+
+
+def _validate_official_schedule(trigger):
+    op = trigger.get("op")
+    if op == "calendar.month_nth_trading_day":
+        ordinal = trigger.get("ordinal")
+        if set(trigger) != {"op", "ordinal"} or type(ordinal) is not int or not 1 <= ordinal <= 2**32 - 1:
+            raise StrategyRunConfigError("calendar.month_nth_trading_day requires a positive u32 ordinal")
+    if op == "calendar.weekday":
+        if set(trigger) - {"op", "weekday", "window"} or trigger.get("weekday") not in (
+            "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+        ):
+            raise StrategyRunConfigError("calendar.weekday requires the weekday name")
+        if "window" in trigger:
+            window = trigger["window"]
+            if not isinstance(window, dict) or set(window) - {"offset_days", "same_week", "same_month"}:
+                raise StrategyRunConfigError("invalid calendar.weekday window")
+            offsets = window.get("offset_days")
+            if not isinstance(offsets, list) or not offsets or any(
+                type(n) is not int or not -(2**31) <= n < 2**31 for n in offsets
+            ) or any(type(window[k]) is not bool for k in ("same_week", "same_month") if k in window):
+                raise StrategyRunConfigError("window requires integer offset_days and boolean boundaries")
+
+
+def validate_rank_and_rebalance_parameters(selection, rebalance, method, simulation, computed_fields=()):
+    _validate_official_schedule(_dict(rebalance.get("trigger")))
+    for field in computed_fields:
+        if not isinstance(field, Mapping):
+            raise StrategyRunConfigError("computed field must be an object")
+        if "smoothing" in field and (
+            field.get("op") != "indicator.rsi" or field["smoothing"] not in ("simple", "wilder")
+        ):
+            raise StrategyRunConfigError("indicator.rsi smoothing requires simple or wilder")
+        if field.get("op") == "return.period_to_date" and (
+            field.get("period") not in ("month", "quarter", "year") or field.get("source") != "close"
+        ):
+            raise StrategyRunConfigError("return.period_to_date requires close and month, quarter or year")
+    has_sizing = any(k in selection for k in ("top_pct", "long_top_pct", "short_bottom_pct", "rounding"))
+    has_adjustment = any(k in rebalance for k in ("adjustment_fraction", "initial_entry"))
+    if not (has_sizing or has_adjustment):
+        return
+    capability = _dict(simulation.get("cash_quantity_capability"))
+    if "perpetual_execution_spec" in simulation or (
+        capability and capability.get("schema_version") not in {"cash_quantity_execution.v4", "cash_quantity_execution.v5"}
+    ):
+        raise StrategyRunConfigError("rank and adjustment policies require weight, cash portfolio or stock margin")
+    _validate_percent_selection(selection, method)
+    if {"adjustment_fraction", "initial_entry"}.intersection(rebalance):
+        if method not in {"fixed_weights", "equal_weight", "equal_weight_long_short"}:
+            raise StrategyRunConfigError("partial rebalance requires fixed allocation or daily rank")
+        alpha = rebalance.get("adjustment_fraction", 1)
+        if type(alpha) not in (float, int) or not 0 < alpha <= 1:
+            raise StrategyRunConfigError("adjustment_fraction must be a number in (0, 1]")
+        if rebalance.get("initial_entry", "full") not in ("full", "partial"):
+            raise StrategyRunConfigError("initial_entry must be full or partial")
+
+
+def _validate_percent_selection(selection, method):
+    percent_keys = {"top_pct", "long_top_pct", "short_bottom_pct"}
+    active = percent_keys.intersection(selection)
+    if not active and "rounding" not in selection:
+        return False
+    signed = method == "equal_weight_long_short"
+    allowed = {"long_top_pct", "short_bottom_pct"} if signed else {"top_pct"}
+    if not active or active - allowed or method not in {"equal_weight", "equal_weight_long_short"}:
+        raise StrategyRunConfigError("percentage selection requires the matching equal-weight allocation")
+    for key in active:
+        value = selection[key]
+        if type(value) not in (int, float) or not 0 < value <= 1:
+            raise StrategyRunConfigError(f"selection.{key} must be a number in (0, 1]")
+        fixed = {"short_bottom_n"} if key == "short_bottom_pct" else {"long_top_n", "top_n"}
+        if fixed.intersection(selection):
+            raise StrategyRunConfigError(f"selection.{key} conflicts with fixed selection counts")
+    from decimal import Decimal
+    if sum(Decimal(str(selection[key])) for key in active) > 1:
+        raise StrategyRunConfigError("long and short selection percentages exceed one")
+    if selection.get("rounding", "floor") not in ("floor", "round", "ceil"):
+        raise StrategyRunConfigError("unknown percentage selection rounding")
+    return True
+
+
 def _apply_strategy_profile_defaults(config: Dict[str, Any]) -> None:
     platform = _dict(config.get("platform"))
     profile_id = str(platform.get("strategy_profile_id") or "").strip()
@@ -1891,6 +2099,7 @@ def _apply_strategy_profile_defaults(config: Dict[str, Any]) -> None:
     fill_model = _dict(config.get("fill_model"))
     risk = _dict(config.get("risk"))
 
+    percent_selection = _validate_percent_selection(selection, allocation.get("method", "equal_weight"))
     top_n = _positive_int(selection.get("top_n"))
     long_top_n = _positive_int(selection.get("long_top_n"))
     short_bottom_n = _positive_int(selection.get("short_bottom_n"))
@@ -1904,7 +2113,7 @@ def _apply_strategy_profile_defaults(config: Dict[str, Any]) -> None:
         if long_short_count is not None and max_positions is None:
             risk["max_positions"] = long_short_count
             max_positions = long_short_count
-        elif top_n is None and long_short_count is None and max_positions is not None:
+        elif not percent_selection and top_n is None and long_short_count is None and max_positions is not None:
             selection["top_n"] = max_positions
             top_n = max_positions
         elif max_positions is None and top_n is not None:
@@ -1952,9 +2161,6 @@ def _materialize_runtime_execution_defaults(config: Dict[str, Any]) -> None:
     """Materialize one explicit simulation contract for every strategy profile."""
 
     if "perpetual_execution_config" in _dict(config.get("simulation")):
-        from backtester.PerpetualConfig_backtester import validate_fill
-
-        validate_fill(_dict(config.get("fill_model")))
         return
     fill_model = _dict(config.get("fill_model"))
     fill_model.setdefault("timing", "signal_close_for_next_bar")
@@ -2060,11 +2266,12 @@ def _validate_long_short_rotation_contract(config: Mapping[str, Any]) -> None:
     symbols = list(_dict(config.get("universe")).get("symbols") or [])
     long_top_n = _positive_int(selection.get("long_top_n"))
     short_bottom_n = _positive_int(selection.get("short_bottom_n"))
-    if long_top_n is None or short_bottom_n is None:
+    if ((long_top_n is None and "long_top_pct" not in selection)
+            or (short_bottom_n is None and "short_bottom_pct" not in selection)):
         raise StrategyRunConfigError(
             "equal_weight_long_short requires positive selection.long_top_n and selection.short_bottom_n"
         )
-    selected_count = long_top_n + short_bottom_n
+    selected_count = (long_top_n or 0) + (short_bottom_n or 0)
     if selected_count > len(symbols):
         raise StrategyRunConfigError(
             "long and short selection counts exceed universe symbols"
@@ -2377,6 +2584,9 @@ def _resolved_strategy_snapshot(config: Mapping[str, Any]) -> Dict[str, Any]:
         },
         "rebalance": {
             "trigger_op": str(_dict(rebalance.get("trigger")).get("op") or ""),
+            **({"event_window": rebalance["event_window"], "trigger": rebalance["trigger"],
+                "actions": _dict(config.get("fill_model")).get("actions", [])}
+               if "event_window" in rebalance else {}),
         },
         "fill_model": {
             "timing": str(fill_model.get("timing") or ""),
@@ -2822,6 +3032,8 @@ def _profile_contract(config: Mapping[str, Any]) -> Dict[str, Any]:
             ),
         }
     if profile_id == "calendar_event_portfolio":
+        if fill_model.get("execution_model") == "perpetual_ioc_bar_timeline.v2" and risk.get("allow_short") is True:
+            base["allow_short"] = True
         return {
             **base,
             "contract_kind": "calendar_event",

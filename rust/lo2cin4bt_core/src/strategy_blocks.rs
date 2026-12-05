@@ -133,7 +133,7 @@ mod tests {
             &[3.0, 2.0, 4.0],
             &std::collections::BTreeMap::new(),
             &[],
-            &[spec.clone()],
+            std::slice::from_ref(&spec),
             &condition,
         )
         .unwrap();

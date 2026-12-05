@@ -6,6 +6,62 @@ pub(crate) trait OrderedCheckpointSource {
     fn len(&self)->usize;
     fn iter(&self)->Box<dyn Iterator<Item=Result<TimelineCheckpointInput,TimelineAccountingError>>+'_>;
 }
+#[expect(clippy::large_enum_variant, reason = "Keep materialized and streamed route payloads owned by the existing transfer boundary")]
+pub(crate) enum TimelineExecutionInput {
+    Materialized(TimelineAccountingInput),
+    Sequential {config:std::sync::Arc<TimelineAccountingConfig>,source:Box<dyn OrderedCheckpointSource>},
+}
+impl From<TimelineAccountingInput> for TimelineExecutionInput {
+    fn from(input:TimelineAccountingInput)->Self {Self::Materialized(input)}
+}
+impl TimelineExecutionInput {
+    pub fn config(&self)->&TimelineAccountingConfig {
+        match self {Self::Materialized(input)=>&input.config,Self::Sequential {config,..}=>config}
+    }
+    pub fn len(&self)->usize {
+        match self {Self::Materialized(input)=>input.checkpoints.len(),Self::Sequential {source,..}=>source.len()}
+    }
+    pub fn run(self,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+        sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>)
+        ->Result<TimelineKernelSummary,TimelineAccountingError> {
+        self.run_with_ledger_mode(canceled,progress,sink,false)
+    }
+    pub fn run_staged(self,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+        sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>)
+        ->Result<TimelineKernelSummary,TimelineAccountingError> {
+        self.run_with_ledger_mode(canceled,progress,sink,true)
+    }
+    fn run_with_ledger_mode(self,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+        sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,staged_ledger:bool)
+        ->Result<TimelineKernelSummary,TimelineAccountingError> {
+        match self {
+            Self::Materialized(input)=>run_timeline_kernel_with_sink_mode(input,canceled,progress,sink,staged_ledger),
+            Self::Sequential {config,source}=>{
+                if canceled() {return Err(TimelineAccountingError::Canceled);}
+                validate_config(&config)?;
+                let total=source.len();if total==0 {return Err(TimelineAccountingError::EmptyCheckpoints);}
+                let mut previous=None;let mut count=0;
+                for checkpoint in source.iter() {
+                    if canceled() {return Err(TimelineAccountingError::Canceled);}
+                    let checkpoint=checkpoint?;
+                    validate_checkpoint(&checkpoint,&config)?;
+                    let key=(checkpoint.date.clone(),phase_rank(&checkpoint.phase)?);
+                    if previous.as_ref().is_some_and(|previous|previous>&key) {
+                        return Err(TimelineAccountingError::InvalidCheckpointSource("checkpoint source is not ordered".into()));
+                    }
+                    previous=Some(key);count+=1;
+                    if count>total {return Err(TimelineAccountingError::InvalidCheckpointSource("checkpoint source count differs".into()));}
+                    if count%4096==0 || count==total {
+                        progress("checkpoint_validation",count);
+                        if canceled() {return Err(TimelineAccountingError::Canceled);}
+                    }
+                }
+                if count!=total {return Err(TimelineAccountingError::InvalidCheckpointSource("checkpoint source count differs".into()));}
+                execute_validated_checkpoints(config,total,source.iter(),canceled,progress,sink,staged_ledger)
+            },
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -62,61 +118,6 @@ mod tests {
                 count:3,declared,invalid_last,descending,reads:Rc::new(Cell::new(0)),
             })};
             assert!(input.run(&||false,&|_,_|{},&mut |_|panic!("invalid source must fail before execution")).is_err());
-        }
-    }
-}
-pub(crate) enum TimelineExecutionInput {
-    Materialized(TimelineAccountingInput),
-    Sequential {config:std::sync::Arc<TimelineAccountingConfig>,source:Box<dyn OrderedCheckpointSource>},
-}
-impl From<TimelineAccountingInput> for TimelineExecutionInput {
-    fn from(input:TimelineAccountingInput)->Self {Self::Materialized(input)}
-}
-impl TimelineExecutionInput {
-    pub fn config(&self)->&TimelineAccountingConfig {
-        match self {Self::Materialized(input)=>&input.config,Self::Sequential {config,..}=>config}
-    }
-    pub fn len(&self)->usize {
-        match self {Self::Materialized(input)=>input.checkpoints.len(),Self::Sequential {source,..}=>source.len()}
-    }
-    pub fn run(self,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
-        sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>)
-        ->Result<TimelineKernelSummary,TimelineAccountingError> {
-        self.run_with_ledger_mode(canceled,progress,sink,false)
-    }
-    pub fn run_staged(self,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
-        sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>)
-        ->Result<TimelineKernelSummary,TimelineAccountingError> {
-        self.run_with_ledger_mode(canceled,progress,sink,true)
-    }
-    fn run_with_ledger_mode(self,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
-        sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,staged_ledger:bool)
-        ->Result<TimelineKernelSummary,TimelineAccountingError> {
-        match self {
-            Self::Materialized(input)=>run_timeline_kernel_with_sink_mode(input,canceled,progress,sink,staged_ledger),
-            Self::Sequential {config,source}=>{
-                if canceled() {return Err(TimelineAccountingError::Canceled);}
-                validate_config(&config)?;
-                let total=source.len();if total==0 {return Err(TimelineAccountingError::EmptyCheckpoints);}
-                let mut previous=None;let mut count=0;
-                for checkpoint in source.iter() {
-                    if canceled() {return Err(TimelineAccountingError::Canceled);}
-                    let checkpoint=checkpoint?;
-                    validate_checkpoint(&checkpoint,&config)?;
-                    let key=(checkpoint.date.clone(),phase_rank(&checkpoint.phase)?);
-                    if previous.as_ref().is_some_and(|previous|previous>&key) {
-                        return Err(TimelineAccountingError::InvalidCheckpointSource("checkpoint source is not ordered".into()));
-                    }
-                    previous=Some(key);count+=1;
-                    if count>total {return Err(TimelineAccountingError::InvalidCheckpointSource("checkpoint source count differs".into()));}
-                    if count%4096==0 || count==total {
-                        progress("checkpoint_validation",count);
-                        if canceled() {return Err(TimelineAccountingError::Canceled);}
-                    }
-                }
-                if count!=total {return Err(TimelineAccountingError::InvalidCheckpointSource("checkpoint source count differs".into()));}
-                execute_validated_checkpoints(config,total,source.iter(),canceled,progress,sink,staged_ledger)
-            },
         }
     }
 }

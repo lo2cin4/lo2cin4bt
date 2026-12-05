@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import hashlib
+from io import BytesIO
 import os
 import json
 from datetime import timezone
@@ -361,6 +362,17 @@ def _attempt(
     }
 
 
+def verify_benchmark_stock_identity(symbol: str, currency: str, timezone: str) -> None:
+    import yfinance
+
+    with _YFINANCE_DOWNLOAD_LOCK:
+        metadata = yfinance.Ticker(symbol).get_history_metadata()
+    if (metadata.get("symbol") != symbol or metadata.get("currency") != currency
+            or metadata.get("exchangeTimezoneName") != timezone
+            or metadata.get("instrumentType") not in {"EQUITY", "ETF"}):
+        raise ValueError("yfinance benchmark instrument identity, currency or time zone differs")
+
+
 def _download(
     client: Any, request: Mapping[str, Any], unit: Mapping[str, Any], symbols: list[str]
 ) -> pd.DataFrame:
@@ -402,9 +414,10 @@ def _download(
                     root=cache_root,
                     error_message="stock accepted source cache identity differs",
                 )
-                if hashlib.sha256(path.read_bytes()).hexdigest() != cached["sha256"]:
+                source = path.read_bytes()
+                if hashlib.sha256(source).hexdigest() != cached["sha256"]:
                     raise ValueError("stock accepted source cache identity differs")
-                frame = pd.read_parquet(path)
+                frame = pd.read_parquet(BytesIO(source))
                 frame.attrs["stock_source_sha256"] = cached["sha256"]
                 return frame
         raise ValueError(
@@ -484,17 +497,24 @@ def _download(
                     "yfinance source cache receipt escapes cache root"
                 ) from exc
             if (
-                receipt.get("parameters") == parameters
+                receipt.get("schema_version") == "yfinance_source_cache.v1"
+                and receipt.get("parameters") == parameters
                 and source_path.is_file()
-                and hashlib.sha256(source_path.read_bytes()).hexdigest()
-                == receipt.get("sha256")
             ):
                 receipts.append((receipt, source_path))
-        if receipts:
-            receipt, verified_source_path = max(
-                receipts, key=lambda item: item[0]["retrieved_at_utc"]
-            )
-            frame = pd.read_parquet(verified_source_path)
+        # Decode the exact bytes that were hashed and stop at the first verified
+        # newest match. Older receipts need no Parquet read or content hash.
+        for receipt, verified_source_path in sorted(
+            receipts,
+            key=lambda item: (item[0]["retrieved_at_utc"], item[1].name),
+            reverse=True,
+        ):
+            source = verified_source_path.read_bytes()
+            if hashlib.sha256(source).hexdigest() != receipt.get("sha256"):
+                continue
+            frame = pd.read_parquet(BytesIO(source))
+            if not set(symbols).issubset(_native_symbols(frame)):
+                continue
             frame.attrs["stock_source_sha256"] = receipt["sha256"]
             if stock_authoring:
                 request.setdefault("stock_source_cache_receipts", []).append(
@@ -518,7 +538,9 @@ def _download(
             threads=False,
             progress=False,
         )
-    if root is not None:
+    # The provider may return all-null columns for failed tickers. Do not let
+    # a partial response suppress the existing bounded missing-symbol retry.
+    if root is not None and set(symbols).issubset(_native_symbols(frame)):
         unique_id = __import__("uuid").uuid4().hex
         stage = root / (cache_key + "-" + unique_id + ".parquet")
         frame.to_parquet(stage)

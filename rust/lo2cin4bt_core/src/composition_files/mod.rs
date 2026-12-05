@@ -234,6 +234,7 @@ pub struct ReconfigureFileRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+#[expect(clippy::large_enum_variant, reason = "Keep the public variant payload type and its construction contract stable")]
 pub enum CompositionAnalysisRequest {
     Analyze(AnalysisFileRequest),
     Reconfigure(ReconfigureFileRequest),

@@ -76,11 +76,11 @@ pub(super) fn validate_decoded_source_bars<'a>(
                     bar.session_label
                 ))
             })?;
-        let open = parse_utc_nanos(&bar.bar_open_timestamp)
+        let open = parse_utc_nanos(bar.bar_open_timestamp)
             .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-        let close = parse_utc_nanos(&bar.event_timestamp)
+        let close = parse_utc_nanos(bar.event_timestamp)
             .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-        let available = parse_utc_nanos(&bar.available_timestamp)
+        let available = parse_utc_nanos(bar.available_timestamp)
             .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
         if open >= close
             || close > available

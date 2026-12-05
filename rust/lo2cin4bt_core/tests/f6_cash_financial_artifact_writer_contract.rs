@@ -1,4 +1,4 @@
-use lo2cin4bt_core::{cash_event_sink, cash_financial_artifact_writer as writer};
+use lo2cin4bt_core::cash_financial_artifact_writer as writer;
 
 use arrow_array::{Array, StringArray, UInt64Array};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -61,7 +61,7 @@ fn schema_requires_index_and_exact_decimal_payload_columns() {
     assert!(CASH_FINANCIAL_EVENT_COLUMNS.contains(&ColumnSpec { name: "sequence_decimal", logical_type: "utf8_decimal", required: true }));
     assert!(CASH_FINANCIAL_EVENT_COLUMNS.contains(&ColumnSpec { name: "canonical_payload", logical_type: "utf8", required: true }));
     assert!(!CASH_FINANCIAL_EVENT_COLUMNS.iter().any(|column| column.name == "json_payload"));
-    assert_eq!(row("event-1", 1).encoded_bytes() > 0, true);
+    assert!(row("event-1", 1).encoded_bytes() > 0);
 }
 
 #[test]

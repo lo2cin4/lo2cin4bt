@@ -588,6 +588,7 @@ fn validate_registry_certificate(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[expect(clippy::large_enum_variant, reason = "Keep the public variant payload type and its construction contract stable")]
 pub enum BenchmarkDescriptor {
     SavedStrategyNav {
         selection: Value,

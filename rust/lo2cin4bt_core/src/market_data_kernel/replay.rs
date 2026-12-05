@@ -586,7 +586,9 @@ pub(super) fn capture_evidence(
                     spec.table_id
                 ));
             }
-            let execution_binding: Option<(String, String, String, i64, i64, i64, f64, f64)> = database
+            type ExecutionBindingRow = (String, String, String, i64, i64, i64, f64, f64);
+
+            let execution_binding: Option<ExecutionBindingRow> = database
                 .query_row(
                     "SELECT stream_id, symbol, session_label, event_ns, available_ns, sequence, open_price, close_price FROM execution_rows WHERE source_row_id=?1",
                     params![source_row_id],
@@ -956,11 +958,56 @@ fn seal_capacity_matches_only_declared_lot_floor() {
 }
 
 fn cash_atoms_match_parent(atoms: i128, scale: i64, parent: f64) -> bool {
-    if scale < 0 || scale > 18 || !parent.is_finite() {
+    if !(0..=18).contains(&scale) || !parent.is_finite() {
         return false;
     }
     let decoded = atoms as f64 / 10_f64.powi(scale as i32);
     decoded.to_bits() == parent.to_bits()
+}
+
+pub(crate) fn exact_fractional_sixtyfourth_atoms(
+    parent: f64,
+    scale: i64,
+    increment: i64,
+) -> Option<i128> {
+    if !parent.is_finite()
+        || parent <= 0.0
+        || parent >= ((1_u64 << 40) as f64)
+        || !(3..=18).contains(&scale)
+        || increment <= 0
+    {
+        return None;
+    }
+    let scale_pow10 = 10_i128.checked_pow(scale as u32)?;
+    let increment_i128 = i128::from(increment);
+    if increment_i128.checked_mul(1000)? > scale_pow10 {
+        return None;
+    }
+    let scaled64 = parent * 64.0;
+    if !scaled64.is_finite() || scaled64.fract() != 0.0 {
+        return None;
+    }
+    let numer64 = scaled64 as i128;
+    // Reduced denominator of numer64 / 64 lies in {16, 32, 64} iff numer64 % 8 != 0.
+    if numer64 <= 0 || numer64 % 8 == 0 {
+        return None;
+    }
+    let numerator = numer64.checked_mul(scale_pow10)?;
+    let denominator = increment_i128.checked_mul(64)?;
+    let mut quotient = numerator / denominator;
+    let remainder = numerator % denominator;
+    if remainder == 0 {
+        return None;
+    }
+    let twice_remainder = remainder.checked_mul(2)?;
+    if twice_remainder > denominator || (twice_remainder == denominator && quotient % 2 != 0) {
+        quotient = quotient.checked_add(1)?;
+    }
+    let atoms = quotient.checked_mul(increment_i128)?;
+    if atoms <= 0 {
+        return None;
+    }
+    Some(atoms)
 }
 
 pub(crate) fn cash_v3_price_matches_parent(
@@ -972,7 +1019,7 @@ pub(crate) fn cash_v3_price_matches_parent(
     increment: i64,
     parent: f64,
 ) -> bool {
-    if source_bits.len() != 16 || scale < 0 || scale > 18 || increment <= 0 {
+    if source_bits.len() != 16 || !(0..=18).contains(&scale) || increment <= 0 {
         return false;
     }
     let Ok(bits) = u64::from_str_radix(source_bits, 16) else {
@@ -995,6 +1042,10 @@ pub(crate) fn cash_v3_price_matches_parent(
             return (narrowed as f64).to_bits() == parent.to_bits();
         }
         return source_precision == "float64_exact_tick";
+    }
+    if normalization == "nearest_tick_round_half_even_from_exact_sixtyfourth" {
+        return source_precision == "exact_fractional_sixtyfourth_float64"
+            && exact_fractional_sixtyfourth_atoms(parent, scale, increment) == Some(atoms);
     }
     if normalization != "nearest_tick_within_half_binary32_ulp"
         || source_precision != "binary32_widened_float64"
@@ -1272,6 +1323,74 @@ mod cash_evidence_v3_tests {
             exact_tick,
         ));
     }
+
+    #[test]
+    fn v3_accepts_exact_pre_decimalization_sixtyfourth_ticks_and_rejects_bad_residuals() {
+        // SPY 1993-01-29..2001-01-19 exact fractional quotes on scale=3, increment=1 grid:
+        for (source, expected_atoms) in [
+            (43.96875_f64, 43_969_i128),    // 1407/32 -> nearest mill
+            (43.9375_f64, 43_938_i128),     // 703/16  -> midpoint 43937.5 round-half-even
+            (44.8125_f64, 44_812_i128),     // 717/16  -> midpoint 44812.5 round-half-even
+            (133.453125_f64, 133_453_i128), // 8541/64 -> nearest mill
+            (134.015625_f64, 134_016_i128), // 8577/64 -> nearest mill
+        ] {
+            assert!(cash_v3_price_matches_parent(
+                expected_atoms,
+                &bits(source),
+                "exact_fractional_sixtyfourth_float64",
+                "nearest_tick_round_half_even_from_exact_sixtyfourth",
+                3,
+                1,
+                source,
+            ));
+        }
+
+        // Wrong tie-breaking (half-up 44813 instead of round-half-even 44812) must fail closed.
+        assert!(!cash_v3_price_matches_parent(
+            44_813,
+            &bits(44.8125_f64),
+            "exact_fractional_sixtyfourth_float64",
+            "nearest_tick_round_half_even_from_exact_sixtyfourth",
+            3,
+            1,
+            44.8125_f64,
+        ));
+
+        // Coarse cent grid (scale=2, tick=0.01 > 0.001) must fail closed.
+        assert!(!cash_v3_price_matches_parent(
+            4_397,
+            &bits(43.96875_f64),
+            "exact_fractional_sixtyfourth_float64",
+            "nearest_tick_round_half_even_from_exact_sixtyfourth",
+            2,
+            1,
+            43.96875_f64,
+        ));
+
+        // Finer dyadic denominator 1/128 (43.9765625) and arbitrary off-tick (43.9688) must fail closed.
+        for bad in [43.9765625_f64, 43.9688_f64] {
+            assert!(!cash_v3_price_matches_parent(
+                (bad * 1000.0).round() as i128,
+                &bits(bad),
+                "exact_fractional_sixtyfourth_float64",
+                "nearest_tick_round_half_even_from_exact_sixtyfourth",
+                3,
+                1,
+                bad,
+            ));
+        }
+
+        // Already-exact tick at scale=4 (43.9375 -> 439375) must not claim fractional normalization.
+        assert!(!cash_v3_price_matches_parent(
+            439_375,
+            &bits(43.9375_f64),
+            "exact_fractional_sixtyfourth_float64",
+            "nearest_tick_round_half_even_from_exact_sixtyfourth",
+            4,
+            1,
+            43.9375_f64,
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -1330,7 +1449,7 @@ mod cancellation_tests {
         }
         let before = scratch_paths();
         let mut consumer = FirstBatch(Cell::new(0));
-        let error = replay_market_data_bundle_v3_with_consumer(input(), &mut consumer).err().expect("canceled replay cannot succeed");
+        let error = replay_market_data_bundle_v3_with_consumer(input(), &mut consumer).expect_err("canceled replay cannot succeed");
         assert_eq!(error, "canceled");
         assert_eq!(consumer.0.get(), 1);
         assert_eq!(scratch_paths(), before);

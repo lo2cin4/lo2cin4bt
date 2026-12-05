@@ -12,29 +12,46 @@ pub(super) fn canonical_workflow_window(
         }
         return Ok(None);
     };
-    let parse = |value: &str| {
-        NaiveDate::parse_from_str(value, "%Y-%m-%d")
-            .ok()
-            .filter(|date| date.format("%Y-%m-%d").to_string() == value)
-            .ok_or_else(|| {
-                EngineRuntimeError::InvalidRequest(
-                    "workflow.window requires canonical YYYY-MM-DD session labels".to_string(),
-                )
-            })
-    };
-    let history_start = parse(&window.history_start)?;
-    let start = parse(&window.start)?;
-    let end = parse(&window.end)?;
-    if history_start > start || start > end {
-        return Err(EngineRuntimeError::InvalidRequest(
-            "workflow.window requires history_start <= start <= end".to_string(),
-        ));
-    }
+    validate_workflow_window(window)
+        .map_err(|error| EngineRuntimeError::InvalidRequest(error.message.to_string()))?;
     Ok(Some(CanonicalWorkflowWindow {
         history_start: window.history_start.clone(),
         start: window.start.clone(),
         end: window.end.clone(),
     }))
+}
+
+pub(crate) struct WorkflowWindowError {
+    pub(crate) field_path: &'static str,
+    pub(crate) message: &'static str,
+}
+
+pub(crate) fn validate_workflow_window(
+    window: &crate::engine_request::WorkflowWindowV1,
+) -> Result<(), WorkflowWindowError> {
+    let parse = |value: &str, field_path| {
+        NaiveDate::parse_from_str(value, "%Y-%m-%d")
+            .ok()
+            .filter(|date| date.format("%Y-%m-%d").to_string() == value)
+            .ok_or(WorkflowWindowError {
+                field_path,
+                message: "workflow.window requires canonical YYYY-MM-DD session labels",
+            })
+    };
+    let history_start = parse(&window.history_start, "workflow.window.history_start")?;
+    let start = parse(&window.start, "workflow.window.start")?;
+    let end = parse(&window.end, "workflow.window.end")?;
+    if history_start > start || start > end {
+        return Err(WorkflowWindowError {
+            field_path: if history_start > start {
+                "workflow.window.start"
+            } else {
+                "workflow.window.end"
+            },
+            message: "workflow.window requires history_start <= start <= end",
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +224,11 @@ pub(super) fn delayed_static_cash_hold(request:&EngineRequestV2)->bool {
     classify_runtime_route(request).ok()==Some(RuntimeRoute::FixedAllocation)
         && plan.rebalance==json!({"trigger":{"op":"calendar.first_session"}})
         && plan.computed_fields.is_empty() && plan.signals==json!({}) && plan.selection==json!({})
-        && request.simulation.fill_model["actions"]==json!([{"signal":"rebalance","action":"set_target_weights","offset_bars":1,"price":"close"}])
+        && ["open", "close"].into_iter().any(|price| {
+            request.simulation.fill_model["actions"] == json!([
+                {"signal":"rebalance","action":"set_target_weights","offset_bars":1,"price":price}
+            ])
+        })
 }
 
 #[derive(Debug, Clone)]
@@ -269,7 +290,7 @@ pub(super) fn outside_window_next_bar(
     let closes = table_timestamp_values(&timeline, &execution.timestamp_semantics.bar_close_time_column)?;
     let available = table_timestamp_values(&timeline, &execution.timestamp_semantics.available_time_column)?;
     let sequences = table_u64_column(&timeline, &execution.timestamp_semantics.external_execution_sequence_column)?;
-    let Some(index) = labels.iter().enumerate().filter_map(|(i,s)| (s == Some(end)).then_some(i)).last() else { return Ok(None) };
+    let Some(index) = labels.iter().enumerate().filter_map(|(i,s)| (s == Some(end)).then_some(i)).next_back() else { return Ok(None) };
     let next_index = index + 1;
     if next_index >= timeline.height() || labels.get(next_index).is_none_or(|s| s <= end) { return Ok(None); }
     let symbol = &request.data_requirements.symbols[0];
@@ -315,11 +336,34 @@ pub(super) fn apply_workflow_history_window(
         .as_ref()
         .map(|context| context.effective_score_end.clone())
         .unwrap_or(window.end);
-    if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| matches!(cap["execution_timing"]["reference_policy"].as_str(), Some("previous_completed_close" | "decision_completed_close"))) {
-        let prior = bundle.session_windows.iter().filter(|session| session.session_label < window.start)
-            .map(|session| session.session_label.clone()).max();
-        if let Some(prior)=prior {computation_start=computation_start.min(prior);}
-        else if !delayed_static_cash_hold(request) {return Err(EngineRuntimeError::InvalidBundle("previous completed source session missing".into()));}
+    if let Some(reference_policy) = request
+        .simulation
+        .cash_quantity_capability
+        .as_ref()
+        .and_then(|cap| cap["execution_timing"]["reference_policy"].as_str())
+        .filter(|policy| matches!(*policy, "previous_completed_close" | "decision_completed_close"))
+    {
+        let prior = bundle
+            .session_windows
+            .iter()
+            .filter(|session| session.session_label < window.start)
+            .map(|session| session.session_label.clone())
+            .max();
+        if let Some(prior) = prior {
+            computation_start = computation_start.min(prior);
+        } else if !delayed_static_cash_hold(request)
+            && !(request.data_requirements.start_policy.as_deref() == Some("common_available")
+                && (reference_policy == "decision_completed_close"
+                    || (request.simulation.cash_quantity_capability.as_ref()
+                        .is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4")
+                        && (matches!(classify_runtime_route(request), Ok(RuntimeRoute::ResetTimer))
+                            || (matches!(classify_runtime_route(request), Ok(RuntimeRoute::DailyRank))
+                                && super::rank_signal_execution::daily_rank_executes_next_open(request))))))
+        {
+            return Err(EngineRuntimeError::InvalidBundle(
+                "previous completed source session missing".into(),
+            ));
+        }
     }
     slice_runtime_bundle_to_session_range(bundle, &computation_start, &end)
 }

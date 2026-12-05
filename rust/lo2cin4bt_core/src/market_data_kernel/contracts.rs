@@ -250,6 +250,10 @@ pub struct MarketDataBundleV3 {
     pub lineage: BundleLineage,
     pub mapping_derivation_policy: MappingDerivationPolicy,
     pub compatibility_policy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expiring_futures_evidence: Option<crate::expiring_futures::FutureEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) multivenue_perpetual_evidence: Option<crate::perpetual_portfolio::Evidence>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -274,6 +278,8 @@ pub struct AggregationPolicy {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionStream {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_contract_spec_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_optional_account_inputs")]
     pub account_inputs: Option<crate::perpetual_account_data::AccountInputDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

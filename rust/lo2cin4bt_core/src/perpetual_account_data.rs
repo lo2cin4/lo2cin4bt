@@ -107,33 +107,62 @@ pub enum FundingMarkSource {
 }
 
 pub fn resolve_funding_marks(pack:&mut AccountInputPack)->Result<(),String> {
+    resolve_funding_marks_with_boundary(pack, &std::collections::BTreeMap::new())
+}
+
+fn resolve_funding_marks_with_boundary(
+    pack: &mut AccountInputPack,
+    boundary_marks: &std::collections::BTreeMap<String, MarkBar>,
+) -> Result<(), String> {
     let mut by_symbol=std::collections::BTreeMap::<&str,Vec<&MarkBar>>::new();
     for bar in &pack.marks {by_symbol.entry(&bar.symbol).or_default().push(bar);}
     for event in &mut pack.funding {
         if !event.settlement_mark.is_empty() {decimal(&event.settlement_mark,true)?;continue;}
         let bars=by_symbol.get(event.symbol.as_str()).ok_or_else(||fail("missing funding mark symbol"))?;
         let index=bars.partition_point(|bar|bar.available_at_proxy_ms<=event.funding_time_ms);
-        if index>0 {
+        if event.funding_time_ms==pack.start_ms {
+            event.mark_source=Some(FundingMarkSource::InitialFlatSkip {original_mark_price:event.settlement_mark.clone(),window_start_ms:pack.start_ms});
+        } else if index>0 {
             let bar=bars[index-1];
             if event.funding_time_ms-bar.available_at_proxy_ms>3_600_000 {return Err(fail("missing funding mark: completed mark is stale"));}
             event.mark_source=Some(FundingMarkSource::CompletedMarkBarCloseProxy {original_mark_price:event.settlement_mark.clone(),mark_bar:bar.clone()});
             event.settlement_mark=bar.close.clone();
-        } else if event.funding_time_ms==pack.start_ms {
-            event.mark_source=Some(FundingMarkSource::InitialFlatSkip {original_mark_price:event.settlement_mark.clone(),window_start_ms:pack.start_ms});
+        } else if let Some(bar) = boundary_marks.get(&event.symbol) {
+            event.mark_source = Some(FundingMarkSource::CompletedMarkBarCloseProxy {
+                original_mark_price: event.settlement_mark.clone(), mark_bar: bar.clone(),
+            });
+            event.settlement_mark = bar.close.clone();
         } else {return Err(fail("missing funding mark: no already completed mark"));}
     }
     Ok(())
 }
 
-fn validate_funding_mark_source(pack:&AccountInputPack, marks:&std::collections::BTreeMap<(&str,i64),&MarkBar>, row:&FundingEvent)->Result<(),String> {
+fn validate_funding_mark_source(pack:&AccountInputPack, marks:&std::collections::BTreeMap<(&str,i64),&MarkBar>, row:&FundingEvent, step:i64)->Result<(),String> {
  match &row.mark_source {
   None => {decimal(&row.settlement_mark,true)?;},
   Some(FundingMarkSource::CompletedMarkBarCloseProxy {original_mark_price,mark_bar}) => {
-   if !original_mark_price.is_empty() || mark_bar.symbol!=row.symbol || mark_bar.available_at_proxy_ms>row.funding_time_ms || row.funding_time_ms-mark_bar.available_at_proxy_ms>3_600_000 || mark_bar.close!=row.settlement_mark || marks.get(&(mark_bar.symbol.as_str(),mark_bar.available_at_proxy_ms)).copied()!=Some(mark_bar) {return Err(fail("funding proxy source/time differs"));}
+   let boundary = mark_bar.available_at_proxy_ms == pack.start_ms
+        && pack.start_ms < row.funding_time_ms && row.funding_time_ms - pack.start_ms < step
+        && mark_bar.open_time_ms >= 0 && mark_bar.open_time_ms.checked_add(step) == Some(pack.start_ms)
+        && mark_bar.close_time_ms == pack.start_ms - 1;
+   let sealed_mark = marks.get(&(row.symbol.as_str(), mark_bar.available_at_proxy_ms));
+   // Only a legacy opening proxy may have no separate sealed mark row.
+   if !original_mark_price.is_empty()
+       || mark_bar.symbol != row.symbol
+       || mark_bar.available_at_proxy_ms > row.funding_time_ms
+       || row.funding_time_ms - mark_bar.available_at_proxy_ms > 3_600_000
+       || mark_bar.close != row.settlement_mark
+       || sealed_mark.map_or(!boundary, |sealed| *sealed != mark_bar)
+   {
+       return Err(fail("funding proxy source/time differs"));
+   }
+   if boundary {
+       validate_prices(&mark_bar.open, &mark_bar.high, &mark_bar.low, &mark_bar.close)?;
+   }
    decimal(&row.settlement_mark,true)?;
   },
   Some(FundingMarkSource::InitialFlatSkip {original_mark_price,window_start_ms}) => {
-   if !original_mark_price.is_empty() || !row.settlement_mark.is_empty() || *window_start_ms!=pack.start_ms || row.funding_time_ms!=pack.start_ms || marks.range((row.symbol.as_str(),i64::MIN)..=(row.symbol.as_str(),row.funding_time_ms)).next().is_some() {return Err(fail("initial funding skip source/boundary differs"));}
+   if !original_mark_price.is_empty() || !row.settlement_mark.is_empty() || *window_start_ms!=pack.start_ms || row.funding_time_ms!=pack.start_ms || marks.range((row.symbol.as_str(),i64::MIN)..(row.symbol.as_str(),row.funding_time_ms)).next().is_some() {return Err(fail("initial funding skip source/boundary differs"));}
   },
  }
  Ok(())
@@ -238,8 +267,25 @@ pub fn collect<F>(
     start: i64,
     end: i64,
     retrieved: i64,
+    fetch: F,
+    canceled: &dyn Fn() -> bool,
+) -> Result<AccountInputPack, String>
+where
+    F: FnMut(&str, &str, i64, i64) -> Result<Value, String>,
+{
+    collect_with_opening_mark(config, symbols, start, end, retrieved, fetch, canceled, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_with_opening_mark<F>(
+    config: &AccountInputConfig,
+    symbols: &[String],
+    start: i64,
+    end: i64,
+    retrieved: i64,
     mut fetch: F,
     canceled: &dyn Fn() -> bool,
+    require_opening_mark: bool,
 ) -> Result<AccountInputPack, String>
 where
     F: FnMut(&str, &str, i64, i64) -> Result<Value, String>,
@@ -264,9 +310,19 @@ where
         marks: Vec::new(),
     };
     let mut source_hash = Sha256::new();
+    let mut boundary_marks = std::collections::BTreeMap::new();
     for symbol in symbols {
         for kind in ["fundingRate", "markPriceKlines"] {
             let mut cursor = start;
+            // A nonzero offset into the first mark interval may still carry
+            // funding. Seal the last bar already complete at the left edge.
+            if kind == "markPriceKlines" && (require_opening_mark || pack.funding.iter().any(|row| {
+                row.symbol == *symbol && row.settlement_mark.is_empty()
+                    && row.funding_time_ms > start && row.funding_time_ms - start < step
+            })) {
+                cursor = start.checked_sub(step).filter(|time| *time >= 0)
+                    .ok_or_else(|| fail("missing mark preceding the account window"))?;
+            }
             while cursor < end {
                 if canceled() {
                     return Err(fail("download canceled"));
@@ -349,7 +405,7 @@ where
                             })
                             .collect::<Result<_, _>>()?;
                         validate_prices(&prices[0], &prices[1], &prices[2], &prices[3])?;
-                        pack.marks.push(MarkBar {
+                        let mark = MarkBar {
                             symbol: symbol.clone(),
                             open_time_ms: open,
                             close_time_ms: close,
@@ -358,7 +414,12 @@ where
                             high: prices[1].clone(),
                             low: prices[2].clone(),
                             close: prices[3].clone(),
-                        });
+                        };
+                        if open < start && !require_opening_mark {
+                            boundary_marks.insert(symbol.clone(), mark);
+                        } else {
+                            pack.marks.push(mark);
+                        }
                         next = close + 1;
                     }
                 }
@@ -376,9 +437,104 @@ where
         }
     }
     pack.source_response_hash = format!("{:x}", source_hash.finalize());
-    resolve_funding_marks(&mut pack)?;
+    resolve_funding_marks_with_boundary(&mut pack, &boundary_marks)?;
     validate_pack(&pack)?;
     Ok(pack)
+}
+
+#[test]
+fn archive_opening_mark_is_a_completed_real_bar_even_at_exact_funding_boundary() {
+    let config = AccountInputConfig { schema_version: SCHEMA.into(), mark_interval: "1m".into() };
+    let symbol = "EXAMPLEUSDT".to_string();
+    let fetch = |kind: &str, symbol: &str, start, _| {
+        if kind == "fundingRate" {
+            return Ok(serde_json::json!([{"symbol":symbol,"fundingTime":60000,"fundingRate":"0.001","markPrice":""}]));
+        }
+        assert_eq!(start, 0);
+        Ok(serde_json::json!([
+            [0,"100","102","99","101","0",59999,"0",0,"0","0","0"],
+            [60000,"101","103","100","102","0",119999,"0",0,"0","0","0"]
+        ]))
+    };
+    let mut pack = collect_with_opening_mark(&config, &[symbol], 60_000, 120_000, 120_001, fetch, &|| false, true).unwrap();
+    assert_eq!(pack.marks.len(), 2);
+    assert_eq!(pack.marks[0].available_at_proxy_ms, pack.start_ms);
+    assert!(pack.marks[0].close_time_ms < pack.start_ms);
+    assert!(matches!(pack.funding[0].mark_source, Some(FundingMarkSource::InitialFlatSkip {..})));
+    pack.marks[0].available_at_proxy_ms += 1;
+    assert!(validate_pack(&pack).is_err());
+}
+
+#[test]
+fn funding_just_after_window_start_has_prior_closed_mark() {
+    let config = AccountInputConfig { schema_version: SCHEMA.into(), mark_interval: "1m".into() };
+    let symbol = "EXAMPLEUSDT".to_string();
+    let mut requested_mark_start = None;
+    let mut pack = collect(&config, &[symbol], 60_000, 120_000, 120_001, |kind, symbol, start, _| {
+        if kind == "fundingRate" {
+            return Ok(serde_json::json!([{"symbol":symbol,"fundingTime":60001,"fundingRate":"0.001","markPrice":""}]));
+        }
+        requested_mark_start = Some(start);
+        Ok(serde_json::json!([
+            [0,"100","102","99","101","0",59999,"0",0,"0","0","0"],
+            [60000,"101","103","100","102","0",119999,"0",0,"0","0","0"]
+        ]))
+    }, &|| false).unwrap();
+    assert_eq!(requested_mark_start, Some(0));
+    assert_eq!(pack.marks.len(), 1);
+    assert_eq!(pack.funding[0].settlement_mark, "101");
+    assert!(matches!(pack.funding[0].mark_source,
+        Some(FundingMarkSource::CompletedMarkBarCloseProxy {ref mark_bar,..})
+            if mark_bar.available_at_proxy_ms == 60_000));
+    if let Some(FundingMarkSource::CompletedMarkBarCloseProxy {mark_bar,..}) = &mut pack.funding[0].mark_source {
+        mark_bar.available_at_proxy_ms = 60_002;
+    }
+    assert!(validate_pack(&pack).is_err());
+}
+
+#[test]
+fn opening_funding_proxy_must_match_the_sealed_mark_when_present() {
+    let config = AccountInputConfig { schema_version: SCHEMA.into(), mark_interval: "1m".into() };
+    let fetch = |kind: &str, symbol: &str, _, _| {
+        if kind == "fundingRate" {
+            return Ok(serde_json::json!([
+                {"symbol": symbol, "fundingTime": 60_001, "fundingRate": "0.001", "markPrice": ""}
+            ]));
+        }
+        Ok(serde_json::json!([
+            [0, "100", "103", "99", "101", "0", 59_999, "0", 0, "0", "0", "0"],
+            [60_000, "101", "103", "100", "102", "0", 119_999, "0", 0, "0", "0", "0"]
+        ]))
+    };
+    let symbols = ["EXAMPLEUSDT".into()];
+    let pack = collect_with_opening_mark(
+        &config, &symbols, 60_000, 120_000, 120_001, fetch, &|| false, true,
+    ).unwrap();
+    assert_eq!(pack.marks[0].close, "101");
+    assert_eq!(pack.funding[0].settlement_mark, "101");
+    assert_eq!(pack.marks[0].close_time_ms, 59_999);
+    validate_pack(&pack).unwrap();
+
+    let legacy = collect(&config, &symbols, 60_000, 120_000, 120_001, fetch, &|| false).unwrap();
+    assert_eq!(legacy.marks, pack.marks[1..]);
+    assert_eq!(legacy.funding[0].mark_source, pack.funding[0].mark_source);
+    validate_pack(&legacy).unwrap();
+
+    let mut forged = pack.clone();
+    let funding = &mut forged.funding[0];
+    let Some(FundingMarkSource::CompletedMarkBarCloseProxy { mark_bar, .. }) = &mut funding.mark_source else {
+        panic!("expected a completed opening mark proxy");
+    };
+    mark_bar.close = "102".into();
+    funding.settlement_mark = "102".into();
+    assert!(validate_pack(&forged).unwrap_err().contains("funding proxy source/time differs"));
+
+    let mut forged = pack;
+    let Some(FundingMarkSource::CompletedMarkBarCloseProxy { mark_bar, .. }) = &mut forged.funding[0].mark_source else {
+        panic!("expected a completed opening mark proxy");
+    };
+    mark_bar.high = "104".into();
+    assert!(validate_pack(&forged).unwrap_err().contains("funding proxy source/time differs"));
 }
 
 fn validate_prices(open: &str, high: &str, low: &str, close: &str) -> Result<(), String> {
@@ -461,7 +617,7 @@ fn validate_pack(pack: &AccountInputPack) -> Result<(), String> {
                 return Err(fail("invalid funding event order/window"));
             }
             decimal(&row.rate, false)?;
-            validate_funding_mark_source(pack,&funding_marks,row)?;
+            validate_funding_mark_source(pack,&funding_marks,row,step)?;
             if row
                 .rate_type
                 .as_ref()
@@ -479,6 +635,15 @@ fn validate_pack(pack: &AccountInputPack) -> Result<(), String> {
             ));
         }
         let mut expected = pack.start_ms;
+        if let Some(row) = pack.marks.get(mark_index).filter(|r| &r.symbol == symbol && r.open_time_ms < expected) {
+            if row.open_time_ms.checked_add(step) != Some(expected)
+                || row.close_time_ms != expected - 1 || row.available_at_proxy_ms != expected
+            {
+                return Err(fail("invalid opening mark clock"));
+            }
+            validate_prices(&row.open, &row.high, &row.low, &row.close)?;
+            mark_index += 1;
+        }
         while let Some(row) = pack.marks.get(mark_index).filter(|r| &r.symbol == symbol) {
             let next = expected
                 .checked_add(step)

@@ -212,6 +212,12 @@ class _ProviderIngressMixin:
                 raise MarketDataContractError(
                     "native_provider_market_mismatch", "Binance returned a different market_type", provider=provider,
                 )
+            if result.get("archived_contract_spec_sha256") != payload.get("archived_contract_spec_sha256"):
+                raise MarketDataContractError(
+                    "binance_archived_contract_spec_mismatch",
+                    "native ingress returned a different archived contract specification",
+                    provider=provider,
+                )
             if progress_callback is not None:
                 progress_callback(
                     {
@@ -559,6 +565,12 @@ class _ProviderIngressMixin:
         if provider == "binance":
             payload["interval"] = interval
             payload["market_type"] = market_type
+            if market_type == "usdt_perpetual":
+                from dataloader.binance_contract_spec import verified_contract_spec_pin
+
+                payload["archived_contract_spec_sha256"] = verified_contract_spec_pin(
+                    options.get("archived_contract_spec_sha256")
+                )
             if "account_inputs" in options:
                 payload["account_inputs"] = dict(options["account_inputs"])
         else:

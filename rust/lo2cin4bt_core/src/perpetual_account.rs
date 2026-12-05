@@ -197,9 +197,12 @@ struct State {
     realized: Atom,
     fees: Atom,
     funding: Atom,
+    clearing_delta: i128,
     mark: Option<(Atom, i64)>,
     last: Option<(i64, u8, u64)>,
 }
+
+pub(crate) struct PerpetualAccountCheckpoint(State);
 
 pub struct PerpetualAccount {
     config: Config,
@@ -279,12 +282,38 @@ impl PerpetualAccount {
                 realized: 0,
                 fees: 0,
                 funding: 0,
+                clearing_delta: 0,
                 mark: None,
                 last: None,
             },
             events: HashMap::new(),
             economic_ids: HashMap::new(),
         })
+    }
+
+    pub(crate) fn checkpoint_for_operation(&self) -> PerpetualAccountCheckpoint {
+        PerpetualAccountCheckpoint(self.state.clone())
+    }
+
+    pub(crate) fn restore_operation(&mut self, checkpoint: PerpetualAccountCheckpoint) {
+        let last_sequence = checkpoint.0.last.map_or(0, |(_, _, sequence)| sequence);
+        self.events.retain(|_, event| event.envelope.sequence <= last_sequence);
+        self.economic_ids.retain(|_, id| self.events.contains_key(id));
+        self.state = checkpoint.0;
+    }
+
+    /// Clearing can move cash but cannot change positions, mark or P&L.
+    pub(crate) fn apply_clearing_delta(&mut self, delta: Atom) -> Result<(), Error> {
+        aligned(delta, self.config.scales.money_increment)?;
+        let mut next = self.state.clone();
+        next.wallet = add(next.wallet, delta)?;
+        next.clearing_delta = next.clearing_delta.checked_add(i128::from(delta)).ok_or_else(overflow)?;
+        let after = self.value(&next)?;
+        if delta < 0 && (next.wallet < 0 || after.available_after_position_margin < 0) {
+            return Err(Error::InsufficientMargin);
+        }
+        self.state = next;
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, Error> {
@@ -591,10 +620,9 @@ impl PerpetualAccount {
             return Err(Error::InsufficientMargin);
         }
         // Reconcile using a wide intermediate; failed arithmetic never partially commits.
-        let wallet = narrow(
-            self.config.initial_wallet as i128 + next.realized as i128 - next.fees as i128
-                + next.funding as i128,
-        )?;
+        let income_wallet = self.config.initial_wallet as i128 + next.realized as i128
+            - next.fees as i128 + next.funding as i128;
+        let wallet = narrow(income_wallet.checked_add(next.clearing_delta).ok_or_else(overflow)?)?;
         if wallet != next.wallet
             || (next.quantity == 0 && next.basis != 0)
             || (next.quantity != 0 && next.basis <= 0)

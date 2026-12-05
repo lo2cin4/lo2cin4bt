@@ -48,7 +48,7 @@
     "local_research_only": true,
     "strategy_id": "kospi_sndk_yfinance_daily_same_session_wfa_example",
     "notes": [
-      "Workflow settings reference the original strategy configuration.",
+      "Workflow settings reference the strategy with historical share-unit restoration.",
       "Research validation only; results do not certify profitability or live trading readiness."
     ]
   }

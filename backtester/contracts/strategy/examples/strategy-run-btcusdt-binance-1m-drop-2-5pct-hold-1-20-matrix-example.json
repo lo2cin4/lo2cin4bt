@@ -169,6 +169,7 @@
         }
       }
     ],
+    "adjacent_bar_boundary": "close_to_next_open_proxy",
     "execution_model": "perpetual_ioc_bar_timeline.v2",
     "time_in_force": "ioc_market"
   },

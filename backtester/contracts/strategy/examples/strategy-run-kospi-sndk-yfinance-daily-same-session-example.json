@@ -294,7 +294,7 @@
         "provider": "yfinance",
         "connector": "yfinance_v1",
         "canonical_source_id": "execution_daily",
-        "source_identity": "yfinance_v1:stock_margin:provider_split_adjusted_identity_no_splits",
+        "source_identity": "yfinance_v1:stock_margin:provider_split_adjusted_restore_historical_share_units",
         "corporate_action_policy": "reject_if_unresolved"
       },
       "capacity_policy": {
@@ -311,11 +311,13 @@
         "rebalance_ordering": "reduce_then_short_then_long"
       },
       "stock_price_basis_policy": {
-        "schema_version": "stock_price_basis_authoring.v1",
+        "schema_version": "stock_price_basis_authoring.v2",
         "provider_quote_basis": "provider_split_adjusted",
         "decision_basis": "provider_split_dividend_adjusted",
-        "execution_transform": "identity_if_no_splits",
-        "basis_asof_policy": "retrieval_time"
+        "execution_transform": "restore_historical_share_units",
+        "basis_asof_policy": "retrieval_time",
+        "source_unit_policy": "split_adjusted_prices_dividends_volume_to_asof.v1",
+        "derived_price_normalization": "simulation_price_grid_half_up.v1"
       },
       "corporate_actions": {
         "schema_version": "corporate_action_policy.v2",
@@ -325,7 +327,7 @@
           "source": "same_provider"
         },
         "splits": {
-          "mode": "verified_none",
+          "mode": "source_required",
           "source": "same_provider"
         }
       },

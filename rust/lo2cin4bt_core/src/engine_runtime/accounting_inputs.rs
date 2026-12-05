@@ -243,6 +243,7 @@ pub(super) fn valid_runtime_session_label(value: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 pub(super) fn session_label_strings(
     frame: &DataFrame,
     session_label_column: &str,
@@ -394,53 +395,28 @@ pub(super) fn fixed_weights(
     Ok(weights)
 }
 
-pub(super) fn rebalance_flags(
-    dates: &[String],
-    trigger: &str,
+pub(super) fn request_schedule(
+    request: &EngineRequestV2,
+    labels: &[String],
+    op: &str,
 ) -> Result<Vec<bool>, EngineRuntimeError> {
-    let mut flags = vec![false; dates.len()];
-    for (index, date) in dates.iter().enumerate() {
-        let month = date.get(..7).unwrap_or(date.as_str());
-        let year = date.get(..4).unwrap_or(date.as_str());
-        flags[index] = match trigger {
-            "calendar.every_session" | "every_session" => true,
-            "calendar.first_session" => index == 0,
-            "calendar.month_start" => {
-                index == 0
-                    || month
-                        != dates[index - 1]
-                            .get(..7)
-                            .unwrap_or(dates[index - 1].as_str())
-            }
-            "calendar.month_end" => {
-                index + 1 == dates.len()
-                    || month
-                        != dates[index + 1]
-                            .get(..7)
-                            .unwrap_or(dates[index + 1].as_str())
-            }
-            "calendar.year_start" => {
-                index == 0
-                    || year
-                        != dates[index - 1]
-                            .get(..4)
-                            .unwrap_or(dates[index - 1].as_str())
-            }
-            "calendar.year_end" => {
-                index + 1 == dates.len()
-                    || year
-                        != dates[index + 1]
-                            .get(..4)
-                            .unwrap_or(dates[index + 1].as_str())
-            }
-            other => {
-                return Err(EngineRuntimeError::UnsupportedProfile(format!(
-                    "unsupported rebalance trigger {other}"
-                )))
-            }
-        };
+    match op {
+        "calendar.every_session" | "every_session" => return Ok(vec![true; labels.len()]),
+        "calendar.first_session" => return Ok((0..labels.len()).map(|i| i == 0).collect()),
+        _ => {}
     }
-    Ok(flags)
+    let calendars = crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements)
+        .map_err(EngineRuntimeError::InvalidRequest)?;
+    let calendar = calendars.first().ok_or_else(|| EngineRuntimeError::InvalidRequest("missing asset calendar".into()))?;
+    if calendars.iter().any(|other| other != calendar) {
+        return Err(EngineRuntimeError::InvalidRequest("shared schedule requires one common exchange calendar".into()));
+    }
+    if !matches!(op, "calendar.weekday" | "calendar.month_nth_trading_day") {
+        return crate::calendar_schedule::boundary_flags(labels, op, calendar)
+            .map_err(EngineRuntimeError::InvalidBundle);
+    }
+    crate::calendar_schedule::scheduled_flags(labels, &request.strategy.decision_plan.rebalance["trigger"], calendar)
+        .map_err(EngineRuntimeError::InvalidBundle)
 }
 
 pub(super) fn accounting_config(
@@ -450,23 +426,9 @@ pub(super) fn accounting_config(
     let cost = fill_model.get("cost").ok_or_else(|| {
         EngineRuntimeError::InvalidRequest("simulation.fill_model.cost is required".to_string())
     })?;
-    let transaction_cost = cost
-        .get("transaction_cost")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| {
-            EngineRuntimeError::InvalidRequest(
-                "simulation.fill_model.cost.transaction_cost is required".to_string(),
-            )
-        })?;
-    let slippage = cost
-        .get("slippage")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| {
-            EngineRuntimeError::InvalidRequest(
-                "simulation.fill_model.cost.slippage is required".to_string(),
-            )
-        })?;
-    let cost_rate = transaction_cost + slippage;
+    let crate::fill_terms::ExecutionCosts { cost_rate, short_borrow_rate_annual, borrow_day_count } =
+        crate::fill_terms::ExecutionCosts::parse(cost)
+            .map_err(|e| EngineRuntimeError::InvalidRequest(e.to_string()))?;
     let risk = &request.simulation.risk;
     let max_gross_exposure = risk
         .get("max_gross_exposure")
@@ -484,22 +446,6 @@ pub(super) fn accounting_config(
                 "simulation.risk.allow_short is required".to_string(),
             )
         })?;
-    let short_borrow_rate_annual = cost
-        .get("short_borrow_rate_annual")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| {
-            EngineRuntimeError::InvalidRequest(
-                "simulation.fill_model.cost.short_borrow_rate_annual is required".to_string(),
-            )
-        })?;
-    let borrow_day_count = cost
-        .get("borrow_day_count")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            EngineRuntimeError::InvalidRequest(
-                "simulation.fill_model.cost.borrow_day_count is required".to_string(),
-            )
-        })? as u32;
     let metric_time_unit = request
         .outputs
         .metricstracker
@@ -661,4 +607,34 @@ pub(super) fn simulated_account_config(
         allow_short_borrow,
         settlement_days: request.simulation.venue.settlement_days,
     })
+}
+
+#[cfg(test)]
+mod wave1_quarter_calendar {
+    fn rebalance_flags(labels: &[String], trigger: &str) -> Result<Vec<bool>, String> {
+        use crate::exchange_calendar::{ExchangeCalendar, ExchangeCalendarId};
+        crate::calendar_schedule::boundary_flags(labels, trigger, &ExchangeCalendar::new(ExchangeCalendarId::Xnys))
+    }
+
+    #[test]
+    fn official_session_boundaries_and_midquarter_window() {
+        let dates = ["2024-03-27", "2024-03-28", "2024-04-01", "2024-04-02"].map(str::to_owned);
+        // Starting a slice in March does not make it a quarter boundary.
+        assert_eq!(rebalance_flags(&dates, "calendar.quarter_start").unwrap(), [false, false, true, false]);
+        // End of an input slice alone supplies no evidence of quarter end.
+        assert_eq!(rebalance_flags(&dates, "calendar.quarter_end").unwrap(), [false, true, false, false]);
+    }
+    #[test]
+    fn malformed_or_non_increasing_official_sessions_are_rejected() {
+        for labels in [
+            ["2024-03-28", "2024-03-28"],
+            ["2024-04-01", "2024-03-28"],
+            ["2024-03-28", "not-a-session"],
+        ] {
+            for trigger in ["calendar.month_start", "calendar.month_end", "calendar.quarter_start", "calendar.quarter_end", "calendar.year_start", "calendar.year_end"] {
+                assert!(rebalance_flags(&labels.map(str::to_owned), trigger).is_err());
+            }
+        }
+    }
+
 }

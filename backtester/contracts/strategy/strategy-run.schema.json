@@ -539,7 +539,12 @@
       "type": "array",
       "description": "Public top-level computed indicator/derived-field definitions.",
       "items": {
+        "dependentSchemas": {"smoothing": {"required": ["op"], "properties": {"op": {"const": "indicator.rsi"}}}},
         "type": "object",
+        "allOf": [{
+          "if": {"properties": {"op": {"const": "return.period_to_date"}}, "required": ["op"]},
+          "then": {"required": ["period", "source"], "properties": {"period": {"enum": ["month", "quarter", "year"]}, "source": {"const": "close"}}}
+        }],
         "properties": {
           "name": {
             "type": "string",
@@ -558,6 +563,7 @@
           "value": {
             "type": "number"
           },
+          "smoothing": {"enum": ["simple", "wilder"], "default": "simple"},
           "period": {},
           "sampling": {
             "enum": [
@@ -727,8 +733,20 @@
           "type": "integer",
           "minimum": 1
         },
+        "top_pct": {"description": "Dynamic counts share the smaller of eligible count and max_positions. Oversubscribed sides receive proportional whole seats. A remaining seat follows the larger remainder, and equal remainders leave it empty.", "type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "long_top_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "short_bottom_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "rounding": {"enum": ["floor", "round", "ceil"], "default": "floor"},
         "tie_breaker": {}
       },
+      "allOf": [
+        {"not": {"required": ["long_top_pct", "long_top_n"]}},
+        {"not": {"required": ["long_top_pct", "top_n"]}},
+        {"not": {"required": ["top_pct", "top_n"]}},
+        {"not": {"required": ["top_pct", "long_top_n"]}},
+        {"not": {"required": ["short_bottom_pct", "short_bottom_n"]}},
+        {"not": {"required": ["long_top_pct", "top_pct"]}}
+      ],
       "additionalProperties": true
     },
     "allocation": {
@@ -759,7 +777,21 @@
       "additionalProperties": true
     },
     "rebalance": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "adjustment_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 1},
+        "event_window": {"$ref":"#/$defs/eventWindow"},
+        "initial_entry": {"enum": ["full", "partial"], "default": "full", "description": "Applies whenever all actual pre-rebalance positions are zero."},
+        "trigger": {"type":"object","allOf":[
+          {"if":{"required":["op"],"properties":{"op":{"const":"calendar.month_nth_trading_day"}}},
+           "then":{"required":["ordinal"],"properties":{"ordinal":{"type":"integer","minimum":1}}}},
+          {"if":{"required":["op"],"properties":{"op":{"const":"calendar.weekday"}}},
+           "then":{"required":["weekday"],"properties":{"weekday":{"enum":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]},
+             "window":{"type":"object","additionalProperties":false,"required":["offset_days"],"properties":{
+             "offset_days":{"type":"array","minItems":1,"items":{"type":"integer","minimum":-2147483648,"maximum":2147483647}},
+             "same_week":{"type":"boolean"},"same_month":{"type":"boolean"}}}}}}
+        ]}
+      }
     },
     "simulation": {
       "type": "object",
@@ -770,6 +802,7 @@
           "additionalProperties": false,
           "properties": {
             "dividend_settlement_policy": {"$ref": "#/$defs/dividendSettlementPolicy"},
+            "idle_cash_interest_policy": {"type": "object", "additionalProperties": false, "required": ["rate_feature_id", "day_count"], "properties": {"rate_feature_id": {"type": "string", "minLength": 1}, "day_count": {"enum": ["ACT/360", "ACT/365"]}}},
             "dividend_reinvestment_policy": {"$ref": "#/$defs/dividendReinvestmentPolicy"},
             "base_currency": {
               "type": "string",
@@ -964,7 +997,7 @@
           ],
           "properties": {
             "schema_version": {
-              "enum": ["perpetual_execution_config.v1", "perpetual_execution_config.v2"]
+              "const": "perpetual_execution_config.v2"
             },
             "account": {
               "type": "object",
@@ -1220,6 +1253,7 @@
         "price": {
           "type": "string"
         },
+        "adjacent_bar_boundary": {"enum": ["strict_gap", "close_to_next_open_proxy"]},
         "position_policy": {
           "type": "object",
           "properties": {
@@ -1398,6 +1432,8 @@
     }
   },
   "$defs": {
+    "eventWindow": {"type": "object", "properties": {"op": {"const": "target.event_window"}, "missing": {"const": "require_all_inputs"}, "exit_anchor": {"enum": ["entry", "month_end", "announced_end"]}, "announcements": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["event_id", "published_at", "start", "end"], "properties": {"event_id": {"type": "string", "minLength": 1}, "published_at": {"type": "string", "minLength": 1}, "start": {"type": "string", "minLength": 1}, "end": {"type": "string", "minLength": 1}}}}, "target": {"oneOf": [{"type": "object", "properties": {"weights": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}}, "required": ["weights"], "additionalProperties": false}, {"type": "object", "properties": {"when": {"$ref": "#/$defs/windowPredicate"}, "weights_if_true": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}, "weights_if_false": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}}, "required": ["when", "weights_if_true", "weights_if_false"], "additionalProperties": false}]}}, "required": ["op", "missing", "exit_anchor", "target"], "additionalProperties": false},
+    "windowPredicate": {"oneOf": [{"type": "object", "properties": {"all": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/windowPredicate"}}}, "required": ["all"], "additionalProperties": false}, {"type": "object", "properties": {"any": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/windowPredicate"}}}, "required": ["any"], "additionalProperties": false}, {"type": "object", "properties": {"left": {"oneOf": [{"type": "object", "properties": {"value": {"type": "number"}}, "required": ["value"], "additionalProperties": false}, {"type": "object", "properties": {"field": {"type": "string", "minLength": 1}, "symbol": {"type": "string", "minLength": 1}}, "required": ["field"], "additionalProperties": false}]}, "compare": {"enum": ["gt", "ge", "lt", "le", "eq"]}, "right": {"oneOf": [{"type": "object", "properties": {"value": {"type": "number"}}, "required": ["value"], "additionalProperties": false}, {"type": "object", "properties": {"field": {"type": "string", "minLength": 1}, "symbol": {"type": "string", "minLength": 1}}, "required": ["field"], "additionalProperties": false}]}}, "required": ["left", "compare", "right"], "additionalProperties": false}]},
     "dividendSettlementPolicy": {
       "oneOf": [
         {

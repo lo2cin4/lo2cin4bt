@@ -28,37 +28,8 @@ pub struct PositionTargetSeries {
 pub(crate) fn exact_allocation_weight(
     value: &Value,
 ) -> Result<crate::cash_execution_matcher::ExactWeight, EngineRuntimeError> {
-    let fail = || {
-        EngineRuntimeError::InvalidAllocation(
-            "allocation weight cannot be represented as an exact i64 ratio".into(),
-        )
-    };
-    let raw = value.as_number().ok_or_else(fail)?.to_string();
-    let (mantissa, exponent) = match raw.split_once(['e', 'E']) {
-        Some((m, e)) => (m, e.parse::<i32>().map_err(|_| fail())?),
-        None => (raw.as_str(), 0),
-    };
-    let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
-    let scale = fraction.checked_sub(exponent).ok_or_else(fail)?;
-    let mut numerator = mantissa
-        .replace('.', "")
-        .parse::<i128>()
-        .map_err(|_| fail())?;
-    let mut denominator = 1_i128;
-    let power = 10_i128.checked_pow(scale.unsigned_abs()).ok_or_else(fail)?;
-    if scale >= 0 {
-        denominator = power;
-    } else {
-        numerator = numerator.checked_mul(power).ok_or_else(fail)?;
-    }
-    let (mut a, mut b) = (numerator.checked_abs().ok_or_else(fail)?, denominator);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    Ok(crate::cash_execution_matcher::ExactWeight {
-        numerator: i64::try_from(numerator / a).map_err(|_| fail())?,
-        denominator: i64::try_from(denominator / a).map_err(|_| fail())?,
-    })
+    crate::cash_execution_matcher::ExactWeight::from_json(value)
+        .map_err(|reason| EngineRuntimeError::InvalidAllocation(reason.into()))
 }
 
 /// Reuse the existing computed-field graph and signed position-decision
@@ -161,6 +132,7 @@ pub(super) fn materialize_and_validate_candidate_audit(
     })
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the independent evidence and economic identity inputs explicit at the artifact boundary")]
 pub(super) fn materialize_and_validate_candidate_audit_sources(
     request: &EngineRequestV2,
     prepared: &PreparedRuntimeStreams,

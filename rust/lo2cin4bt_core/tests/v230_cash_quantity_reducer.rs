@@ -13,6 +13,7 @@ fn config() -> ReducerConfig {
 fn reducer() -> CashQuantityReducer { CashQuantityReducer::new(config()).unwrap() }
 fn env(id: &str, time: i64, sequence: u64) -> EventEnvelope { EventEnvelope { event_id: id.into(), effective_time: time, sequence, identity: config().identity } }
 fn accepted(id: &str, order: &str, time: i64, sequence: u64, side: Side, qty: Atom) -> ReducerEvent { ReducerEvent::AcceptedOrder { cash_budget_limit_atoms: None, order_metadata: None,  envelope: env(id, time, sequence), order_id: order.into(), side, requested_quantity: qty } }
+#[expect(clippy::too_many_arguments, reason = "Keep the independent fill identity, exchange sequence, price and fee visible in fixtures")]
 fn fill(id: &str, fill_id: &str, order: &str, time: i64, sequence: u64, qty: Atom, price: Atom, fee: Atom) -> ReducerEvent { ReducerEvent::Fill { envelope: env(id, time, sequence), fill_id: fill_id.into(), order_id: order.into(), quantity: qty, price, fee } }
 fn cancel_requested(id: &str, order: &str, time: i64, sequence: u64) -> ReducerEvent { ReducerEvent::CancelRequested { envelope: env(id, time, sequence), order_id: order.into() } }
 fn cancel_ack(id: &str, order: &str, time: i64, sequence: u64) -> ReducerEvent { ReducerEvent::CancelAcknowledged { envelope: env(id, time, sequence), order_id: order.into() } }

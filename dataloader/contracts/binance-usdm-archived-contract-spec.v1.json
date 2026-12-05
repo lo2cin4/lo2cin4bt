@@ -1,0 +1,4183 @@
+{
+  "schema_version": "binance_archived_contract_spec.v1",
+  "source_url": "https://www.binance.com/fapi/v1/exchangeInfo",
+  "captured_at": "2026-12-05T02:55:51.0067669+00:00",
+  "contracts": [
+    {
+      "symbol": "0GUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000000MOGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "1000BONKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000CATUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000CHEEMSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000FLOKIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000LUNCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000PEPEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000RATSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000SATSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000SHIBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1000XECUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1INCHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "1MBABYDOGEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "2ZUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "4USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AAVEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ACEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "ACHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ACTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ACUUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ADAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AEROUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "AEVOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "AGLDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AGTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AIGENSYNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AINUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AIOTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AIOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AIXBTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AKEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AKTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ALCHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ALGOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ALICEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ALLOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ALLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ALPINEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ALTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ANIMEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ANKRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "APEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "API3USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "APRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "APTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ARBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ARCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ARIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ARKMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ARKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ARPAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ARUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ARXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ASRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ASTERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ASTRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ATHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ATOMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "ATUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AUCTIONUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "AUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AVAAIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AVAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AVNTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AWEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AXLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "AXSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "AZTECUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "B2USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BABYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BANANAS31USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BANANAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "BANDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "BANKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BANUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BARDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BASEDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BASUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BATUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "BBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BCHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "BEAMXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BEATUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BELUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BERAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "BICOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BIGTIMEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BILLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BIOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BIRBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BLESSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BLUAIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BLURUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BMTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BNBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.010",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "BNTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BOMEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BRETTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BREVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BROCCOLI714USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BROCCOLIF3BUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BSBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BSVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "BTCDOMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.1",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "BTCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.10",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "BTRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BTWUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BULLAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "BUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "C98USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CAKEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CAPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CARVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CATIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CELOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "CELRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CETUSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CFGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CFXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CGPTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CHILLGUYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CHIPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CHRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CHZUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CKBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CLANKERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "CLOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "COAIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "COLLECTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "COMPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "COOKIEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "COTIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "COWUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CROSSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CRVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "CTKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CTRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CTSIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CVCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "CVXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "CYBERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "CYSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DASHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "DATAIPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DEEPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DEXEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "DIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DODOXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DOGSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DOLOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DOODUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DOSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DOTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "DRIFTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DUSKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "DYDXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "DYMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "EDENUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "EDGEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "EDUUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "EGLDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "EIGENUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ELSAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ENAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ENJUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ENSOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ENSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ERAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ESPORTSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ESPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ETCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "ETHFIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ETHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "ETHWUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "EULUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "EVAAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "FARTCOINUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "FETUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FFUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FHEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FIDAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FIGHTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FILUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "FLOCKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FLOWUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "FLUIDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "FLUXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FOGOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FOLKSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "FORMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "FRAXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "FUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GALAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GASUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "GENIUSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GIGGLEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "GLMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GMTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GMXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "GOATUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GPSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GRAMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "GRASSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "GRIFFAINUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GRTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GRVTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GTCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "GUAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GUNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "GWEIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HAEDALUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HANAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HBARUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HEIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "HEMIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HIVEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HMSTRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HOLOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HOMEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HOTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HUMAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HYPERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "HYPEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00100",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "ICNTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ICPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "IDOLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "IDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ILVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "IMXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "INITUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "INJUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "INUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "INXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "IOSTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "IOTAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "IOTXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "IOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "IRYSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "JASMYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "JCTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "JELLYJELLYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "JOEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "JSTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "JTOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "JUPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KAIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KAITOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "KASUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KATUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KAVAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "KERNELUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KGENUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KITEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KMNOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KNCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KOMAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "KSMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "LABUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "LAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "LAYERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "LDOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "LIGHTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "LINEAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "LINKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "LISTAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "LITUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "LPTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "LQTYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "LSKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "LTCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "LUMIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "LUNA2USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "LYNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MAGICUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "MAGMAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MANAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MANTAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "MANTRAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MARSCOINUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MASKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MAVIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MAVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MEGAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MELANIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "MEMEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MERLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "METISUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "METUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "MEWUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MINAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MIRAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MMTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MOCAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MONUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MOODENGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MORPHOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "MOVEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MOVRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "MTLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MUBARAKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "MYXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NAORISUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NEARUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NEIROUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NEOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "NEWTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NIGHTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NILUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "NMRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "NOMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NOTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "NXPCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "OGNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "OGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ONDOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ONEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ONGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ONTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ONUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "OPENUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "OPGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "OPNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "OPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ORCAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ORDERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ORDIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "OUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PARTIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PAXGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0100",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "PENDLEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PENGUUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PEOPLEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PHAROSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PHAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PIEVERSEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PIPPINUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PIXELUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PLAYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PLUMEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PNUTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "POLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "POLYXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PONSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "POPCATUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PORTALUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "POWERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "POWRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PREDICTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PRLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PROMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "PROVEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "PUMPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PUNDIXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "PYTHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "QNTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.010000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "QTUMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "QUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RAREUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RAVEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RAYSOLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "RECALLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "REDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RENDERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "RESOLVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "REUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "REZUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RIFUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RIVERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "RLCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ROBOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RONINUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ROSEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RPLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "RSRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RUNEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "RVNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SAFEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SAGAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "SAHARAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SANDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SANTOSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "SAPIENUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SCRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SEIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SENTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SFPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SHELLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SIGNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SIRENUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SKLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SKRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SKYAIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SKYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SLPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SLXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SNXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "SOLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0100",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "SOLVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SOMIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SONICUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "SOONUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SOPHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SPACEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SPELLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SPKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SPORTFUNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SPXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SQDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SSVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "STABLEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "STARUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "STBLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "STEEMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "STOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "STRKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "STXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SUIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "SUNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SUPERUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SUSHIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SWARMSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SXTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SYNUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "SYRUPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TACUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TAGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TAIKOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TAKEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TAOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "TAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "THETAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "THEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "TIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TLMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TNSRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "TOSHIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TOWNSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TRADOORUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TRBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "TREEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TRIAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TRUMPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "TRUSTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TRUTHUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TRXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TSTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TURBOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TURTLEUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TUTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "TWTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "UAIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "UBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "UMAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "UNIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "USDCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "USELESSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "USTCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "USUALUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "USUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "VANAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "VELVETUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "VETUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "VIRTUALUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "VTHOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "VVVUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.01"
+    },
+    {
+      "symbol": "WALUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "WAXPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "WCTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "WETUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "WIFUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "WLDUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "WLFIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "WOOUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "WUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "XAIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "XANUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "XAUTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "XLMUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.00001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "XMRUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "XNYUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "XPINUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000001",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "XPLUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "XRPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "XTZUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000100",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "XVGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "XVSUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "YBUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "YFIUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "1",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "YGGUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZAMAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZBTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZECUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001"
+    },
+    {
+      "symbol": "ZENUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ZEREBROUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZESTUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZETAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZILUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZKCUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZKPUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZKUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZORAUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "ZROUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "ZRXUSDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001",
+      "stepSize": "0.1"
+    },
+    {
+      "symbol": "哈基米USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "币安人生USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0001000",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "我踏马来了USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000010",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "牛来USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    },
+    {
+      "symbol": "龙虾USDT",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "marginAsset": "USDT",
+      "tickSize": "0.0000100",
+      "stepSize": "1"
+    }
+  ]
+}

@@ -76,10 +76,14 @@ pub(super) fn execute(
             .validate()
             .map_err(|error| invalid(&error.to_string()))?;
     }
-    for (index,request) in input.engine_requests.iter().enumerate() {
-        if canceled() {
-            return Err(EngineRuntimeError::Canceled);
-        }
+    let workers = if summary_only {
+        candidate_workers::width(input.engine_requests.len(), input.market_data_bundle.tables.execution_rows.row_count as u64)
+    } else {
+        1
+    };
+    candidate_workers::ordered(0..input.engine_requests.len(), workers, canceled, progress,
+        &|index, canceled, progress| {
+        let request = &input.engine_requests[index];
         let source_progress=|table:&str,rows:usize|progress(json!({"request_id":request_id,"stage":"backtester","phase":"source_replay","operation_phase":"perpetual_batch_preflight","table_id":table,"rows_processed":rows,"candidate_prepared":index,"candidate_completed":0,"candidate_total":input.engine_requests.len()}));
         let source_phase=|operation:&str,state:&str|progress(json!({"request_id":request_id,"stage":"backtester","phase":"source_preparation_work","operation_phase":"perpetual_batch_preflight","operation":operation,"state":state,"candidate_prepared":index,"candidate_completed":0,"candidate_total":input.engine_requests.len()}));
         crate::perpetual_request_contract::prepare_with_control(
@@ -88,8 +92,8 @@ pub(super) fn execute(
             &input.market_data_bundle_root,
             Some(crate::runtime_market_data_view::RuntimeReplayControl {canceled,progress:&source_progress,phase_progress:&source_phase}),
         )?
-        .prepare_source_validation()?;
-    }
+        .prepare_source_validation_retained(summary_only).map(|_| ())
+    }, |_, ()| Ok(()))?;
     let batch_root = Path::new(root).join(format!("perpetual_batch_{run_id}"));
     if batch_root.exists() {
         return Err(invalid("existing batch output cannot be replaced"));
@@ -101,10 +105,8 @@ pub(super) fn execute(
     let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut candidates = Vec::with_capacity(total);
     let mut result_metadata_bytes = 0usize;
-    for (index, request) in input.engine_requests.into_iter().enumerate() {
-        if canceled() {
-            return Err(EngineRuntimeError::Canceled);
-        }
+    candidate_workers::ordered(0..total, workers, canceled, progress, &|index, canceled, progress| {
+        let request = &input.engine_requests[index];
         let candidate_run_id = format!("{run_id}_candidate_{index:06}");
         let candidate_progress = |mut value: Value| {
             value["request_id"] = json!(request_id);
@@ -112,12 +114,12 @@ pub(super) fn execute(
             value["candidate_total"] = json!(total);
             progress(value);
         };
-        let result = if summary_only {
+        if summary_only {
             request
                 .validate_v3_preparation()
                 .map_err(runtime_request_error)?;
             let mut result = crate::perpetual_result_artifacts::execute_summary_with_observer(
-                &request,
+                request,
                 &input.market_data_bundle,
                 &input.market_data_bundle_root,
                 &batch_root_text,
@@ -128,15 +130,15 @@ pub(super) fn execute(
             )?;
             attach_execution_identities(
                 &mut result,
-                std::slice::from_ref(&request),
+                std::slice::from_ref(request),
                 &input.market_data_bundle.seal.content_hash,
                 false,
             )?;
-            result
+            Ok(result)
         } else {
             crate::engine_runtime::execute_engine_request_v3_with_callbacks(
                 EngineRequestExecutionV3Input {
-                    engine_request: request,
+                    engine_request: request.clone(),
                     market_data_bundle: input.market_data_bundle.clone(),
                     market_data_bundle_root: input.market_data_bundle_root.clone(),
                     artifact_output_dir: Some(batch_root_text.clone()),
@@ -149,8 +151,10 @@ pub(super) fn execute(
                     value["candidate_total"] = json!(total);
                     progress(value);
                 },
-            )?
-        };
+            )
+        }
+    }, |index, result| {
+        let candidate_run_id = format!("{run_id}_candidate_{index:06}");
         // The envelope, locator candidates and path index coexist until the
         // batch is complete. Bound their total rather than just candidate count.
         let bytes = crate::engine_service::serialized_json_size(&result)
@@ -197,7 +201,8 @@ pub(super) fn execute(
         progress(json!({"request_id":request_id,"stage":"backtester",
             "candidate_completed":index+1,"candidate_total":total,
             "last_heartbeat_at":chrono::Utc::now().to_rfc3339()}));
-    }
+        Ok(())
+    })?;
     if canceled() {
         return Err(EngineRuntimeError::Canceled);
     }

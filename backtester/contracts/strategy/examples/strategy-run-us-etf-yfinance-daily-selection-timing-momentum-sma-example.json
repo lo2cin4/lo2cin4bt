@@ -123,7 +123,7 @@
   },
   "fill_model": {
     "timing": "signal_close_for_next_bar",
-    "price": "close_to_close",
+    "price": "next_open",
     "cost": {
       "transaction_cost": 0.001,
       "slippage": 0.0
@@ -159,7 +159,7 @@
       "The top two eligible assets are held with equal weight; unallocated capital stays in cash.",
       "This public example is for local research and contract testing only.",
       "It is not a profitability claim, WFA pass, live-trading signal, broker instruction, or investment advice.",
-      "Shared cash quantity execution: adjusted decision indicators and explicit raw quotes; same-close decision execution is a zero-latency historical proxy."
+      "Shared cash quantity execution: adjusted decision indicators and explicit raw quotes; completed-close decisions execute at the next official session open."
     ]
   },
   "simulation": {
@@ -233,7 +233,7 @@
       },
       "execution_timing": {
         "mode": "scheduled_bar_proxy",
-        "reference_policy": "decision_completed_close",
+        "reference_policy": "previous_completed_close",
         "rebalance_ordering": "sell_then_canonical_buy"
       },
       "stock_price_basis_policy": {

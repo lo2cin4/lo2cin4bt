@@ -4,43 +4,30 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from copy import deepcopy
 from datetime import date, datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
-from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from backtester.ops.registry import build_registry
 from backtester.ops.support_checker import SUPPORTED_TIMELINE_ACTIONS
 from backtester.StrategyRunConfig_backtester import (
     DATA_CALENDAR_FIELDS,
-    STRATEGY_MODE_IDS,
-    STRATEGY_PRESET_IDS,
-    STRATEGY_PROFILE_IDS,
     WORKFLOW_IDS,
-    StrategyRunConfigError,
-    validate_data_calendar_config,
-    validate_evaluation_policy_contract,
-    normalize_strategy_run_config,
+    normalize_strategy_run_document,
     plan_strategy_execution,
-    validate_computed_field_evaluation_domains,
 )
 from runtime_contracts.provider_authority import canonical_provider_id
 from runtime_contracts.request_coverage import (
     REQUEST_COVERAGE_CONTRACT_VERSION as REQUEST_COVERAGE_CONTRACT_VERSION,
     build_window_identity as build_window_identity,
     build_materialized_coverage as build_materialized_coverage,
-    validate_request_coverage_contract,
 )
 from runtime_contracts.timeframe_contracts import (
-    parse_external_feature_max_age_ns,
-    validate_calendar_window_start,
     validate_bar_time_contract,
 )
 
@@ -69,28 +56,6 @@ ENGINE_REQUEST_TOP_LEVEL_FIELDS = {
     "outputs",
     "lineage",
 }
-_EXTERNAL_FEATURE_SCHEMA_PATH = (
-    Path(__file__).resolve().parent
-    / "contracts"
-    / "runtime"
-    / "external-feature-time-v1.schema.json"
-)
-_EXTERNAL_FEATURE_VALIDATOR = Draft202012Validator(
-    json.loads(_EXTERNAL_FEATURE_SCHEMA_PATH.read_text(encoding="utf-8"))
-)
-_ENGINE_REQUEST_SCHEMA_PATH = (
-    Path(__file__).resolve().parent
-    / "contracts"
-    / "runtime"
-    / "engine-request-v2.schema.json"
-)
-_CASH_QUANTITY_CAPABILITY_VALIDATOR = Draft202012Validator(
-    json.loads(_ENGINE_REQUEST_SCHEMA_PATH.read_text(encoding="utf-8"))["$defs"][
-        "cashQuantityExecutionCapability"
-    ]
-)
-
-
 def build_engine_request(
     raw_config: Mapping[str, Any],
     *,
@@ -111,9 +76,6 @@ def build_engine_request(
         raw_config = primary_config(raw_config)
 
     raw_data = _dict(raw_config.get("data"))
-    from backtester.PerpetualConfig_backtester import validate_authoring
-
-    validate_authoring(raw_config)
     _reject_legacy_time_fields(raw_data, allow_month_end_calendar=True)
     bar_time = _dict(raw_data.get("bar_time"))
     if not bar_time:
@@ -127,7 +89,7 @@ def build_engine_request(
     )
     validate_bar_time_contract(bar_time)
 
-    normalized = normalize_strategy_run_config(raw_config)
+    normalized = normalize_strategy_run_document(raw_config)
     from backtester.StockPriceBasisConfig_backtester import validate_new_stock_quantity_grid
 
     validate_new_stock_quantity_grid(
@@ -161,8 +123,16 @@ def build_engine_request(
         ) or (
             workflow_id == "parameter_matrix"
             and resolved_scope == "matrix_batch"
-            and not simulation.get("cash_quantity_capability")
             and "perpetual_execution_config" not in simulation
+            and (
+                not simulation.get("cash_quantity_capability")
+                or (
+                    _dict(simulation.get("cash_quantity_capability")).get("schema_version")
+                    == "cash_quantity_execution.v4"
+                    and _dict(_dict(normalized.get("fill_model")).get("position_policy"))
+                    .get("on_entry_signal_while_holding") == "reset_timer"
+                )
+            )
             and _dict(data.get("evaluation_policy")).get("start_mode") == "cold_start"
             and any(
                 _dict(_dict(feature).get("alignment")).get("policy_version")
@@ -172,7 +142,7 @@ def build_engine_request(
         )
         if not supported_window:
             raise ValueError(
-                "data.evaluation_window requires an integrated single or perpetual Matrix workflow; "
+                "data.evaluation_window requires a supported single or Matrix workflow; "
                 "other Matrix and WFA windows remain explicitly unsupported"
             )
         configured_window = {
@@ -665,8 +635,8 @@ _matrix_validation_registry = ContextVar("matrix_validation_registry", default=N
 
 @contextmanager
 def matrix_request_validation_scope():
-    """Reuse only canonical operation IDs for one synchronous matrix read."""
-    token = _matrix_validation_registry.set({})
+    """Reuse native admissions for identical request bytes during one matrix read."""
+    token = _matrix_validation_registry.set(set())
     try:
         yield
     finally:
@@ -674,304 +644,18 @@ def matrix_request_validation_scope():
 
 
 def validate_engine_request(request: Mapping[str, Any]) -> None:
-    payload = dict(request or {})
-    unknown_fields = sorted(set(payload) - ENGINE_REQUEST_TOP_LEVEL_FIELDS)
-    if unknown_fields:
-        raise ValueError("Unknown EngineRequest fields: " + ", ".join(unknown_fields))
-    if payload.get("schema_version") != ENGINE_REQUEST_SCHEMA_VERSION:
-        raise ValueError(
-            f"EngineRequest schema_version must be {ENGINE_REQUEST_SCHEMA_VERSION}"
-        )
-    if payload.get("contract_id") != ENGINE_REQUEST_CONTRACT_ID:
-        raise ValueError(
-            f"EngineRequest contract_id must be {ENGINE_REQUEST_CONTRACT_ID}"
-        )
-    if not str(payload.get("request_id") or "").strip():
-        raise ValueError("EngineRequest request_id must not be empty")
-    if payload.get("request_hash") != engine_request_hash(payload):
-        raise ValueError("EngineRequest request_hash does not match canonical content")
+    from backtester.ExecutionCapabilityPreflight_backtester import prepare_native
 
-    strategy = _dict(payload.get("strategy"))
-    _validate_exact_fields(
-        strategy,
-        {
-            "base_strategy_id",
-            "strategy_id",
-            "strategy_mode_id",
-            "strategy_profile_id",
-            "strategy_preset_id",
-            "plan_hash",
-            "profile_contract",
-            "decision_plan",
-            "stream_binding",
-        },
-        "EngineRequest strategy",
-    )
-    base_strategy_id = validate_base_strategy_id(strategy.get("base_strategy_id"))
-    mode_id = str(strategy.get("strategy_mode_id") or "")
-    profile_id = str(strategy.get("strategy_profile_id") or "")
-    preset_id = str(strategy.get("strategy_preset_id") or "")
-    if mode_id not in STRATEGY_MODE_IDS:
-        raise ValueError(f"Unknown EngineRequest strategy_mode_id: {mode_id}")
-    if not profile_id or profile_id not in STRATEGY_PROFILE_IDS:
-        raise ValueError(f"Unknown EngineRequest strategy_profile_id: {profile_id}")
-    if preset_id and preset_id not in STRATEGY_PRESET_IDS:
-        raise ValueError(f"Unknown EngineRequest strategy_preset_id: {preset_id}")
-
-    workflow = _dict(payload.get("workflow"))
-    workflow_id = str(workflow.get("workflow_id") or "")
-    run_scope = str(workflow.get("run_scope") or "")
-    if workflow_id not in WORKFLOW_IDS:
-        raise ValueError(f"Unknown EngineRequest workflow_id: {workflow_id}")
-    if run_scope not in RUN_SCOPE_IDS:
-        raise ValueError(f"Unknown EngineRequest run_scope: {run_scope}")
-    parameter_domains = _dict(workflow.get("parameter_domains"))
-    resolved_parameters = _dict(workflow.get("resolved_parameters"))
-    unknown_parameters = sorted(set(resolved_parameters) - set(parameter_domains))
-    if unknown_parameters:
-        raise ValueError(
-            "Resolved parameters are not declared in parameter_domains: "
-            + ", ".join(unknown_parameters)
-        )
-    validate_canonical_candidate_id(
-        strategy.get("strategy_id"),
-        base_strategy_id=base_strategy_id,
-        workflow_id=workflow_id,
-        parameter_suffix=canonical_parameter_suffix(resolved_parameters),
-    )
-    if run_scope == "matrix_batch" and not parameter_domains:
-        raise ValueError("matrix_batch requires parameter_domains")
-    if run_scope in {
-        "validation_train_window",
-        "validation_test_window",
-    } and not isinstance(workflow.get("window"), Mapping):
-        raise ValueError("Validation window requests require workflow.window")
-
-    data_requirements = _dict(payload.get("data_requirements"))
-    if (
-        data_requirements.get("bundle_schema_version")
-        != MARKET_DATA_BUNDLE_SCHEMA_VERSION
-    ):
-        raise ValueError(
-            f"data_requirements.bundle_schema_version must be {MARKET_DATA_BUNDLE_SCHEMA_VERSION}"
-        )
-    symbols = data_requirements.get("symbols")
-    if not isinstance(symbols, list) or not symbols:
-        raise ValueError("EngineRequest data_requirements.symbols must not be empty")
-    _validate_cash_v3_instrument_terms(_dict(payload.get("simulation")), symbols)
-    _validate_external_provider_window(data_requirements)
-    validate_calendar_window_start(
-        data_requirements.get("start_date"),
-        _dict(_dict(data_requirements.get("bar_time")).get("session_model")).get(
-            "calendar_id"
-        ),
-        field="EngineRequest data_requirements.start_date",
-    )
-    _reject_legacy_time_fields(data_requirements, allow_month_end_calendar=True)
-    expected_data_fields = {
-        "bundle_schema_version",
-        "provider",
-        "symbols",
-        "provider_config",
-        "universe_config",
-        "bar_time",
-        "start_date",
-        "end_date",
-        "start_policy",
-        "external_features",
-        "benchmark",
-    }
-    if "evaluation_policy" in data_requirements:
-        expected_data_fields.add("evaluation_policy")
-        validate_evaluation_policy_contract(data_requirements["evaluation_policy"])
-    if "request_coverage" in data_requirements:
-        expected_data_fields.add("request_coverage")
-        if data_requirements.get("request_coverage") is not None:
-            validate_request_coverage_contract(data_requirements["request_coverage"])
-    expected_data_fields.update(data_requirements.keys() & DATA_CALENDAR_FIELDS)
-    validate_data_calendar_config(
-        data_requirements, symbols, field_prefix="EngineRequest data_requirements", error_type=ValueError
-    )
-    _validate_exact_fields(
-        data_requirements,
-        expected_data_fields,
-        "EngineRequest data_requirements",
-    )
-    bar_time = _dict(data_requirements.get("bar_time"))
-    if not bar_time:
-        raise ValueError("EngineRequest data_requirements.bar_time must not be empty")
-    validate_bar_time_contract(bar_time)
-    _validate_stream_binding(
-        _dict(strategy.get("stream_binding")),
-        bar_time,
-        provider=str(data_requirements.get("provider") or "").strip(),
-    )
-    _validate_external_feature_identities(
-        data_requirements.get("external_features"),
-        execution_stream_id=str(
-            _dict(strategy.get("stream_binding")).get("execution_stream_id") or ""
-        ),
-        session_model=_dict(bar_time.get("session_model")),
-    )
-    provider_config = _dict(data_requirements.get("provider_config"))
-    _reject_legacy_time_fields(provider_config)
-    legacy_provider_paths = _legacy_time_field_paths(provider_config)
-    if legacy_provider_paths:
-        raise ValueError(
-            "EngineRequest provider_config must not contain legacy time fields: "
-            + ", ".join(legacy_provider_paths)
-        )
-    if "bar_time" in provider_config or "stream_binding" in provider_config:
-        raise ValueError(
-            "EngineRequest provider_config must not duplicate bar_time or stream_binding"
-        )
-    _validate_simulation_request(_dict(payload.get("simulation")))
-    from backtester.PerpetualConfig_backtester import validate_request_binding
-
-    validate_request_binding(payload)
-    decision_plan = _dict(strategy.get("decision_plan"))
-    if _dict(decision_plan.get("factor_pipeline")):
-        raise ValueError(
-            "EngineRequest factor_pipeline is retired because it performed "
-            "result-changing calculations in Python. Use computed_fields[] so "
-            "the shared Rust engine owns the calculation."
-        )
-    try:
-        validate_computed_field_evaluation_domains(
-            decision_plan.get("computed_fields"),
-            data_requirements.get("external_features"),
-            section="EngineRequest strategy.decision_plan.computed_fields",
-        )
-    except StrategyRunConfigError as exc:
-        raise ValueError(str(exc)) from exc
-    scope = _matrix_validation_registry.get()
-    valid_operations = scope.get("operations") if scope is not None else None
-    if valid_operations is None:
-        valid_operations = frozenset(str(spec["canonical_id"]) for spec in build_registry().all_ops())
-        if scope is not None:
-            scope["operations"] = valid_operations
-    operations = list(decision_plan.get("required_operations") or [])
-    unknown_operations = sorted({str(item) for item in operations} - valid_operations)
-    if unknown_operations:
-        raise ValueError(
-            "Unknown EngineRequest operations: " + ", ".join(unknown_operations)
-        )
-    actions = list(decision_plan.get("required_actions") or [])
-    unknown_actions = sorted(
-        {str(item) for item in actions} - SUPPORTED_TIMELINE_ACTIONS
-    )
-    if unknown_actions:
-        raise ValueError("Unknown EngineRequest actions: " + ", ".join(unknown_actions))
-    _validate_engine_request_allocation_route(
-        profile_id=profile_id,
-        preset_id=preset_id,
-        decision_plan=decision_plan,
-    )
-
-
-def _validate_engine_request_allocation_route(
-    *,
-    profile_id: str,
-    preset_id: str,
-    decision_plan: Mapping[str, Any],
-) -> None:
-    allocation_method = str(
-        _dict(decision_plan.get("allocation")).get("method") or ""
-    ).strip()
-    executable_methods = {
-        "equal_weight",
-        "equal_weight_long_short",
-        "fixed_weights",
-        "position_state",
-        "calendar_event_overlay",
-    }
-    if allocation_method not in executable_methods:
-        raise ValueError(
-            "EngineRequest allocation.method is not an executable v2.3 route: "
-            f"{allocation_method or '<missing>'}"
-        )
-    required_by_profile = {
-        "allocation_portfolio": {"equal_weight", "fixed_weights"},
-        "rotation_portfolio": {"equal_weight", "equal_weight_long_short"},
-        "pair_spread_portfolio": {"fixed_weights"},
-        "multi_leg_event_portfolio": {"calendar_event_overlay"},
-    }
-    if profile_id == "selection_timing_portfolio":
-        required_by_profile[profile_id] = {"equal_weight", "position_state"}
-    allowed = required_by_profile.get(profile_id)
-    if allowed is not None and allocation_method not in allowed:
-        raise ValueError(
-            f"EngineRequest {profile_id} allocation.method must be one of "
-            + ", ".join(sorted(allowed))
-        )
-
-
-def _validate_external_feature_identities(
-    value: Any,
-    *,
-    execution_stream_id: str,
-    session_model: Mapping[str, Any],
-) -> None:
-    if not isinstance(value, list):
-        raise ValueError("EngineRequest external feature identity must be an array")
-
-    seen: set[str] = set()
-    for index, raw_feature in enumerate(value):
-        if not isinstance(raw_feature, Mapping):
-            raise ValueError(
-                f"EngineRequest external feature identity at index {index} must be an object"
-            )
-        feature = dict(raw_feature)
-        source = feature.get("source")
-        if isinstance(source, Mapping) and source.get("kind") == "provider_bars":
-            window = source.get("window")
-            if isinstance(window, Mapping):
-                validate_calendar_window_start(
-                    window.get("start"),
-                    feature.get("calendar_id"),
-                    field=(
-                        f"EngineRequest data_requirements.external_features[{index}]"
-                        ".source.window.start"
-                    ),
-                )
-        availability = feature.get("availability")
-        if isinstance(availability, Mapping) and "max_age" in availability:
-            parse_external_feature_max_age_ns(availability["max_age"])
-        errors = sorted(
-            _EXTERNAL_FEATURE_VALIDATOR.iter_errors(feature),
-            key=lambda error: (
-                tuple(str(part) for part in error.absolute_path),
-                error.message,
-            ),
-        )
-        if errors:
-            error = errors[0]
-            path = ".".join(str(part) for part in error.absolute_path)
-            location = f" at {path}" if path else ""
-            raise ValueError(
-                "EngineRequest external feature identity is invalid"
-                f"{location}: {error.message}"
-            )
-
-        feature_id = str(feature["feature_id"])
-        if feature_id in seen:
-            raise ValueError(
-                "EngineRequest external feature identity feature_id must be unique: "
-                f"{feature_id}"
-            )
-        seen.add(feature_id)
-
-        alignment = _dict(feature["alignment"])
-        if (
-            alignment.get("destination_execution_stream_id") != execution_stream_id
-            or alignment.get("destination_calendar_id")
-            != session_model.get("calendar_id")
-            or alignment.get("destination_timezone") != session_model.get("timezone")
-        ):
-            raise ValueError(
-                "EngineRequest external feature identity alignment must exactly bind "
-                f"the execution stream: {feature_id}"
-            )
+    checked = _matrix_validation_registry.get()
+    if checked is None:
+        prepare_native(request, compilation=True)
+        return
+    # Include the supplied digest and the computed content. An edited payload
+    # cannot reuse the validation of a previous request carrying the same ID.
+    key = (request.get("request_hash"), engine_request_hash(request))
+    if key not in checked:
+        prepare_native(request, compilation=True)
+        checked.add(key)
 
 
 def strategy_run_from_engine_request(request: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1070,265 +754,8 @@ def strategy_run_from_engine_request(request: Mapping[str, Any]) -> Dict[str, An
     if isinstance(window, Mapping):
         config["data"]["start_date"] = str(window.get("start") or "")
         config["data"]["end_date"] = str(window.get("end") or "")
-    return normalize_strategy_run_config(config)
-
-
-def _validate_cash_v3_instrument_terms(
-    simulation: Mapping[str, Any], symbols: Any
-) -> None:
-    capability = _dict(simulation.get("cash_quantity_capability"))
-    if capability.get("schema_version") not in {
-        "cash_quantity_execution.v3",
-        "cash_quantity_execution.v4",
-        "cash_quantity_execution.v5",
-    }:
-        return
-    terms = simulation.get("instrument_terms")
-    if terms is None:
-        raise ValueError(
-            "EngineRequest simulation.instrument_terms is required for cash v3"
-        )
-    if not isinstance(terms, list) or any(
-        not isinstance(item, Mapping) for item in terms
-    ):
-        raise ValueError(
-            "EngineRequest simulation.instrument_terms must be an array of objects for cash v3"
-        )
-    overrides = capability.get("instrument_policies") or {}
-    if set(overrides) - set(symbols):
-        raise ValueError("EngineRequest instrument_policies contains unknown symbol")
-    declared: Dict[str, Mapping[str, Any]] = {}
-    for index, raw_term in enumerate(terms):
-        term = dict(raw_term)
-        _validate_exact_fields(
-            term,
-            {
-                "symbol",
-                "instrument_id",
-                "settlement_currency",
-                "corporate_action_status",
-            },
-            f"EngineRequest simulation.instrument_terms[{index}]",
-        )
-        symbol = term.get("symbol")
-        instrument_id = term.get("instrument_id")
-        currency = term.get("settlement_currency")
-        corporate_action_status = term.get("corporate_action_status")
-        if not isinstance(symbol, str) or not symbol.strip():
-            raise ValueError(
-                f"EngineRequest simulation.instrument_terms[{index}].symbol must not be empty"
-            )
-        if symbol in declared:
-            raise ValueError(
-                f"EngineRequest simulation.instrument_terms contains duplicate symbol {symbol}"
-            )
-        if not isinstance(instrument_id, str) or not instrument_id.strip():
-            raise ValueError(
-                f"EngineRequest simulation.instrument_terms[{index}].instrument_id must not be empty"
-            )
-        if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
-            raise ValueError(
-                f"EngineRequest simulation.instrument_terms[{index}].settlement_currency must be an uppercase ISO code"
-            )
-        if corporate_action_status not in {"none", "stock_basis_action_evidence"}:
-            raise ValueError(
-                f"EngineRequest simulation.instrument_terms[{index}].corporate_action_status must be none"
-            )
-        declared[symbol] = term
-    if set(declared) != set(symbols):
-        raise ValueError(
-            "EngineRequest simulation.instrument_terms symbols must exactly match data_requirements.symbols"
-        )
-    base_currency = str(capability.get("base_currency") or "")
-    if any(term["settlement_currency"] != base_currency for term in declared.values()):
-        raise ValueError(
-            "EngineRequest cash v3 instrument settlement currencies must match capability base_currency"
-        )
-
-
-def _validate_simulation_request(simulation: Mapping[str, Any]) -> None:
-    required_sections = {"account", "venue", "clock", "fill_model", "risk"}
-    allowed_sections = required_sections | {
-        "cash_quantity_capability",
-        "instrument_terms",
-        "perpetual_execution_spec",
-    }
-    unknown_sections = sorted(set(simulation) - allowed_sections)
-    missing_sections = sorted(required_sections - set(simulation))
-    if unknown_sections or missing_sections:
-        raise ValueError(
-            "EngineRequest simulation sections are invalid: "
-            f"missing={missing_sections}, unknown={unknown_sections}"
-        )
-    account = _dict(simulation.get("account"))
-    policy = account.get("dividend_settlement_policy")
-    _unused_actions = _dict(
-        _dict(simulation.get("cash_quantity_capability")).get("corporate_actions")
-    )
-    from backtester.StockPriceBasisConfig_backtester import (
-        dividends_required as any_required_dividends,
-    )
-
-    dividends_required = any_required_dividends(
-        _dict(simulation.get("cash_quantity_capability"))
-    )
-    if not dividends_required and policy is not None:
-        raise ValueError("disabled corporate actions cannot settle dividends")
-    if dividends_required and policy is None:
-        raise ValueError(
-            "stock cash requires materialized account dividend settlement policy"
-        )
-    if policy is not None:
-        schema = json.loads(_ENGINE_REQUEST_SCHEMA_PATH.read_text(encoding="utf-8"))[
-            "$defs"
-        ]["dividendSettlementPolicy"]
-        Draft202012Validator(schema).validate(policy)
-        if account.get("account_type") != "cash" and not (
-            account.get("account_type") == "margin"
-            and _dict(simulation.get("cash_quantity_capability")).get("schema_version")
-            == "cash_quantity_execution.v5"
-        ):
-            raise ValueError(
-                "dividend settlement policy requires cash or explicit stock margin"
-            )
-    reinvestment = account.get("dividend_reinvestment_policy")
-    if "cash_quantity_capability" in simulation or reinvestment is not None:
-        if (
-            reinvestment is None
-            or not isinstance(reinvestment, dict)
-            or set(reinvestment) != {"schema_version", "mode"}
-            or reinvestment.get("schema_version") != "dividend_reinvestment_policy.v1"
-            or reinvestment.get("mode") not in {"none", "simulated_same_asset"}
-        ):
-            raise ValueError(
-                "cash request requires materialized dividend_reinvestment_policy.v1"
-            )
-        if reinvestment["mode"] == "simulated_same_asset" and (
-            not dividends_required
-            or account.get("account_type") != "cash"
-            or not policy
-            or policy.get("kind") != "simulated_after_ex_date"
-        ):
-            raise ValueError(
-                "simulated_same_asset requires source_required dividends and simulated settlement"
-            )
-    venue = _dict(simulation.get("venue"))
-    clock = _dict(simulation.get("clock"))
-    fill_model = _dict(simulation.get("fill_model"))
-    risk = _dict(simulation.get("risk"))
-    if "cash_quantity_capability" in simulation:
-        if "perpetual_execution_spec" in simulation:
-            raise ValueError(
-                "cash quantity and perpetual models are mutually exclusive"
-            )
-        capability = simulation["cash_quantity_capability"]
-        errors = list(_CASH_QUANTITY_CAPABILITY_VALIDATOR.iter_errors(capability))
-        if errors:
-            error = min(errors, key=lambda item: list(item.absolute_path))
-            raise ValueError(
-                "EngineRequest simulation.cash_quantity_capability is invalid: "
-                + error.message
-            )
-    capability_version = str(
-        _dict(simulation.get("cash_quantity_capability")).get("schema_version") or ""
-    )
-    if capability_version in {
-        "cash_quantity_execution.v3",
-        "cash_quantity_execution.v4",
-        "cash_quantity_execution.v5",
-    }:
-        if "instrument_terms" not in simulation:
-            raise ValueError(
-                "EngineRequest simulation.instrument_terms is required for cash v3"
-            )
-    elif "instrument_terms" in simulation:
-        raise ValueError(
-            "EngineRequest simulation.instrument_terms is only valid for cash v3"
-        )
-    if str(account.get("position_mode") or "") != str(venue.get("oms_type") or ""):
-        raise ValueError("simulation.account.position_mode must match venue.oms_type")
-    if float(account.get("starting_balance") or 0) <= 0:
-        raise ValueError("simulation.account.starting_balance must be positive")
-    if float(account.get("leverage_limit") or 0) < 1:
-        raise ValueError("simulation.account.leverage_limit must be at least 1")
-    if str(venue.get("routing") or "") != "simulated":
-        raise ValueError("simulation.venue.routing must be simulated")
-    if clock != {
-        "mode": "historical_event_time",
-        "event_ordering": "event_time_then_sequence",
-        "tie_breaker": "source_then_sequence",
-    }:
-        raise ValueError("EngineRequest simulation.clock semantics are invalid")
-    if "perpetual_execution_spec" in simulation:
-        from backtester.PerpetualConfig_backtester import validate_fill
-
-        validate_fill(fill_model)
-        return
-    if account.get("account_type") == "usdt_perpetual":
-        raise ValueError("perpetual_request: explicit model required")
-    cost = _dict(fill_model.get("cost"))
-    liquidity = _dict(fill_model.get("liquidity"))
-    margin = _dict(fill_model.get("margin"))
-    required_numbers = {
-        "simulation.fill_model.cost.transaction_cost": cost.get("transaction_cost"),
-        "simulation.fill_model.cost.slippage": cost.get("slippage"),
-        "simulation.fill_model.cost.short_borrow_rate_annual": cost.get(
-            "short_borrow_rate_annual"
-        ),
-        "simulation.fill_model.cost.borrow_day_count": cost.get("borrow_day_count"),
-        "simulation.fill_model.liquidity.max_fill_fraction": liquidity.get(
-            "max_fill_fraction"
-        ),
-        "simulation.fill_model.min_order_delta": fill_model.get("min_order_delta"),
-        "simulation.fill_model.margin.maintenance_margin_ratio": margin.get(
-            "maintenance_margin_ratio"
-        ),
-        "simulation.risk.max_gross_exposure": risk.get("max_gross_exposure"),
-    }
-    parsed_numbers: Dict[str, float] = {}
-    for field, raw_value in required_numbers.items():
-        if raw_value is None:
-            raise ValueError(f"{field} must be explicit and numeric")
-        try:
-            value = float(raw_value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"{field} must be explicit and numeric") from exc
-        if not math.isfinite(value):
-            raise ValueError(f"{field} must be finite")
-        parsed_numbers[field] = value
-    nonnegative_fields = (
-        "simulation.fill_model.cost.transaction_cost",
-        "simulation.fill_model.cost.slippage",
-        "simulation.fill_model.cost.short_borrow_rate_annual",
-        "simulation.fill_model.min_order_delta",
-    )
-    for field in nonnegative_fields:
-        if parsed_numbers[field] < 0.0:
-            raise ValueError(f"{field} must be non-negative")
-    if parsed_numbers["simulation.fill_model.cost.borrow_day_count"] <= 0:
-        raise ValueError("simulation.fill_model.cost.borrow_day_count must be positive")
-    max_fill_fraction = parsed_numbers[
-        "simulation.fill_model.liquidity.max_fill_fraction"
-    ]
-    if max_fill_fraction <= 0.0 or max_fill_fraction > 1.0:
-        raise ValueError(
-            "simulation.fill_model.liquidity.max_fill_fraction must be in (0, 1]"
-        )
-    maintenance_margin = parsed_numbers[
-        "simulation.fill_model.margin.maintenance_margin_ratio"
-    ]
-    if maintenance_margin <= 0.0 or maintenance_margin > 1.0:
-        raise ValueError(
-            "simulation.fill_model.margin.maintenance_margin_ratio must be in (0, 1]"
-        )
-    if parsed_numbers["simulation.risk.max_gross_exposure"] <= 0.0:
-        raise ValueError("simulation.risk.max_gross_exposure must be positive")
-    if str(fill_model.get("time_in_force") or "") not in {"gtc", "ioc", "fok", "day"}:
-        raise ValueError("simulation.fill_model.time_in_force is invalid")
-    if not isinstance(fill_model.get("atomic_batch"), bool):
-        raise ValueError("simulation.fill_model.atomic_batch must be explicit")
-    if not isinstance(risk.get("allow_short"), bool):
-        raise ValueError("simulation.risk.allow_short must be explicit")
+    # The native check above used the original workflow window and request identity.
+    return normalize_strategy_run_document(config)
 
 
 def _reject_legacy_time_fields(
@@ -1342,20 +769,6 @@ def _reject_legacy_time_fields(
         raise ValueError(
             "data.bar_time is the only time contract; legacy frequency fields are not "
             "supported: " + ", ".join(legacy_fields)
-        )
-
-
-def _validate_exact_fields(
-    payload: Mapping[str, Any],
-    expected_fields: set[str],
-    label: str,
-) -> None:
-    missing_fields = sorted(expected_fields - set(payload))
-    unknown_fields = sorted(set(payload) - expected_fields)
-    if missing_fields or unknown_fields:
-        raise ValueError(
-            f"{label} fields are invalid: "
-            f"missing={missing_fields}, unknown={unknown_fields}"
         )
 
 
@@ -1385,6 +798,14 @@ def _provider_config(data: Mapping[str, Any]) -> Dict[str, Any]:
             *DATA_CALENDAR_FIELDS,
         }
     }
+    if provider_config.get("provider") == "binance":
+        options = provider_config.get("provider_options")
+        if isinstance(options, dict) and options.get("market_type") == "usdt_perpetual":
+            from dataloader.binance_contract_spec import verified_contract_spec_pin
+
+            options["archived_contract_spec_sha256"] = verified_contract_spec_pin(
+                options.get("archived_contract_spec_sha256")
+            )
     legacy_paths = _legacy_time_field_paths(provider_config)
     if legacy_paths:
         raise ValueError(

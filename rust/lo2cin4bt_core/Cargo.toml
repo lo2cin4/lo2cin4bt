@@ -21,6 +21,7 @@ arrow-ipc = "=59.1.0"
 arrow-schema = "=59.1.0"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 csv = "=1.4.0"
+zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 fs2 = "=0.4.3"
 parquet = { version = "=59.1.0", default-features = false, features = ["arrow", "brotli", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
 rusqlite = { version = "=0.40.1", default-features = false, features = ["bundled", "cache"] }

@@ -351,6 +351,10 @@
             "usdt_perpetual"
           ]
         },
+        "archived_contract_spec_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
         "account_inputs": {
           "$ref": "#/$defs/accountInputDescriptor"
         },

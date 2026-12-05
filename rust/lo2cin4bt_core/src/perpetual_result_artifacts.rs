@@ -7,7 +7,8 @@ use crate::artifact_tables::{
 use crate::cash_execution_matcher::{PerpetualJournalRow, PerpetualMatcherSnapshot};
 use crate::engine_request::RunScopeId;
 use crate::engine_runtime::EngineRuntimeError;
-use crate::perpetual_execution_contract::{PerpetualExecutionReceipt, PerpetualSourceValidation};
+use crate::perpetual_execution_contract::{PerpetualExecutionReceipt, PerpetualJournalView, PerpetualSourceValidation};
+use crate::cash_quantity::cash_event_sink::execution_journal::ExecutionJournal;
 use crate::{EngineRequestV2, MarketDataBundleV3};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{json, Value};
@@ -64,8 +65,8 @@ impl<'a> PhaseObserver<'a> {
 
 type Row = BTreeMap<String, Value>;
 struct Tables {
-    rows: BTreeMap<String, crate::result_validator::JsonLinesResultRows>,
-    _lease: tempfile::TempDir,
+    rows: BTreeMap<String, ProjectionRows>,
+    _lease: Option<tempfile::TempDir>,
     final_equity: f64,
     trade_summary: Value,
     first_order_ns: Option<i64>,
@@ -131,12 +132,73 @@ fn summary_matches(actual: &Value, expected: &Value) -> bool {
     actual == expected
 }
 impl std::ops::Index<&str> for Tables {
-    type Output = crate::result_validator::JsonLinesResultRows;
+    type Output = ProjectionRows;
     fn index(&self, key: &str) -> &Self::Output {
         &self.rows[key]
     }
 }
 use crate::result_validator::{JsonLinesResultWriter, ResultRowSource};
+
+enum ProjectionWriter {
+    Durable(JsonLinesResultWriter),
+    Scan { digest: Sha256, count: usize },
+}
+
+enum ProjectionRows {
+    Durable(crate::result_validator::JsonLinesResultRows),
+    Scan { digest: [u8; 32], count: usize },
+}
+
+impl ProjectionRows {
+    fn row_count(&self) -> usize {
+        match self {
+            Self::Durable(rows) => rows.row_count(),
+            Self::Scan { count, .. } => *count,
+        }
+    }
+
+    fn persisted(&self) -> Result<&crate::result_validator::JsonLinesResultRows, EngineRuntimeError> {
+        match self {
+            Self::Durable(rows) => Ok(rows),
+            Self::Scan { .. } => Err(invalid("summary rows cannot be published as full artifacts")),
+        }
+    }
+
+    fn scan_digest(&self) -> Option<&[u8; 32]> {
+        match self {
+            Self::Scan { digest, .. } => Some(digest),
+            Self::Durable(_) => None,
+        }
+    }
+}
+
+impl ProjectionWriter {
+    fn append(&mut self, row: &BTreeMap<String, Value>) -> Result<(), EngineRuntimeError> {
+        match self {
+            Self::Durable(writer) => {
+                writer.append(row).map_err(|error| invalid(error.to_string()))
+            }
+            Self::Scan { digest, count } => {
+                let bytes = serde_json::to_vec(row).map_err(|error| invalid(error.to_string()))?;
+                if bytes.len() > 16 * 1024 * 1024 {
+                    return Err(invalid("summary table row exceeds bound"));
+                }
+                digest.update((bytes.len() as u64).to_be_bytes());
+                digest.update(bytes);
+                *count = count.checked_add(1).ok_or_else(|| invalid("summary row count overflow"))?;
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(self) -> Result<ProjectionRows, EngineRuntimeError> {
+        match self {
+            Self::Durable(writer) => writer.finish().map(ProjectionRows::Durable)
+                .map_err(|error| invalid(error.to_string())),
+            Self::Scan { digest, count } => Ok(ProjectionRows::Scan { digest: digest.finalize().into(), count }),
+        }
+    }
+}
 const ROLES: [&str; 6] = [
     "execution_equity_curve",
     "perpetual_account_history",
@@ -239,8 +301,7 @@ pub(crate) fn check_context(
         .get("enable_metrics_analysis")
         .and_then(Value::as_bool)
         != Some(false)
-    {
-        if request
+        && (request
             .outputs
             .metricstracker
             .get("time_unit")
@@ -251,11 +312,10 @@ pub(crate) fn check_context(
                 .metricstracker
                 .get("risk_free_rate")
                 .and_then(Value::as_f64)
-                .is_none_or(|value| !value.is_finite())
+                .is_none_or(|value| !value.is_finite()))
         {
             return Err(invalid("invalid metrics configuration"));
         }
-    }
     Ok(())
 }
 
@@ -378,21 +438,26 @@ fn observed_recovery_factor(opening: i64, terminal: i64, deepest: f64)
     if value.is_finite() { (Some(value), None) } else { (None, Some("no_negative_drawdown")) }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 fn derive_tables(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
     projection: ProjectionMode,
     source: &PerpetualSourceValidation,
-    journal: &Path,
+    journal: PerpetualJournalView<'_>,
     receipt: &PerpetualExecutionReceipt,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(usize),
 ) -> Result<(Tables, Value), EngineRuntimeError> {
     let candidate = &request.strategy.strategy_id;
-    let lease = tempfile::tempdir().map_err(|e| invalid(e.to_string()))?;
-    let create = |name: &str| {
-        JsonLinesResultWriter::create(lease.path().join(format!("{name}.jsonl")), 16 * 1024 * 1024)
-            .map_err(|e| invalid(e.to_string()))
+    let lease = match journal {
+        PerpetualJournalView::Durable(_) => Some(tempfile::tempdir().map_err(|e| invalid(e.to_string()))?),
+        PerpetualJournalView::Scan(_) => None,
+    };
+    let create = |name: &str| match &lease {
+        Some(lease) => JsonLinesResultWriter::create(lease.path().join(format!("{name}.jsonl")), 16 * 1024 * 1024)
+            .map(ProjectionWriter::Durable).map_err(|e| invalid(e.to_string())),
+        None => Ok(ProjectionWriter::Scan { digest: Sha256::new(), count: 0 }),
     };
     let mut history = create("history")?;
     let mut fills = create("fills")?;
@@ -724,11 +789,11 @@ fn derive_tables(
             fill.insert("open_cycle_id".into(), json!(open_cycle_id));
             fill.insert("closed_fee_atoms".into(), json!(closed_fee_atoms));
             fill.insert("open_fee_atoms".into(), json!(open_fee_atoms));
-            fills.append(&fill).map_err(|e| invalid(e.to_string()))?;
+            fills.append(&fill)?;
         }
         cursor = row.cursor;
         latest = row.snapshot;
-        if cursor % 1024 == 0 {
+        if cursor.is_multiple_of(1024) {
             progress(cursor as usize);
         }
         Ok(())
@@ -744,7 +809,6 @@ fn derive_tables(
         )?;
         cut_index += 1;
     }
-    drop(observe);
     for label in filled_labels { viability.fill(&label); }
     let wfa_viability = if is_wfa { Some(viability.finish()?) } else { None };
     if cursor != receipt.account_receipt.journal_head.count {
@@ -810,27 +874,27 @@ fn derive_tables(
             rows: BTreeMap::from([
                 (
                     "perpetual_account_history".into(),
-                    history.finish().map_err(|e| invalid(e.to_string()))?,
+                    history.finish()?,
                 ),
                 (
                     "perpetual_fills".into(),
-                    fills.finish().map_err(|e| invalid(e.to_string()))?,
+                    fills.finish()?,
                 ),
                 (
                     "perpetual_orders".into(),
-                    orders.finish().map_err(|e| invalid(e.to_string()))?,
+                    orders.finish()?,
                 ),
                 (
                     "perpetual_trade_cycles".into(),
-                    cycles.finish().map_err(|e| invalid(e.to_string()))?,
+                    cycles.finish()?,
                 ),
                 (
                     "perpetual_valuation_series".into(),
-                    valuation.finish().map_err(|e| invalid(e.to_string()))?,
+                    valuation.finish()?,
                 ),
                 (
                     "execution_equity_curve".into(),
-                    equity.finish().map_err(|e| invalid(e.to_string()))?,
+                    equity.finish()?,
                 ),
             ]),
             _lease: lease,
@@ -900,6 +964,7 @@ pub fn produce_with_control(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 fn produce_with_observer(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -919,11 +984,12 @@ fn produce_with_observer(
         canceled,
         progress,
         observer,
-        None,
+        false,
     )?
     .0)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 fn produce_retained_with_observer(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -933,8 +999,8 @@ fn produce_retained_with_observer(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(usize),
     observer: &PhaseObserver<'_>,
-    temporary_journal: Option<&Path>,
-) -> Result<(Value, Option<Tables>), EngineRuntimeError> {
+    summary_only: bool,
+) -> Result<(Value, Option<(Tables, ExecutionJournal)>), EngineRuntimeError> {
     if canceled() {
         return Err(EngineRuntimeError::Canceled);
     }
@@ -942,37 +1008,37 @@ fn produce_retained_with_observer(
     if output.exists() {
         return Err(invalid("existing output cannot be replaced"));
     }
-    let expected = observer.run("producer_source_validation_prepare", None, || {
-        observer.prepare(request,manifest,bundle_root,"source_validation_prepare",canceled,progress)?
-            .prepare_source_validation()
-    })?;
-    if canceled() {
-        return Err(EngineRuntimeError::Canceled);
-    }
     let execution = observer.run("producer_execution_prepare", None, || {
         observer.prepare(request,manifest,bundle_root,"producer_execution_prepare",canceled,progress)
     })?;
+    let expected = observer.run("producer_source_validation_prepare", None, || {
+        execution.clone().prepare_source_validation_retained(summary_only)
+    })?;
     fs::create_dir_all(output).map_err(|error| invalid(error.to_string()))?;
     let output = artifact_root(output)?;
-    let journal = temporary_journal
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| output.join("period.sqlite"));
+    let journal = output.join("period.sqlite");
     if canceled() {
         return Err(EngineRuntimeError::Canceled);
     }
-    let receipt = observer.run("producer_account_execution", None, || {
-        execution.execute(&journal)
+    let (receipt, scan) = observer.run("producer_account_execution", None, || {
+        if summary_only {
+            execution.execute_scan().map(|(receipt, scan)| (receipt, Some(scan)))
+        } else {
+            execution.execute_private_run(&journal).map(|receipt| (receipt, None))
+        }
     })?;
+    let journal_view = scan.as_ref().map(PerpetualJournalView::Scan)
+        .unwrap_or(PerpetualJournalView::Durable(&journal));
     if canceled() {
         return Err(EngineRuntimeError::Canceled);
     }
     let (tables, performance) = observer.run("producer_derive_and_journal_verify", None, || {
-        derive_tables(request, manifest, ProjectionMode::SourceCut, &expected, &journal, &receipt, canceled, progress)
+        derive_tables(request, manifest, ProjectionMode::SourceCut, &expected, journal_view, &receipt, canceled, progress)
     })?;
     if tables["perpetual_fills"].row_count() != receipt.actual_fills {
         return Err(invalid("fill count differs from source execution"));
     }
-    if temporary_journal.is_some() {
+    if let Some(scan) = scan {
         let counts = tables
             .rows
             .iter()
@@ -987,11 +1053,12 @@ fn produce_retained_with_observer(
             "result_materialization":"summary_only","detail_available":false,"table_row_counts":counts,
             "locator_path":output.join("candidate_detail_locator.json"),
             "validator":"sealed_perpetual_source_journal_and_tables.v1"});
-        return Ok((result, Some(tables)));
+        return Ok((result, Some((tables, scan))));
     }
     let mut artifacts = serde_json::Map::new();
     let mut paths = BTreeMap::new();
     for (name, rows) in &tables.rows {
+        let rows = rows.persisted()?;
         let path = output.join(format!("{name}.parquet"));
         observer.run("producer_table_write_and_readback", Some(name), || {
             write_result_source_parquet(&path, rows, name, canceled, progress).map_err(invalid)
@@ -1051,6 +1118,7 @@ pub fn validate(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 pub fn validate_with_control(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -1074,6 +1142,7 @@ pub fn validate_with_control(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 fn validate_with_observer(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -1099,6 +1168,7 @@ fn validate_with_observer(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 fn validate_retained_with_observer(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -1109,7 +1179,7 @@ fn validate_retained_with_observer(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(usize),
     observer: &PhaseObserver<'_>,
-    temporary: Option<(&Path, &Tables)>,
+    temporary: Option<(&ExecutionJournal, &Tables)>,
 ) -> Result<(), EngineRuntimeError> {
     if canceled() {
         return Err(EngineRuntimeError::Canceled);
@@ -1118,9 +1188,9 @@ fn validate_retained_with_observer(
     let output = artifact_root(output)?;
     let receipt: PerpetualExecutionReceipt = serde_json::from_value(result["receipt"].clone())
         .map_err(|error| invalid(error.to_string()))?;
-    let journal = temporary
-        .map(|(path, _)| path.to_path_buf())
-        .unwrap_or_else(|| output.join("period.sqlite"));
+    let journal = output.join("period.sqlite");
+    let journal_view = temporary.map(|(scan, _)| PerpetualJournalView::Scan(scan))
+        .unwrap_or(PerpetualJournalView::Durable(&journal));
     let summary_only = temporary.is_some();
     if summary_only {
         if result["result_materialization"] != "summary_only"
@@ -1162,11 +1232,11 @@ fn validate_retained_with_observer(
     }
     let expected = observer.run("formal_source_validation_prepare", None, || {
         observer.prepare(request,manifest,bundle_root,"source_validation_prepare",canceled,progress)?
-            .prepare_source_validation()
+            .prepare_source_validation_retained(summary_only)
     })?;
     let projection = result_projection(&result["summary"])?;
     let (tables, performance) = observer.run("formal_derive_and_journal_verify", None, || {
-        derive_tables(request, manifest, projection, &expected, &journal, &receipt, canceled, progress)
+        derive_tables(request, manifest, projection, &expected, journal_view, &receipt, canceled, progress)
     })?;
     if !summary_matches(&result["summary"], &summary(&receipt, &tables, performance)) {
         return Err(invalid("result summary differs"));
@@ -1183,7 +1253,8 @@ fn validate_retained_with_observer(
         for (role, rows) in &tables.rows {
             let before = &original.rows[role];
             if rows.row_count() != before.row_count()
-                || hash_file(&rows.path, canceled)? != hash_file(&before.path, canceled)?
+                || rows.scan_digest().is_none()
+                || rows.scan_digest() != before.scan_digest()
             {
                 return Err(invalid("independent temporary table values differ"));
             }
@@ -1198,6 +1269,7 @@ fn validate_retained_with_observer(
     }
     let mut paths = BTreeMap::new();
     for (name, rows) in &tables.rows {
+        let rows = rows.persisted()?;
         let path = output.join(format!("{name}.parquet"));
         if result["artifacts"][name]
             != json!({"path":path,"row_count":rows.row_count(),"sha256":observer.run("formal_table_hash", Some(name), || hash_file(&path,canceled))?})
@@ -1254,6 +1326,7 @@ pub fn validation_report(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 pub fn validation_report_with_control(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -1277,6 +1350,7 @@ pub fn validation_report_with_control(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 fn validation_report_with_observer(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -1368,6 +1442,7 @@ fn retained_validation_report(
 }
 
 /// Summary changes retention only; the same account execution/source replay is mandatory.
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 pub(crate) fn execute_summary_with_observer(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
@@ -1384,9 +1459,6 @@ pub(crate) fn execute_summary_with_observer(
     if !root.is_dir() {
         return Err(invalid("managed artifact root must exist"));
     }
-    // System temporary ownership; no Company file cleanup or retained full tables.
-    let lease = tempfile::tempdir().map_err(|error| invalid(error.to_string()))?;
-    let journal = lease.path().join("period.sqlite");
     let output = root.join(format!("perpetual_{run_id}"));
     let (result, tables) = produce_retained_with_observer(
         request,
@@ -1397,9 +1469,9 @@ pub(crate) fn execute_summary_with_observer(
         canceled,
         progress,
         &observer,
-        Some(&journal),
+        true,
     )?;
-    let tables = tables.ok_or_else(|| invalid("summary temporary rows unavailable"))?;
+    let (tables, journal) = tables.ok_or_else(|| invalid("summary rows unavailable"))?;
     validate_retained_with_observer(
         request,
         manifest,
@@ -1443,29 +1515,7 @@ pub(crate) fn execute_summary_with_observer(
     Ok(envelope)
 }
 
-/// Existing normal service operation delegates to the sole perpetual producer.
-/// Authoring/preflight admission remains gated until canonical/UI integration.
-pub(crate) fn execute_normal_with_control(
-    request: &EngineRequestV2,
-    manifest: &MarketDataBundleV3,
-    bundle_root: &str,
-    managed_output: Option<&str>,
-    run_id: Option<&str>,
-    canceled: &dyn Fn() -> bool,
-    progress: &dyn Fn(usize),
-) -> Result<Value, EngineRuntimeError> {
-    execute_normal_with_observer(
-        request,
-        manifest,
-        bundle_root,
-        managed_output,
-        run_id,
-        canceled,
-        progress,
-        None,
-    )
-}
-
+#[expect(clippy::too_many_arguments, reason = "Keep the sealed request, output identity, controls and independent validation inputs explicit")]
 pub(crate) fn execute_normal_with_observer(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,

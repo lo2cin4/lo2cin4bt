@@ -98,6 +98,26 @@ impl<'a> PreparedFrameSink<'a> {
     }
 }
 
+pub(super) fn read_mapped_source_block(path: &Path) -> Result<DataFrame, String> {
+    let file =
+        File::open(path).map_err(|error| format!("runtime source spill read failed: {error}"))?;
+    IpcReader::new(file)
+        .memory_mapped(Some(path.to_path_buf()))
+        .set_rechunk(false)
+        .finish()
+        .map_err(|error| format!("runtime source mapped read failed: {error}"))
+}
+
+// Only library tests can force tiny budgets to exercise spill on faithful
+// fixtures. This is not a public CONFIG/environment capability.
+pub(super) fn retained_source_byte_budget() -> usize {
+    #[cfg(test)]
+    if let Ok(value) = std::env::var("LO2CIN4BT_TEST_REPLAY_SOURCE_BYTES") {
+        return value.parse().expect("test source budget must be a usize");
+    }
+    RETAINED_SOURCE_BYTE_BUDGET
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,24 +164,4 @@ mod tests {
         drop(storage);
         assert!(!directory.exists());
     }
-}
-
-pub(super) fn read_mapped_source_block(path: &Path) -> Result<DataFrame, String> {
-    let file =
-        File::open(path).map_err(|error| format!("runtime source spill read failed: {error}"))?;
-    IpcReader::new(file)
-        .memory_mapped(Some(path.to_path_buf()))
-        .set_rechunk(false)
-        .finish()
-        .map_err(|error| format!("runtime source mapped read failed: {error}"))
-}
-
-// Only library tests can force tiny budgets to exercise spill on faithful
-// fixtures. This is not a public CONFIG/environment capability.
-pub(super) fn retained_source_byte_budget() -> usize {
-    #[cfg(test)]
-    if let Ok(value) = std::env::var("LO2CIN4BT_TEST_REPLAY_SOURCE_BYTES") {
-        return value.parse().expect("test source budget must be a usize");
-    }
-    RETAINED_SOURCE_BYTE_BUDGET
 }

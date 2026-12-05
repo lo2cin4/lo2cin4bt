@@ -5,7 +5,7 @@ use lo2cin4bt_core::cash_quantity_contract::{
     validate_cost_contract, validate_scale_contract, validate_starting_balance_atoms,
     validate_starting_balance_compatibility,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 fn valid_capability() -> Value {
     json!({

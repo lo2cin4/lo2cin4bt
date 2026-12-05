@@ -2,6 +2,7 @@
 use super::*;
 use crate::perpetual_account::{self as perp, PerpetualAccount};
 
+#[expect(clippy::large_enum_variant, reason = "Keep owned reducer state inline on the per-event execution path")]
 pub(super) enum AccountPolicy {
     Cash(CashQuantityReducer),
     Perpetual(PerpetualAccount),
@@ -13,7 +14,7 @@ fn perp_error(error: perp::Error) -> MatcherError {
 
 fn perpetual_event(event: ReducerEvent, side: Option<Side>) -> Result<perp::Event, MatcherError> {
     let (envelope, kind) = match event {
-        ReducerEvent::CorporateAction { .. } | ReducerEvent::StockBorrowFee { .. } => return Err(MatcherError::AccountModelMismatch),
+        ReducerEvent::CashInterestAccrual { .. } | ReducerEvent::CorporateAction { .. } | ReducerEvent::StockBorrowFee { .. } => return Err(MatcherError::AccountModelMismatch),
         ReducerEvent::AcceptedOrder {
             envelope,
             order_id,
@@ -63,6 +64,8 @@ fn perpetual_event(event: ReducerEvent, side: Option<Side>) -> Result<perp::Even
     };
     Ok(perp::Event { envelope, kind })
 }
+
+type AccountSizingView = (Atom, Atom, Atom, Option<(i64, u64)>);
 
 impl AccountPolicy {
     pub(super) fn apply(
@@ -114,7 +117,7 @@ impl AccountPolicy {
     }
     pub(super) fn sizing_view(
         &self,
-    ) -> Result<(Atom, Atom, Atom, Option<(i64, u64)>), MatcherError> {
+    ) -> Result<AccountSizingView, MatcherError> {
         match self {
             Self::Cash(a) => {
                 let s = a.snapshot();
@@ -203,6 +206,7 @@ impl AccountPolicy {
     }
 }
 
+#[expect(clippy::large_enum_variant, reason = "Keep owned reducer state inline on the per-event execution path")]
 pub(super) enum PlanningAccount {
     Stock(crate::stock_margin::StockPlanning),
     Cash {
@@ -214,6 +218,7 @@ pub(super) enum PlanningAccount {
     Perpetual(PerpetualAccount),
 }
 impl PlanningAccount {
+    #[expect(clippy::too_many_arguments, reason = "Keep quantities, balances, costs and provenance explicit at the accounting boundary")]
     pub(super) fn affordable(
         &self,
         order: &OrderState,
@@ -299,6 +304,7 @@ impl PlanningAccount {
             }
         }
     }
+    #[expect(clippy::too_many_arguments, reason = "Keep quantities, balances, costs and provenance explicit at the accounting boundary")]
     pub(super) fn fill(
         &mut self,
         side: Side,

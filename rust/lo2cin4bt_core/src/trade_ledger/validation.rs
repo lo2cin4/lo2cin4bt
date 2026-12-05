@@ -24,8 +24,12 @@ pub(super) fn text<'a>(
         .ok_or_else(|| fail(format!("missing {key}")))
 }
 pub(super) fn count(row: &BTreeMap<String, Value>, key: &str) -> Result<usize, LedgerError> {
+    if let Some(n) = row.get(key).and_then(Value::as_u64) {
+        return usize::try_from(n).map_err(|_| fail(format!("invalid count {key}")));
+    }
+    // Legacy Parquet summary counts are Float64. Accept exact safe integers only.
     let n = number(row, key)?;
-    if n < 0.0 || n.fract() != 0.0 || n > usize::MAX as f64 {
+    if n < 0.0 || n.fract() != 0.0 || n >= (1u64 << 53) as f64 || n > usize::MAX as f64 {
         return Err(fail(format!("invalid count {key}")));
     }
     Ok(n as usize)
@@ -112,6 +116,11 @@ pub fn validate_ledger_sources(view: LedgerSourceView<'_>) -> Result<(), LedgerE
         borrow += b;
         Ok(())
     })?;
+    let verify_notional = match summary.get("Fill_notional_basis") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(basis)) if basis == "pre_fill_equity" => true,
+        _ => return Err(fail("unsupported fill notional basis")),
+    };
     let mut fill_cost = 0.0;
     visit_rows(view.fills, &mut |row, _| {
         if text(row, "Ledger_contract")? != CONTRACT { return Err(fail("unsupported ledger contract")); }
@@ -126,6 +135,11 @@ pub fn validate_ledger_sources(view: LedgerSourceView<'_>) -> Result<(), LedgerE
         let delta = number(row, "Filled_delta")?;
         equal(a - b, delta, "fill delta")?;
         let notional = number(row, "Filled_notional")?;
+        if verify_notional || row.get("Pre_fill_equity").is_some_and(|value| !value.is_null()) {
+            let equity = number(row, "Pre_fill_equity")?;
+            nonnegative(equity)?;
+            equal(equity * delta.abs(), notional, "fill notional")?;
+        }
         let fee = number(row, "Allocated_cost")?;
         nonnegative(fee)?;
         if delta.abs() <= EPS || notional < 0.0 {
@@ -310,8 +324,10 @@ impl InlineLedgerSources<'_> {
     }
 }
 
+type LedgerRowVisitor<'a> = dyn FnMut(&BTreeMap<String, Value>, usize) -> Result<(), LedgerError> + 'a;
+
 pub(super) fn visit_rows(source: &dyn crate::result_validator::ResultRowSource,
-    visitor: &mut dyn FnMut(&BTreeMap<String,Value>,usize)->Result<(),LedgerError>)
+    visitor: &mut LedgerRowVisitor<'_>)
     ->Result<(),LedgerError> {
     let mut seen = 0usize;
     source.visit(&mut |row| {

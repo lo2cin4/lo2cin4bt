@@ -22,6 +22,11 @@ pub(crate) fn compute(
         .ok_or_else(|| ComputedFieldError::InvalidParameter(format!("{op} requires source")))?;
     let source = field(fields, source_name)?;
     match op {
+        "return.period_to_date" => super::returns::period_to_date(
+            source, dates, rows, cols,
+            spec.sampling.as_deref().ok_or_else(|| ComputedFieldError::InvalidParameter("period is required".into()))?,
+            asset_calendars,
+        ),
         "indicator.sma" => rolling_sma(source, rows, cols, spec.required_period()?),
         "indicator.ema" => ema(source, rows, cols, spec.required_period()?),
         "indicator.momentum" => momentum(source, rows, cols, spec.required_period()?),
@@ -86,7 +91,11 @@ pub(crate) fn compute(
                 )
             })?,
         ),
-        "indicator.rsi" => rolling_rsi(source, rows, cols, spec.required_period()?),
+        "indicator.rsi" => match spec.smoothing.as_deref().unwrap_or("simple") {
+            "simple" => rolling_rsi(source, rows, cols, spec.required_period()?),
+            "wilder" => wilder_rsi(source, rows, cols, spec.required_period()?),
+            _ => Err(ComputedFieldError::InvalidParameter("invalid RSI smoothing".into())),
+        },
         "indicator.macd" => macd(
             source,
             rows,
@@ -242,39 +251,24 @@ fn calendar_return(
     }
     let mut output = nan_history(rows, cols)?;
     let capacity = rows.min(start_lag.saturating_add(1));
-    let mut completed_month_ends =
-        super::RowHistory::filled(capacity, 0).map_err(ComputedFieldError::Resource)?;
-    let mut completed_count = 0usize;
     let default_calendar = ExchangeCalendar::weekday_only();
-
-    let month = |row| dates.at(row).get(..7).unwrap_or(dates.at(row));
-    for row in 0..rows {
-        let final_bar = row + 1 == rows;
-        if !final_bar && month(row) != month(row + 1) {
-            completed_month_ends[completed_count % capacity] = row;
-            completed_count += 1;
-        }
-        let final_date = if final_bar { parse_date_prefix(dates.at(row)) } else { None };
-        if completed_count + usize::from(final_date.is_some()) <= start_lag {
-            continue;
-        }
-        for col in 0..cols {
-            let include_final = final_date.is_some_and(|date| {
-                let calendar = asset_calendars
-                    .map_or(&default_calendar, |calendars| &calendars[col]);
-                calendar.is_month_end_trading_day(date)
-            });
-            let count = completed_count + usize::from(include_final);
+    for col in 0..cols {
+        let calendar = asset_calendars.map_or(&default_calendar, |c| &c[col]);
+        let mut anchors = super::RowHistory::filled(capacity, 0)
+            .map_err(ComputedFieldError::Resource)?;
+        let mut count = 0usize;
+        for row in 0..rows {
+            let date = parse_date_prefix(dates.at(row)).ok_or_else(||
+                ComputedFieldError::InvalidParameter("invalid calendar return session".into()))?;
+            if calendar.is_month_end_trading_day(date) {
+                anchors[count % capacity] = row;
+                count += 1;
+            }
             if count <= start_lag {
                 continue;
             }
-            let anchor = count - 1;
-            let denominator_row = completed_month_ends[(anchor - start_lag) % capacity];
-            let numerator_row = if include_final && end_lag == 0 {
-                row
-            } else {
-                completed_month_ends[(anchor - end_lag) % capacity]
-            };
+            let denominator_row = anchors[(count - 1 - start_lag) % capacity];
+            let numerator_row = anchors[(count - 1 - end_lag) % capacity];
             let denominator = source[denominator_row * cols + col];
             let numerator = source[numerator_row * cols + col];
             if denominator.is_finite() && denominator != 0.0 && numerator.is_finite() {
@@ -448,6 +442,44 @@ fn rolling_volatility(
         }
     }
     Ok(stds)
+}
+
+fn wilder_rsi(
+    source: &[f64],
+    rows: usize,
+    cols: usize,
+    period: usize,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let mut output = nan_history(rows, cols)?;
+    for col in 0..cols {
+        let (mut gain, mut loss, mut count) = (0.0, 0.0, 0usize);
+        for row in 1..rows {
+            let idx = row * cols + col;
+            let delta = source[idx] - source[idx - cols];
+            if !delta.is_finite() {
+                // Restart only after a fresh contiguous seed.
+                (gain, loss, count) = (0.0, 0.0, 0);
+                continue;
+            }
+            if count < period {
+                gain += delta.max(0.0);
+                loss += (-delta).max(0.0);
+                count += 1;
+                if count < period { continue; }
+                gain /= period as f64;
+                loss /= period as f64;
+            } else {
+                gain = (gain * (period - 1) as f64 + delta.max(0.0)) / period as f64;
+                loss = (loss * (period - 1) as f64 + (-delta).max(0.0)) / period as f64;
+            }
+            output[idx] = if loss == 0.0 {
+                if gain == 0.0 { 50.0 } else { 100.0 }
+            } else {
+                100.0 * (gain / (gain + loss))
+            };
+        }
+    }
+    Ok(output)
 }
 
 fn rolling_rsi(
@@ -720,6 +752,19 @@ mod xm0c_tests {
         with_nan[100] = f64::NAN;
         let invalid = rolling_zscore(&with_nan, 250, 1, 250).unwrap();
         assert!(invalid.iter().all(|value| value.is_nan()));
+    }
+
+    #[test]
+    fn wilder_rsi_seed_recursion_gap_and_extremes() {
+        let data = [100., 102., 101., 100., f64::NAN, 1., 1., 1., 2.];
+        let v = super::wilder_rsi(&data, data.len(), 1, 2).unwrap();
+        assert!(v[0].is_nan() && v[1].is_nan());
+        assert!((v[2] - 200.0 / 3.0).abs() < 1e-12);
+        assert_eq!(v[3], 40.0);
+        assert_eq!(super::rolling_rsi(&data, data.len(), 1, 2).unwrap()[3], 0.0);
+        assert!((4..7).all(|i| v[i].is_nan()));
+        assert_eq!((v[7], v[8]), (50.0, 100.0));
+        assert_eq!(super::wilder_rsi(&[3., 2., 1.], 3, 1, 2).unwrap()[2], 0.0);
     }
 
     #[test]

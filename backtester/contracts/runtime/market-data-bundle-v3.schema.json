@@ -56,6 +56,50 @@
         "$ref": "#/$defs/calendar"
       }
     },
+    "multivenue_perpetual_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quotes", "funding"],
+      "properties": {
+        "quotes": {"type": "object", "maxProperties": 100000},
+        "funding": {"type": "object", "maxProperties": 50000}
+      }
+    },
+    "expiring_futures_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["calendar_id", "sessions", "prices"],
+      "properties": {
+        "calendar_id": {"type": "string", "minLength": 1},
+        "sessions": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 30000,
+          "propertyNames": {"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        },
+        "prices": {
+          "type": "object",
+          "maxProperties": 400000,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["instrument", "price_atoms", "kind", "session", "source_ns", "available_ns"],
+            "properties": {
+              "instrument": {"type": "string", "minLength": 1},
+              "price_atoms": {"type": "integer", "minimum": 1},
+              "kind": {"enum": ["execution", "mark", "settlement", "delivery_invoice"]},
+              "session": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+              "source_ns": {"type": "integer"},
+              "available_ns": {"type": "integer"}
+            }
+          }
+        },
+        "strategy_nav": {"type": "array", "maxItems": 500000},
+        "growth": {"type": "object"},
+        "deviations": {"type": "object"}
+      }
+    },
     "tables": {
       "$ref": "#/$defs/tables"
     },
@@ -349,6 +393,10 @@
         },
         "account_inputs": {
           "$ref": "#/$defs/accountInputDescriptor"
+        },
+        "archived_contract_spec_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
         },
         "connector_id": {
           "type": "string",

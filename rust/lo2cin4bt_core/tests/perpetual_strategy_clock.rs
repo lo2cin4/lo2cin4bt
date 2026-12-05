@@ -416,7 +416,7 @@ fn setup(
     )
     .unwrap();
     let matcher = ExecutionMatcher::create_perpetual_journal(
-        &dir.path().join("clock.sqlite"),
+        dir.path().join("clock.sqlite"),
         cfg.clone(),
         DeterministicExecutionCost::zero(),
         timeline.source_binding_hash(),
@@ -585,7 +585,7 @@ fn invalid_terms_or_source_fail_before_input_mutation() {
     assert_eq!(m.journal_head().unwrap(), before);
     assert_eq!(inputs.processed_count(), 0);
     let mut wrong = ExecutionMatcher::create_perpetual_journal(
-        &dir.path().join("wrong.sqlite"),
+        dir.path().join("wrong.sqlite"),
         cfg.clone(),
         DeterministicExecutionCost::zero(),
         &"d".repeat(64),

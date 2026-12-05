@@ -470,90 +470,6 @@ pub(crate) fn attach_batch_effective_scoring_contexts(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime_projection_interval::ProjectionBoundaryRemovalV1;
-
-    fn context() -> EffectiveScoringContextV1 {
-        EffectiveScoringContextV1 {
-            schema_version: EFFECTIVE_SCORING_CONTEXT_SCHEMA_VERSION.to_string(),
-            request_hash: "request-hash".to_string(),
-            bundle_id: "bundle-id".to_string(),
-            bundle_content_hash: "bundle-content-hash".to_string(),
-            coverage_facts_hash: "coverage-facts-hash".to_string(),
-            roles_identity_hash: "roles-hash".to_string(),
-            planner_identity_hash: "planner-hash".to_string(),
-            requested_start: "2024-03-08".to_string(),
-            requested_end: "2024-07-08".to_string(),
-            effective_score_start: "2024-03-11".to_string(),
-            effective_score_end: "2024-07-05".to_string(),
-            history_start: "2024-03-08".to_string(),
-            mode: EvaluationStartModeV1::ColdStart,
-            computation_start: "2024-03-11".to_string(),
-            removed_leading: vec![ProjectionBoundaryRemovalV1 {
-                session_label: "2024-03-08".to_string(),
-                reason: "outside_required_common_overlap".to_string(),
-            }],
-            removed_trailing: vec![ProjectionBoundaryRemovalV1 {
-                session_label: "2024-07-08".to_string(),
-                reason: "outside_required_common_overlap".to_string(),
-            }],
-            batch_plan_hash: None,
-            common_effective_score_start: None,
-            common_effective_score_end: None,
-            candidate_proposed_score_start: None,
-            candidate_proposed_score_end: None,
-        }
-    }
-
-    #[test]
-    fn effective_context_cache_identity_is_deterministic_and_sensitive() {
-        let original = context();
-        assert_eq!(
-            original.cache_identity().unwrap(),
-            original.cache_identity().unwrap()
-        );
-        let mut changed = original.clone();
-        changed.effective_score_start = "2024-03-12".to_string();
-        assert_ne!(
-            original.cache_identity().unwrap(),
-            changed.cache_identity().unwrap()
-        );
-        let mut changed_mode = original.clone();
-        changed_mode.mode = EvaluationStartModeV1::Prehistory;
-        assert_ne!(
-            original.cache_identity().unwrap(),
-            changed_mode.cache_identity().unwrap()
-        );
-        let mut changed_history = original.clone();
-        changed_history.history_start = "2024-03-07".to_string();
-        assert_ne!(
-            original.cache_identity().unwrap(),
-            changed_history.cache_identity().unwrap()
-        );
-        let mut changed_request = original.clone();
-        changed_request.request_hash = "other-request-hash".to_string();
-        assert_ne!(
-            original.cache_identity().unwrap(),
-            changed_request.cache_identity().unwrap()
-        );
-        let mut changed_roles = original.clone();
-        changed_roles.roles_identity_hash = "other-roles-hash".to_string();
-        assert_ne!(
-            original.cache_identity().unwrap(),
-            changed_roles.cache_identity().unwrap()
-        );
-        let value = serde_json::to_value(&original).unwrap();
-        assert_eq!(
-            value["schema_version"],
-            EFFECTIVE_SCORING_CONTEXT_SCHEMA_VERSION
-        );
-        assert_eq!(value["requested_start"], "2024-03-08");
-        assert_eq!(value["effective_score_start"], "2024-03-11");
-    }
-}
-
 pub(crate) fn attach_projection_admission_diagnostics(
     result: &mut Value,
     requests: &[EngineRequestV2],
@@ -649,5 +565,89 @@ pub(crate) fn attach_projection_admission_diagnostics(
             Ok(())
         }
         _ => Err("projection admission result has an unknown execution_mode".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_projection_interval::ProjectionBoundaryRemovalV1;
+
+    fn context() -> EffectiveScoringContextV1 {
+        EffectiveScoringContextV1 {
+            schema_version: EFFECTIVE_SCORING_CONTEXT_SCHEMA_VERSION.to_string(),
+            request_hash: "request-hash".to_string(),
+            bundle_id: "bundle-id".to_string(),
+            bundle_content_hash: "bundle-content-hash".to_string(),
+            coverage_facts_hash: "coverage-facts-hash".to_string(),
+            roles_identity_hash: "roles-hash".to_string(),
+            planner_identity_hash: "planner-hash".to_string(),
+            requested_start: "2024-03-08".to_string(),
+            requested_end: "2024-07-08".to_string(),
+            effective_score_start: "2024-03-11".to_string(),
+            effective_score_end: "2024-07-05".to_string(),
+            history_start: "2024-03-08".to_string(),
+            mode: EvaluationStartModeV1::ColdStart,
+            computation_start: "2024-03-11".to_string(),
+            removed_leading: vec![ProjectionBoundaryRemovalV1 {
+                session_label: "2024-03-08".to_string(),
+                reason: "outside_required_common_overlap".to_string(),
+            }],
+            removed_trailing: vec![ProjectionBoundaryRemovalV1 {
+                session_label: "2024-07-08".to_string(),
+                reason: "outside_required_common_overlap".to_string(),
+            }],
+            batch_plan_hash: None,
+            common_effective_score_start: None,
+            common_effective_score_end: None,
+            candidate_proposed_score_start: None,
+            candidate_proposed_score_end: None,
+        }
+    }
+
+    #[test]
+    fn effective_context_cache_identity_is_deterministic_and_sensitive() {
+        let original = context();
+        assert_eq!(
+            original.cache_identity().unwrap(),
+            original.cache_identity().unwrap()
+        );
+        let mut changed = original.clone();
+        changed.effective_score_start = "2024-03-12".to_string();
+        assert_ne!(
+            original.cache_identity().unwrap(),
+            changed.cache_identity().unwrap()
+        );
+        let mut changed_mode = original.clone();
+        changed_mode.mode = EvaluationStartModeV1::Prehistory;
+        assert_ne!(
+            original.cache_identity().unwrap(),
+            changed_mode.cache_identity().unwrap()
+        );
+        let mut changed_history = original.clone();
+        changed_history.history_start = "2024-03-07".to_string();
+        assert_ne!(
+            original.cache_identity().unwrap(),
+            changed_history.cache_identity().unwrap()
+        );
+        let mut changed_request = original.clone();
+        changed_request.request_hash = "other-request-hash".to_string();
+        assert_ne!(
+            original.cache_identity().unwrap(),
+            changed_request.cache_identity().unwrap()
+        );
+        let mut changed_roles = original.clone();
+        changed_roles.roles_identity_hash = "other-roles-hash".to_string();
+        assert_ne!(
+            original.cache_identity().unwrap(),
+            changed_roles.cache_identity().unwrap()
+        );
+        let value = serde_json::to_value(&original).unwrap();
+        assert_eq!(
+            value["schema_version"],
+            EFFECTIVE_SCORING_CONTEXT_SCHEMA_VERSION
+        );
+        assert_eq!(value["requested_start"], "2024-03-08");
+        assert_eq!(value["effective_score_start"], "2024-03-11");
     }
 }

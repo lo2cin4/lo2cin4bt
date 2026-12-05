@@ -8,8 +8,10 @@ resolver code paths directly.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
@@ -56,6 +58,7 @@ DISPLAY_NAMES = {
     "indicator.bollinger": "Bollinger Band",
     "indicator.momentum": "Momentum",
     "indicator.calendar_return": "Calendar Return",
+    "return.period_to_date": "Period-to-Date Return",
     "indicator.volatility": "Volatility",
     "indicator.atr": "Average True Range",
     "indicator.rsi": "RSI",
@@ -96,6 +99,8 @@ DISPLAY_NAMES = {
     "calendar.month_start": "Month Start",
     "calendar.month_end": "Month End",
     "calendar.quarter_start": "Quarter Start",
+    "calendar.month_nth_trading_day": "Nth Trading Day of Month",
+    "calendar.weekday": "Official Session Weekday",
     "calendar.quarter_end": "Quarter End",
     "calendar.year_start": "Year Start",
     "calendar.year_end": "Year End",
@@ -252,7 +257,7 @@ def _block_kind(canonical_id: str) -> str:
         return BLOCK_KIND_CONDITION_COMPARATOR
     if canonical_id in {"cross_up", "cross_down"}:
         return BLOCK_KIND_CROSS_CONDITION
-    if canonical_id.startswith("indicator."):
+    if canonical_id.startswith(("indicator.", "return.")):
         return BLOCK_KIND_INDICATOR
     if canonical_id.startswith("math."):
         return BLOCK_KIND_MATH
@@ -316,6 +321,12 @@ def _period_params(*, include_annualize: bool = False) -> Dict[str, Any]:
         "additionalProperties": True,
         "properties": properties,
     }
+
+
+def _rsi_params() -> Dict[str, Any]:
+    schema = _period_params()
+    schema["properties"]["smoothing"] = {"enum": ["simple", "wilder"], "default": "simple"}
+    return schema
 
 
 def _calendar_return_params() -> Dict[str, Any]:
@@ -937,6 +948,27 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
             optimizable_params=["period"],
         ),
         _block(
+            canonical_id="return.period_to_date",
+            aliases=[],
+            usage_sites=_feature_sites(top_names=["return.period_to_date"]),
+            params_schema={"type": "object", "required": ["source", "period"], "properties": {
+                "source": {"const": "close"},
+                "period": {"enum": ["month", "quarter", "year"]},
+            }},
+            output_type="numeric_frame",
+            temporal_metadata=_temporal(
+                observation_time="prior period final official close and current session close",
+                availability_time="after current session close",
+                earliest_trade_time="after decision data is available",
+                lookback_bars=_lookback("calendar", "last official close of previous period"),
+                leakage_warnings=["Missing prior period close yields an unavailable result."],
+            ),
+            implementation=_implementation("rust/lo2cin4bt_core/src/computed_fields/returns.rs", ["period_to_date"]),
+            evidence_paths=evidence,
+            safety_warnings=warnings,
+            optimizable_params=[],
+        ),
+        _block(
             canonical_id="indicator.calendar_return",
             aliases=[],
             usage_sites=_feature_sites(top_names=["indicator.calendar_return"]),
@@ -1015,7 +1047,7 @@ def _numeric_feature_blocks() -> List[Dict[str, Any]]:
             canonical_id="indicator.rsi",
             aliases=[],
             usage_sites=_feature_sites(top_names=["indicator.rsi"]),
-            params_schema=_period_params(),
+            params_schema=_rsi_params(),
             output_type="numeric_frame",
             temporal_metadata=_temporal(
                 observation_time="current and previous source values inside the RSI window",
@@ -1377,6 +1409,28 @@ def _calendar_blocks() -> List[Dict[str, Any]]:
                 optimizable_params=optimizable,
             )
         )
+    for operation, properties, required in [
+        ("calendar.month_nth_trading_day", {"ordinal": {"type": "integer", "minimum": 1}}, ["ordinal"]),
+        ("calendar.weekday", {
+            "weekday": {"enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]},
+            "window": {"type": "object", "additionalProperties": False, "required": ["offset_days"],
+                       "properties": {"offset_days": {"type": "array", "minItems": 1, "items": {"type": "integer"}},
+                                      "same_week": {"type": "boolean"}, "same_month": {"type": "boolean"}}},
+        }, ["weekday"]),
+    ]:
+        blocks.append(_block(
+            canonical_id=operation, aliases=[],
+            usage_sites=[_site(MULTI_ASSET_REBALANCE_TRIGGER, [operation], notes="Official daily session schedule.")],
+            params_schema={"type": "object", "properties": properties, "required": required},
+            output_type="boolean_mask_or_session_list",
+            temporal_metadata=_temporal(
+                observation_time="official exchange session labels", availability_time="on calendar publication",
+                earliest_trade_time="configured execution phase", lookback_bars=_lookback("calendar", "official sessions"),
+                leakage_warnings=["An open session without a market row fails admission."],
+            ),
+            implementation=_implementation("rust/lo2cin4bt_core/src/calendar_schedule.rs", ["scheduled_flags"]),
+            evidence_paths=evidence, safety_warnings=[], optimizable_params=[],
+        ))
     return blocks
 
 
@@ -1435,8 +1489,34 @@ def _same_session_block() -> Dict[str, Any]:
     )
 
 
+@lru_cache(maxsize=1)
+def _event_window_parameters() -> Dict[str, Any]:
+    path = Path(__file__).resolve().parents[1] / "contracts/strategy/strategy-run.schema.json"
+    definitions = json.loads(path.read_text(encoding="utf-8"))["$defs"]
+    parameters = definitions["eventWindow"]
+    parameters["properties"].pop("op")
+    parameters["required"].remove("op")
+    parameters["$defs"] = {"windowPredicate": definitions["windowPredicate"]}
+    return parameters
+
+
 def _rebalance_trigger_blocks() -> List[Dict[str, Any]]:
     return [
+        _block(
+            canonical_id="target.event_window", aliases=[],
+            usage_sites=[_site(MULTI_ASSET_REBALANCE_TRIGGER, ["target.event_window"],
+                               notes="Freeze a target for independent scheduled auctions.")],
+            params_schema=deepcopy(_event_window_parameters()),
+            output_type="rebalance_session_list",
+            temporal_metadata=_temporal(
+                observation_time="declared signal session", availability_time="latest required input publication",
+                earliest_trade_time="first declared entry auction after snapshot availability",
+                lookback_bars=_lookback("calendar", "declared decision dependencies"), stateful=True,
+                leakage_warnings=["Missing decision inputs keep the account flat."],
+            ),
+            implementation=_implementation("rust/lo2cin4bt_core/src/engine_runtime/cash_event_window.rs", ["compile"]),
+            evidence_paths=["tests/test_w2b_event_window.py"], safety_warnings=[],
+        ),
         _block(
             canonical_id="target.change",
             aliases=[],
@@ -1782,6 +1862,8 @@ def _strategy_template_blocks() -> List[Dict[str, Any]]:
                 {
                     "weights": {"type": "object"},
                     "rebalance_trigger": {"type": "object"},
+                    "adjustment_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                    "initial_entry": {"enum": ["full", "partial"], "default": "full"},
                 },
                 required_extra=["weights", "rebalance_trigger"],
             ),
@@ -1825,10 +1907,28 @@ def _strategy_template_blocks() -> List[Dict[str, Any]]:
                 {
                     "rank_by": {"type": "string"},
                     "top_n": _integer_or_param_ref(minimum=1),
+                    "long_top_n": _integer_or_param_ref(minimum=1),
+                    "short_bottom_n": _integer_or_param_ref(minimum=1),
+                    "long_top_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                    "short_bottom_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                    "top_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                    "rounding": {"enum": ["floor", "round", "ceil"], "default": "floor"},
                     "eligibility_filter": {"type": "object"},
                 },
-                required_extra=["rank_by", "top_n"],
-            ),
+                required_extra=["rank_by"],
+            ) | {
+                "oneOf": [
+                    {"oneOf": [{"required": ["top_n"]}, {"required": ["top_pct"]}],
+                     "not": {"anyOf": [{"required": [key]} for key in (
+                         "long_top_n", "short_bottom_n", "long_top_pct", "short_bottom_pct"
+                     )]}},
+                    {"allOf": [
+                        {"oneOf": [{"required": ["long_top_n"]}, {"required": ["long_top_pct"]}]},
+                        {"oneOf": [{"required": ["short_bottom_n"]}, {"required": ["short_bottom_pct"]}]},
+                        {"not": {"anyOf": [{"required": ["top_n"]}, {"required": ["top_pct"]}]}},
+                    ]},
+                ]
+            },
             output_type="strategy_run_config_template",
             temporal_metadata=_temporal(
                 observation_time="ranking and eligibility indicators after their source bars are available",
@@ -2106,6 +2206,9 @@ def materialize_operation_defaults(
         return out
     for name, property_schema in properties.items():
         if name in out or not isinstance(property_schema, Mapping):
+            continue
+        # Preserve the identity of existing RSI requests with an omitted smoothing mode.
+        if op == "indicator.rsi" and name == "smoothing":
             continue
         if "default" in property_schema:
             out[str(name)] = deepcopy(property_schema["default"])

@@ -221,6 +221,8 @@ class _IngressDescriptorMixin:
         }
         if result.get("provider_id") == "binance" and "market_type" in result:
             source_identity["market_type"] = result["market_type"]
+        if "archived_contract_spec_sha256" in result:
+            source_identity["archived_contract_spec_sha256"] = result["archived_contract_spec_sha256"]
         if "account_inputs" in result:
             source_identity["account_inputs"] = dict(result["account_inputs"])
         stream_coverage = result.get("request_coverage")

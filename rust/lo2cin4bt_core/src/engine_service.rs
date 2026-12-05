@@ -2,9 +2,9 @@ use crate::runtime_coverage::{
     run_market_data_bundle_v3_coverage_probe, MarketDataBundleV3CoverageProbeInput,
 };
 use crate::{
-    execute_engine_request_batch_v3_with_callbacks, execute_engine_request_v3,
+    execute_engine_request_batch_v3_with_callbacks,
     materialize_execution_timeline_from_ingress, preflight_metrics_parquet,
-    project_backtest_detail_bundle, project_plot_bundle, replay_market_data_bundle_v3,
+    project_backtest_detail_bundle, project_plot_bundle,
     run_accounting, run_binance_market_data_ingress, run_binance_market_data_ingress_multi,
     run_binance_market_data_reference_ingress, run_calendar_overlay_batch,
     run_coinbase_market_data_ingress, run_coinbase_market_data_ingress_multi,
@@ -71,6 +71,8 @@ pub enum EngineServiceCommand {
     Health,
     Capabilities,
     ValidateEngineRequest,
+    Prepare,
+    BindSealed,
     Execute,
     ExecuteEngineRequest,
     ExecuteEngineRequestBatch,
@@ -266,6 +268,12 @@ impl RequestIdentity {
             result: Some(result),
             error: None,
         }
+    }
+
+    fn diagnostic(&self, diagnostic:crate::preflight::Diagnostic)->EngineServiceResponse {
+        let mut reply=self.failure(diagnostic.code,diagnostic.message.clone());
+        reply.result=Some(serde_json::json!({"diagnostics":[diagnostic]}));
+        reply
     }
 
     fn failure(&self, code: &str, message: String) -> EngineServiceResponse {
@@ -512,8 +520,14 @@ where
                 "market_data_bundle_v3_coverage_probe",
                 "market_data_bundle_v3_atomic_ingress_seal"
             ],
-            "commands": ["health", "capabilities", "validate_engine_request", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
+            "commands": ["health", "capabilities", "prepare", "bind_sealed", "validate_engine_request", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
         })),
+        EngineServiceCommand::Prepare | EngineServiceCommand::BindSealed => {
+            match crate::preflight::command(command == EngineServiceCommand::BindSealed, payload, &should_cancel) {
+                Ok(value) => identity.success(value),
+                Err(diagnostic) => identity.diagnostic(diagnostic),
+            }
+        }
         EngineServiceCommand::ValidateEngineRequest => {
             match serde_json::from_value::<EngineRequestV2>(payload) {
                 Err(error) => identity.failure("invalid_request", error.to_string()),
@@ -559,6 +573,7 @@ where
             {
                 Ok(()) => {
                     let mut payload = payload;
+                    let admission = payload.as_object_mut().and_then(|o|o.remove("admission")).map(serde_json::from_value::<crate::preflight::Admission>).transpose();
                     let mode = payload.as_object_mut().and_then(|object|object.remove("result_materialization"));
                     let mode = mode.map(serde_json::from_value::<crate::engine_runtime::ResultMaterializationV1>)
                         .unwrap_or(Ok(crate::engine_runtime::ResultMaterializationV1::Full));
@@ -566,9 +581,15 @@ where
                         Err(error) => identity.failure("invalid_request",error.to_string()),
                         Ok(mode) => match serde_json::from_value::<EngineRequestExecutionV3Input>(payload) {
                             Err(error) => identity.failure("invalid_request",error.to_string()),
-                            Ok(input) => identity.runtime_result_or_failure(
+                            Ok(input) => match admission {
+                            Err(e)=>identity.failure("invalid_request",e.to_string()),
+                            Ok(a)=>match crate::preflight::execution_guard(&input.engine_request,&input.market_data_bundle,a.as_ref()) {
+                                Err(d)=>identity.diagnostic(d),
+                                Ok(())=>identity.runtime_result_or_failure(
                                 crate::engine_runtime::execute_engine_request_v3_retained_with_callbacks(
                                     input,mode,&should_cancel,&|value|progress(identity.progress(value)))),
+                            },
+                            },
                         }
                     }
                 }
@@ -587,15 +608,24 @@ where
             let response = match require_active_engine_request_bundle_contract(&identity, &payload)
             {
                 Ok(()) => {
+                    let mut payload=payload;
+                    let admissions=payload.as_object_mut().and_then(|o|o.remove("admissions")).map(serde_json::from_value::<Vec<crate::preflight::Admission>>).transpose();
                     match serde_json::from_value::<EngineRequestBatchExecutionV3Input>(payload) {
                         Err(error) => identity.failure("invalid_request", error.to_string()),
-                        Ok(input) => identity
+                        Ok(input) => match admissions {
+                            Err(e)=>identity.failure("invalid_request",e.to_string()),
+                            Ok(Some(ref values)) if values.len()!=input.engine_requests.len()=>identity.failure("invalid_request","one admission is required for each candidate".into()),
+                            Ok(values)=>match input.engine_requests.iter().enumerate().try_for_each(|(i,request)|crate::preflight::execution_guard(request,&input.market_data_bundle,values.as_ref().map(|v|&v[i]))) {
+                                Err(d)=>identity.diagnostic(d),
+                                Ok(())=>identity
                             .runtime_result_or_failure(execute_engine_request_batch_v3_with_callbacks(
                                 input,
                                 &identity.request_id,
                                 &should_cancel,
                                 &|value| progress(identity.progress(value)),
                             )),
+                            },
+                        },
                     }
                 }
                 Err(response) => *response,
@@ -863,6 +893,17 @@ fn run_binance_market_data_ingress_service(
     };
     let mut transport =
         BinanceReqwestTransport::for_market(market).map_err(|error| error.to_string())?;
+    let contract_spec = if market == crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual {
+        let digest = required_text(&payload, "archived_contract_spec_sha256")?;
+        transport.bind_archived_contract_spec(&digest, &symbols)?;
+        progress(serde_json::json!({"stage":"dataloader","provider":"binance","unit":"contract_spec","sha256":digest}));
+        Some(digest)
+    } else {
+        if payload.get("archived_contract_spec_sha256").is_some() {
+            return Err("Binance archived contract spec requires USDT perpetual ingress".into());
+        }
+        None
+    };
     if symbols.len() > 1 {
         let input = BinanceMultiMarketDataIngressInput {
             market,
@@ -916,6 +957,9 @@ fn run_binance_market_data_ingress_service(
             "cancellation": {"token_id": result.cancellation.token_id, "checkpoint": result.cancellation.checkpoint},
             "validation_state": result.validation_state,
         });
+        if let Some(digest) = &contract_spec {
+            response["archived_contract_spec_sha256"] = serde_json::json!(digest);
+        }
         if let (Some(cash_request), Some((session_windows, calendar_rules_version))) =
             (cash_evidence_request, cash_evidence_metadata.as_ref())
         {
@@ -957,6 +1001,7 @@ fn run_binance_market_data_ingress_service(
         cancellation,
     };
     if payload.get("stream_role").and_then(Value::as_str) == Some("reference") {
+        transport.use_public_spot_reference_endpoint();
         let feature_id = required_text(&payload, "feature_id")?;
         let result = run_binance_market_data_reference_ingress(
             input,
@@ -1047,6 +1092,9 @@ fn run_binance_market_data_ingress_service(
         },
         "validation_state": result.validation_state,
     });
+    if let Some(digest) = &contract_spec {
+        response["archived_contract_spec_sha256"] = serde_json::json!(digest);
+    }
     if let (Some(cash_request), Some((session_windows, calendar_rules_version))) =
         (cash_evidence_request, cash_evidence_metadata.as_ref())
     {
@@ -1115,6 +1163,7 @@ fn attach_binance_account_inputs(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep pricing evidence, source identity and eligibility cutoffs explicit at this boundary")]
 fn tee_binance_cash_artifact_or_cleanup(
     execution_path: &str,
     cash_request: &Value,

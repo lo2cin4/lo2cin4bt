@@ -16,6 +16,7 @@ impl SingleAssetCheckpointContext {
         let order=Arc::new(stable_checkpoint_order(&dates));
         Self {asset,dates:Arc::new(dates),returns,order}
     }
+    #[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
     pub fn position(&self,config:Arc<TimelineAccountingConfig>,entry:Vec<bool>,targets:Vec<f64>,
         hold_same_direction:bool,next_open:bool,flatten_at_close:bool,canceled:&dyn Fn()->bool)
         ->Result<TimelineExecutionInput,SignalTimelineError> {
@@ -72,6 +73,7 @@ pub(super) enum CalendarRecipe {
     Overlay {baseline:BTreeMap<String,f64>,event:BTreeMap<String,f64>},
 }
 enum PortfolioRecipe {
+    Scheduled(Vec<[Vec<TimelineActionInput>; 2]>),
     Calendar {entries:Vec<bool>,kind:CalendarRecipe},
     Timer {entries:Vec<bool>,restores:Vec<bool>,baseline:BTreeMap<String,f64>,event:BTreeMap<String,f64>,
         restore:BTreeMap<String,f64>,entry_phase:String,restore_phase:String},
@@ -85,6 +87,11 @@ impl MultiAssetCheckpointContext {
         TimelineExecutionInput::Sequential {config,source:Box::new(PortfolioCheckpoints {
             assets:self.assets.clone(),dates:self.dates.clone(),returns:self.returns.clone(),order:self.order.clone(),recipe,
         })}
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn scheduled(&self, config: Arc<TimelineAccountingConfig>, actions: Vec<[Vec<TimelineActionInput>;2]>) -> Result<TimelineExecutionInput,SignalTimelineError> {
+        if actions.len() != self.dates.len() { return Err(SignalTimelineError::InvalidLength); }
+        Ok(self.input(config,PortfolioRecipe::Scheduled(actions)))
     }
     #[allow(clippy::too_many_arguments)]
     pub fn calendar(&self,config:Arc<TimelineAccountingConfig>,parsed:&[(i32,u32,u32)],ordinal:i32,weekday:u32,
@@ -110,14 +117,23 @@ impl MultiAssetCheckpointContext {
             if canceled() {return Err(SignalTimelineError::Canceled);}
             if row>0 && row%4096==0 {progress("checkpoint_preparation",row);}
             entries.push(row>=offset && signal[row-offset]);
-            let restore_now=pending==Some(row);restores.push(restore_now);
-            if restore_now {pending=None;}
-            if signal[row] {pending=Some(row.saturating_add(hold));}
+            restores.push(advance_reset_timer(&mut pending, row, signal[row], hold));
         }
         progress("checkpoint_preparation",self.dates.len());if canceled() {return Err(SignalTimelineError::Canceled);}
         Ok(self.input(config,PortfolioRecipe::Timer {entries,restores,baseline,event,restore,
             entry_phase:entry_phase.into(),restore_phase:restore_phase.into()}))
     }
+}
+/// Consume a due restore, then let this row's signal replace the next expiry.
+pub(crate) fn advance_reset_timer(pending: &mut Option<usize>, row: usize, entry: bool, hold: usize) -> bool {
+    let restore = *pending == Some(row);
+    if restore {
+        *pending = None;
+    }
+    if entry {
+        *pending = Some(row.saturating_add(hold));
+    }
+    restore
 }
 struct PortfolioCheckpoints {
     assets:Arc<Vec<String>>,dates:Arc<Vec<String>>,returns:Arc<BTreeMap<String,SessionReturnSeries>>,order:Arc<Vec<usize>>,
@@ -136,6 +152,7 @@ impl OrderedCheckpointSource for PortfolioCheckpoints {
                 action:"set_target_weights".into(),target_weights:target.clone(),reason:Some(reason.into()),
             });
             match &self.recipe {
+                PortfolioRecipe::Scheduled(plan) => actions.extend_from_slice(&plan[row][usize::from(!open)]),
                 PortfolioRecipe::Calendar {entries,kind}=>match kind {
                     CalendarRecipe::SameSession {target_weight}=>{
                         if entries[row] {actions.push(TimelineActionInput {
@@ -159,4 +176,15 @@ impl OrderedCheckpointSource for PortfolioCheckpoints {
             Ok(TimelineCheckpointInput {date:self.dates[row].clone(),phase:phase.into(),returns,actions})
         }))
     }
+}
+
+#[test]
+fn reset_timer_reentry_replaces_expiry_without_peeking_at_later_signals() {
+    let flags = [false, true, false, true, false, false, false, false];
+    let mut pending = None;
+    let restores: Vec<_> = flags.into_iter().enumerate()
+        .filter_map(|(row, signal)| advance_reset_timer(&mut pending, row, signal, 3).then_some(row))
+        .collect();
+    assert_eq!(restores, [6]);
+    assert_eq!(pending, None);
 }
