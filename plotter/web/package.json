@@ -12,6 +12,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build && node scripts/performanceBudget.mjs",
     "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
     "test:e2e": "playwright test",
     "test:e2e:2424": "playwright test --config playwright.config.ts",
     "test:e2e:production": "playwright test e2e/production-routes.spec.ts --config playwright.config.ts",

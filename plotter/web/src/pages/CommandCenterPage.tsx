@@ -1,3 +1,4 @@
+import { memberEmbed } from '../memberEmbed'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '../routing'
@@ -135,6 +136,7 @@ export function CommandCenterPage() {
   }, [data, queryClient])
 
   useEffect(() => {
+    if (memberEmbed) return
     const root = document.documentElement
     if (root.hasAttribute('data-overview-font-ready')) return
 

@@ -69,7 +69,7 @@ export function SelectedNativeAnalysis({detail,runId,candidateId,language,valueO
     ['recovery_factor',text('恢復因子','Recovery factor'),value('equity','recovery_factor',equity.data?.statistics?.recovery_factor_reason)],
     ['completed_count',text('已平倉交易','Completed trades'),value('trade','completed_count')],
     ['profit_factor',text('獲利因子','Profit factor'),value('trade','profit_factor',trade.data?.statistics?.profit_factor_reason)],
-    ['positive_gini',text('盈利吉尼係數（Gini）','Profit Gini'),value('trade','positive_gini',trade.data?.positive_lorenz_reason)],
+    ['positive_gini',text('盈利 Gini','Profit Gini'),value('trade','positive_gini',trade.data?.positive_lorenz_reason)],
     ['mean_return',text('平均交易報酬','Average trade return'),percentValue('trade',mean)],
     ['exposure',text('持倉時間比例','Time in market'),percentValue('equity',exposure)],
   ]

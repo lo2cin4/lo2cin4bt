@@ -15,15 +15,23 @@ export function DrawdownSummary({maximum,opening,terminal,period,average,recover
     <div className="drawdown-secondary">{metric(average)}{metric(recovery)}</div></section>
 }
 
-export function DrawdownChart({ x, y, hoverText, range, language, timeLabel, onRendered, onError }: Callbacks & {
-  x: string[]; y: Array<number | null>; hoverText?: string[]; range?: [string, string]; language: Language; timeLabel?: string
+export function DrawdownChart({ x, y, hoverText, range, trough, language, timeLabel, onRendered, onError }: Callbacks & {
+  x: string[]; y: Array<number | null>; hoverText?: string[]; range?: [string, string]; trough?: { x: string; y: number; text?: string }; language: Language; timeLabel?: string
 }) {
   const text = (zh: string, en: string) => language === 'zh-Hant' ? zh : en
+  const traces: any[] = [{type:'scatter',mode:'lines',name:text('回撤','Drawdown'),x,y,text:hoverText,
+    hovertemplate:hoverText ? '%{x}<br>%{y:.2%}<br>%{text}<extra></extra>' : '%{x}<br>%{y:.2%}<extra></extra>',connectgaps:false}]
+  if (trough) {
+    traces.push({type:'scatter',mode:'markers',name:text('最大回撤谷底','Maximum drawdown trough'),
+      x:[trough.x],y:[trough.y],text:trough.text ? [trough.text] : undefined,
+      marker:{color:'#ff6b6b',size:9,line:{color:'#ffffff',width:1.5}},
+      hovertemplate:trough.text ? '%{text}<extra></extra>' : `${text('最大回撤谷底','Maximum drawdown trough')}<br>%{x}<br>%{y:.2%}<extra></extra>`})
+  }
   return <Plot onInitialized={onRendered} onUpdate={onRendered} onError={onError}
-    data={[{type:'scatter',mode:'lines',name:text('回撤','Drawdown'),x,y,text:hoverText,
-      hovertemplate:hoverText ? '%{x}<br>%{y:.2%}<br>%{text}<extra></extra>' : '%{x}<br>%{y:.2%}<extra></extra>',connectgaps:false}]}
+    data={traces}
     layout={makeChartLayout({autosize:true,xTitle:timeLabel || text('日期','Date'),yTitle:text('回撤','Drawdown'),yaxis:{tickformat:'.0%'},
-      shapes:range ? [{type:'rect',xref:'x',yref:'paper',x0:range[0],x1:range[1],y0:0,y1:1,fillcolor:'rgba(232,185,125,0.12)',line:{width:0},layer:'below'}] : []})}
+      showlegend:Boolean(trough),
+      shapes:range ? [{type:'rect',xref:'x',yref:'paper',x0:range[0],x1:range[1],y0:0,y1:1,fillcolor:'rgba(255,107,107,0.14)',line:{color:'rgba(255,107,107,0.42)',width:1},layer:'below'}] : []})}
     config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'280px'}} />
 }
 

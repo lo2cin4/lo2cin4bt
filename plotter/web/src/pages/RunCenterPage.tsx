@@ -1,10 +1,11 @@
+import { memberEmbed } from '../memberEmbed'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '../routing'
 
 import { api, createBatchSocket, AppApiError } from '../api'
 import { subscribeBatchSocket } from './batchSocketSubscriptions'
-import { useCopy } from '../i18n'
+import { useRunCenterCopy as useCopy } from './runCenterCopy'
 import { SectionCard } from '../components/SectionCard'
 import { StatusBadge } from '../components/StatusBadge'
 import { useAppStore } from '../store'
@@ -62,6 +63,7 @@ const zhLabelReplacements: Array<[RegExp, string]> = [
   [/\brun\b/g, '執行'],
 ]
 function formatRunCenterLabel(value: string, language: Language) {
+  if (/\.json$/i.test(value.trim())) return value
   if (language !== 'zh-Hant') {
     return value.replace(/^Predictor Analysis\b/, 'Factor Analysis')
   }
@@ -411,6 +413,16 @@ function ConfigSelector({
             title={t('runCenter.selectVisible')} onClick={() => onChange([...new Set([...selected, ...filtered.map(item => item.value)])])}>
             {t('runCenter.selectAll')}
           </button>
+          <button type="button" className="ghost-button" disabled={!filtered.length} onClick={() => {
+            const next = new Set(selected)
+            for (const {value} of filtered) {
+              if (next.has(value)) next.delete(value)
+              else next.add(value)
+            }
+            onChange([...next])
+          }}>
+            {t('runCenter.invertSelection')}
+          </button>
           <button type="button" className="ghost-button" disabled={!selected.length} onClick={() => onChange([])}>
             {t('runCenter.clearSelection')}
           </button>
@@ -500,6 +512,7 @@ export function RunCenterPage() {
   const syncedCompletedRunIdsRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
+    if (memberEmbed) return
     const root = document.documentElement
     if (root.hasAttribute('data-overview-font-ready')) return
 
@@ -1058,6 +1071,9 @@ export function RunCenterPage() {
                   <div className="run-selection">
                     <strong>{configName(single)}</strong>
                     {selectionSummary && <small className="muted">{selectionSummary}</small>}
+                    {Array.isArray(single.summary?.notes) && single.summary.notes
+                      .filter((note): note is string => typeof note === 'string' && note.length > 0)
+                      .map((note, index) => <p key={index}>{note}</p>)}
                   </div>
                 ) : (
                   <ul className="run-selected-list">
@@ -1075,7 +1091,7 @@ export function RunCenterPage() {
                 <div className="run-workbench-actions">
                   <button type="button" className="run-submit-button" disabled={batchMutation.isPending || editorBusy}
                     onClick={() => submitBatch(activeModule, selected)}>{submitLabel} ({selected.length})</button>
-                  {single && activeModule === 'autorunner' && !draft && <button type="button" className={editorBusy ? 'secondary-button inline-loading' : 'secondary-button'}
+                  {single && single.catalog_kind !== 'builtin' && activeModule === 'autorunner' && !draft && <button type="button" className={editorBusy ? 'secondary-button inline-loading' : 'secondary-button'}
                     aria-busy={editorBusy} disabled={editorBusy} onClick={() => void openEditor()}>{t('runCenter.editConfig')}</button>}
                 </div>
                 {!single && activeModule === 'autorunner' && <p className="muted">{t('runCenter.editOneHint')}</p>}

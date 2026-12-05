@@ -256,6 +256,7 @@ test('[H24] api encodes all dynamic path segments and threads AbortSignal to fet
 test('[Low] privateTradeRows redacts Asset, asset, Symbol, and symbol in mosaic mode', async () => {
   const { privateTradeRows } = compileTsModule('../src/components/LazyPlot.tsx', {
     react: { lazy: () => () => null, Suspense: () => null },
+    '../memberEmbed': { useMobileMemberEmbed: () => false },
   })
   const input = [
     { Asset: 'BTCUSDT', asset: 'BTCUSDT', Symbol: 'BTCUSDT', symbol: 'BTCUSDT', pnl: 12 },

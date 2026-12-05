@@ -17,7 +17,10 @@ transpile(hist,hctx)
 test('drawdown/month maps fractions, zero and missing values without changing them; callbacks retained',()=>{
  let ready=0,errors=0; const cb={onRendered:()=>ready++,onError:()=>errors++}
  const chart=DrawdownChart({x:['a','b','c'],y:[-.25,0,null],language:'en',...cb})
- assert.deepEqual(Array.from(chart.props.data[0].y),[-.25,0,null]); chart.props.onInitialized(); chart.props.onUpdate();chart.props.onError();assert.equal(ready,2);assert.equal(errors,1)
+ assert.deepEqual(Array.from(chart.props.data[0].y),[-.25,0,null]); assert.equal(chart.props.data.length,1); chart.props.onInitialized(); chart.props.onUpdate();chart.props.onError();assert.equal(ready,2);assert.equal(errors,1)
+ const highlighted=DrawdownChart({x:['2000-01-01','2018-12-24','2019-03-15'],y:[-.14,-.1663,0],range:['2015-04-24','2019-03-15'],trough:{x:'2018-12-24',y:-.1663,text:'Maximum drawdown trough'},language:'en',...cb})
+ assert.equal(highlighted.props.layout.shapes[0].x0,'2015-04-24'); assert.equal(highlighted.props.layout.shapes[0].x1,'2019-03-15')
+ assert.equal(highlighted.props.data.length,2); assert.equal(highlighted.props.data[1].x[0],'2018-12-24'); assert.equal(highlighted.props.data[1].y[0],-.1663)
  const heat=MonthlyReturnHeatmap({years:['2025'],months:['Jan','Feb','Mar'],values:[[.25],[0],[null]],language:'en',...cb})
  assert.deepEqual(heat.props.data[0].z.map(row=>Array.from(row)).flat(),[.25,0,null]); assert.equal(heat.props.data[0].hoverongaps,false); heat.props.onInitialized();heat.props.onError();assert.equal(ready,3);assert.equal(errors,2)
 })

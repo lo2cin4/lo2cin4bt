@@ -11,6 +11,7 @@ import type {
   MouseEvent,
   PropsWithChildren,
 } from 'react'
+import { memberEmbed, observeMemberReportHeight } from './memberEmbed'
 
 type SearchValue = string | number | boolean | null | undefined
 type SearchRecord = Record<string, SearchValue>
@@ -42,6 +43,7 @@ type RouterContextValue = {
 const RouterContext = createContext<RouterContextValue | null>(null)
 
 function searchToQuery(search?: SearchRecord) {
+  if (memberEmbed) search = { ...search, embed: 'member' }
   if (!search) return ''
   const params = new URLSearchParams()
   Object.entries(search).forEach(([key, value]) => {
@@ -57,9 +59,10 @@ function buildPath(to: string, search?: SearchRecord) {
 }
 
 function readRouterState(): RouterState {
+  const runCenterDeepLink = window.location.pathname === '/' && window.location.hash === '#/run-center'
   return {
     location: {
-      pathname: window.location.pathname || '/',
+      pathname: runCenterDeepLink ? '/run-center' : window.location.pathname || '/',
       search: Object.fromEntries(new URLSearchParams(window.location.search).entries()),
     },
   }
@@ -75,6 +78,7 @@ function useRouterContext() {
 
 export function BrowserRouter({ children }: PropsWithChildren) {
   const [state, setState] = useState<RouterState>(readRouterState)
+  useEffect(observeMemberReportHeight, [])
 
   useEffect(() => {
     const syncLocation = () => setState(readRouterState())

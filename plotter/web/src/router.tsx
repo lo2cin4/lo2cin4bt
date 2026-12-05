@@ -12,6 +12,7 @@ import { StrategyRulesPanel, hasRenderableStrategySummary } from './components/S
 import { Language, useCopy } from './i18n'
 import { BrowserRouter, Link, useNavigate, useRouterState } from './routing'
 import { useAppStore } from './store'
+import { memberEmbed } from './memberEmbed'
 
 const CommandCenterPage = lazy(() =>
   import('./pages/CommandCenterPage').then((module) => ({ default: module.CommandCenterPage })),
@@ -123,7 +124,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const isOverview = pathname === '/metrics'
   useEffect(() => {
-    if (!isOverview || !window.matchMedia('(min-width: 1201px)').matches) return
+    if (memberEmbed || !isOverview || !window.matchMedia('(min-width: 1201px)').matches) return
     const root = document.documentElement
     if (root.hasAttribute('data-overview-font-ready')) return
     const displayFont = '700 1em "Shippori Mincho"'

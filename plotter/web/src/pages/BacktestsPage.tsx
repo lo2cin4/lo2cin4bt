@@ -22,6 +22,7 @@ import { eventTimeLabel, formatRatePercent } from '../strategyPresentation'
 import { exactPerpetualAmount, NativeEquityReportCard, NativeTradeReportCard, NativePricePanel, PerpetualBacktestSections } from '../components/PerpetualBacktestDetail'
 import { CashTargetPlans } from '../components/CashTargetPlans'
 import { SelectedNativeAnalysis } from '../components/SelectedNativeAnalysis'
+import { memberEmbed } from '../memberEmbed'
 import { BenchmarkToggleButton } from '../components/BenchmarkToggleButton'
 import { InfoHint } from '../components/InfoHint'
 import { Plot, preloadPlotly, privateTradeRows } from '../components/LazyPlot'
@@ -2550,11 +2551,12 @@ export function BacktestsPage() {
       </section>
   )
 
-  if (native) return <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language}>
+  const tradeSummary = native ? <SelectedNativeAnalysis detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null
+  if (native) return <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language} tradeSummary={memberEmbed ? tradeSummary : undefined}>
     {(sections) => <BacktestReportLayout className="perpetual-native-capture" nativeIdentity={{runId,candidateId:backtestId}}
       performance={<BacktestPerformance language={language} summary={performanceHero()} curve={sections.equity} benchmark={<AccountBenchmarkSummary detail={detail} strategy={{backtest_id:backtestId,...metrics}} runId={runId} candidateId={backtestId} language={language} />} />}
       price={sections.price} riskReturns={sections.equityReport}
-      trades={<><SelectedNativeAnalysis detail={detail} runId={runId} candidateId={backtestId} language={language} />{sections.tradeQuality}</>}
+      trades={<>{!memberEmbed && tradeSummary}{sections.tradeQuality}</>}
       allocationExtras={<>{sections.background}{sections.sourceCost}{sections.marketReference}</>} records={sections.ledger} />}
   </PerpetualBacktestSections>
 

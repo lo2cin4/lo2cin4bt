@@ -1,4 +1,5 @@
 import type {CSSProperties, ReactNode} from 'react'
+import { memberEmbed } from '../memberEmbed'
 
 /** Display order and copy only; callers own verified values, formatting and help. */
 export const STRATEGY_PERFORMANCE_METRICS = [
@@ -14,7 +15,7 @@ export const STRATEGY_PERFORMANCE_METRICS = [
 ] as const
 
 export type StrategyPerformanceMetric = {
-  key:string; label:ReactNode; value:ReactNode; title?:string; testId?:string; tone?:string
+  key:string; label:ReactNode; value:ReactNode; title?:string; testId?:string; tone?:string; available?:boolean
 }
 
 /** No numeric coercion or finance calculation: render exactly what the caller supplies. */
@@ -22,13 +23,20 @@ export function StrategyPerformanceMetrics({metrics,testId,privateStrategy=false
   metrics:StrategyPerformanceMetric[]; testId?:string; privateStrategy?:boolean
 }) {
   const primary=['total_return','cagr','max_drawdown','sharpe']
-  const secondary=metrics.filter(item=>!primary.includes(item.key))
-  const render=(item:StrategyPerformanceMetric)=><div className={`strategy-performance-metric${item.key==='total_return'?' strategy-performance-lead':''}`} key={item.key} data-metric-key={item.key}>
+  const shown=memberEmbed ? metrics.filter(({value,available}) => available ?? (
+    value != null && (typeof value !== 'number' || Number.isFinite(value))
+    && (typeof value !== 'string' || !['','—','-','–','NaN','undefined','null'].includes(value.trim()))
+  )) : metrics
+  const primaryMetrics=shown.filter(item=>primary.includes(item.key))
+  const secondary=shown.filter(item=>!primary.includes(item.key))
+  const otherMetrics=[...primaryMetrics,...secondary].filter(item=>item.key!=='total_return')
+  const last=memberEmbed && otherMetrics.length%2===1 ? otherMetrics[otherMetrics.length-1] : undefined
+  const render=(item:StrategyPerformanceMetric)=><div className={`strategy-performance-metric${item.key==='total_return'?' strategy-performance-lead':''}${item===last?' strategy-performance-fill-row':''}`} key={item.key} data-metric-key={item.key}>
     <div className="strategy-performance-label">{item.label}</div>
     <strong className={`strategy-performance-value ${item.tone||''}`} title={item.title} data-testid={item.testId}>{item.value}</strong>
   </div>
   return <div className="strategy-performance" style={{'--cols':secondary.length||5} as CSSProperties} data-testid={testId} data-private-strategy={privateStrategy||undefined}>
-    <div className="strategy-performance-primary">{metrics.filter(item=>primary.includes(item.key)).map(render)}</div>
+    <div className="strategy-performance-primary">{primaryMetrics.map(render)}</div>
     <div className="strategy-performance-secondary">{secondary.map(render)}</div>
   </div>
 }

@@ -1,3 +1,4 @@
+import { memberEmbed, useMobileMemberEmbed } from '../memberEmbed'
 import {metricTone,signedDifference} from '../components/metricPresentation'
 import {StrategyPerformanceMetrics,STRATEGY_PERFORMANCE_METRICS} from '../components/StrategyPerformanceMetrics'
 import {AccountBenchmarkSummary,useNativeBenchmark,pairedAccountTraces} from '../components/AccountBenchmark'
@@ -545,13 +546,16 @@ function seriesLineColor(index: number): string {
   return `hsl(${Math.round((index * 137.508) % 360)} 72% 66%)`
 }
 
-function formatOverviewUtc(value: unknown, language: Language): string {
-  const unavailable = language === 'zh-Hant' ? '未提供有效日期' : 'Valid date unavailable'
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) return unavailable
+function overviewUtc(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) return null
   const calendar = new Date(value.slice(0, 10) + 'T00:00:00Z')
   const parsed = new Date(value)
-  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 10) !== value.slice(0, 10) || !Number.isFinite(parsed.getTime())) return unavailable
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 10) !== value.slice(0, 10) || !Number.isFinite(parsed.getTime())) return null
   return parsed.toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+}
+
+function formatOverviewUtc(value: unknown, language: Language): string {
+  return overviewUtc(value) ?? (language === 'zh-Hant' ? '未提供有效日期' : 'Valid date unavailable')
 }
 
 export function hasUnavailableNativeBenchmark(payload: any): boolean {
@@ -654,6 +658,7 @@ export function MetricsOverviewPage() {
 function RankedMetricsOverview({ overviewQuery }: {
   overviewQuery: UseQueryResult<Awaited<ReturnType<typeof api.metricsOverview>>>
 }) {
+  const mobileEmbed = useMobileMemberEmbed()
   const navigate = useNavigate()
   const search = useRouterState({ select: (state) => state.location.search }) as Record<string, string | undefined>
   const mosaic = useAppStore((state) => state.shareMosaicMode) || search.captureMosaic === '1'
@@ -680,6 +685,7 @@ function RankedMetricsOverview({ overviewQuery }: {
   const [pageSize, setPageSize] = useState(10)
   const [loadAll, setLoadAll] = useState(false)
   const [pendingSelectAllIds, setPendingSelectAllIds] = useState<string[] | null>(null)
+  const [expandTableOnConfirm, setExpandTableOnConfirm] = useState(false)
 
   const runId = search.runId || ''
   const hasResolvedRun = Boolean(runId)
@@ -779,10 +785,32 @@ function RankedMetricsOverview({ overviewQuery }: {
   const selectAllSeries = () => {
     const candidateIds = uniqueMetricsSeriesIds(filteredRows.map((row: any) => row.backtest_id))
     if (shouldConfirmMetricsSeriesSelection(candidateIds)) {
+      setExpandTableOnConfirm(false)
       setPendingSelectAllIds(candidateIds)
       return
     }
     setSelectedIds(candidateIds)
+  }
+
+  const rankedCurveRows = overviewRankedRows(eligibleRows, objective.key, 'desc', true)
+  const showAllCurveRows = (count: number) => {
+    setLoadAll(true)
+    setPageSize(current => Math.max(current, [10, 20, 50, 100].find(size => size >= count) ?? 100))
+    setPage(1)
+  }
+  const curveMode = (all: boolean) => {
+    const ids = uniqueMetricsSeriesIds((all ? rankedCurveRows : rankedCurveRows.slice(0, 10)).map(row => row.backtest_id))
+    if (all && shouldConfirmMetricsSeriesSelection(ids)) {
+      setExpandTableOnConfirm(true)
+      setPendingSelectAllIds(ids)
+      return
+    }
+    if (all) showAllCurveRows(ids.length)
+    else {
+      setLoadAll(false)
+      setPage(1)
+    }
+    setSelectedIds(ids)
   }
 
   useEffect(() => {
@@ -815,6 +843,8 @@ function RankedMetricsOverview({ overviewQuery }: {
   }, [accountPair, benchmarkVisible, seriesQuery.data, rows, overviewQuery.data?.strategy_summary, referenceAvailable, cashPriceReference, language, mosaic])
 
   const plottedSeries = seriesQuery.data?.series || []
+  const strategyCurveCount = plottedSeries.filter(item => item.x?.length && item.y?.length).length
+  const rankingLimit = Math.min(10, strategyCurveCount)
   const curveCurrencies = plottedSeries.map((item: any) => {
     if (cashOverview) return (overviewQuery.data as any)?.candidate_metadata?.[item.backtest_id]?.currency
     return selectedDetail.data?.run_id === runId && selectedDetail.data?.backtest_id === item.backtest_id
@@ -824,16 +854,32 @@ function RankedMetricsOverview({ overviewQuery }: {
     ? curveCurrencies[0] : undefined
   const curveUsesPriceReference = !accountPair && referenceAvailable && cashPriceReference && Boolean(seriesQuery.data?.benchmark_series)
   const showingPriceReference = curveUsesPriceReference && benchmarkVisible
-  const equityAxisLabel = showingPriceReference
+  const equityAxisLabel = seriesQuery.data?.display_basis === 'index_base_100'
+    ? language === 'zh-Hant' ? '策略淨值指數（起點 100）' : 'Strategy equity index (starts at 100)'
+    : showingPriceReference
     ? language === 'zh-Hant' ? '策略淨值／市場價格比較' : 'Strategy equity / Market price comparison'
     : (language === 'zh-Hant' ? '帳戶淨值' : 'Account equity') + (curveCurrency ? ` (${curveCurrency})` : '')
 
   const formatCell = formatFixedCell
+  const curveAxisTitle = cashOverview || nativeOverview ? equityAxisLabel : language==='zh-Hant' ? '曲線數值' : 'Curve value'
 
   if (runId && overviewQuery.isLoading) return <div className="page-loading" role="status">{t('common.loading.metricsOverview')}</div>
   if (!runId) return <MissingState message={language === 'zh-Hant' ? '請先選擇回測結果。' : 'Select a backtest result to continue.'} />
   if (overviewQuery.error || !overviewQuery.data) return <div className="page-error">{language === 'zh-Hant' ? '無法載入本次回測的指標總覽。' : 'Unable to load the metrics overview for this run.'}</div>
 
+  const curveConfirmation = pendingSelectAllIds ? (
+    <MetricsSeriesConfirmDialog
+      count={pendingSelectAllIds.length}
+      language={language}
+      inline={memberEmbed}
+      onCancel={() => setPendingSelectAllIds(null)}
+      onConfirm={() => {
+        setSelectedIds(pendingSelectAllIds)
+        if (expandTableOnConfirm) showAllCurveRows(pendingSelectAllIds.length)
+        setPendingSelectAllIds(null)
+      }}
+    />
+  ) : null
   const overviewChartAndTable = (
     <>
       <SectionCard
@@ -841,14 +887,27 @@ function RankedMetricsOverview({ overviewQuery }: {
         title={t('metricsOverview.title')}
       >
         <div className="control-row control-row-wrap overview-chart-controls">
-          <select className="text-input" aria-label={language==='zh-Hant'?'策略分組':'Strategy category'} value={effectiveCategory} onChange={(event) => {setSelectedCategory(event.target.value);setTableSortKey('');setSortDirection('desc');setPage(1)}}>
+          {strategyCurveCount <= 1 ? <span className="muted" data-testid="overview-curve-label">
+            {language === 'zh-Hant' ? '代表策略曲線' : 'Representative strategy curve'}
+          </span> : <select className="text-input" aria-label={language==='zh-Hant'?'策略分組':'Strategy category'} value={effectiveCategory} onChange={(event) => {setSelectedCategory(event.target.value);setTableSortKey('');setSortDirection('desc');setPage(1)}}>
             {publishedCategories.map((category: any) => (
               <option key={category.id} value={category.id}>{language === 'zh-Hant' && CATEGORY_OBJECTIVES[category.id]
-                ? category.id === 'top_3_lowest_mdd' ? '回撤較小的前 10 名' : `${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}前 10 名`
-                : cashPriceReference && CATEGORY_OBJECTIVES[category.id] ? `Top 10 ${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}` : (category.label || category.id).replace(/\btop\s+3\b/gi, 'Top 10')}</option>
+                ? category.id === 'top_3_lowest_mdd' ? `回撤較小的前 ${rankingLimit} 名` : `${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}前 ${rankingLimit} 名`
+                : cashPriceReference && CATEGORY_OBJECTIVES[category.id] ? `Top ${rankingLimit} ${referenceMetricLabel(CATEGORY_OBJECTIVES[category.id].label)}` : (category.label || category.id).replace(/\btop\s+\d+\b/gi, `Top ${rankingLimit}`)}</option>
             ))}
             {!publishedCategories.length ? <option value="">{language === 'zh-Hant' ? '未提供排名分組' : 'Ranking unavailable'}</option> : null}
-          </select>
+          </select>}
+          {rankedCurveRows.length > 1 && <div className="inline-actions">
+            <button type="button" className="ghost-button" data-testid="overview-all-curves" onClick={() => curveMode(true)}>
+              {language === 'zh-Hant' ? '顯示全部曲線' : 'Show all curves'}
+            </button>
+            <button type="button" className="ghost-button" onClick={() => curveMode(false)}>
+              {language === 'zh-Hant' ? `顯示前 ${Math.min(10, rankedCurveRows.length)} 名` : `Show top ${Math.min(10, rankedCurveRows.length)}`}
+            </button>
+            {loadAll && !seriesQuery.isFetching && <span className="muted" data-testid="overview-all-curves-count">
+              {language === 'zh-Hant' ? `已顯示 ${strategyCurveCount}／${rankedCurveRows.length} 條` : `Showing ${strategyCurveCount} of ${rankedCurveRows.length} curves`}
+            </span>}
+          </div>}
           {accountPair ? <BenchmarkToggleButton visible={benchmarkVisible} language={language} onChange={setBenchmarkVisible} /> : hasUnavailableNativeBenchmark(overviewQuery.data) || cashOverview && referenceStatus !== 'available' ? <span className="muted" data-testid="native-benchmark-unavailable">
             {referenceStatus === 'not_configured' ? (language === 'zh-Hant' ? '未設定比較標的' : 'Comparison instrument not configured') : (language === 'zh-Hant' ? '未保存基準曲線' : 'Benchmark curve not saved')}{' '}
             <InfoHint label={language === 'zh-Hant' ? '基準比較' : 'Benchmark comparison'} body={language === 'zh-Hant'
@@ -859,11 +918,14 @@ function RankedMetricsOverview({ overviewQuery }: {
             language={language} onChange={setBenchmarkVisible}
           />}
         </div>
+        {memberEmbed && curveConfirmation}
+        {mobileEmbed && plottedSeries.length > 0 && !seriesQuery.error && <p className="overview-mobile-chart-unit">{curveAxisTitle}</p>}
         {seriesQuery.error ? <div className="page-error">{language === 'zh-Hant' ? '無法載入曲線資料。' : 'Unable to load curve data.'}</div> : !selectedIds.length ? <p className="muted">{language === 'zh-Hant' ? '請選取策略以顯示曲線。' : 'Select a strategy to show its curve.'}</p> : !plottedSeries.length ? <p className={seriesQuery.isFetching ? "muted inline-loading" : "muted"} role="status">{seriesQuery.isFetching ? (language === 'zh-Hant' ? '正在載入曲線…' : 'Loading curves…') : (language === 'zh-Hant' ? '目前沒有可顯示的曲線。' : 'No curves are available.')}</p> : <Plot
           data={plotData}
           layout={makeChartLayout({
-            xTitle: language==='zh-Hant' ? '時間' : 'Time',
-            yTitle: cashOverview || nativeOverview ? equityAxisLabel : language==='zh-Hant' ? '曲線數值' : 'Curve value',
+            xTitle: mobileEmbed ? undefined : language==='zh-Hant' ? '時間' : 'Time',
+            yTitle: mobileEmbed ? undefined : curveAxisTitle,
+            ...(mobileEmbed ? {margin:{l:38,r:8,t:10,b:36},xaxis:{nticks:4,tickangle:0},yaxis:{nticks:5,tickformat:'~s'}} : {}),
             legend: { orientation: 'h' },
           })}
           config={plotConfig}
@@ -1048,7 +1110,21 @@ function RankedMetricsOverview({ overviewQuery }: {
               <div className="snapshot-identity-card" style={{ paddingBottom: 8 }}>
                 <div className="snapshot-eyebrow" style={{ marginBottom: 5 }}>{labelText(language, 'Current Selection')}</div>
                 <div className="snapshot-strategy-title" data-private-strategy style={{ fontSize: 20, marginBottom: 6 }}>{overviewCandidateLabel(selectedRow, strategySummary, rows)}</div>
-                <div className="snapshot-meta-grid" style={{ marginTop: 6, gap: "6px 18px" }}>
+                {memberEmbed ? <div className="snapshot-meta-grid member-snapshot-metadata">
+                  {nativeOverview && (formatCountCell(selectedRow.closed_cycle_count, '') || formatPercentCell(selectedRow.closed_cycle_win_rate, '')) &&
+                    <span className="snapshot-meta-pill">{[
+                      formatPercentCell(selectedRow.closed_cycle_win_rate, '') && `${language==='zh-Hant'?'勝率':'Win rate'} ${formatPercentCell(selectedRow.closed_cycle_win_rate, '')}`,
+                      formatCountCell(selectedRow.closed_cycle_count, '') && `${language==='zh-Hant'?'已平倉':'Closed trades'} ${formatCountCell(selectedRow.closed_cycle_count, '')}`,
+                    ].filter(Boolean).join(' · ')}</span>}
+                  {overviewUtc(selectedRow.date_range_start) && overviewUtc(selectedRow.date_range_end) &&
+                    <span className="snapshot-meta-pill">{labelText(language,'Backtest Window')} {overviewUtc(selectedRow.date_range_start)} → {overviewUtc(selectedRow.date_range_end)}</span>}
+                  {!cashOverview && formatCountCell(nativeOverview ? selectedRow.fill_count : selectedRow.trade_count, '') &&
+                    <span className="snapshot-meta-pill">{nativeOverview ? metricLabel(language,'Actual Fills') : labelText(language,'Trades / Win Rate')} {formatCountCell(nativeOverview ? selectedRow.fill_count : selectedRow.trade_count)}</span>}
+                  {nativeOverview && overviewUtc(selectedRow.date_range_end) && !overviewUtc(selectedRow.date_range_start) &&
+                    <span className="snapshot-meta-pill">{metricLabel(language,'Observation End')} {overviewUtc(selectedRow.date_range_end)}</span>}
+                  {!nativeOverview && !cashOverview && formatFixedCell(selectedRow.excess_return, '') &&
+                    <span className="snapshot-meta-pill">{benchmarkDifference.label} {benchmarkDifference.value}</span>}
+                </div> : <div className="snapshot-meta-grid" style={{ marginTop: 6, gap: "6px 18px" }}>
                   {nativeOverview && <div className="snapshot-meta-pill">
                     <span className="snapshot-meta-label">{language === 'zh-Hant' ? '已平倉交易勝率／筆數' : 'Completed-trade win rate / count'}</span>
                     <span className="snapshot-meta-value">{selectedRow.closed_cycle_count === 0 && selectedRow.closed_cycle_win_rate_reason === 'no_completed_cycles'
@@ -1068,12 +1144,13 @@ function RankedMetricsOverview({ overviewQuery }: {
                     <span className="snapshot-meta-label">{nativeOverview ? metricLabel(language, 'Observation End') : benchmarkDifference.label}{!nativeOverview && <InfoHint label={benchmarkDifference.label} body={benchmarkDifferenceHelp} />}</span>
                     <span className="snapshot-meta-value">{nativeOverview ? <time className="overview-utc-date" title={typeof selectedRow.date_range_end === 'string' ? selectedRow.date_range_end : undefined}>{formatOverviewUtc(selectedRow.date_range_end, language)}</time> : benchmarkDifference.value}</span>
                   </div>}
-                </div>
+                </div>}
               </div>
 
               {nativeOverview || cashOverview ? <StrategyPerformanceMetrics metrics={[
                 ...STRATEGY_PERFORMANCE_METRICS.map(({key,zh,en,overviewLabel})=>({
-                  key,label:<>{language==='zh-Hant'?zh:en} <InfoHint label={language==='zh-Hant'?zh:en} body={metricHelp[overviewLabel]?.[language]||''} /></>,
+                  key,label:<>{language==='zh-Hant'?(memberEmbed && key==='sortino'?'索提諾比率':zh):en} <InfoHint label={language==='zh-Hant'?zh:en} body={metricHelp[overviewLabel]?.[language]||''} /></>,
+                  available:key==='average_drawdown' && nativeSelected ? Boolean(formatMetricValue(key,selectedRow[key],'')) : undefined,
                   value:key==='average_drawdown' && nativeSelected?<SelectedNativeAnalysis valueOnly detail={selectedDetail.data} runId={runId} candidateId={selectedRow.backtest_id} language={language} />:formatMetricValue(key,selectedRow[key]),title:String(selectedRow[key]),testId:'overview-strategy-'+key,tone:metricTone(key,selectedRow[key]),
                 })),
                 ...(selectedRow.intraday_max_drawdown!=null?[{key:'intraday_max_drawdown',label:metricLabel(language,'Intraday Max Drawdown'),value:formatMetricValue('intraday_max_drawdown',selectedRow.intraday_max_drawdown),title:String(selectedRow.intraday_max_drawdown),tone:metricTone('intraday_max_drawdown',selectedRow.intraday_max_drawdown)}]:[]),
@@ -1169,17 +1246,7 @@ function RankedMetricsOverview({ overviewQuery }: {
           </>
         )
       })() : overviewChartAndTable}
-      {pendingSelectAllIds ? (
-        <MetricsSeriesConfirmDialog
-          count={pendingSelectAllIds.length}
-          language={language}
-          onCancel={() => setPendingSelectAllIds(null)}
-          onConfirm={() => {
-            setSelectedIds(pendingSelectAllIds)
-            setPendingSelectAllIds(null)
-          }}
-        />
-      ) : null}
+      {!memberEmbed && curveConfirmation}
     </div>
   )
 }

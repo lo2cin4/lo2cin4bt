@@ -7,11 +7,13 @@ export function MetricsSeriesConfirmDialog({
   language,
   onCancel,
   onConfirm,
+  inline = false,
 }: {
   count: number
   language: Language
   onCancel: () => void
   onConfirm: () => void
+  inline?: boolean
 }) {
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
 
@@ -25,11 +27,11 @@ export function MetricsSeriesConfirmDialog({
   }, [onCancel])
 
   return (
-    <div className="confirm-modal-backdrop" role="presentation" onMouseDown={onCancel}>
+    <div className={inline ? "confirm-inline" : "confirm-modal-backdrop"} role="presentation" onMouseDown={inline ? undefined : onCancel}>
       <div
         className="confirm-modal"
         role="dialog"
-        aria-modal="true"
+        aria-modal={inline ? undefined : true}
         aria-labelledby="metrics-series-confirm-title"
         aria-describedby="metrics-series-confirm-copy"
         onMouseDown={(event) => event.stopPropagation()}

@@ -66,6 +66,7 @@ export type PerpetualBenchmarkReport = {
 export type PerpetualEquityPeriod = {period: string; coverage: 'observed'; partial: true; first_session_label: string; last_session_label: string; observation_count: number; baseline_equity_atoms: string; ending_equity_atoms: string; simple_return: number | null; reason: string | null}
 export type NativeMetric = { value: number | null; reason: string | null }
 export type PerpetualEquityReport = {
+  public_value_basis?: 'index_base_100'
   observation_risk?: { signed_return_p01?:number|null; worst_01_mean_return?:number|null; tail_01_sample_count?:number; skewness?:number|null; excess_kurtosis?:number|null; moments_reason?:string|null; distribution_method?:string; moment_definition?:string; available:boolean; reason:string|null; sample_count:number; signed_return_p05:number|null; worst_05_mean_return:number|null; frequency:string; method:string; interval_ns?:string; tail_sample_count?:number; annualized?:false }
   exposure?: { available:boolean; value:number|null; reason:string|null; missing_sources?:string[]; definition?:string; unit?:string; held_duration_ns?:string; scored_duration_ns?:string; start_time_ns?:string; end_time_ns?:string; cycle_count?:number; source_hashes?:string[] }
 
@@ -79,6 +80,7 @@ export type PerpetualEquityReport = {
     recovered_duration_p75_ns?: string | null; recovered_duration_p90_ns?: string | null; recovery_percentile_reason?: string | null
     deepest_drawdown_row_index: number | null; recovery_segment_count: number; recovered_segment_count: number; longest_observed_duration_ns: string}
   months: PerpetualEquityPeriod[]; years: PerpetualEquityPeriod[]
+  maximum_drawdown_segment?: null | {peak_row_index: number; first_underwater_row_index: number; trough_row_index: number; recovery_row_index: number | null; peak_time_ns: string; trough_time_ns: string; recovery_time_ns: string | null; observed_until_time_ns: string; duration_ns: string; drawdown: number; status: 'open' | 'recovered'}
   recovery_segments: Array<{peak_row_index: number; first_underwater_row_index: number; recovery_row_index: number | null; peak_time_ns: string; recovery_time_ns: string | null; observed_until_time_ns: string; duration_ns: string; status: 'open' | 'recovered'}>
   recovery_segments_omitted_count: number
   display_points: Array<{row_index: number; observation_time_ns: string; session_label: string; opening_equity_anchor: boolean; equity_atoms: string; running_peak_atoms: string; drawdown: number | null; drawdown_reason: string | null}>

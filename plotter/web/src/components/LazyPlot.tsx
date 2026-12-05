@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { ComponentType } from 'react'
+import { useMobileMemberEmbed } from '../memberEmbed'
 
 export function privateTradeRows(rows: any[], mosaic: boolean, universe?: string[]) {
   if (!mosaic) return rows
@@ -35,6 +36,7 @@ export function preloadPlotly() {
 }
 
 export function Plot({ defer = false, ...props }: any) {
+  const compact = useMobileMemberEmbed()
   const slot = useRef<HTMLDivElement>(null)
   const delayed = defer || props.className === 'trade-analysis-plot'
   const capture = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('captureScreenshot') === '1'
@@ -54,7 +56,8 @@ export function Plot({ defer = false, ...props }: any) {
 
   const style = delayed ? { ...props.style, height: '320px' } : props.style
   const pending = <div className="chart-loading" style={{height: style?.height}} />
-  const chart = <Suspense fallback={pending}><PlotlyChart {...props} style={style} /></Suspense>
+  const config = compact ? { ...props.config, displayModeBar: false } : props.config
+  const chart = <Suspense fallback={pending}><PlotlyChart {...props} config={config} style={style} /></Suspense>
   return delayed ? <div ref={slot} className="trade-plot-slot" style={{height:style.height}}>
     {visible || capture ? chart : pending}
   </div> : chart

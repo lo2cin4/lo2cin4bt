@@ -30,10 +30,15 @@ export function BenchmarkGap({label,value,reason,language}:{label:string;value:u
 
 export function useNativeBenchmark(detail:BenchmarkIdentity|undefined,runId:string,candidateId:string) {
   const query=useQuery({queryKey:['account-benchmark-report',runId,candidateId],
-    queryFn:({signal})=>api.accountBenchmarkReport(runId,candidateId,signal),
+    queryFn: async ({signal})=>{
+      const route='/api/app/backtests/'+encodeURIComponent(runId)+'/'+encodeURIComponent(candidateId)+'/account-benchmark-report'
+      if (memberEmbed && !await memberReportHasRoute(route)) return null
+      return api.accountBenchmarkReport(runId,candidateId,signal)
+    },
     enabled:Boolean(detail && ['usdt_perpetual','cash_ledger_only'].includes(detail.result_type) && detail.result_materialization!=='summary_only'),retry:false,staleTime:60000,gcTime:0})
-  const valid=Boolean(detail && validBenchmark(query.data,detail,runId,candidateId))
-  return {report:query.data,valid,loading:query.isFetching,error:Boolean(query.error || query.data && !valid),requestError:Boolean(query.error),validationError:Boolean(query.data && !valid)}
+  const report=query.data ?? undefined
+  const valid=Boolean(detail && validBenchmark(report,detail,runId,candidateId))
+  return {report,valid,loading:query.isFetching,error:Boolean(query.error || report && !valid),requestError:Boolean(query.error),validationError:Boolean(report && !valid)}
 }
 
 export function SelectedAccountBenchmark({runId,candidateId,language,strategy}:{runId:string;candidateId:string;strategy?:{backtest_id:string};language:'en'|'zh-Hant'}) {
@@ -55,6 +60,7 @@ export function benchmarkBarGeometry(values: unknown[]) {
 export function AccountBenchmarkSummary({detail,runId,candidateId,language,strategy}:{detail:BenchmarkIdentity;runId:string;candidateId:string;strategy?:{backtest_id:string;total_return?:number|null;cagr?:number|null;sharpe?:number|null;calmar?:number|null};language:'en'|'zh-Hant'}) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const query=useNativeBenchmark(detail,runId,candidateId),report=query.report
+  if(memberEmbed && (!query.valid || !report?.available)) return null
   if(detail.result_materialization==='summary_only')return <p data-testid="native-benchmark-status">{text('摘要暫未查詢基準。','Benchmark not queried for this summary.')}</p>
   if(query.loading)return <p className="inline-loading">{text('載入帳戶比較…','Loading comparison…')}</p>
   if(query.requestError)return <p data-testid="native-benchmark-error" role="alert" className="page-error">{text("帳戶比較載入失敗。","Account comparison failed to load.")}</p>
@@ -99,3 +105,4 @@ export function exactPerpetualAmount(value: unknown, scale: number): string {
   const digits = value.replace(/^-/, '').padStart(scale + 1, '0')
   return (negative ? '-' : '') + (scale ? digits.slice(0, -scale) + '.' + digits.slice(-scale) : digits)
 }
+import { memberEmbed, memberReportHasRoute } from '../memberEmbed'

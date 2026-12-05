@@ -1,0 +1,198 @@
+html[data-embed="member"] {
+  background: #05070a;
+  --member-panel: rgba(9, 14, 24, .72);
+  --member-border: rgba(255, 255, 255, .12);
+  --member-display: "Songti TC", Georgia, "Microsoft JhengHei", serif;
+}
+
+html[data-embed-framed], html[data-embed-framed] body {
+  overflow: hidden;
+  height: auto;
+  min-height: 0;
+  background: transparent;
+}
+
+[data-embed="member"] :is(body, #root, .app-shell, .app-main) {
+  background: transparent !important;
+  min-height: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-embed="member"] .app-shell {
+  --display: var(--member-display) !important;
+  --ui: system-ui, "Microsoft JhengHei", sans-serif;
+  --gold: #e8b97d;
+  --accent-gold: var(--gold);
+  --edge: 1px solid var(--rim);
+  --rim: var(--member-border);
+  --card: var(--member-panel);
+  --bg-panel: var(--member-panel);
+  --solid: var(--member-panel);
+}
+[data-embed="member"] body::before, [data-embed="member"] body::after,
+[data-embed="member"] .metrics-cosmos::before, [data-embed="member"] .app-main::before { background: transparent !important; }
+
+[data-embed="member"] :is(body::before, body::after, .metrics-cosmos::before, .app-main::before) {
+  display: none;
+}
+
+[data-embed="member"] .app-main { margin: 0; padding: 0; min-width: 0; }
+[data-embed="member"] .confirm-inline { margin-block: 8px; }
+[data-embed="member"] .confirm-inline .confirm-modal { width: 100%; max-width: 100%; }
+[data-embed="member"] .app-sidebar {
+  position: static;
+  display: flex;
+  align-items: center;
+  width: auto;
+  height: auto;
+  padding: 6px 0 10px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+[data-embed="member"] .app-sidebar .nav-stack { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+[data-embed="member"] .app-sidebar .nav-link { flex: 0 1 auto; padding: 6px 12px; }
+[data-embed="member"] :is(.app-sidebar .brand-wrap, .sidebar-promotion, .mobile-promotion, .matrix-candidate-source) { display: none; }
+[data-embed="member"] :is(.metrics-cosmos,.metrics-compact-backtests,.matrix-results-page) { --solid: var(--member-panel); }
+[data-embed="member"] :is(.section-card,.metrics-header-top,.research-side-panel,.trade-analysis-panel,.kpi-panel) {
+  border-color: var(--member-border);
+  background: var(--member-panel);
+  box-shadow: none;
+}
+[data-embed="member"] .section-card { padding: clamp(10px, 1.35vw, 18px); margin-block: 0; }
+[data-embed="member"] .page-stack { gap: 12px; }
+[data-embed="member"] .backtest-performance-board > :only-child { grid-column: 1 / -1; }
+[data-embed="member"] :is(.backtest-analysis-page .data-table-wrap,.backtest-analysis-page .table-scroll,
+  .backtest-analysis-page details pre,.metrics-overview-page .data-table-wrap,
+  .matrix-results-page .research-detail-rows,.matrix-results-page .research-detail-json) { max-height: none; }
+
+[data-embed="member"] .trade-analysis-grid.trade-board { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+[data-embed="member"] .trade-board :is(.trade-board-main,.member-trade-summary) { grid-column: auto !important; min-height: 0 !important; }
+[data-embed="member"] .member-trade-summary { order: 0; min-width: 0; }
+[data-embed="member"] .member-trade-summary > .kpi-panel { height: 100%; padding: 12px; }
+[data-embed="member"] .member-trade-summary:only-child { grid-column: 1 / -1 !important; }
+[data-embed="member"] .trade-board-main .trade-analysis-header { min-height: 0; margin-bottom: 6px; }
+[data-embed="member"] .trade-board .trade-board-main { padding: 10px; }
+[data-embed="member"] :is([data-testid="selected-native-analysis"], [data-testid="selected-cash-cycles"]) .kpi-compact-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 4px 10px;
+}
+[data-embed="member"] :is([data-testid="selected-native-analysis"], [data-testid="selected-cash-cycles"]) .kpi-compact-row {
+  min-width: 0;
+  padding-block: 4px;
+}
+
+@media (max-width: 700px) {
+  [data-embed="member"] .trade-analysis-grid.trade-board,
+  [data-embed="member"] :is([data-testid="selected-native-analysis"], [data-testid="selected-cash-cycles"]) .kpi-compact-list {
+    grid-template-columns: minmax(0,1fr);
+  }
+  [data-embed="member"] .trade-board-footnote { flex-wrap: wrap; }
+}
+
+[data-embed="member"] [data-testid="selected-native-analysis"] .kpi-compact-list {
+  grid-template-columns: repeat(3,minmax(0,1fr));
+}
+[data-embed="member"] [data-testid="selected-native-analysis"] .kpi-compact-row {
+  display:grid; grid-template-rows: minmax(1.5em,auto) auto; align-content:start; gap:4px; align-items:center;
+}
+[data-embed="member"] [data-testid="selected-native-analysis"] .kpi-compact-label {
+  display:inline-flex; align-items:center; gap:3px; white-space:nowrap; font-size:clamp(11px,1vw,13px);
+}
+@media (max-width: 700px) {
+  [data-embed="member"] [data-testid="selected-native-analysis"] .kpi-compact-list {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+}
+
+[data-embed="member"] .member-snapshot-metadata {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px 10px;
+}
+[data-embed="member"] .member-snapshot-metadata .snapshot-meta-pill {
+  display:block;
+  border:var(--edge);
+  border-radius:999px;
+  padding:3px 8px;
+  color:var(--dim);
+  font-size:.75rem;
+}
+
+@media (max-width:640px) {
+  [data-embed="member"] .metrics-compact-page { padding-inline:0; }
+  [data-embed="member"] .static-report-shell :is(.metrics-header-shell,.metrics-header-top) {
+    display:block;
+    border:0;
+    border-radius:0;
+    background:none;
+    padding:0;
+    box-shadow:none;
+  }
+  [data-embed="member"] .static-report-shell .metrics-header-title { display:none; }
+  [data-embed="member"] .static-report-shell .metrics-header-top > .metrics-subnav {
+    display:flex;
+    flex-wrap:nowrap;
+    justify-content:flex-start;
+    gap:5px;
+    border:0;
+    background:none;
+    margin:0;
+    padding:0;
+  }
+  [data-embed="member"] .static-report-shell .metrics-subnav .subnav-link {
+    border-radius:999px;
+    padding:5px 9px;
+    white-space:nowrap;
+    min-height:30px;
+  }
+  [data-embed="member"] .metrics-compact-page .section-card { padding:12px 10px; margin-inline:0; min-width:0; }
+  [data-embed="member"] .metrics-compact-page :is(.section-header,.section-body) { padding-inline:0; min-width:0; }
+  [data-embed="member"] .metrics-compact-page .snapshot-identity-card { padding-inline:0; }
+  [data-embed="member"] .metrics-compact-page .overview-chart-controls,
+  [data-embed="member"] .metrics-compact-page .overview-chart-controls .inline-actions {
+    display:flex;
+    flex-direction:row;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:6px 8px;
+    min-width:0;
+    width:auto;
+  }
+  [data-embed="member"] .overview-chart-controls :is(button,select,[data-testid="overview-curve-label"]) {
+    width:auto;
+    max-width:100%;
+    min-width:0;
+    height:auto;
+    min-height:30px;
+    padding:3px 8px;
+    border:var(--edge);
+    border-radius:999px;
+    font-size:.75rem;
+    white-space:nowrap;
+  }
+  [data-embed="member"] .overview-mobile-chart-unit { margin:5px 0 0; color:var(--dim); font-size:.72rem; }
+  [data-embed="member"] .metrics-compact-page .strategy-performance {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:1px;
+    border:var(--edge);
+    border-radius:6px;
+    background:var(--rim);
+  }
+  [data-embed="member"] .strategy-performance :is(.strategy-performance-primary,.strategy-performance-secondary) {
+    display:contents;
+  }
+  [data-embed="member"] .metrics-compact-page .strategy-performance-metric { padding:9px 10px; }
+  [data-embed="member"] .strategy-performance :is(.strategy-performance-lead,.strategy-performance-fill-row) { grid-column:1 / -1; }
+  [data-embed="member"] .metrics-compact-page .strategy-performance-value {
+    white-space:nowrap;
+    font-variant-numeric:tabular-nums;
+    font-size:clamp(1.05rem,5.2vw,1.45rem);
+  }
+  [data-embed="member"] .metrics-compact-page .strategy-performance-lead .strategy-performance-value {
+    font-size:clamp(1.65rem,7vw,2.1rem);
+  }
+  [data-embed="member"] .metrics-compact-page .strategy-performance-label { white-space:nowrap; font-size:.75rem; }
+}
